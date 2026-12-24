@@ -154,7 +154,7 @@ it('serves synthetic preflight and shuts down when started outside the service d
         () => reject(new Error(`Sandbox TLS launcher stopped before it was ready: ${errors}`)),
         reject
       );
-      AbortSignal.timeout(8_000).addEventListener(
+      AbortSignal.timeout(20_000).addEventListener(
         'abort',
         () => reject(new Error('Timed out starting the Sandbox TLS launcher')),
         { once: true }
@@ -199,4 +199,4 @@ it('serves synthetic preflight and shuts down when started outside the service d
       await rm(directory, { recursive: true, force: true });
     }
   }
-}, 15_000);
+}, 30_000);

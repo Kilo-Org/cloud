@@ -5,6 +5,7 @@ import {
   type PromoCreditCategoryLookup,
 } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
+import { parseStoreCreditRefundCategory } from '@/lib/credits/store-credit-contract';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { computeExpiration, computeCreditLotAllocations } from '@kilocode/db/credit-expiration';
 import { toNonNullish } from '@/lib/utils';
@@ -96,7 +97,7 @@ function deductionOf(
   }
   // A store refund names the store that refunded, so the client can say which
   // one; a provider it does not know is not guessed at.
-  const refundProvider = creditCategory.match(/^store-credit-refund:([^:]+):/)?.[1];
+  const refundProvider = parseStoreCreditRefundCategory(creditCategory)?.provider;
   if (refundProvider === 'app_store') {
     return { reason: 'refund_app_store', planName: null };
   }

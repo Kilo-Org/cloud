@@ -39,7 +39,7 @@ import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { getCurrentWidgetProps } from './widget-render';
 import { androidSink, handleAppStateActive, refreshPostedCardAction } from './android-sink';
 import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
-import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
+import { getStoredWidgetSnapshot, isDeviceLocked, setWidgetSnapshot } from './live-update';
 import {
   type AndroidWidgetProps,
   buildCurrentWidgetProps,
@@ -148,6 +148,18 @@ async function handleWidgetApprove(
   currentProps: () => AndroidWidgetProps
 ): Promise<void> {
   const { renderWidget, widgetInfo } = task;
+  // A lock-screen tap must not run headless approval behind the keyguard. Hand
+  // it to the app instead, without flashing the Approving state or settling on
+  // a failure line; a host that cannot start the Activity stays settled.
+  if (isDeviceLocked()) {
+    try {
+      await Linking.openURL(OPEN_AGENTS_URI);
+    } catch {
+      // A host that cannot start the Activity leaves the settled widget on
+      // screen; the task itself must not fail on the open.
+    }
+    return;
+  }
   const draw = () => {
     renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
   };
@@ -164,10 +176,16 @@ async function handleWidgetApprove(
   });
   draw();
   refreshPostedCardAction();
-  // Nothing to act on, or the agent asked a free-form question the widget must
-  // never invent an answer to: open the agents list. A failed call stays on the
-  // widget, whose retry row and body tap remain offered.
-  if (result.kind === 'none' || result.kind === 'no-permission' || result.kind === 'stale') {
+  // Nothing to act on, the agent asked a free-form question the widget must
+  // never invent an answer to, or Biometric App Lock requires authenticating in
+  // the app: open the agents list. A failed call stays on the widget, whose
+  // retry row and body tap remain offered.
+  if (
+    result.kind === 'none' ||
+    result.kind === 'no-permission' ||
+    result.kind === 'stale' ||
+    result.kind === 'locked'
+  ) {
     try {
       await Linking.openURL(OPEN_AGENTS_URI);
     } catch {

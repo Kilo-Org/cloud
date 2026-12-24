@@ -51,7 +51,12 @@ type SelectQuery = {
 
 type ExecuteQuery = { phase: 'drizzle' | 'transaction'; sql: string; params: unknown[] };
 
-type BindingRow = { accountId: string; orgId: string | null; ssoConnectionId: string | null };
+type BindingRow = {
+  accountId: string;
+  orgId: string | null;
+  ssoConnectionId: string | null;
+  primaryEmail?: string | null;
+};
 
 type GrantRow = {
   accountId: string;
@@ -201,7 +206,11 @@ function makeDb(phase: SelectQuery['phase']): UtsDb {
                 table: undefined,
                 systemCode: undefined,
               });
-            if (table === 'workflow_grants' && joins === 0 && keys.includes('ssoConnectionId')) {
+            if (
+              table === 'workflow_grants' &&
+              phase === 'drizzle' &&
+              keys.includes('ssoConnectionId')
+            ) {
               return state.binding === undefined ? [] : [{ ...state.binding }];
             }
             if (table === 'workflow_grants') {
@@ -589,5 +598,55 @@ describe('workflow grant mint prefetch', () => {
     expect(result.outcome).toBe('grant_inactive');
     expect(mocks.resolveOrgAuthorityOrNull).not.toHaveBeenCalled();
     expect(mocks.ssoAuthorityForConnection).not.toHaveBeenCalled();
+  });
+
+  it('honors personal-domain SSO mode when minting a personal workflow grant (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainPorts = {
+      orgs: async () => ({ outcome: 'ok' as const, organizations: [] }),
+      sso: vi.fn(async () => ({
+        outcome: 'ok' as const,
+        appOrganizationId: ORG,
+        orgName: 'Acme',
+        workosOrganizationId: 'org_workos_1',
+        workosConnectionIds: [CONNECTION],
+        workosConnectionId: CONNECTION,
+        verifiedDomains: ['acme.example'],
+        enforcement: 'required' as const,
+      })),
+    };
+    state.binding = { ...PERSONAL_BINDING, primaryEmail: 'alice@acme.example' };
+    state.grant = personalGrant();
+    try {
+      const observedGrants = identityStoreWorkflowGrants(fakeStore(), domainPorts, {
+        personalDomainSsoMode: 'observe',
+      });
+      await expect(observedGrants.mint(mintInput)).resolves.toMatchObject({ outcome: 'issued' });
+      expect(domainPorts.sso).toHaveBeenCalledWith({ kind: 'domain', domain: 'acme.example' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'workflow_grant',
+        mode: 'observe',
+        hasProof: false,
+        orgId: ORG,
+      });
+
+      warn.mockClear();
+      const enforcedGrants = identityStoreWorkflowGrants(fakeStore(), domainPorts, {
+        personalDomainSsoMode: 'enforce',
+      });
+      await expect(enforcedGrants.mint(mintInput)).resolves.toEqual({ outcome: 'grant_inactive' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'workflow_grant',
+        mode: 'enforce',
+        hasProof: false,
+        orgId: ORG,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

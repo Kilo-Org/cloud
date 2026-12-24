@@ -77,7 +77,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
@@ -491,8 +491,15 @@ export function deployGrantFingerprintSource(
 const StringListSchema = z.array(z.string());
 const RoutesByScriptSchema = z.record(z.string(), z.array(z.string()));
 const ScriptBaselineSchema = z.object({ names: z.array(z.string()), listedAt: z.number() });
+const SCRIPT_EVIDENCE_CURSOR_KEY = 'window_check_script_evidence_cursor';
 const ROUTE_EVIDENCE_CURSOR_KEY = 'window_check_route_evidence_cursor';
-const RouteEvidenceCursorSchema = z.object({
+const DOMAIN_EVIDENCE_CURSOR_KEY = 'window_check_domain_evidence_cursor';
+const EVIDENCE_CURSOR_KEYS = [
+  SCRIPT_EVIDENCE_CURSOR_KEY,
+  ROUTE_EVIDENCE_CURSOR_KEY,
+  DOMAIN_EVIDENCE_CURSOR_KEY,
+] as const;
+const EvidenceCursorSchema = z.object({
   signature: z.string(),
   offset: z.number().int().nonnegative(),
   /** Signature-mismatch restarts while paging this evidence; bounded by the window-check attempts. */
@@ -561,6 +568,8 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #stream: string;
   /** The `/ci/minting` read's client, logged in as the minting identity. */
   readonly #manager: InfisicalClient;
+  /** In-flight `alarm()` execution so concurrent runtime/RPC alarm calls coalesce behind one run. */
+  #alarmInFlight: Promise<void> | null = null;
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
   /** The slots of the creations this instance is running; a `pending` row outside it was cut off. */
@@ -667,7 +676,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
       input.policyIdentityDigest !== undefined &&
-      input.policyIdentityDigest !== computedPolicyIdentityDigest
+      input.policyIdentityDigest !== (await mintPolicyIdentityDigest(bundledPolicy))
     ) {
       return UNAVAILABLE;
     }
@@ -1193,7 +1202,16 @@ export class DeployTokenDO extends DurableObject<Env> {
    * 401 to the minting credential, or 401 or 403 to a list), the alarm makes no Cloudflare call
    * and reads no credential.
    */
-  async alarm(): Promise<void> {
+  alarm(): Promise<void> {
+    if (this.#alarmInFlight !== null) return this.#alarmInFlight;
+    const run = this.#runAlarm().finally(() => {
+      if (this.#alarmInFlight === run) this.#alarmInFlight = null;
+    });
+    this.#alarmInFlight = run;
+    return run;
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     let failed = false;
     try {
@@ -2263,6 +2281,7 @@ export class DeployTokenDO extends DurableObject<Env> {
             })
             .run();
         }
+        this.#clearEvidenceCursors();
       });
     } catch (error) {
       if (error instanceof RouteEvidencePageIncomplete) {
@@ -2281,11 +2300,62 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (!(error instanceof WindowCheckFailure)) {
         // An unexpected error must not leave a paging cursor naming a diff this failed
         // check never finished: the next check starts from its own recomputed diff.
-        this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+        this.#clearEvidenceCursors();
         throw error;
       }
       await this.#windowCheckFailed(batch, now, error.detail);
     }
+  }
+
+  #clearEvidenceCursors(): void {
+    for (const key of EVIDENCE_CURSOR_KEYS) {
+      this.ctx.storage.kv.delete(key);
+    }
+  }
+
+  /**
+   * Durable evidence paging across retries: appends at most `pageSize` entries per check and
+   * persists a fixed-size SHA-256 signature + offset cursor so excess evidence is never dropped.
+   * Completed cursors remain marked at `offset === entries.length` until the check's baseline
+   * transaction commits, preventing earlier phases from re-appending rows while a later phase pages.
+   */
+  async #pageEvidence<T>(params: {
+    cursorKey: (typeof EVIDENCE_CURSOR_KEYS)[number];
+    kind: string;
+    entries: readonly T[];
+    pageSize: number;
+    serializeTuple: (entry: T) => string;
+    buildEvent: (entry: T) => AuditEvent;
+  }): Promise<void> {
+    const { cursorKey, kind, entries, pageSize, serializeTuple, buildEvent } = params;
+    const serializedTuples = entries.map(serializeTuple);
+    serializedTuples.sort((left, right) => left.localeCompare(right));
+    const signature = await sha256Base64Url(`[${serializedTuples.join(',')}]`);
+    const cursor = EvidenceCursorSchema.safeParse(this.ctx.storage.kv.get(cursorKey));
+    let start = 0;
+    let resets = 0;
+    if (cursor.success) {
+      if (cursor.data.signature === signature) {
+        if (cursor.data.offset >= entries.length) return;
+        start = cursor.data.offset;
+        resets = cursor.data.resets;
+      } else if (cursor.data.offset > 0) {
+        resets = cursor.data.resets + 1;
+        if (resets >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS) {
+          this.#clearEvidenceCursors();
+          throw new WindowCheckFailure(`unexpected ${kind} evidence kept changing while paging`);
+        }
+      }
+    }
+    for (const entry of entries.slice(start, start + pageSize)) {
+      await this.#appendCheckRow(buildEvent(entry));
+    }
+    const next = start + pageSize;
+    if (next < entries.length) {
+      this.ctx.storage.kv.put(cursorKey, { signature, offset: next, resets });
+      throw new RouteEvidencePageIncomplete();
+    }
+    this.ctx.storage.kv.put(cursorKey, { signature, offset: entries.length, resets });
   }
 
   /**
@@ -2312,10 +2382,15 @@ export class DeployTokenDO extends DurableObject<Env> {
       )
       .map(script => ({
         script,
+        removed: false,
         live: windows.filter(window => inside(window, script.modifiedAt)),
       }))
       .filter(({ script, live }) => !live.some(window => window.intended.has(script.name)))
-      .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
+      .sort(
+        (left, right) =>
+          left.script.modifiedAt - right.script.modifiedAt ||
+          left.script.name.localeCompare(right.script.name)
+      );
 
     const baseline = ScriptBaselineSchema.safeParse(
       this.ctx.storage.kv.get(WINDOW_CHECK_SCRIPT_BASELINE_KEY)
@@ -2327,7 +2402,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       for (const removed of names) {
         if (currentNames.has(removed)) continue;
         if (sinceBaseline.some(window => window.intended.has(removed))) continue;
-        unexpected.push({ script: { name: removed, modifiedAt: now }, live: sinceBaseline });
+        unexpected.push({
+          script: { name: removed, modifiedAt: now },
+          removed: true,
+          live: sinceBaseline,
+        });
       }
     }
 
@@ -2335,20 +2414,32 @@ export class DeployTokenDO extends DurableObject<Env> {
     console.error('sts: deploy token window check: unexpected Worker scripts', {
       count: unexpected.length,
     });
-    for (const { script, live } of unexpected.slice(
-      0,
-      DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK
-    )) {
-      await this.#appendCheckRow(
+    await this.#pageEvidence({
+      cursorKey: SCRIPT_EVIDENCE_CURSOR_KEY,
+      kind: 'script',
+      entries: unexpected,
+      pageSize: DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK,
+      serializeTuple: entry => {
+        const tokens = liveTokens(entry.live);
+        return JSON.stringify([
+          entry.script.name,
+          entry.removed ? 'removed' : 'changed',
+          entry.removed ? null : entry.script.modifiedAt,
+          [...tokens.tokenIds].sort(),
+          [...tokens.workloads].sort(),
+          [...tokens.runIds].sort(),
+          [...tokens.intendedScripts].sort(),
+        ]);
+      },
+      buildEvent: entry =>
         deployTokenUnexpectedScriptEvent({
           environment: this.#config.environment,
-          script: script.name,
-          modifiedAt: script.modifiedAt,
-          ...liveTokens(live),
+          script: entry.script.name,
+          modifiedAt: entry.script.modifiedAt,
+          ...liveTokens(entry.live),
           unexpectedInCheck: unexpected.length,
-        })
-      );
-    }
+        }),
+    });
   }
 
   /**
@@ -2418,22 +2509,45 @@ export class DeployTokenDO extends DurableObject<Env> {
       unexpected.push({ hostname, service: null, previousService });
     }
     if (unexpected.length === 0) return;
+    unexpected.sort(
+      (left, right) =>
+        left.hostname.localeCompare(right.hostname) ||
+        (left.service ?? '').localeCompare(right.service ?? '')
+    );
     console.error('sts: deploy token window check: unexpected Custom Domains', {
       count: unexpected.length,
     });
-    for (const entry of unexpected.slice(0, DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK)) {
-      await this.#appendCheckRow(
+    const tokens = liveTokens(live);
+    const sortedTokens = [
+      [...tokens.tokenIds].sort(),
+      [...tokens.workloads].sort(),
+      [...tokens.runIds].sort(),
+      [...tokens.intendedScripts].sort(),
+    ];
+    await this.#pageEvidence({
+      cursorKey: DOMAIN_EVIDENCE_CURSOR_KEY,
+      kind: 'domain',
+      entries: unexpected,
+      pageSize: DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
+      serializeTuple: entry =>
+        JSON.stringify([
+          entry.hostname,
+          entry.service,
+          entry.previousService,
+          firstListOfDomains,
+          ...sortedTokens,
+        ]),
+      buildEvent: entry =>
         deployTokenUnexpectedDomainEvent({
           environment: this.#config.environment,
           hostname: entry.hostname,
           service: entry.service,
           previousService: entry.previousService,
           firstListOfDomains,
-          ...liveTokens(live),
+          ...tokens,
           unexpectedInCheck: unexpected.length,
-        })
-      );
-    }
+        }),
+    });
   }
 
   /**
@@ -2543,57 +2657,29 @@ export class DeployTokenDO extends DurableObject<Env> {
     console.error('sts: deploy token window check: unexpected Workers routes', {
       count: unexpected.length,
     });
-    // Evidence past one check's row cap is paged across retries, never dropped: the cursor
-    // names this exact diff, and the page-incomplete signal keeps the windows unchecked and
-    // the zone baselines unmoved without counting a failure, so the prompt retry recomputes
-    // the same diff and continues where this check stopped. The cursor holds only a
-    // fixed-length SHA-256 of the full canonical tuples (zone, route, kind, pattern, script,
-    // previous script, first-list flag, since and live-token attribution), never the raw
-    // joined list, so KV stays far under its value limit however large the diff is.
-    const serializedTuples = unexpected.map(entry => {
-      const { tokens } = entry;
-      return JSON.stringify([
-        entry.zone,
-        entry.route.id,
-        entry.removed ? 'removed' : 'changed',
-        entry.route.pattern,
-        entry.route.script,
-        entry.previousScript,
-        entry.firstListOfZone,
-        entry.since ?? null,
-        [...tokens.tokenIds].sort(),
-        [...tokens.workloads].sort(),
-        [...tokens.runIds].sort(),
-        [...tokens.intendedScripts].sort(),
-      ]);
-    });
-    serializedTuples.sort((left, right) => left.localeCompare(right));
-    const signature = await sha256Base64Url(`[${serializedTuples.join(',')}]`);
-    const cursor = RouteEvidenceCursorSchema.safeParse(
-      this.ctx.storage.kv.get(ROUTE_EVIDENCE_CURSOR_KEY)
-    );
-    let start = 0;
-    let resets = 0;
-    if (cursor.success) {
-      if (cursor.data.signature === signature) {
-        start = cursor.data.offset;
-        resets = cursor.data.resets;
-      } else if (cursor.data.offset > 0) {
-        // The diff moved mid-paging: restarting at page one on every 1s retry would
-        // livelock the oldest due batch while routes churn. Count the restart and, at the
-        // window-check attempt bound, fail the check instead (which clears the cursor).
-        resets = cursor.data.resets + 1;
-        if (resets >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS) {
-          this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
-          throw new WindowCheckFailure('unexpected route evidence kept changing while paging');
-        }
-      }
-    }
-    for (const entry of unexpected.slice(
-      start,
-      start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
-    )) {
-      await this.#appendCheckRow(
+    await this.#pageEvidence({
+      cursorKey: ROUTE_EVIDENCE_CURSOR_KEY,
+      kind: 'route',
+      entries: unexpected,
+      pageSize: DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
+      serializeTuple: entry => {
+        const { tokens } = entry;
+        return JSON.stringify([
+          entry.zone,
+          entry.route.id,
+          entry.removed ? 'removed' : 'changed',
+          entry.route.pattern,
+          entry.route.script,
+          entry.previousScript,
+          entry.firstListOfZone,
+          entry.since ?? null,
+          [...tokens.tokenIds].sort(),
+          [...tokens.workloads].sort(),
+          [...tokens.runIds].sort(),
+          [...tokens.intendedScripts].sort(),
+        ]);
+      },
+      buildEvent: entry =>
         deployTokenUnexpectedRouteEvent({
           environment: this.#config.environment,
           zone: entry.zone,
@@ -2605,15 +2691,8 @@ export class DeployTokenDO extends DurableObject<Env> {
           firstListOfZone: entry.firstListOfZone,
           ...entry.tokens,
           unexpectedInCheck: unexpected.length,
-        })
-      );
-    }
-    const next = start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK;
-    if (next < unexpected.length) {
-      this.ctx.storage.kv.put(ROUTE_EVIDENCE_CURSOR_KEY, { signature, offset: next, resets });
-      throw new RouteEvidencePageIncomplete();
-    }
-    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+        }),
+    });
   }
 
   /** Appends one row of a window check; a failed append fails the check, which is retried. */
@@ -2633,7 +2712,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    */
   async #windowCheckFailed(batch: LiveWindow[], now: number, detail: string): Promise<void> {
     // A failed check abandons its paging diff: no cursor may leak into a later check.
-    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+    this.#clearEvidenceCursors();
     console.error('sts: deploy token window check failed', { detail, windows: batch.length });
     for (const { row } of batch) {
       const attempts = row.windowCheckAttempts + 1;

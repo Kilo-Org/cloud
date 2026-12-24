@@ -39,16 +39,13 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   internal var cursorStyleValue: Int = TerminalEmulator.DEFAULT_TERMINAL_CURSOR_STYLE
 
-  private val sink = object : TerminalSink {
-    override fun onData(bytes: ByteArray) {
-      mainHandler.post { session.appendOutput(bytes, 0, bytes.size) }
-    }
-
-    override fun onClosed(exitStatus: Int?, error: String?) {
-      mainHandler.post {
-        // One transport closes once: the notice and the event are skipped for
-        // every later close report, and a rebound source starts a new cycle.
-        if (transportClosed) return@post
+  private val outputQueue = BoundedOutputQueue(
+    scheduleDrain = { runnable -> mainHandler.post(runnable) },
+    deliverData = { bytes, offset, count -> session.appendOutput(bytes, offset, count) },
+    deliverClosed = { exitStatus, error ->
+      // One transport closes once: the notice and the event are skipped for
+      // every later close report, and a rebound source starts a new cycle.
+      if (!transportClosed) {
         transportClosed = true
         updateFocus()
         session.notifyTransportClosed(exitStatus ?: 0, error)
@@ -57,6 +54,16 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
           putString("error", error)
         })
       }
+    },
+  )
+
+  private fun createBoundSink(generation: Long): TerminalSink = object : TerminalSink {
+    override fun onData(bytes: ByteArray) {
+      outputQueue.enqueue(bytes, expectedGeneration = generation)
+    }
+
+    override fun onClosed(exitStatus: Int?, error: String?) {
+      outputQueue.enqueueClose(exitStatus, error, expectedGeneration = generation)
     }
   }
 
@@ -67,7 +74,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
       if (transportClosed) return
       val target = source
       if (target == null) {
-        sink.onClosed(null, "terminal source '${sourceId.orEmpty()}' is not bound")
+        outputQueue.enqueueClose(null, "terminal source '${sourceId.orEmpty()}' is not bound")
         return
       }
       val bytes = if (offset == 0 && count == data.size) data else data.copyOfRange(offset, offset + count)
@@ -270,7 +277,13 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
     source?.setSink(null)
     source = next
-    next?.setSink(sink)
+    // Only reset queued output when binding a replacement source. When a
+    // finished shell unregisters (`next == null`), its remaining tail output
+    // and queued `onClosed` must finish draining to the terminal session.
+    if (next != null) {
+      val token = outputQueue.reset()
+      next.setSink(createBoundSink(token))
+    }
 
     if (next != null && transportClosed) {
       transportClosed = false

@@ -606,6 +606,31 @@ test('local legacy sign-out revokes the named session and its proofs before clea
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
+test('ID-less local legacy sign-out clears cookies cleanly without rotating global user pepper', async () => {
+  const legacyCookie = '__Secure-next-auth.session-token=legacy-idless-fixture';
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user: oldUser,
+    webSessionId: undefined,
+    webSessionPepper: null,
+    authFailedResponse: null,
+  } as never);
+
+  const ended = await call({ action: 'prepare', revokeAllBrowsers: false }, legacyCookie);
+  expect(ended.status).toBe(200);
+  expect(await ended.json()).toEqual({ status: 'ended' });
+  expect(ended.headers.getSetCookie()).toEqual([
+    '__Secure-next-auth.session-token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
+  ]);
+  expect(revokeWebSessionById).not.toHaveBeenCalled();
+  expect(revokeStepUpProofsForSession).not.toHaveBeenCalled();
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { ip: null, route: '/api/auth/uts/end' },
+    expect.objectContaining({ outcome: 'success', method: 'web', userId: oldUser.id })
+  );
+});
+
 test('an unregistered deployment returns 404 without mutating state', async () => {
   const savedDeployment = {
     VERCEL: process.env.VERCEL,

@@ -203,13 +203,14 @@ export type CreditTransaction =
  */
 export function buildOrgCreditTransactionsPageQueryOptions(
   trpc: ReturnType<typeof useTRPC>,
-  organizationId: string | null
+  organizationId: string | null,
+  enabled = true
 ) {
   return withInfiniteRetention(
     trpc.organizations.creditTransactionsPage.infiniteQueryOptions(
       { organizationId: organizationId ?? '' },
       {
-        enabled: organizationId != null,
+        enabled: organizationId != null && enabled,
         getNextPageParam: (lastPage, pages) =>
           lastPage.hasMore && hasRetentionBudget(pages.length)
             ? (lastPage.nextCursor ?? undefined)
@@ -227,9 +228,11 @@ export function buildOrgCreditTransactionsPageQueryOptions(
  * `organizations.creditTransactionsPage` with `useInfiniteQuery` so the screen
  * can offer \"Load more\" instead of scanning every row at once.
  */
-export function useOrgCreditTransactionsPage(organizationId: string | null) {
+export function useOrgCreditTransactionsPage(organizationId: string | null, enabled = true) {
   const trpc = useTRPC();
-  const query = useInfiniteQuery(buildOrgCreditTransactionsPageQueryOptions(trpc, organizationId));
+  const query = useInfiniteQuery(
+    buildOrgCreditTransactionsPageQueryOptions(trpc, organizationId, enabled)
+  );
 
   const pages = query.data?.pages;
   const entries = useMemo(() => (pages ?? []).flatMap(page => page.entries), [pages]);

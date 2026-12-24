@@ -35,8 +35,9 @@ import {
 } from '../../../src/shared/bitbucket-review-target.js';
 import { slashCommandCatalogStatus } from '../../../src/shared/slash-commands.js';
 import { runAutoCommit } from '../auto-commit.js';
-import { getCurrentBranch } from '../utils.js';
+import { createWorktreeGitExecutor } from '../control/worktree-git-operations.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { isEnvironmentRoot, routeRoots, sameRoots, type RouteRoot } from './workspace-roots.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS, type CondenseResult } from '../condense-on-complete.js';
 import { childFromSessionCreated, eventKiloSessionId } from '../control/feed.js';
@@ -74,6 +75,10 @@ import {
 import { isInteractiveSessionOrigin } from '../../../src/shared/control-plane-permission.js';
 
 const PROMPT_DELIVERY_TIMEOUT_MS = 120_000;
+/** Prompts one turn can hold until its outcome. */
+export const MAX_TURN_PROMPTS = 256;
+/** Attachments one turn can hold; the downloader limits each one to 20 MiB. */
+export const MAX_TURN_ATTACHMENTS = 128;
 const SYNTHETIC_KILO_EVENTS = new Set(['server.connected', 'server.heartbeat']);
 
 /**
@@ -151,6 +156,10 @@ export type TurnManagerDeps = {
   scheduler?: TurnScheduler;
   materializeAttachments?: typeof materializeMessageAttachments;
   runAutoCommit?: typeof runAutoCommit;
+  /** Unprivileged workload identity for git operations such as auto-commit. */
+  workload?: WorkloadIdentity;
+  /** The wrapper's launch proxy and CA trust, for auto-commit git that keeps its identity. */
+  wrapperNetwork?: Record<string, string>;
   /** The branch read reported with a completed turn; tests replace it. */
   readCurrentBranch?: (directory: string) => Promise<string>;
   runCondense?: (input: {
@@ -606,7 +615,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
     try {
       const branch = deps.readCurrentBranch
         ? await deps.readCurrentBranch(directory)
-        : await getCurrentBranch(directory, 5_000, undefined, runtime?.env);
+        : ((await createWorktreeGitExecutor({
+            directory,
+            ...(runtime?.env === undefined ? {} : { env: runtime.env }),
+            ...(deps.workload === undefined ? {} : { workload: deps.workload }),
+          }).currentBranch()) ?? '');
       return branch.length === 0
         ? undefined
         : {
@@ -694,6 +707,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turns.get(sessionId)?.publication?.dispose();
     turns.delete(sessionId);
     stopTickIfIdle();
+  }
+
+  /** Ends a turn without an outcome and stops the work it still has in flight. */
+  function abandonTurn(sessionId: string, reason: string): void {
+    turns.get(sessionId)?.stepAbort?.abort(new Error(reason));
+    resetTurn(sessionId);
   }
 
   async function applyPendingCredentials(runtimeKeyValue: string): Promise<void> {
@@ -1110,6 +1129,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return false;
   }
 
+  function park(turn: Turn, pending: PendingPrompt): void {
+    if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+  }
+
   function chainSubmit(turn: Turn, pending: PendingPrompt): void {
     const prompts = turn.prompts;
     turn.submitting = turn.submitting
@@ -1135,6 +1158,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
       // run a message the user already terminalized.
       return;
     }
+    // Download attachments only for a prompt that can be dispatched now.
+    if (mustPark(turn, pending)) {
+      park(turn, pending);
+      return;
+    }
     const route = turn.route;
     const runtime = deps.runtimes.get(route.runtimeKey);
     if (runtime === undefined) throw new Error('Kilo runtime is unavailable');
@@ -1150,19 +1178,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
           parts: pending.payload.turn.parts,
           attachments: pending.payload.attachments,
         },
-        { signal: pending.abort.signal }
+        {
+          signal: pending.abort.signal,
+          ...(deps.workload === undefined ? {} : { workloadGid: deps.workload.gid }),
+        }
       );
       message = await pending.message;
     }
     if (!isCurrent()) return;
     if (mustPark(turn, pending)) {
-      if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+      park(turn, pending);
       return;
     }
     const client = await runtime.ensure();
     if (!isCurrent()) return;
     if (runtime.isRetiredClient(client) || mustPark(turn, pending)) {
-      if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+      park(turn, pending);
       return;
     }
     const dispatchSignal = pending.abort.signal;
@@ -1171,7 +1202,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       selected = await recoverReviewCatalogBeforeDispatch(turn, pending, runtime, client);
       if (!isCurrent() || dispatchSignal.aborted) return;
       if (runtime.isRetiredClient(selected) || mustPark(turn, pending)) {
-        if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+        park(turn, pending);
         return;
       }
     }
@@ -1279,6 +1310,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turn.completion?.invalidate();
     const pending: PendingPrompt = { payload, receivedAt: now(), abort: new AbortController() };
     turn.prompts.push(pending);
+    const attachments = turn.prompts.reduce(
+      (total, entry) => total + (entry.payload.attachments?.length ?? 0),
+      0
+    );
+    if (turn.prompts.length > MAX_TURN_PROMPTS || attachments > MAX_TURN_ATTACHMENTS) {
+      // The outcome names the last received prompt, so it settles the whole
+      // batch and no accepted message stays open.
+      log(
+        `turn: queue limit exceeded session=${sessionId} prompts=${turn.prompts.length} attachments=${attachments}`
+      );
+      // The route can be registered again mid-turn; the turn runs on its own runtime.
+      void abortKilo(turn.route);
+      turn.stepAbort?.abort(new Error('prompt queue limit exceeded'));
+      sendOutcome(turn, 'failed', 'prompt_failed');
+      return;
+    }
     const state = queueState(route);
     if (state === 'unavailable') {
       sendOutcome(turn, 'failed', 'agent_unavailable');
@@ -1668,6 +1715,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
           messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
           userMessageId: lastReceivedMessageId(turn),
           env: runtime.env,
+          ...(deps.wrapperNetwork === undefined ? {} : { wrapperNetwork: deps.wrapperNetwork }),
+          ...(deps.workload === undefined ? {} : { workload: deps.workload }),
           ...(turn.route.secretEnvKeys === undefined
             ? {}
             : { secretEnvKeys: turn.route.secretEnvKeys }),
@@ -1822,22 +1871,15 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   /**
-   * The route that owns a newly announced child session. `session.created` is the
-   * one event a route may adopt: the child is not tracked yet, and the runtime
-   * that emitted it is authoritative, because its reported parent may name
-   * another route in the same worktree. Every other event is attributed only
-   * through a session that is already tracked. `createdParentId` is the parent
-   * the announcement reports; a child of an unknown parent is not adopted.
+   * The route that owns a child announced by a runtime that does not serve the
+   * reported parent. `session.created` is the one event a route may adopt: the
+   * child is not tracked yet, and the runtime that emitted it is authoritative,
+   * because its reported parent may name another route in the same worktree.
+   * Every other event is attributed only through a session that is already tracked.
    */
-  function emittingRoute(key: string | undefined, createdParentId: string): TurnRoute | undefined {
+  function emittingRoute(key: string | undefined): TurnRoute | undefined {
     if (key === undefined) return undefined;
-    const direct = routes.get(key);
-    if (direct !== undefined) return direct;
-    const knownRoot = resolveRootKiloSession(createdParentId);
-    const knownSessionId = knownRoot === undefined ? undefined : turnByKiloSession.get(knownRoot);
-    const knownRoute = knownSessionId === undefined ? undefined : routes.get(knownSessionId);
-    if (knownRoute?.runtimeKey === key) return knownRoute;
-    return sessionlessOwner(key);
+    return routes.get(key) ?? sessionlessOwner(key);
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
@@ -2114,8 +2156,31 @@ export function createTurnManager(deps: TurnManagerDeps) {
       );
       return;
     }
-    const owner = emittingRoute(event.runtimeKey, child.parentId);
-    childRoots.set(child.childId, owner?.kiloSessionId ?? parentRoot);
+    // The parent owns the child while its route or live turn uses this runtime,
+    // even when a sibling has the only turn whose route still names the key.
+    const owner = servesRuntime(parentRoot, event.runtimeKey)
+      ? parentRoot
+      : emittingRoute(event.runtimeKey)?.kiloSessionId;
+    const tracked = resolveRootKiloSession(child.childId);
+    // A session keeps its first owner. Moving it would send its events and
+    // permission requests to another Cloud session.
+    if (owner === undefined || (tracked !== undefined && tracked !== owner)) {
+      log(
+        `turn: ignoring session.created for a child of another route child=${child.childId} parent=${child.parentId}`
+      );
+      return;
+    }
+    if (tracked === undefined) childRoots.set(child.childId, owner);
+  }
+
+  /** Whether a runtime serves this root now, or still runs its live turn after a key change. */
+  function servesRuntime(root: string, key: string | undefined): boolean {
+    if (key === undefined) return true;
+    const sessionId = turnByKiloSession.get(root);
+    if (sessionId === undefined) return false;
+    return (
+      routes.get(sessionId)?.runtimeKey === key || turns.get(sessionId)?.route.runtimeKey === key
+    );
   }
 
   /**
@@ -2414,12 +2479,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       routeSpecs.delete(sessionId);
       reviewPromptDispatched.delete(sessionId);
       catalogRestartUsed.delete(sessionId);
-      if (turns.get(sessionId)?.completion) resetTurn(sessionId);
-      else {
-        turns.get(sessionId)?.publication?.dispose();
-        turns.delete(sessionId);
-        stopTickIfIdle();
-      }
+      abandonTurn(sessionId, 'session released');
     },
 
     submit(sessionId: string, payload: ControlPlanePromptPayload): void {
@@ -2650,7 +2710,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       for (const entry of interruptedFinalizations.values()) {
         entry.abort.abort(new Error('wrapper shutting down'));
       }
-      for (const [sessionId, turn] of turns) if (turn.completion) resetTurn(sessionId);
+      for (const sessionId of [...turns.keys()]) abandonTurn(sessionId, 'wrapper shutting down');
       if (tickHandle === undefined) return;
       scheduler.clearInterval(tickHandle);
       tickHandle = undefined;

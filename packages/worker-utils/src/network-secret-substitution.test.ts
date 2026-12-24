@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { NETWORK_SECRET_LIMITS } from './network-secrets';
 import {
   substituteNetworkSecrets,
   type NetworkSecretResolution,
@@ -113,9 +114,12 @@ describe('substituteNetworkSecrets resolution concurrency', () => {
     });
   });
 
-  it('short-circuits invalid alias counts before invoking the resolver', async () => {
+  it.each([
+    ['MAX_SECRETS', NETWORK_SECRET_LIMITS.MAX_SECRETS, 'rewritten'],
+    ['MAX_SECRETS + 1', NETWORK_SECRET_LIMITS.MAX_SECRETS + 1, 'denied'],
+  ])('enforces the shared alias limit at %s', async (_label, count, expected) => {
     const resolve = vi.fn(async () => resolution('A'));
-    const aliases = Array.from({ length: 21 }, (_, index) =>
+    const aliases = Array.from({ length: count }, (_, index) =>
       makeAlias(index.toString(16).padStart(64, '0'))
     ).join(' ');
 
@@ -124,7 +128,8 @@ describe('substituteNetworkSecrets resolution concurrency', () => {
       deps(resolve)
     );
 
-    expect(result.type).toBe('denied');
-    expect(resolve).not.toHaveBeenCalled();
+    expect(result.type).toBe(expected);
+    if (expected === 'denied') expect(resolve).not.toHaveBeenCalled();
+    else expect(resolve).toHaveBeenCalledTimes(count);
   });
 });

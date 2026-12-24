@@ -4416,3 +4416,42 @@ test('clearing or closing a session drops its cached message projections', async
     connection.close();
   }
 });
+
+test('listSessions exchanges an organization grant when organizationID is provided', async () => {
+  const exchanges: Array<unknown> = [];
+  const authHeaders: Array<string | null> = [];
+  const fetcher = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v1/auth/exchange') {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { organizationID?: string };
+      exchanges.push(parsed);
+      const token = parsed.organizationID ? `grant:${parsed.organizationID}` : 'grant:personal';
+      return Response.json({
+        token,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      });
+    }
+    if (url.pathname === '/v1/sessions') {
+      authHeaders.push(new Headers(init?.headers).get('authorization'));
+      return Response.json({ items: [], cursor: null });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const client = new NativeSyncClient({
+    baseUrl: 'https://sync.test',
+    getCredential: async () => 'kilo-credential',
+    fetch: fetcher,
+    WebSocket: FakeSocket,
+  });
+
+  await client.listSessions(undefined, 'org-123');
+  await client.listSessions('cur_1', null);
+  await client.listSessions();
+
+  expect(exchanges).toEqual([{ version: 1, organizationID: 'org-123' }, { version: 1 }]);
+  expect(authHeaders).toEqual([
+    'Bearer grant:org-123',
+    'Bearer grant:personal',
+    'Bearer grant:personal',
+  ]);
+});

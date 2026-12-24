@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { access, chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import {
+  access,
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -2062,11 +2072,64 @@ describe('prepared credential environment wiring', () => {
     expect(calls.length).toBe(3);
     for (const call of calls) {
       expect(call.options?.inheritEnv).toBe(false);
-      expect(call.options?.env).toEqual(preparedEnv);
+      expect(call.options?.env).toMatchObject(preparedEnv);
+      expect(call.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
+      expect(call.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
       expect(call.options?.cwd).toBe('/tmp/kilo-worktree');
       expect(call.options?.env?.GIT_CONFIG_KEY_0).toBe('credential.helper');
       expect(call.args).toContain('http.followRedirects=false');
+      expect(call.args).toContain('core.fsmonitor=false');
+      expect(call.args).toContain('core.sshCommand=false');
+      expect(call.args).toContain('protocol.ext.allow=never');
+      expect(call.args).toContain('core.hooksPath=/dev/null');
     }
+  });
+
+  it('drops git invocations to the workload identity with hardened flags and neutralizes malicious .git/config', async () => {
+    const currentUid = process.getuid?.() ?? 0;
+    const workloadUid = currentUid === 10001 ? 10002 : 10001;
+    const workload = {
+      uid: workloadUid,
+      gid: workloadUid,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree',
+      workload,
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    expect(typeof calls[0]?.options?.spawn).toBe('function');
+    expect(calls[0]?.options?.inheritEnv).toBe(false);
+    expect(calls[0]?.options?.env?.HOME).toBe(workload.home);
+    expect(calls[0]?.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
+    expect(calls[0]?.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+    expect(calls[0]?.args).toContain('safe.directory=*');
+    expect(calls[0]?.args).toContain('core.fsmonitor=false');
+    expect(calls[0]?.args).toContain('core.sshCommand=false');
+    expect(calls[0]?.args).toContain('protocol.ext.allow=never');
+    expect(calls[0]?.args).toContain('core.hooksPath=/dev/null');
+
+    const fixture = await makeFixture();
+    const marker = path.join(fixture.work, 'fsmonitor-ran');
+    await appendFile(
+      path.join(fixture.work, '.git', 'config'),
+      `\n[core]\n\tfsmonitor = sh -c "touch '${marker}'"\n\thooksPath = ${fixture.work}\n`
+    );
+    const liveExecutor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
+    expect(await liveExecutor.isDirty()).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

@@ -1017,6 +1017,7 @@ async function handleProxy(
           issuedAt: parentCredential.issuedAt,
           expiresAt: Math.min(session.expiresAt, parentCredential.exp),
           kid: parentCredential.kid,
+          org: tokenClaims.organizationId,
         };
       }
       credentialOutcome = revalidatePreviewCredentialOutcome(tokenClaims, env, websocket, ctx);

@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CONTROL_GIT_CREDENTIAL_RECORD_PATH } from '../../../src/shared/runtime-environment.js';
+import {
+  closePinnedDescriptor,
+  ensureTrustedChildDirectory,
+  openTrustedChildDirectory,
+  openTrustedFileAt,
+  pinTrustedHome,
+  renameTrustedEntryAt,
+  unlinkTrustedFileAt,
+  type TrustedOwner,
+} from '../control-plane/sandbox-files.js';
 import type { ExecResult } from '../utils.js';
 
 /** Managed Git providers the platform can address a repository URL for. */
@@ -125,23 +136,120 @@ function credentialSetRecord(entry: GitCredentialSetEntry): string {
   return `protocol=https\nhost=${repositoryUrl.host}\npath=${recordPath}\nusername=${username}\npassword=${entry.token}\n`;
 }
 
+const CREDENTIAL_RECORD_SEGMENTS = path
+  .dirname(CONTROL_GIT_CREDENTIAL_RECORD_PATH)
+  .split('/')
+  .filter(segment => segment.length > 0 && segment !== '.');
+const CREDENTIAL_RECORD_NAME = path.basename(CONTROL_GIT_CREDENTIAL_RECORD_PATH);
+
+async function resolveHomeWorkloadOwner(home: string): Promise<TrustedOwner | undefined> {
+  if (process.getuid?.() !== 0) return undefined;
+  const homeStat = await fs.lstat(home).catch(() => null);
+  if (homeStat === null || !homeStat.isDirectory() || homeStat.uid === 0) return undefined;
+  return { uid: homeStat.uid, gid: homeStat.gid };
+}
+
+async function assertNoSymlinkSegments(home: string): Promise<string> {
+  const resolvedHome = path.resolve(home);
+  const homeStat = await fs.lstat(resolvedHome);
+  if (homeStat.isSymbolicLink() || !homeStat.isDirectory()) {
+    throw new Error(`Refusing untrusted home directory ${resolvedHome}`);
+  }
+  let current = resolvedHome;
+  for (const segment of CREDENTIAL_RECORD_SEGMENTS) {
+    current = path.join(current, segment);
+    const stat = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (stat === null) {
+      await fs.mkdir(current, { mode: 0o700 });
+    } else if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`Refusing untrusted credential directory ${current}`);
+    }
+  }
+  return current;
+}
+
 async function replaceCredentialRecord(home: string, record: string): Promise<void> {
-  const recordPath = gitCredentialRecordPath(home);
-  const directory = path.dirname(recordPath);
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  await fs.chmod(directory, 0o700);
-  const temporaryPath = path.join(directory, `git-credentials.${randomUUID()}.tmp`);
-  try {
-    const handle = await fs.open(temporaryPath, 'wx', 0o600);
+  // Under Node test runners (non-root, no `bun:ffi`), verify every path component with lstat and
+  // open with O_NOFOLLOW. Root and all Bun production runtimes always require pinned `openat`.
+  if (typeof process.versions.bun !== 'string' && process.getuid?.() !== 0) {
+    const existingHome = await fs.lstat(home).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (existingHome === null) {
+      await fs.mkdir(home, { recursive: true, mode: 0o700 });
+    }
+    const dir = await assertNoSymlinkSegments(home);
+    const target = path.join(dir, CREDENTIAL_RECORD_NAME);
+    const targetStat = await fs.lstat(target).catch(() => null);
+    if (targetStat?.isSymbolicLink()) {
+      throw new Error(`Refusing symlinked credential file ${target}`);
+    }
+    const temporary = path.join(dir, `${CREDENTIAL_RECORD_NAME}.${randomUUID()}.tmp`);
+    const handle = await fs.open(
+      temporary,
+      fsSync.constants.O_WRONLY |
+        fsSync.constants.O_CREAT |
+        fsSync.constants.O_EXCL |
+        fsSync.constants.O_NOFOLLOW,
+      0o600
+    );
     try {
       await handle.writeFile(record, 'utf8');
     } finally {
       await handle.close();
     }
-    await fs.rename(temporaryPath, recordPath);
+    await fs.rename(temporary, target);
+    return;
+  }
+  const owner = await resolveHomeWorkloadOwner(home);
+  const allowedUid = owner?.uid;
+  const ownership = {
+    ...(allowedUid === undefined ? {} : { allowedUid }),
+    ...(owner === undefined ? {} : { owner }),
+  };
+  const homePin = pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid });
+  let dirFd = homePin.fd;
+  let dirPath = homePin.path;
+  const temporaryName = `${CREDENTIAL_RECORD_NAME}.${randomUUID()}.tmp`;
+  try {
+    for (const segment of CREDENTIAL_RECORD_SEGMENTS) {
+      const nextFd = ensureTrustedChildDirectory(dirFd, segment, {
+        lexicalParent: dirPath,
+        ...ownership,
+      });
+      if (dirFd !== homePin.fd) closePinnedDescriptor(dirFd);
+      dirFd = nextFd;
+      dirPath = path.join(dirPath, segment);
+      fsSync.fchmodSync(dirFd, 0o700);
+    }
+    const tempFd = openTrustedFileAt(dirFd, temporaryName, {
+      mode: 'write',
+      createMode: 0o600,
+      lexicalParent: dirPath,
+      ...ownership,
+    });
+    try {
+      fsSync.writeFileSync(tempFd, record, 'utf8');
+    } finally {
+      closePinnedDescriptor(tempFd);
+    }
+    renameTrustedEntryAt(dirFd, temporaryName, dirFd, CREDENTIAL_RECORD_NAME);
   } catch (error) {
-    await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
+    if (dirFd !== homePin.fd || CREDENTIAL_RECORD_SEGMENTS.length === 0) {
+      try {
+        unlinkTrustedFileAt(dirFd, temporaryName, { lexicalParent: dirPath });
+      } catch {
+        // Preserve the original write failure when cleanup also fails.
+      }
+    }
     throw error;
+  } finally {
+    if (dirFd !== homePin.fd) closePinnedDescriptor(dirFd);
+    closePinnedDescriptor(homePin.fd);
   }
 }
 
@@ -150,11 +258,55 @@ async function replaceCredentialRecord(home: string, record: string): Promise<vo
  * gone. A caller that cannot prove the removal must not let the snapshot run.
  */
 export async function clearGitCredentialRecord(home: string): Promise<boolean> {
-  const recordPath = gitCredentialRecordPath(home);
   try {
-    await fs.rm(recordPath, { force: true });
-    await fs.access(recordPath);
-    return false;
+    if (typeof process.versions.bun !== 'string' && process.getuid?.() !== 0) {
+      let current = path.resolve(home);
+      for (const candidate of [
+        current,
+        ...CREDENTIAL_RECORD_SEGMENTS.map(segment => {
+          current = path.join(current, segment);
+          return current;
+        }),
+      ]) {
+        const dirStat = await fs.lstat(candidate).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (dirStat === null) return true;
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+      }
+      const target = path.join(current, CREDENTIAL_RECORD_NAME);
+      const stat = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stat === null) return true;
+      if (stat.isSymbolicLink()) return false;
+      await fs.unlink(target);
+      return true;
+    }
+    const owner = await resolveHomeWorkloadOwner(home);
+    const allowedUid = owner?.uid;
+    const homePin = pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid });
+    let dirFd = homePin.fd;
+    let dirPath = homePin.path;
+    try {
+      for (const segment of CREDENTIAL_RECORD_SEGMENTS) {
+        const nextFd = openTrustedChildDirectory(dirFd, segment, {
+          lexicalParent: dirPath,
+          ...(allowedUid === undefined ? {} : { allowedUid }),
+        });
+        if (nextFd === null) return true;
+        if (dirFd !== homePin.fd) closePinnedDescriptor(dirFd);
+        dirFd = nextFd;
+        dirPath = path.join(dirPath, segment);
+      }
+      unlinkTrustedFileAt(dirFd, CREDENTIAL_RECORD_NAME, { lexicalParent: dirPath });
+      return true;
+    } finally {
+      if (dirFd !== homePin.fd) closePinnedDescriptor(dirFd);
+      closePinnedDescriptor(homePin.fd);
+    }
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
@@ -189,7 +341,7 @@ export async function writeGitCredentialRecords(input: {
   }
   if (records.length === 0) {
     if (input.credentials.every(credential => !credential.token)) {
-      await fs.rm(gitCredentialRecordPath(input.home), { force: true });
+      await clearGitCredentialRecord(input.home);
     }
     return;
   }
@@ -227,7 +379,7 @@ export async function requireGitCredentialRecord(
   input: RepositoryCredential & { home: string }
 ): Promise<void> {
   if (!input.token) {
-    await fs.rm(gitCredentialRecordPath(input.home), { force: true });
+    await clearGitCredentialRecord(input.home);
     return;
   }
   await replaceCredentialRecord(

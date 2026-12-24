@@ -181,6 +181,11 @@ describe('Cloud Agent session scope routes', () => {
     const { db, insertedValues } = makeDb([], []);
     vi.mocked(canCreateCliSessionForUser).mockResolvedValueOnce(false);
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const response = await makeApp().fetch(
       new Request('http://local/session', {
@@ -193,7 +198,7 @@ describe('Cloud Agent session scope routes', () => {
 
     expect(response.status).toBe(403);
     expect(insertedValues).toHaveLength(0);
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
     expect(workerUtils.hasOrganizationAccess).not.toHaveBeenCalled();
   });
 
@@ -233,6 +238,11 @@ describe('Cloud Agent session scope routes', () => {
       []
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
     const response = await makeApp().fetch(
       new Request('http://local/session', {
         method: 'POST',
@@ -243,7 +253,7 @@ describe('Cloud Agent session scope routes', () => {
     );
     expect(response.status).toBe(404);
     expect(insertedValues).toEqual([]);
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
   });
 
   it.each([undefined, rootSessionId])(
@@ -264,7 +274,10 @@ describe('Cloud Agent session scope routes', () => {
       );
       vi.mocked(getWorkerDb).mockReturnValue(db as never);
       const putValidated = vi.fn(async () => undefined);
-      vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        getInvalidationEpoch: vi.fn(async () => 3),
+        putValidated,
+      } as never);
 
       const response = await makeApp().fetch(
         new Request('http://local/session', {
@@ -285,11 +298,14 @@ describe('Cloud Agent session scope routes', () => {
           cloud_agent_session_id: null,
         })
       );
-      expect(putValidated).toHaveBeenCalledWith({
-        sessionId: childSessionId,
-        organizationId: child.organization_id,
-        cloudAgentSessionScopeId: cloudAgentSessionId,
-      });
+      expect(putValidated).toHaveBeenCalledWith(
+        {
+          sessionId: childSessionId,
+          organizationId: child.organization_id,
+          cloudAgentSessionScopeId: cloudAgentSessionId,
+        },
+        3
+      );
     }
   );
 
@@ -337,7 +353,10 @@ describe('Cloud Agent session scope routes', () => {
       );
       vi.mocked(getWorkerDb).mockReturnValue(db as never);
       const putValidated = vi.fn(async () => undefined);
-      vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        getInvalidationEpoch: vi.fn(async () => 4),
+        putValidated,
+      } as never);
 
       const response = await makeApp().fetch(
         new Request('http://local/session', {
@@ -360,11 +379,14 @@ describe('Cloud Agent session scope routes', () => {
           ...(existingOrganizationId !== organizationId ? { organization_id: organizationId } : {}),
         },
       ]);
-      expect(putValidated).toHaveBeenCalledWith({
-        sessionId: childSessionId,
-        organizationId,
-        cloudAgentSessionScopeId: cloudAgentSessionId,
-      });
+      expect(putValidated).toHaveBeenCalledWith(
+        {
+          sessionId: childSessionId,
+          organizationId,
+          cloudAgentSessionScopeId: cloudAgentSessionId,
+        },
+        4
+      );
     }
   );
 
@@ -403,7 +425,11 @@ describe('Cloud Agent session scope routes', () => {
         [{ ...child, parent_session_id: rootSessionId, cloud_agent_worktree_id: worktreeId }]
       );
       vi.mocked(getWorkerDb).mockReturnValue(db as never);
-      vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated: vi.fn() } as never);
+      const putValidated = vi.fn();
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        getInvalidationEpoch: vi.fn(async () => 0),
+        putValidated,
+      } as never);
 
       const response = await makeApp().fetch(
         new Request('http://local/session', {
@@ -417,7 +443,7 @@ describe('Cloud Agent session scope routes', () => {
       expect(response.status).toBe(409);
       expect(await response.json()).toEqual({ success: false, error: 'session_scope_conflict' });
       expect(updateSets).toEqual([]);
-      expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+      expect(putValidated).not.toHaveBeenCalled();
     }
   );
 
@@ -451,6 +477,11 @@ describe('Cloud Agent session scope routes', () => {
       []
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const putValidated = vi.fn();
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
     const response = await makeApp().fetch(
       new Request('http://local/session', {
         method: 'POST',
@@ -464,7 +495,7 @@ describe('Cloud Agent session scope routes', () => {
     );
     expect(response.status).toBe(409);
     expect(updateSets).toEqual([]);
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
   });
 
   it('requires a nested parent in the same authenticated owner, organization, root scope, and worktree', async () => {
@@ -531,7 +562,10 @@ describe('Cloud Agent session scope routes', () => {
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const putValidated = vi.fn(async () => undefined);
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 6),
+      putValidated,
+    } as never);
     const response = await makeApp().fetch(
       new Request('http://local/session', {
         method: 'POST',
@@ -556,11 +590,14 @@ describe('Cloud Agent session scope routes', () => {
       cloudAgentSessionId,
       child.organization_id,
     ]);
-    expect(putValidated).toHaveBeenCalledWith({
-      sessionId: grandchildSessionId,
-      organizationId: child.organization_id,
-      cloudAgentSessionScopeId: cloudAgentSessionId,
-    });
+    expect(putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: grandchildSessionId,
+        organizationId: child.organization_id,
+        cloudAgentSessionScopeId: cloudAgentSessionId,
+      },
+      6
+    );
   });
 
   it('does not create a child when the asserted root belongs to another user or root scope', async () => {
@@ -664,7 +701,10 @@ describe('Cloud Agent session scope routes', () => {
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const putValidated = vi.fn(async () => undefined);
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const response = await makeApp().fetch(
       new Request('http://local/session', {
@@ -677,7 +717,8 @@ describe('Cloud Agent session scope routes', () => {
 
     expect(response.status).toBe(200);
     expect(putValidated).toHaveBeenCalledWith(
-      expect.objectContaining({ cloudAgentSessionScopeId: cloudAgentSessionId })
+      expect.objectContaining({ cloudAgentSessionScopeId: cloudAgentSessionId }),
+      0
     );
   });
 
@@ -1016,9 +1057,11 @@ describe('Cloud Agent session scope v2 routes', () => {
       [created]
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const getInvalidationEpoch = vi.fn(async () => 11);
     const putValidated = vi.fn(async () => undefined);
     const putScopedChildValidated = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
       putValidated,
       putScopedChildValidated,
     } as never);
@@ -1026,6 +1069,7 @@ describe('Cloud Agent session scope v2 routes', () => {
     const response = await makeApp().fetch(createRequest(v2Headers()), env);
 
     expect(response.status).toBe(200);
+    expect(getInvalidationEpoch).toHaveBeenCalledTimes(1);
     expect(forConditions).toHaveLength(1);
     expect(queryOf(forConditions[0]).sql).toBe(expectedLockSql(v2OrganizationId));
     expect(queryOf(forConditions[0]).params).toEqual([
@@ -1044,18 +1088,24 @@ describe('Cloud Agent session scope v2 routes', () => {
         cloud_agent_session_id: null,
       })
     );
-    expect(putValidated).toHaveBeenCalledWith({
-      sessionId: childSessionId,
-      organizationId: v2OrganizationId,
-      cloudAgentSessionScopeId: 'workspace_root',
-    });
-    expect(putScopedChildValidated).toHaveBeenCalledWith({
-      sessionId: childSessionId,
-      organizationId: v2OrganizationId,
-      cloudAgentSessionScopeId: 'workspace_root',
-      cloudAgentWorktreeId: v2WorktreeId,
-      memberRootKiloSessionId: memberRootId,
-    });
+    expect(putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: childSessionId,
+        organizationId: v2OrganizationId,
+        cloudAgentSessionScopeId: 'workspace_root',
+      },
+      11
+    );
+    expect(putScopedChildValidated).toHaveBeenCalledWith(
+      {
+        sessionId: childSessionId,
+        organizationId: v2OrganizationId,
+        cloudAgentSessionScopeId: 'workspace_root',
+        cloudAgentWorktreeId: v2WorktreeId,
+        memberRootKiloSessionId: memberRootId,
+      },
+      11
+    );
   });
 
   it('locks the member root before checking worktree deletion', async () => {
@@ -1249,10 +1299,10 @@ describe('Cloud Agent session scope v2 routes', () => {
       cloudAgentWorktreeId: v2WorktreeId,
       memberRootKiloSessionId: memberRootId,
     };
-    const getScopedChildAccess = vi.fn(async () => cached);
+    const getScopedChildAccessWithEpoch = vi.fn(async () => ({ access: cached, epoch: 3 }));
     const putScopedChildValidated = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getScopedChildAccess,
+      getScopedChildAccessWithEpoch,
       putScopedChildValidated,
     } as never);
     vi.mocked(handleDirectIngestRequest).mockResolvedValue({
@@ -1272,8 +1322,8 @@ describe('Cloud Agent session scope v2 routes', () => {
       expect(response.status).toBe(200);
     }
 
-    expect(getScopedChildAccess).toHaveBeenCalledTimes(2);
-    expect(getScopedChildAccess).toHaveBeenCalledWith(childSessionId);
+    expect(getScopedChildAccessWithEpoch).toHaveBeenCalledTimes(2);
+    expect(getScopedChildAccessWithEpoch).toHaveBeenCalledWith(childSessionId);
     expect(resolveScopedChildSession).not.toHaveBeenCalled();
     expect(getWorkerDb).not.toHaveBeenCalled();
     expect(readCommittedSessionRetirement).toHaveBeenCalledTimes(2);
@@ -1284,12 +1334,15 @@ describe('Cloud Agent session scope v2 routes', () => {
 
   it('denies v2 ingest from cache when the child session has been retired', async () => {
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getScopedChildAccess: vi.fn(async () => ({
-        sessionId: childSessionId,
-        organizationId: v2OrganizationId,
-        cloudAgentSessionScopeId: 'workspace_root',
-        cloudAgentWorktreeId: v2WorktreeId,
-        memberRootKiloSessionId: memberRootId,
+      getScopedChildAccessWithEpoch: vi.fn(async () => ({
+        access: {
+          sessionId: childSessionId,
+          organizationId: v2OrganizationId,
+          cloudAgentSessionScopeId: 'workspace_root',
+          cloudAgentWorktreeId: v2WorktreeId,
+          memberRootKiloSessionId: memberRootId,
+        },
+        epoch: 1,
       })),
     } as never);
     vi.mocked(readCommittedSessionRetirement).mockResolvedValue(true);
@@ -1310,12 +1363,15 @@ describe('Cloud Agent session scope v2 routes', () => {
 
   it('propagates a retirement read failure on a cache hit instead of authorizing', async () => {
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getScopedChildAccess: vi.fn(async () => ({
-        sessionId: childSessionId,
-        organizationId: v2OrganizationId,
-        cloudAgentSessionScopeId: 'workspace_root',
-        cloudAgentWorktreeId: v2WorktreeId,
-        memberRootKiloSessionId: memberRootId,
+      getScopedChildAccessWithEpoch: vi.fn(async () => ({
+        access: {
+          sessionId: childSessionId,
+          organizationId: v2OrganizationId,
+          cloudAgentSessionScopeId: 'workspace_root',
+          cloudAgentWorktreeId: v2WorktreeId,
+          memberRootKiloSessionId: memberRootId,
+        },
+        epoch: 1,
       })),
     } as never);
     vi.mocked(readCommittedSessionRetirement).mockRejectedValue(new Error('postgres down'));
@@ -1355,13 +1411,16 @@ describe('Cloud Agent session scope v2 routes', () => {
     'falls back to authoritative resolution when a cached $label does not match the asserted scope',
     async ({ override }) => {
       vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-        getScopedChildAccess: vi.fn(async () => ({
-          sessionId: childSessionId,
-          organizationId: v2OrganizationId,
-          cloudAgentSessionScopeId: 'workspace_root',
-          cloudAgentWorktreeId: v2WorktreeId,
-          memberRootKiloSessionId: memberRootId,
-          ...override,
+        getScopedChildAccessWithEpoch: vi.fn(async () => ({
+          access: {
+            sessionId: childSessionId,
+            organizationId: v2OrganizationId,
+            cloudAgentSessionScopeId: 'workspace_root',
+            cloudAgentWorktreeId: v2WorktreeId,
+            memberRootKiloSessionId: memberRootId,
+            ...override,
+          },
+          epoch: 5,
         })),
         putScopedChildValidated: vi.fn(async () => undefined),
       } as never);
@@ -1393,10 +1452,10 @@ describe('Cloud Agent session scope v2 routes', () => {
     }
   );
 
-  it('falls back to authoritative resolution and caches the result when the cache read fails', async () => {
+  it('falls back to authoritative resolution without caching when the cache read fails', async () => {
     const putScopedChildValidated = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getScopedChildAccess: vi.fn(async () => {
+      getScopedChildAccessWithEpoch: vi.fn(async () => {
         throw new Error('cache unavailable');
       }),
       putScopedChildValidated,
@@ -1424,19 +1483,53 @@ describe('Cloud Agent session scope v2 routes', () => {
 
     expect(response.status).toBe(200);
     expect(resolveScopedChildSession).toHaveBeenCalledTimes(1);
-    expect(putScopedChildValidated).toHaveBeenCalledWith({
-      sessionId: childSessionId,
-      organizationId: v2OrganizationId,
-      cloudAgentSessionScopeId: 'workspace_root',
-      cloudAgentWorktreeId: v2WorktreeId,
-      memberRootKiloSessionId: memberRootId,
+    expect(putScopedChildValidated).not.toHaveBeenCalled();
+  });
+
+  it('caches a v2 ingest resolution with the invalidation epoch observed on cache miss', async () => {
+    const putScopedChildValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getScopedChildAccessWithEpoch: vi.fn(async () => ({ access: null, epoch: 9 })),
+      putScopedChildValidated,
+    } as never);
+    vi.mocked(resolveScopedChildSession).mockResolvedValue({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
     });
+    vi.mocked(handleDirectIngestRequest).mockResolvedValue({
+      status: 200,
+      body: { success: true },
+    } as never);
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp().fetch(
+      new Request(`http://local/session/${childSessionId}/ingest?v=2`, {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(putScopedChildValidated).toHaveBeenCalledWith(
+      {
+        sessionId: childSessionId,
+        organizationId: v2OrganizationId,
+        cloudAgentSessionScopeId: 'workspace_root',
+        cloudAgentWorktreeId: v2WorktreeId,
+        memberRootKiloSessionId: memberRootId,
+      },
+      9
+    );
   });
 
   it('does not cache a denied v2 ingest resolution', async () => {
     const putScopedChildValidated = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getScopedChildAccess: vi.fn(async () => null),
+      getScopedChildAccessWithEpoch: vi.fn(async () => ({ access: null, epoch: 1 })),
       putScopedChildValidated,
     } as never);
     vi.mocked(resolveScopedChildSession).mockResolvedValue({ kind: 'denied' });
@@ -1459,7 +1552,7 @@ describe('Cloud Agent session scope v2 routes', () => {
 
   it('still authorizes v2 ingest when the scoped child cache write fails', async () => {
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getScopedChildAccess: vi.fn(async () => null),
+      getScopedChildAccessWithEpoch: vi.fn(async () => ({ access: null, epoch: 1 })),
       putScopedChildValidated: vi.fn(async () => {
         throw new Error('cache unavailable');
       }),
@@ -1546,6 +1639,100 @@ describe('Cloud Agent session scope v2 routes', () => {
 
     expect(response.status).toBe(413);
     expect(resolveScopedChildSession).not.toHaveBeenCalled();
+  });
+
+  it('bounds the JSON body on scoped session creation', async () => {
+    const { db } = makeDb([], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: v2Headers(),
+        body: JSON.stringify({ sessionId: childSessionId, padding: 'x'.repeat(3000) }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(413);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('skips org-scoped post-create cache warm-ups when reading the invalidation epoch fails and rejects stale warm-ups after revocation', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({
+      kind: 'ok',
+      parent: rootParentRow(),
+      memberRoot: {
+        sessionId: memberRootId,
+        parentSessionId: null,
+        cloudAgentSessionId: 'workspace_root',
+        cloudAgentSessionScopeId: 'workspace_root',
+      },
+      memberRootScopeId: 'workspace_root',
+    });
+    const created = persistedRow({
+      parent_session_id: memberRootId,
+      organization_id: v2OrganizationId,
+      cloud_agent_session_scope_id: 'workspace_root',
+      cloud_agent_worktree_id: v2WorktreeId,
+    });
+
+    // Epoch read failure skips both org-scoped warm-ups.
+    const skippedPut = vi.fn(async () => undefined);
+    const skippedChildPut = vi.fn(async () => undefined);
+    vi.mocked(getWorkerDb).mockReturnValue(
+      makeDb([[{ sessionId: memberRootId }], []], [created]).db as never
+    );
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => {
+        throw new Error('cache DO unavailable');
+      }),
+      putValidated: skippedPut,
+      putScopedChildValidated: skippedChildPut,
+    } as never);
+    const failRes = await makeApp().fetch(createRequest(v2Headers()), env);
+    expect(failRes.status).toBe(200);
+    expect(skippedPut).not.toHaveBeenCalled();
+    expect(skippedChildPut).not.toHaveBeenCalled();
+
+    // Revocation between pre-create epoch read and post-create warm-up rejects both writes.
+    let liveEpoch = 8;
+    const cachedAccess = new Map<string, unknown>();
+    const cachedChildren = new Map<string, unknown>();
+    const { db } = makeDb([[{ sessionId: memberRootId }], []], [created]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const putValidated = vi.fn(async (entry: { sessionId: string }, expectedEpoch?: number) => {
+      if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+      cachedAccess.set(entry.sessionId, entry);
+    });
+    const putScopedChildValidated = vi.fn(
+      async (entry: { sessionId: string }, expectedEpoch?: number) => {
+        if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+        cachedChildren.set(entry.sessionId, entry);
+      }
+    );
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => {
+        const snapshot = liveEpoch;
+        liveEpoch += 1;
+        return snapshot;
+      }),
+      putValidated,
+      putScopedChildValidated,
+    } as never);
+
+    const revokedRes = await makeApp().fetch(createRequest(v2Headers()), env);
+    expect(revokedRes.status).toBe(200);
+    expect(putValidated).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: childSessionId }),
+      8
+    );
+    expect(putScopedChildValidated).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: childSessionId }),
+      8
+    );
+    expect(cachedAccess.size).toBe(0);
+    expect(cachedChildren.size).toBe(0);
   });
 
   it('renames a child only after the child predicate passes', async () => {

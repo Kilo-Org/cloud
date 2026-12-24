@@ -60,6 +60,7 @@ import { clearHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-prefe
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
+  waitForSessionScopedStateClears,
 } from '@/lib/auth/session-scoped-state';
 import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces';
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
@@ -277,6 +278,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          // Clear the previous account's session-scoped state and wait for its
+          // durable deletes to settle before the new grant is written, so a
+          // process killed around the account switch cannot restore the new
+          // session over the previous account's stored state.
+          clearSessionScopedState();
+          await waitForSessionScopedStateClears();
         });
         // Close admission before publishing the pending generation.
         setSignOutActive(true);
@@ -314,7 +321,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
-        clearSessionScopedState();
       } catch (error) {
         // A grant that could not be published must not keep minting: revoke it and
         // delete its signing key, so the next attempt starts from nothing.
@@ -448,6 +454,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           clearLiveActivityPreference();
           clearTrackingPromptDismissed();
           clearSessionScopedState();
+          await waitForSessionScopedStateClears();
           forgetRemoteMcp();
           clearRemoteMcpServers();
           clearPrReviewFooterPreference();

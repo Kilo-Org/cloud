@@ -10,8 +10,10 @@ export type {
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 export {
   DependabotAlertState,
-  SecuritySeverity,
+  SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedAction,
+  SandboxSuggestedActionSchema,
+  SecuritySeverity,
 } from '@kilocode/db/schema-types';
 export type {
   DependabotAlertRaw,

@@ -1,5 +1,6 @@
 import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
 import {
   decodeBase64Url,
   encodeBase64Url,
@@ -31,7 +32,7 @@ import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
+import { CallerPropsSchema, FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_HEDGE_DELAY_MS,
@@ -2457,6 +2458,41 @@ describe('FeedReader entrypoint', () => {
     expect(signerKeys).not.toHaveBeenCalled();
     expect(objects.calls).toEqual([]);
     await waitOnExecutionContext(ctx);
+  });
+
+  it.each(['Session-Sync', 'session_sync', ' session-sync', 'a'.repeat(64)])(
+    'refuses malformed caller %j on every method before reading',
+    async caller => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const objects = feedReads([okHead()], [okList]);
+      const signerKeys = vi.fn(async () => null);
+      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: 'development',
+        UTS_MINT: { signerKeys },
+        UTS_FEED_READS: objects.binding,
+        CF_VERSION_METADATA: { ...VERSION, id: `reader-malformed-${caller}` },
+      });
+      for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap'] as const) {
+        const answer =
+          method === 'list'
+            ? await reader.list(listHash)
+            : method === 'lists'
+              ? await reader.lists([listHash])
+              : await reader[method]();
+        expect(answer).toEqual({ status: 'refused' });
+        expect(warn).toHaveBeenCalledWith(
+          JSON.stringify({ event: 'uts_feed.reader.refused', method })
+        );
+      }
+      expect(signerKeys).not.toHaveBeenCalled();
+      expect(objects.calls).toEqual([]);
+      await waitOnExecutionContext(ctx);
+    }
+  );
+
+  it('validates caller props with the canonical workload-name schema', () => {
+    expect(CallerPropsSchema.shape.caller).toBe(WorkloadNameSchema);
   });
 
   it('refuses a binding without a caller', async () => {

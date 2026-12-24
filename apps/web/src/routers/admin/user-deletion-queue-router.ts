@@ -1,6 +1,6 @@
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   user_deletion_activity,
@@ -30,6 +30,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
+  USER_DELETION_BULK_RETRY_MAX,
   USER_DELETION_CATALOG_VERSION,
   USER_DELETION_STALE_REQUEST_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -40,10 +41,12 @@ import {
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   enqueueHistoricalUserDeletion,
+  previewHistoricalUserDeletions,
   type BackfillResult,
 } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
 import { inspectDeletionTargets } from '@/lib/user/deletion-queue/deletion-preview';
 import {
+  bulkRetryAttentionTasks,
   markTaskManuallyVerified,
   retryAttentionTask,
   retryBlockedPreflight,
@@ -123,6 +126,26 @@ const RetryTaskInputSchema = z.object({
   reason: z.string().trim().min(1).max(500),
 });
 
+const BulkRetryTasksInputSchema = z.object({
+  stepKey: StepKeySchema,
+  errorCode: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(
+      /^[a-z0-9_-]+$/,
+      'Error code must contain only lowercase letters, digits, underscores, and hyphens'
+    ),
+  reason: z.string().trim().min(1).max(500),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(USER_DELETION_BULK_RETRY_MAX)
+    .default(USER_DELETION_BULK_RETRY_MAX),
+});
+
 const RetryPreflightInputSchema = z.object({
   requestId: z.string().uuid(),
   reason: z.string().trim().min(1).max(500),
@@ -150,6 +173,8 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
+  // Sequential per-ID transactions keep submission writes isolated; read-only
+  // previews use previewHistoricalUserDeletions instead.
   const results: HistoricalUserResult[] = [];
   for (const userId of params.userIds) {
     try {
@@ -442,12 +467,19 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       },
     })
     .input(HistoricalUsersInputSchema)
-    .mutation(({ ctx, input }) => {
-      return processHistoricalUsers({
-        userIds: input.userIds,
-        adminUserId: ctx.user.id,
-        execute: false,
-      });
+    .mutation(async ({ ctx, input }): Promise<HistoricalUserResult[]> => {
+      try {
+        const results = await previewHistoricalUserDeletions({
+          userIds: input.userIds,
+          adminUserId: ctx.user.id,
+        });
+        return results.map((result, index) => ({
+          userId: input.userIds[index],
+          ...result,
+        }));
+      } catch {
+        return input.userIds.map(userId => ({ userId, status: 'failed' as const }));
+      }
     }),
 
   submitHistoricalUsers: adminProcedure
@@ -613,6 +645,41 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
     };
   }),
 
+  attentionGroups: adminProcedure.query(async () => {
+    const countExpr = sql<number>`count(*)::int`;
+    const rows = await readDb
+      .select({
+        stepKey: user_deletion_steps.step_key,
+        errorCode: user_deletion_steps.last_error_code,
+        count: countExpr,
+      })
+      .from(user_deletion_steps)
+      .innerJoin(
+        user_deletion_requests,
+        eq(user_deletion_requests.id, user_deletion_steps.request_id)
+      )
+      .where(
+        and(
+          ACTIVE_STATUS_CONDITION,
+          ne(user_deletion_steps.step_key, UserDeletionStepKey.CsaSupportDb),
+          inArray(user_deletion_steps.status, ATTENTION_TASK_STATUSES),
+          isNotNull(user_deletion_steps.last_error_code)
+        )
+      )
+      .groupBy(user_deletion_steps.step_key, user_deletion_steps.last_error_code)
+      .orderBy(
+        desc(countExpr),
+        asc(user_deletion_steps.step_key),
+        asc(user_deletion_steps.last_error_code)
+      );
+
+    return rows.flatMap(row =>
+      row.errorCode
+        ? [{ stepKey: row.stepKey, errorCode: row.errorCode, count: Number(row.count) || 0 }]
+        : []
+    );
+  }),
+
   cancel: adminProcedure
     .meta({
       adminAudit: {
@@ -656,6 +723,45 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
         return { retried: true as const };
       } catch (error) {
         if (error instanceof Error && error.message === 'Retry reason is required') {
+          failClosed('BAD_REQUEST', error.message);
+        }
+        throw error;
+      }
+    }),
+
+  bulkRetryTasks: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'user_deletion.task.bulk_retry',
+      },
+    })
+    .input(BulkRetryTasksInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      addAdminAuditMetadata({
+        stepKey: input.stepKey,
+        taskErrorCode: input.errorCode,
+      });
+      try {
+        const result = await bulkRetryAttentionTasks({
+          stepKey: input.stepKey,
+          errorCode: input.errorCode,
+          actorKiloUserId: ctx.user.id,
+          reason: input.reason,
+          limit: input.limit,
+        });
+        addAdminAuditMetadata({
+          retriedCount: result.retriedCount,
+          remainingCount: result.remainingCount,
+        });
+        return result;
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.message === 'Retry reason is required' ||
+            error.message === 'Error code is required' ||
+            error.message === 'Error code is invalid')
+        ) {
           failClosed('BAD_REQUEST', error.message);
         }
         throw error;

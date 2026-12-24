@@ -27,6 +27,12 @@ export const PAT_NEGATIVE_TTL_MS = 30_000;
  */
 export const PAT_MAX_STALE_MS = 10 * 60_000;
 /**
+ * Maximum stale-while-revalidate window for SSO-backed PATs (`ssoOrg != null`): zero, because
+ * WorkOS SSO connection retirement is checked live at UTS on PAT lookup rather than through the
+ * revocation feed, so an expired SSO-backed PAT must synchronously revalidate with UTS.
+ */
+export const PAT_SSO_MAX_STALE_MS = 0;
+/**
  * At most this many uncached lookups per second per client address per instance, for PATs and
  * for bot keys each. An IPv6 address counts by its /64 prefix, which one client commonly holds
  * whole; an IPv4 address counts alone.
@@ -201,6 +207,11 @@ export type CredentialResolverOptions<R> = {
    */
   cacheFound: boolean;
   shared: CredentialSharedCache<R> | null;
+  /**
+   * Maximum stale-while-revalidate window for a cached positive record. Returning `0` disables
+   * stale serving for that record so expiry forces synchronous UTS revalidation.
+   */
+  maxStaleMs?: (record: R) => number;
 };
 
 export function createPatResolver(config: PatConfig): PatResolver {
@@ -209,6 +220,7 @@ export function createPatResolver(config: PatConfig): PatResolver {
     parse: record => PatRecordSchema.parse(record),
     cacheFound: true,
     shared: patSharedCache(config),
+    maxStaleMs: record => (record.ssoOrg == null ? PAT_MAX_STALE_MS : PAT_SSO_MAX_STALE_MS),
   });
 }
 
@@ -553,12 +565,12 @@ export function createCredentialResolver<R>(
       const failure = failures.get(hash);
       const backingOff = failure !== undefined && now < failure.retryAt;
 
-      // Stale-while-revalidate: an expired positive entry serves up to 10 minutes past its expiry,
-      // refreshed by at most one background lookup at a time. When a refresh is running or can
-      // start now, serve immediately without waiting on the shared cache; when no refresh can
-      // start (backing off, at capacity, or rate-limited), consult the shared cache once first so
-      // a peer-written authenticated `not_found` still takes effect.
-      if (entry?.kind === 'found' && now < entry.expiresAt + PAT_MAX_STALE_MS) {
+      // Stale-while-revalidate: an expired positive entry serves up to its `maxStaleMs` past its
+      // expiry, refreshed by at most one background lookup at a time. SSO-backed PATs use
+      // `PAT_SSO_MAX_STALE_MS` (0) so connection-retirement checks always revalidate synchronously.
+      const maxStaleMs =
+        entry?.kind === 'found' ? (options.maxStaleMs?.(entry.record) ?? PAT_MAX_STALE_MS) : 0;
+      if (entry?.kind === 'found' && maxStaleMs > 0 && now < entry.expiresAt + maxStaleMs) {
         if (
           attempt === undefined &&
           !backingOff &&
@@ -615,9 +627,9 @@ export function createCredentialResolver<R>(
       const entry = held(hash);
       // A live entry answers at once, and an expired positive one keeps serving while it refreshes
       // (see `resolve`): neither waits on the shared cache, so neither starts a read.
-      const staleServes =
-        entry !== undefined &&
-        now < entry.expiresAt + (entry.kind === 'found' ? PAT_MAX_STALE_MS : 0);
+      const maxStaleMs =
+        entry?.kind === 'found' ? (options.maxStaleMs?.(entry.record) ?? PAT_MAX_STALE_MS) : 0;
+      const staleServes = entry !== undefined && now < entry.expiresAt + maxStaleMs;
       if (options.shared === null || staleServes) return null;
       return options.shared.read(hash, now, request.waitUntil);
     },

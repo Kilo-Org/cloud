@@ -1,6 +1,13 @@
-/* eslint-disable max-lines -- workflow run tab resolution tests share the panel helper contract */
-import { describe, expect, it, vi } from 'vitest';
+/* @vitest-environment jsdom */
+/* eslint-disable consistent-type-imports, import/max-dependencies, init-declarations, max-expects, max-lines, jest/no-hooks, jest/no-untyped-mock-factory, no-useless-undefined, react/globals, require-await, sort-keys, vitest/prefer-import-in-mock -- panel rendering tests share the streaming fixture */
+import { createElement } from 'react';
+import { getDefaultStore } from 'jotai';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
+import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type { InspectableTab } from '@/src/shared/tab-debugger';
 
 const fixture = vi.hoisted(() => ({
   query:
@@ -11,6 +18,25 @@ const fixture = vi.hoisted(() => ({
       }) => Promise<readonly { readonly id?: number | undefined }[]>
     >(),
   sendMessage: vi.fn<(request: unknown) => Promise<unknown>>(),
+}));
+
+interface CapturedRunOptions {
+  readonly appendEvents: (events: AgentConversationEvent[]) => void;
+  readonly onAssistantStreaming?: ((eventId: string | undefined) => void) | undefined;
+  readonly signal: AbortSignal;
+  readonly updateAssistantMessage: (eventId: string, text: string) => void;
+  readonly updateThinkingBlock: (eventId: string, text: string) => void;
+}
+
+const panelFixture = vi.hoisted(() => ({
+  composer: undefined as { readonly onStop: () => void; readonly onSubmit: () => void } | undefined,
+  conversationStore: undefined as StoredAgentConversationStore | undefined,
+  flushCalls: 0,
+  footerRenders: 0,
+  inspectableTabs: [] as InspectableTab[],
+  listRenders: 0,
+  runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
+  runAgentOptions: undefined as CapturedRunOptions | undefined,
 }));
 
 // Agent-chat-panel transitively imports the WXT '#imports' virtual module; stub it so the graph loads under vitest.
@@ -24,6 +50,7 @@ vi.mock('#imports', () => ({
   },
   storage: {
     getItem: vi.fn(),
+    removeItem: vi.fn(),
     setItem: vi.fn(),
     watch: vi.fn(() => () => {
       /* No-op unwatch */
@@ -31,10 +58,222 @@ vi.mock('#imports', () => ({
   },
 }));
 
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    apiBaseUrl: 'https://api.example.test',
+    identity: 'identity-1',
+    tokenFor: async () => 'token',
+  }),
+}));
+
+vi.mock('./agent-conversation-storage', async importOriginal => {
+  const actual = await importOriginal<typeof import('./agent-conversation-storage')>();
+  const { useCallback, useState } = await import('react');
+  const { getDefaultStore: getJotaiStore } = await import('jotai');
+  const { conversationStoreAtom: storeAtom } = await import('./agent-chat-atoms');
+
+  return {
+    ...actual,
+    useStoredAgentConversations: () => {
+      const [storeState, setStoreState] = useState<StoredAgentConversationStore>(
+        () =>
+          panelFixture.conversationStore ?? {
+            activeConversationId: 'conversation-1',
+            conversations: [],
+            openConversationIds: [],
+          }
+      );
+      const setStore = useCallback(
+        (
+          update:
+            | StoredAgentConversationStore
+            | ((current: StoredAgentConversationStore) => StoredAgentConversationStore)
+        ): void => {
+          const current = panelFixture.conversationStore;
+
+          if (current === undefined) {
+            return;
+          }
+
+          const next = typeof update === 'function' ? update(current) : update;
+          panelFixture.conversationStore = next;
+          getJotaiStore().set(storeAtom, next);
+          setStoreState(next);
+        },
+        []
+      );
+      const flush = useCallback((): void => {
+        panelFixture.flushCalls += 1;
+      }, []);
+
+      return [storeState, setStore, true, true, () => {}, flush] as const;
+    },
+  };
+});
+
+vi.mock('./agent-draft-storage', () => ({
+  hydrateStoredDrafts: async () => ({}),
+  persistDraft: vi.fn(),
+}));
+
+vi.mock('./agent-llm-turn-runner', () => ({
+  runAgentLlmTurn: async (options: CapturedRunOptions) => {
+    panelFixture.runAgentOptions = options;
+    await panelFixture.runAgentHandler?.(options);
+  },
+}));
+
+vi.mock('./agent-workflow-runtime', () => ({
+  claimTab: vi.fn(async () => true),
+  evalInTab: vi.fn(),
+  getTabUrl: vi.fn(),
+  navigateTab: vi.fn(),
+}));
+
+vi.mock('./agent-workflow-tool-runtime', () => ({
+  executeWorkflowToolCall: async () => ({ ok: true, value: { done: true } }),
+}));
+
+vi.mock('./browser-tab-takeover-card', () => ({
+  BrowserTabTakeOverCard: () => null,
+}));
+
+vi.mock('./browser-tool-runtime', () => ({
+  disposeBrowserCaller: vi.fn(async () => undefined),
+  releaseBrowserCaller: vi.fn(async () => undefined),
+}));
+
+vi.mock('./context-donut', () => ({
+  ContextDonut: () => null,
+}));
+
+vi.mock('./conversation-list', () => ({
+  ConversationList: () => {
+    panelFixture.listRenders += 1;
+    return null;
+  },
+}));
+
+vi.mock('./conversation-tabs', () => ({
+  ConversationTabs: () => null,
+}));
+
+vi.mock('./message-composer', () => ({
+  MessageComposer: (props: { readonly onStop: () => void; readonly onSubmit: () => void }) => {
+    panelFixture.composer = { onStop: props.onStop, onSubmit: props.onSubmit };
+    return null;
+  },
+}));
+
+vi.mock('./agent-footer-controls', () => ({
+  AgentFooterControls: () => {
+    panelFixture.footerRenders += 1;
+    return null;
+  },
+}));
+
+vi.mock('./remote-mcp-client', () => ({
+  refreshRemoteMcpServersOnMount: async () => undefined,
+}));
+
+vi.mock('./use-agent-memories', () => ({
+  useAgentMemories: () => ({
+    isLoaded: true,
+    loadError: false,
+    memories: [],
+    pendingDraft: undefined,
+    reload: vi.fn(),
+  }),
+}));
+
+vi.mock('./use-agent-workflows', () => ({
+  useAgentWorkflows: () => ({
+    isLoaded: true,
+    loadError: false,
+    reload: vi.fn(),
+    workflows: [],
+  }),
+}));
+
+vi.mock('./use-gateway-models', () => {
+  const modelOptions = [
+    {
+      contextLength: 128_000,
+      id: 'model-1',
+      isPreferred: true,
+      name: 'Model One',
+      variants: ['low'],
+    },
+  ];
+  const refetchModels = vi.fn(async () => ({}));
+
+  return {
+    useGatewayModels: () => ({
+      isLoading: false,
+      modelLoadError: undefined,
+      modelOptions,
+      refetchModels,
+    }),
+  };
+});
+
+vi.mock('./use-tab-debugger', async importOriginal => {
+  const actual = await importOriginal<typeof import('./use-tab-debugger')>();
+
+  return {
+    ...actual,
+    useTabDebugger: () => ({
+      activeTabId: 2,
+      inspectableTabs: panelFixture.inspectableTabs,
+      isLoadingTabs: false,
+      tabDebuggerError: undefined,
+    }),
+  };
+});
+
+vi.mock('@/src/shared/agent-workflows-storage', () => ({
+  captureWorkflowWriteScope: () => ({
+    generation: 0,
+    indexKey: 'local:kiloAgentWorkflowsIndex',
+    pendingDraftKey: 'local:kiloPendingWorkflowSave',
+    revisionKey: 'local:kiloAgentWorkflowsIndexRevision',
+    workflowsKey: 'local:kiloAgentWorkflows',
+  }),
+  loadWorkflowSettings: vi.fn(async () => ({
+    allowWorkflowsInSafeMode: true,
+    autoApproveWorkflowChanges: true,
+    autoApproveWorkflowRuns: true,
+  })),
+}));
+
+vi.mock('@/src/shared/remote-mcp-storage', () => ({
+  loadRemoteMcpStore: async () => ({ servers: [] }),
+}));
+
+vi.mock('@/src/shared/web-mcp-settings', () => ({
+  loadWebMcpSettings: async () => ({ allowWebMcpInSafeMode: false }),
+}));
+
 // eslint-disable-next-line import/first
 import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
 // eslint-disable-next-line import/first
 import {
+  clearPerConversationAtoms,
+  conversationHistoryActionsAtom,
+  conversationStoreAtom,
+  draftAtomFamily,
+  evictConversationAtoms,
+  queuedMessageAtomFamily,
+  streamingAssistantTextAtomFamily,
+  streamingMessageIdAtomFamily,
+  streamingThinkingMessageIdAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
+// eslint-disable-next-line import/first
+import { AgentConversationItemView } from './agent-conversation-events';
+// eslint-disable-next-line import/first
+import {
+  AgentChatPanel,
   abortRunsWithoutInspectableTab,
   formatSelectedTabSystemEnvironment,
   formatSystemEnvironment,
@@ -43,6 +282,57 @@ import {
   resolveFreshWorkflowRunTab,
   runOwesTabLease,
 } from './agent-chat-panel';
+
+describe('streaming atom lifecycle', () => {
+  it('evicts per-conversation streaming state and clears history actions on sign-out', () => {
+    const store = getDefaultStore();
+    const firstAssistant = { eventId: 'assistant-1', text: 'hi' };
+    const firstThinking = { eventId: 'thinking-1', text: 'hmm' };
+    const secondAssistant = { eventId: 'assistant-2', text: 'two' };
+
+    store.set(streamingMessageIdAtomFamily('conversation-1'), 'assistant-1');
+    store.set(streamingAssistantTextAtomFamily('conversation-1'), firstAssistant);
+    store.set(streamingThinkingMessageIdAtomFamily('conversation-1'), 'thinking-1');
+    store.set(streamingThinkingTextAtomFamily('conversation-1'), firstThinking);
+    store.set(streamingAssistantTextAtomFamily('conversation-2'), secondAssistant);
+    store.set(streamingThinkingMessageIdAtomFamily('conversation-2'), 'thinking-2');
+
+    evictConversationAtoms('conversation-1');
+
+    expect({
+      assistant: store.get(streamingAssistantTextAtomFamily('conversation-1')),
+      assistantId: store.get(streamingMessageIdAtomFamily('conversation-1')),
+      keptAssistant: store.get(streamingAssistantTextAtomFamily('conversation-2')),
+      keptThinkingId: store.get(streamingThinkingMessageIdAtomFamily('conversation-2')),
+      thinking: store.get(streamingThinkingTextAtomFamily('conversation-1')),
+      thinkingId: store.get(streamingThinkingMessageIdAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      assistant: undefined,
+      assistantId: undefined,
+      keptAssistant: secondAssistant,
+      keptThinkingId: 'thinking-2',
+      thinking: undefined,
+      thinkingId: undefined,
+    });
+
+    store.set(conversationHistoryActionsAtom, {
+      onDeleteConversation: () => {},
+      onOpenConversation: () => {},
+    });
+
+    clearPerConversationAtoms();
+
+    expect({
+      actions: store.get(conversationHistoryActionsAtom),
+      assistant: store.get(streamingAssistantTextAtomFamily('conversation-2')),
+      thinkingId: store.get(streamingThinkingMessageIdAtomFamily('conversation-2')),
+    }).toStrictEqual({
+      actions: undefined,
+      assistant: undefined,
+      thinkingId: undefined,
+    });
+  });
+});
 
 describe('aborting runs whose target tab went away', () => {
   it('aborts with the tab-close reason so the turn does not report a Stop', () => {
@@ -379,5 +669,537 @@ describe('system environment builder', () => {
     expect(context).toContain('<memories count="1">');
     expect(context).toContain('<workflows count="1">');
     expect(context).toContain('</system_environment>');
+  });
+});
+
+const createPanelConversationStore = (
+  events: AgentConversationEvent[] = []
+): StoredAgentConversationStore => ({
+  activeConversationId: 'conversation-1',
+  conversations: [
+    {
+      events,
+      id: 'conversation-1',
+      mode: 'dangerous',
+      model: 'model-1',
+      selectedTabId: 2,
+      thinkingEffort: 'low',
+      title: 'Conversation 1',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ],
+  openConversationIds: ['conversation-1'],
+});
+
+const getAssistantText = (
+  store: StoredAgentConversationStore | undefined,
+  eventId: string
+): string | undefined => {
+  const event = store?.conversations
+    .find(conversation => conversation.id === 'conversation-1')
+    ?.events.find(candidate => candidate.id === eventId);
+
+  return event?.type === 'message' ? event.text : undefined;
+};
+
+const getThinkingText = (
+  store: StoredAgentConversationStore | undefined,
+  eventId: string
+): string | undefined => {
+  const event = store?.conversations
+    .find(conversation => conversation.id === 'conversation-1')
+    ?.events.find(candidate => candidate.id === eventId);
+
+  return event?.type === 'thinking' ? event.text : undefined;
+};
+
+const renderPanel = () =>
+  render(
+    createElement(AgentChatPanel, {
+      auth: { email: 'test@example.test', identity: 'identity-1' },
+      isVisible: true,
+      organizationId: undefined,
+    })
+  );
+
+describe('streamed conversation updates', () => {
+  const store = getDefaultStore();
+
+  beforeEach(() => {
+    panelFixture.composer = undefined;
+    panelFixture.conversationStore = createPanelConversationStore();
+    panelFixture.flushCalls = 0;
+    panelFixture.footerRenders = 0;
+    panelFixture.inspectableTabs = [{ id: 2, title: 'Tab', url: 'https://example.test/' }];
+    panelFixture.listRenders = 0;
+    panelFixture.runAgentHandler = undefined;
+    panelFixture.runAgentOptions = undefined;
+    clearPerConversationAtoms();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('keeps per-token streamed deltas out of the chat panel render path', async () => {
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    const { footerRenders, listRenders } = panelFixture;
+
+    act(() => {
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: 'assistant-1',
+        text: 'delta',
+      });
+      store.set(streamingThinkingTextAtomFamily('conversation-1'), {
+        eventId: 'thinking-1',
+        text: 'thinking delta',
+      });
+    });
+
+    expect({
+      footerRenders: panelFixture.footerRenders,
+      listRenders: panelFixture.listRenders,
+    }).toStrictEqual({ footerRenders, listRenders });
+  });
+
+  it('checkpoints streamed text on appendEvents and at run completion', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-2',
+      role: 'assistant',
+      text: 'Hel',
+      type: 'message',
+    };
+    const thinking: Extract<AgentConversationEvent, { readonly type: 'thinking' }> = {
+      id: 'thinking-2',
+      text: 'Tho',
+      type: 'thinking',
+    };
+    const checkpointReached = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+    let atomTextAfterDelta: string | undefined;
+    let checkpointAssistantAtom: unknown;
+    let checkpointAssistantText: string | undefined;
+    let storeTextAfterDelta: string | undefined;
+
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      options.updateAssistantMessage(assistant.id, 'Hello');
+      storeTextAfterDelta = getAssistantText(panelFixture.conversationStore, assistant.id);
+      atomTextAfterDelta = store.get(streamingAssistantTextAtomFamily('conversation-1'))?.text;
+      options.appendEvents([thinking]);
+      options.updateThinkingBlock(thinking.id, 'Thinking...');
+      checkpointAssistantText = getAssistantText(panelFixture.conversationStore, assistant.id);
+      checkpointAssistantAtom = store.get(streamingAssistantTextAtomFamily('conversation-1'));
+      checkpointReached.resolve();
+      await finishRun.promise;
+    };
+
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await checkpointReached.promise;
+    });
+
+    expect({
+      atomTextAfterDelta,
+      checkpointAssistantAtom,
+      checkpointAssistantText,
+      storeTextAfterDelta,
+    }).toStrictEqual({
+      atomTextAfterDelta: 'Hello',
+      checkpointAssistantAtom: undefined,
+      checkpointAssistantText: 'Hello',
+      storeTextAfterDelta: 'Hel',
+    });
+    expect({
+      atomThinking: store.get(streamingThinkingTextAtomFamily('conversation-1'))?.text,
+      storeThinking: getThinkingText(panelFixture.conversationStore, thinking.id),
+    }).toStrictEqual({
+      atomThinking: 'Thinking...',
+      storeThinking: 'Tho',
+    });
+
+    await act(async () => {
+      finishRun.resolve();
+    });
+
+    await waitFor(() => {
+      expect(getThinkingText(panelFixture.conversationStore, thinking.id)).toBe('Thinking...');
+    });
+    expect(store.get(streamingThinkingTextAtomFamily('conversation-1'))).toBeUndefined();
+    expect(panelFixture.flushCalls).toBeGreaterThan(0);
+  });
+
+  it('commits streamed text when a run is stopped', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-3',
+      role: 'assistant',
+      text: 'Part',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+
+    panelFixture.runAgentHandler = async options => {
+      const aborted = Promise.withResolvers<void>();
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      options.updateAssistantMessage(assistant.id, 'Partial response');
+      options.signal.addEventListener(
+        'abort',
+        () => {
+          aborted.resolve();
+        },
+        { once: true }
+      );
+      started.resolve();
+      await aborted.promise;
+    };
+
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+    expect(getAssistantText(panelFixture.conversationStore, assistant.id)).toBe('Part');
+
+    await act(async () => {
+      panelFixture.composer?.onStop();
+    });
+
+    await waitFor(() => {
+      expect(getAssistantText(panelFixture.conversationStore, assistant.id)).toBe(
+        'Partial response'
+      );
+    });
+    expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))).toBeUndefined();
+  });
+
+  it('commits pending streamed text and flushes persistence on pagehide', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'old',
+      type: 'message',
+    };
+    panelFixture.conversationStore = createPanelConversationStore([assistant]);
+
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    act(() => {
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: assistant.id,
+        text: 'saved on pagehide',
+      });
+    });
+    const flushesBefore = panelFixture.flushCalls;
+
+    act(() => {
+      globalThis.dispatchEvent(new Event('pagehide'));
+    });
+
+    expect({
+      atom: store.get(streamingAssistantTextAtomFamily('conversation-1')),
+      flushed: panelFixture.flushCalls > flushesBefore,
+      stored: getAssistantText(panelFixture.conversationStore, assistant.id),
+    }).toStrictEqual({ atom: undefined, flushed: true, stored: 'saved on pagehide' });
+  });
+
+  it('does not clear the shared conversation store when the panel unmounts', async () => {
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    const marker = createPanelConversationStore([
+      { id: 'assistant-1', role: 'assistant', text: 'kept', type: 'message' },
+    ]);
+    store.set(conversationStoreAtom, marker);
+
+    view.unmount();
+
+    expect(store.get(conversationStoreAtom)).toBe(marker);
+  });
+
+  it('does not recreate streaming atoms when a deleted conversation run finishes', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-4',
+      role: 'assistant',
+      text: 'Mid',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+
+    panelFixture.conversationStore = {
+      ...createPanelConversationStore(),
+      openConversationIds: [],
+    };
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      options.updateAssistantMessage(assistant.id, 'Mid-stream');
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+    expect(store.get(streamingAssistantTextAtomFamily('conversation-1'))?.text).toBe('Mid-stream');
+
+    const actions = store.get(conversationHistoryActionsAtom);
+    expect(actions).toBeDefined();
+
+    await act(async () => {
+      actions?.onDeleteConversation('conversation-1');
+      finishRun.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(panelFixture.flushCalls).toBeGreaterThan(0);
+    });
+    expect({
+      assistantParams: [...streamingAssistantTextAtomFamily.getParams()].includes('conversation-1'),
+      thinkingParams: [...streamingThinkingTextAtomFamily.getParams()].includes('conversation-1'),
+    }).toStrictEqual({ assistantParams: false, thinkingParams: false });
+  });
+
+  it('keeps the message wrapper mounted across streaming to finalized transitions', () => {
+    const message: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'final answer',
+      type: 'message',
+    };
+
+    store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+      eventId: message.id,
+      text: 'partial answer',
+    });
+    const view = render(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: message, type: 'event' as const },
+        streamingMessageId: message.id,
+      })
+    );
+    const frame = view.container.firstElementChild;
+    const markdown = view.container.querySelector('.agent-message-markdown');
+    const paragraph = markdown?.querySelector('p');
+    expect(frame?.textContent).toContain('partial answer');
+    expect(paragraph?.textContent).toBe('partial answer');
+
+    view.rerender(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: message, type: 'event' as const },
+        streamingMessageId: undefined,
+      })
+    );
+
+    expect(view.container.firstElementChild).toBe(frame);
+    expect(view.container.querySelector('.agent-message-markdown')).toBe(markdown);
+    expect(view.container.querySelector('.agent-message-markdown p')).toBe(paragraph);
+    expect(paragraph?.textContent).toBe('final answer');
+  });
+
+  it('commits pending streamed text on unmount without republishing the cleared store atom', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'old',
+      type: 'message',
+    };
+    panelFixture.conversationStore = createPanelConversationStore([assistant]);
+    panelFixture.composer = undefined;
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    act(() => {
+      store.set(conversationStoreAtom, undefined);
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: assistant.id,
+        text: 'saved on unmount',
+      });
+    });
+
+    view.unmount();
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      stored: getAssistantText(panelFixture.conversationStore, assistant.id),
+      streaming: store.get(streamingAssistantTextAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: undefined,
+      stored: 'saved on unmount',
+      streaming: undefined,
+    });
+  });
+
+  it('drops queued messages for aborted runs on unmount', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'Part',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+    act(() => {
+      store.set(draftAtomFamily('conversation-1'), 'queued follow-up');
+      panelFixture.composer?.onSubmit();
+    });
+    expect(store.get(queuedMessageAtomFamily('conversation-1'))).toBe('queued follow-up');
+
+    view.unmount();
+    finishRun.resolve();
+    await Promise.resolve();
+
+    expect(store.get(queuedMessageAtomFamily('conversation-1'))).toBeUndefined();
+  });
+
+  it('invalidates aborted runs on unmount so late callbacks cannot touch state', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'Part',
+      type: 'message',
+    };
+    const late: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-late',
+      role: 'assistant',
+      text: 'late',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      options.updateAssistantMessage(assistant.id, 'Partial');
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+
+    view.unmount();
+    evictConversationAtoms('conversation-1');
+
+    const options = panelFixture.runAgentOptions;
+    expect(options).toBeDefined();
+    options?.updateAssistantMessage(assistant.id, 'stale');
+    options?.appendEvents([late]);
+    finishRun.resolve();
+    await Promise.resolve();
+
+    expect({
+      atomParams: [...streamingAssistantTextAtomFamily.getParams()].includes('conversation-1'),
+      lateStored: getAssistantText(panelFixture.conversationStore, late.id) !== undefined,
+      streaming: store.get(streamingAssistantTextAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atomParams: false,
+      lateStored: false,
+      streaming: undefined,
+    });
+  });
+
+  it('keeps the thinking details element mounted across streaming to finalized transitions', () => {
+    const thinking: Extract<AgentConversationEvent, { readonly type: 'thinking' }> = {
+      id: 'thinking-1',
+      text: 'final thought',
+      type: 'thinking',
+    };
+
+    store.set(streamingThinkingTextAtomFamily('conversation-1'), {
+      eventId: thinking.id,
+      text: 'partial thought',
+    });
+    const view = render(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: thinking, type: 'event' as const },
+        streamingThinkingMessageId: thinking.id,
+      })
+    );
+    const details = view.container.querySelector('details');
+    const paragraph = details?.querySelector('.agent-message-markdown p');
+    expect(details).not.toBeNull();
+    expect(paragraph?.textContent).toBe('partial thought');
+    details!.open = true;
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily('conversation-1'), {
+        eventId: thinking.id,
+        text: 'more partial',
+      });
+    });
+    expect(view.container.querySelector('details')).toBe(details);
+    expect(view.container.textContent).toContain('more partial');
+
+    view.rerender(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: thinking, type: 'event' as const },
+        streamingThinkingMessageId: undefined,
+      })
+    );
+
+    const finalizedDetails = view.container.querySelector('details');
+    expect(finalizedDetails).toBe(details);
+    expect(finalizedDetails?.querySelector('.agent-message-markdown p')).toBe(paragraph);
+    expect(finalizedDetails?.open).toBe(true);
+    expect(paragraph?.textContent).toBe('final thought');
   });
 });

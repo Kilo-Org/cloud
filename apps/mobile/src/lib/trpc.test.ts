@@ -1,6 +1,8 @@
 /* oxlint-disable max-lines -- one tRPC client suite; the unbatched routing, scoped headers, deadline, and observed-fetch cases share one hoisted link mock scaffold */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type TRPCClientError } from '@trpc/client';
+
 import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { mobileUtsProcedureScopes } from '@/lib/auth/uts-procedures';
 import { type TelemetryBreadcrumb, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -39,12 +41,16 @@ const utsMocks = vi.hoisted(() => ({
   getStoredValue: vi.fn(),
 }));
 
-vi.mock('@trpc/client', () => ({
-  createTRPCClient: createTRPCClientMock,
-  httpLink: httpLinkMock,
-  httpBatchLink: httpBatchLinkMock,
-  splitLink: splitLinkMock,
-}));
+vi.mock('@trpc/client', async () => {
+  const actual = await vi.importActual<{ TRPCClientError: typeof TRPCClientError }>('@trpc/client');
+  return {
+    createTRPCClient: createTRPCClientMock,
+    httpLink: httpLinkMock,
+    httpBatchLink: httpBatchLinkMock,
+    splitLink: splitLinkMock,
+    TRPCClientError: actual.TRPCClientError,
+  };
+});
 
 vi.mock('@trpc/tanstack-react-query', () => ({
   createTRPCContext: vi.fn(() => ({

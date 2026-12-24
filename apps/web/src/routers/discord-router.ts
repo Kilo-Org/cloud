@@ -35,7 +35,7 @@ export const discordRouter = createTRPCRouter({
     return {
       installed: isInstalled,
       installation: {
-        guildId: integration.platform_account_id,
+        guildId: discordService.getDiscordGuildId(integration),
         guildName: integration.platform_account_login,
         scopes: integration.scopes,
         installedAt: integration.installed_at,

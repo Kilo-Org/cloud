@@ -17,6 +17,9 @@ import { ScrollView } from 'react-native';
 import { i18n } from '@/i18n';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { type SecurityFinding } from '@/lib/security-agent';
 import { mapSecurityDismissOperationError } from '@/lib/security-agent-ledger';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
@@ -58,6 +61,7 @@ function trialRefusal(): Error {
 }
 
 const routerBack = vi.hoisted(() => vi.fn());
+const nav = vi.hoisted(() => ({ focused: true }));
 type MockedFinding = Pick<
   SecurityFinding,
   'status' | 'title' | 'repo_full_name' | 'package_name' | 'package_ecosystem'
@@ -101,6 +105,13 @@ const dismissDraft = vi.hoisted(() => ({
   persist: vi.fn(),
   clear: vi.fn(),
 }));
+const currentUser = vi.hoisted(() => ({
+  userId: 'user-1' as string | undefined,
+  isLoading: false,
+}));
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => currentUser,
+}));
 // The sheet's commit is its header's Done control, so the harness records the
 // header props the screen passes instead of looking for an inline button.
 const sheetHeader = vi.hoisted((): { props: Record<string, unknown> } => ({ props: {} }));
@@ -118,6 +129,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   Platform: { OS: 'android' },
   I18nManager: { isRTL: false },
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: sideInsets.left, right: sideInsets.right }),
@@ -129,9 +141,16 @@ vi.mock('react-native-keyboard-controller', () => ({
 vi.mock('@/lib/tab-bar-clearance', () => ({ useEffectiveTabBarHeight: () => 0 }));
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: () => undefined }));
 vi.mock('@/components/ui/icons', () => ({ ShieldOff: 'ShieldOff' }));
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ back: routerBack }),
-}));
+vi.mock('expo-router', () => {
+  const router = { back: routerBack };
+  const navigation = {
+    isFocused: () => nav.focused,
+    addListener: () => () => undefined,
+    getState: () => ({ index: 1, routes: [{ key: 'below' }, { key: 'this' }] }),
+    getParent: () => undefined,
+  };
+  return { useRouter: () => router, useNavigation: () => navigation };
+});
 // The refusal hooks read the reader's role through the organization query
 // chain; this harness has no organization provider and the chain pulls the Expo
 // runtime it cannot load, so the boundary is stubbed and the real money-role
@@ -293,6 +312,12 @@ function renderFailure(tree: R): I {
   return nodes[0] as I;
 }
 
+beforeEach(() => {
+  nav.focused = true;
+  resetLeaveSettle();
+  setSignOutActive(false);
+});
+
 describe('DismissFindingScreen dismissal CTA states', () => {
   beforeEach(() => {
     trialRole.role = undefined;
@@ -323,6 +348,9 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     dismissDraft.hydrated = true;
     dismissDraft.persist.mockClear();
     dismissDraft.clear.mockClear();
+    routerBack.mockClear();
+    currentUser.userId = 'user-1';
+    currentUser.isLoading = false;
   });
 
   afterEach(() => {
@@ -758,6 +786,135 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     expect(routerBack).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores an accept callback after the auth epoch changed', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    bumpAuthEpoch();
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(dismissDraft.clear).not.toHaveBeenCalled();
+    expect(routerBack).not.toHaveBeenCalled();
+  });
+
+  it('ignores an accept callback that settles while sign-out teardown is in progress', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    setSignOutActive(true);
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(dismissDraft.clear).not.toHaveBeenCalled();
+    expect(routerBack).not.toHaveBeenCalled();
+  });
+
+  it('leaves the screen below alone when the sheet blurred before the acceptance settled', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    nav.focused = false;
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(dismissDraft.clear).toHaveBeenCalledTimes(1);
+    expect(routerBack).not.toHaveBeenCalled();
+  });
+
+  it('pops at most once when the sheet closed before the acceptance settled', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    act(() => {
+      (sheetHeader.props.onCancel as () => void)();
+    });
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(routerBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a failure callback after the auth epoch changed', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+    dismissDraft.persist.mockClear();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onError?: (error: Error) => void;
+    };
+    bumpAuthEpoch();
+    act(() => {
+      options.onError?.(new Error('operation_in_progress'));
+    });
+
+    expect(dismissDraft.persist).not.toHaveBeenCalled();
+  });
+
+  it('ignores a failure callback that settles while sign-out teardown is in progress', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+    dismissDraft.persist.mockClear();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onError?: (error: Error) => void;
+    };
+    setSignOutActive(true);
+    act(() => {
+      options.onError?.(new Error('operation_in_progress'));
+    });
+
+    expect(dismissDraft.persist).not.toHaveBeenCalled();
+  });
+
+  it('clears the draft without popping when the submitting screen already unmounted', () => {
+    const tree = renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    act(() => {
+      tree.unmount();
+    });
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(dismissDraft.clear).toHaveBeenCalledTimes(1);
+    expect(routerBack).not.toHaveBeenCalled();
+  });
+
   it('persists lastError and retryable on a retryable failure', () => {
     renderScreen();
     selectReason();
@@ -852,6 +1009,8 @@ describe('DismissFindingScreen draft persistence on type', () => {
     dismissDraft.draft = null;
     dismissDraft.hydrated = true;
     dismissDraft.persist.mockClear();
+    currentUser.userId = 'user-1';
+    currentUser.isLoading = false;
   });
 
   it('persists the reason as a draft on selection', () => {
@@ -881,6 +1040,61 @@ describe('DismissFindingScreen draft persistence on type', () => {
       lastErrorKey: null,
       retryable: null,
     });
+  });
+
+  it('starts a fresh form when the scope changes', () => {
+    const tree = renderScreen();
+    selectReason();
+    const firstInput = findCommentInput(tree.root);
+    act(() => {
+      (firstInput.props.onChangeText as (value: string) => void)('personal-only note');
+    });
+    expect(doneDisabled()).toBe(false);
+
+    act(() => {
+      tree.update(createElement(DismissFindingScreen, { scope: 'org-1', findingId: 'finding-1' }));
+    });
+
+    expect(doneDisabled()).toBe(true);
+    const nextInput = findCommentInput(tree.root);
+    expect(nextInput).not.toBe(firstInput);
+    expect(nextInput.props.defaultValue).toBe('');
+  });
+
+  it('starts a fresh form when the finding changes', () => {
+    const tree = renderScreen();
+    selectReason();
+    act(() => {
+      (findCommentInput(tree.root).props.onChangeText as (value: string) => void)('first note');
+    });
+
+    act(() => {
+      tree.update(
+        createElement(DismissFindingScreen, { scope: 'personal', findingId: 'finding-2' })
+      );
+    });
+
+    expect(doneDisabled()).toBe(true);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe('');
+  });
+
+  it('starts a fresh form when the signed-in account changes', () => {
+    const tree = renderScreen();
+    selectReason();
+    act(() => {
+      (findCommentInput(tree.root).props.onChangeText as (value: string) => void)('account-a note');
+    });
+    expect(doneDisabled()).toBe(false);
+
+    currentUser.userId = 'user-2';
+    act(() => {
+      tree.update(
+        createElement(DismissFindingScreen, { scope: 'personal', findingId: 'finding-1' })
+      );
+    });
+
+    expect(doneDisabled()).toBe(true);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe('');
   });
 
   it('preserves the last failure when typing after a failure', () => {

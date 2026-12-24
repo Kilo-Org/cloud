@@ -1,4 +1,8 @@
-import type { NormalizedProvider } from '@kilocode/db/schema-types';
+import {
+  OrganizationDataRegionSchema,
+  type NormalizedProvider,
+  type OrganizationDataRegion,
+} from '@kilocode/db/schema-types';
 import {
   getSnapshotModelVariantId,
   normalizeModelId,
@@ -14,7 +18,8 @@ import type { ModelRoutePolicy } from './providersAndModels.types';
 
 /**
  * What holds for each model across its enabled providers. BYOK-only offerings do not count toward
- * the data policy: the organization's key and its agreement with the provider govern those requests.
+ * the data policy or regions: the organization's key and its agreement with the provider govern
+ * those requests.
  */
 export function buildModelRoutePolicies(
   providers: readonly NormalizedProvider[],
@@ -28,6 +33,7 @@ export function buildModelRoutePolicies(
         openRouterRequired: boolean;
         byokOnly: boolean;
         providerByokOnly: boolean;
+        inferenceRegions: OrganizationDataRegion[];
       }
     >
   >();
@@ -45,6 +51,7 @@ export function buildModelRoutePolicies(
           provider.byokOnly === true ||
           isKiloByokOnlyOffering(getSnapshotModelVariantId(model), providerSlug),
         providerByokOnly: provider.byokOnly === true,
+        inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
       });
       offeringsByModelId.set(modelId, offerings);
     }
@@ -61,6 +68,9 @@ export function buildModelRoutePolicies(
       openRouterRequired: offerings.every(offering => offering.openRouterRequired),
       byokRequired,
       hasUnrestrictedRoute: kiloRoutes.some(offering => !offering.openRouterRequired),
+      inferenceRegions: OrganizationDataRegionSchema.options.filter(region =>
+        kiloRoutes.some(offering => offering.inferenceRegions.includes(region))
+      ),
       ...(byokRequired && {
         byokDescription: offerings.some(offering => offering.providerByokOnly)
           ? BYOK_ONLY_DESCRIPTION

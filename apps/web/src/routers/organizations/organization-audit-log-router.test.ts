@@ -75,11 +75,15 @@ async function seedOrganizationWithAuditEntries() {
   return organization;
 }
 
-async function addBillingManager(organizationId: string, kiloUserId: string) {
+async function addMemberWithRole(
+  organizationId: string,
+  kiloUserId: string,
+  role: 'owner' | 'admin' | 'billing_manager' | 'member'
+) {
   await db.insert(organization_memberships).values({
     organization_id: organizationId,
     kilo_user_id: kiloUserId,
-    role: 'billing_manager',
+    role,
   });
 }
 
@@ -102,14 +106,14 @@ function actorsByMessage(logs: ListedLog[]) {
 describe('organizations.auditLog.list actor details', () => {
   afterEach(cleanupDbForTest);
 
-  it('shows generic actor fields to a billing member', async () => {
+  it('shows generic actor fields to an enterprise owner', async () => {
     const organization = await seedOrganizationWithAuditEntries();
-    const billingMember = await insertTestUser({
-      google_user_email: 'billing-manager@kilocode.ai',
+    const ownerMember = await insertTestUser({
+      google_user_email: 'owner-member@kilocode.ai',
     });
-    await addBillingManager(organization.id, billingMember.id);
+    await addMemberWithRole(organization.id, ownerMember.id, 'owner');
 
-    const caller = await createSessionCallerForUser(billingMember.id);
+    const caller = await createSessionCallerForUser(ownerMember.id);
     const { logs } = await caller.organizations.auditLogs.list({
       organizationId: organization.id,
     });
@@ -120,13 +124,13 @@ describe('organizations.auditLog.list actor details', () => {
     expect(actors['customer change']).toEqual(CUSTOMER_ACTOR);
   });
 
-  it('shows generic actor fields to a staff bearer member without running the guard', async () => {
+  it('shows generic actor fields to a staff bearer owner without running the guard', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({
       google_user_email: 'administrator-bearer@example.test',
       is_admin: true,
     });
-    await addBillingManager(organization.id, admin.id);
+    await addMemberWithRole(organization.id, admin.id, 'owner');
 
     await withEnforcedAdminNetwork(async () => {
       const caller = await createCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
@@ -137,13 +141,13 @@ describe('organizations.auditLog.list actor details', () => {
     });
   });
 
-  it('shows generic actor fields to a staff browser member off-network and without a proof', async () => {
+  it('shows generic actor fields to a staff browser owner off-network and without a proof', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({
       google_user_email: 'administrator-member@example.test',
       is_admin: true,
     });
-    await addBillingManager(organization.id, admin.id);
+    await addMemberWithRole(organization.id, admin.id, 'owner');
 
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
@@ -161,14 +165,14 @@ describe('organizations.auditLog.list actor details', () => {
     );
   });
 
-  it('shows generic actor fields to a blocked admin member', async () => {
+  it('shows generic actor fields to a blocked admin owner', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const blockedAdmin = await insertTestUser({
       google_user_email: 'blocked-administrator@example.test',
       is_admin: true,
       blocked_reason: 'blocked for test',
     });
-    await addBillingManager(organization.id, blockedAdmin.id);
+    await addMemberWithRole(organization.id, blockedAdmin.id, 'owner');
 
     const caller = await createCallerForUser(blockedAdmin.id);
     const { logs } = await caller.organizations.auditLogs.list({
@@ -241,8 +245,89 @@ describe('organizations.auditLog.list actor details', () => {
     } finally {
       await db
         .delete(support_access_grants)
-
         .where(eq(support_access_grants.actor_kilo_user_id, admin.id));
     }
+  });
+});
+
+describe('organizations.auditLogs owner and enterprise plan gating', () => {
+  afterEach(cleanupDbForTest);
+
+  it.each([
+    ['billing_manager' as const, 'FORBIDDEN' as const],
+    ['admin' as const, 'FORBIDDEN' as const],
+    ['member' as const, 'UNAUTHORIZED' as const],
+  ])(
+    'rejects %s role across list, getActionTypes, and getSummary on an enterprise organization',
+    async (role, expectedCode) => {
+      const organization = await seedOrganizationWithAuditEntries();
+      const user = await insertTestUser({
+        google_user_email: `${role}-${crypto.randomUUID()}@example.test`,
+      });
+      await addMemberWithRole(organization.id, user.id, role);
+
+      const caller = await createSessionCallerForUser(user.id);
+
+      await expect(
+        caller.organizations.auditLogs.list({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: expectedCode });
+      await expect(
+        caller.organizations.auditLogs.getActionTypes({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: expectedCode });
+      await expect(
+        caller.organizations.auditLogs.getSummary({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: expectedCode });
+    }
+  );
+
+  it('rejects owners of non-enterprise (teams) organizations across all audit log procedures', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `teams-owner-${crypto.randomUUID()}@example.test`,
+    });
+    // requireSeats = true creates a teams-plan organization in createTestOrganization.
+    const teamsOrg = await createTestOrganization(
+      `Teams Audit Gate ${crypto.randomUUID()}`,
+      owner.id,
+      0,
+      undefined,
+      true
+    );
+
+    const caller = await createSessionCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.auditLogs.list({ organizationId: teamsOrg.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.organizations.auditLogs.getActionTypes({ organizationId: teamsOrg.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.organizations.auditLogs.getSummary({ organizationId: teamsOrg.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('allows enterprise owners to call list, getActionTypes, and getSummary', async () => {
+    const organization = await seedOrganizationWithAuditEntries();
+    const owner = await insertTestUser({
+      google_user_email: `enterprise-owner-${crypto.randomUUID()}@example.test`,
+    });
+    await addMemberWithRole(organization.id, owner.id, 'owner');
+
+    const caller = await createSessionCallerForUser(owner.id);
+
+    const listed = await caller.organizations.auditLogs.list({
+      organizationId: organization.id,
+    });
+    expect(listed.logs).toHaveLength(3);
+
+    const actionTypes = await caller.organizations.auditLogs.getActionTypes({
+      organizationId: organization.id,
+    });
+    expect(actionTypes.length).toBeGreaterThan(0);
+
+    const summary = await caller.organizations.auditLogs.getSummary({
+      organizationId: organization.id,
+    });
+    expect(summary.totalEvents).toBe(3);
   });
 });

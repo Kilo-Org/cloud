@@ -560,6 +560,151 @@ describe('HistoricalUserIdsForm', () => {
     expect(onSubmitted).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reset results or recheck when text edits keep the same parsed IDs', async () => {
+    mockPreview.mockResolvedValue([{ userId: 'stable-user', status: 'eligible' }]);
+    editText('stable-user');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+    expect(resultText()).toContain('Ready to queue');
+
+    editText('  stable-user  \n\nstable-user\n');
+    expect(resultText()).toContain('Ready to queue');
+    await advanceTime(1000);
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+    expect(resultText()).toContain('stable-user');
+    expect(button('Confirm ID-only cleanup').disabled).toBe(false);
+  });
+
+  it('requests only uncached IDs and merges cached outcomes in input order', async () => {
+    mockPreview.mockImplementation(async ({ userIds }) =>
+      userIds.map(userId => ({ userId, status: 'eligible' as const }))
+    );
+    editText('user-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([['user-a']]);
+
+    editText('user-a\nuser-b');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['user-a'],
+      ['user-b'],
+    ]);
+    expect(resultText().indexOf('user-a')).toBeLessThan(resultText().indexOf('user-b'));
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+
+    editText('user-b');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(2);
+    expect(resultText()).toContain('user-b');
+    expect(resultText()).not.toContain('user-a');
+
+    editText('user-b\nuser-a');
+    await advanceTime(401);
+    expect(mockPreview).toHaveBeenCalledTimes(2);
+    expect(resultText().indexOf('user-b')).toBeLessThan(resultText().indexOf('user-a'));
+  });
+
+  it('preserves input order when a fresh ID precedes a cached ID', async () => {
+    mockPreview.mockImplementation(async ({ userIds }) =>
+      userIds.map(userId => ({ userId, status: 'eligible' as const }))
+    );
+    editText('user-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([['user-a']]);
+
+    editText('user-b\nuser-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['user-a'],
+      ['user-b'],
+    ]);
+    expect(resultText().indexOf('user-b')).toBeLessThan(resultText().indexOf('user-a'));
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+  });
+
+  it('does not cache failed preview outcomes for incremental edits', async () => {
+    mockPreview
+      .mockResolvedValueOnce([{ userId: 'flaky-user', status: 'failed' }])
+      .mockResolvedValueOnce([
+        { userId: 'flaky-user', status: 'eligible' },
+        { userId: 'new-user', status: 'eligible' },
+      ]);
+    editText('flaky-user');
+    await advanceTime(401);
+    expect(resultText()).toContain('Could not confirm the result.');
+
+    editText('flaky-user\nnew-user');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['flaky-user'],
+      ['flaky-user', 'new-user'],
+    ]);
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+  });
+
+  it('rechecks cached IDs after Retry check and clears the preview cache on submit', async () => {
+    mockPreview
+      .mockResolvedValueOnce([
+        { userId: 'failed-user', status: 'failed' },
+        { userId: 'cached-user', status: 'eligible' },
+      ])
+      .mockResolvedValueOnce([
+        { userId: 'failed-user', status: 'eligible' },
+        { userId: 'cached-user', status: 'eligible' },
+      ])
+      .mockResolvedValueOnce([
+        { userId: 'failed-user', status: 'eligible' },
+        { userId: 'cached-user', status: 'eligible' },
+        { userId: 'new-user', status: 'eligible' },
+      ]);
+    mockSubmit.mockResolvedValueOnce([
+      { userId: 'failed-user', status: 'enqueued', requestId: 'request-1' },
+      { userId: 'cached-user', status: 'enqueued', requestId: 'request-2' },
+    ]);
+    editText('failed-user\ncached-user');
+    await advanceTime(401);
+
+    act(() => button('Retry check').click());
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['failed-user', 'cached-user'],
+      ['failed-user', 'cached-user'],
+    ]);
+
+    act(() => button('Confirm ID-only cleanup').click());
+    await advanceTime(0);
+    await settle(() => undefined);
+
+    editText('failed-user\ncached-user\nnew-user');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['failed-user', 'cached-user'],
+      ['failed-user', 'cached-user'],
+      ['failed-user', 'cached-user', 'new-user'],
+    ]);
+  });
+
+  it('bounds the preview cache with a 60 second TTL and 500 entry LRU eviction', async () => {
+    const { HistoricalPreviewCache } = await import('./HistoricalUserIdsForm');
+    const cache = new HistoricalPreviewCache();
+    const eligible = { userId: 'eligible', status: 'eligible' as const };
+    cache.set('expiring', eligible, 1000);
+    expect(cache.get('expiring', 1000 + 60_000 - 1)).toEqual(eligible);
+    expect(cache.get('expiring', 1000 + 60_000)).toBeUndefined();
+    cache.set('failed', { userId: 'failed', status: 'failed' }, 1000);
+    expect(cache.get('failed', 1000)).toBeUndefined();
+
+    const lru = new HistoricalPreviewCache();
+    for (let index = 0; index < 500; index++) lru.set(`user-${index}`, eligible, 1000);
+    lru.get('user-0', 1001);
+    lru.set('overflow', eligible, 1002);
+    expect(lru.get('user-0', 1002)).toEqual(eligible);
+    expect(lru.get('user-1', 1002)).toBeUndefined();
+    expect(lru.get('overflow', 1002)).toEqual(eligible);
+    lru.clear();
+    expect(lru.get('user-0', 1002)).toBeUndefined();
+  });
+
   it('disables View request navigation while historical cleanup is submitting', async () => {
     const existingId = '11111111-1111-4111-8111-111111111111';
     const enqueuedId = '22222222-2222-4222-8222-222222222222';

@@ -1,7 +1,9 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_PATHS,
   SecretFolderSchema,
+  secretCrudResultHttpStatus,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -508,10 +510,15 @@ environmentGrants:
     expect(checkProductionWriteTarget(aliasPolicies, '/shared', 'SHARED_ONLY_KEY')).toEqual({
       ok: true,
     });
-    // The alias NAME stays an own-folder key.
+    // The alias NAME stays an own-folder key and never authorizes a `/shared` write or delete block.
     expect(
       checkProductionWriteTarget(aliasPolicies, '/workloads/alias-app', 'ALIASED_KEY')
     ).toEqual({ ok: true });
+    expect(checkProductionWriteTarget(aliasPolicies, '/shared', 'ALIASED_KEY')).toEqual({
+      ok: false,
+      reason: 'undeclared_in_production_policy',
+    });
+    expect(checkZeroPolicyRefs(aliasPolicies, '/shared', 'ALIASED_KEY')).toEqual({ ok: true });
   });
 
   it('production values are literals only', () => {
@@ -1528,6 +1535,27 @@ describe('UTS staff token verification', () => {
     const verified = await verify(approveWithBinding, sources, STS_SECRET_CRUD_APPROVE.scope);
     expect(verified.ok).toBe(true);
     if (verified.ok) expect(verified.staff.decisionBinding).toEqual(binding);
+
+    const writeBinding = {
+      action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+      request_id: '00000000-0000-4000-8000-000000000000',
+      value_sha256: await sha256Hex('bound-secret-value'),
+    };
+    const baseWithWriteBinding = await sign(
+      sources.tokenSigner,
+      staffClaims({ decision_binding: writeBinding })
+    );
+    const verifiedWrite = await verify(baseWithWriteBinding, sources);
+    expect(verifiedWrite.ok).toBe(true);
+    if (verifiedWrite.ok) expect(verifiedWrite.staff.decisionBinding).toEqual(writeBinding);
+
+    const approveWithWriteBinding = await sign(
+      sources.tokenSigner,
+      staffClaims({ scope: STS_SECRET_CRUD_APPROVE.scope, decision_binding: writeBinding })
+    );
+    await expect(
+      verify(approveWithWriteBinding, sources, STS_SECRET_CRUD_APPROVE.scope)
+    ).resolves.toEqual({ ok: false, kind: 'rejected' });
   });
 
   it.each<[string, (sources: Sources, iat: number) => void]>([
@@ -1968,6 +1996,176 @@ describe('secret-crud serve flow', () => {
     expect(entries.some(e => e.name === 'APP_SECRET' && e.value === 'direct-blind-value')).toBe(
       true
     );
+  });
+
+  it('binds blind-write staff tokens to request_id and value_sha256, rejecting replay with a different value without burning the slot', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const submittedA = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#201A',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submittedA.status !== 'ok' || submittedA.request === undefined) {
+      throw new Error('submit A failed');
+    }
+    const requestIdA = submittedA.request.id;
+    await approveVia(d, 'admin-1', requestIdA);
+
+    const submittedB = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'create',
+        folder: '/workloads/fly-app',
+        key: 'BROKER_KEY',
+        reasonCode: 'new_integration',
+        ticketRef: 'PR#201B',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submittedB.status !== 'ok' || submittedB.request === undefined) {
+      throw new Error('submit B failed');
+    }
+    const requestIdB = submittedB.request.id;
+    await approveVia(d, 'admin-1', requestIdB);
+
+    const boundStaff: StaffIdentity = {
+      ...staff('requester-serve'),
+      decisionBinding: {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestIdA,
+        value_sha256: await sha256Hex('approved-secret-value'),
+      },
+    };
+
+    // Replaying the bound token with a different secret value refuses with 403 before claiming.
+    const wrongValue = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId: requestIdA,
+        value: 'tampered-secret-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      boundStaff,
+      d
+    );
+    expect(wrongValue).toEqual({ status: 'refused', reason: 'decision_binding_mismatch' });
+    expect(secretCrudResultHttpStatus(wrongValue)).toBe(403);
+    expect(entries.some(e => e.name === 'APP_SECRET')).toBe(false);
+
+    // Replaying the bound token against another request refuses with 403 before claiming.
+    const wrongRequest = await serveSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      {
+        requestId: requestIdB,
+        value: 'approved-secret-value',
+        acknowledgeDuplicateOfShared: false,
+      },
+      boundStaff,
+      d
+    );
+    expect(wrongRequest).toEqual({ status: 'refused', reason: 'decision_binding_mismatch' });
+    expect(secretCrudResultHttpStatus(wrongRequest)).toBe(403);
+    expect(entries.some(e => e.name === 'BROKER_KEY')).toBe(false);
+
+    // A blind-write-bound token cannot be used on any other sts:secret-crud route.
+    const wrongRoute = await serveSecretCrud(
+      STS_SECRET_CRUD_LIST_METADATA_PATH,
+      { environment: 'production' },
+      boundStaff,
+      d
+    );
+    expect(wrongRoute).toEqual({ status: 'refused', reason: 'scope_mismatch' });
+    expect(secretCrudResultHttpStatus(wrongRoute)).toBe(403);
+
+    // Because mismatches failed pre-claim, presenting the matching value and request still succeeds.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const written = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId: requestIdA,
+          value: 'approved-secret-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        boundStaff,
+        d
+      );
+      if (written.status !== 'ok') {
+        throw new Error(`bound write failed: ${JSON.stringify(written)}`);
+      }
+      expect(written.request?.status).toBe('executed');
+      expect(
+        entries.some(e => e.name === 'APP_SECRET' && e.value === 'approved-secret-value')
+      ).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('dual-accepts an unbound blind-write staff token during rollout and warns without logging the secret value', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#201C',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('unbound submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+
+    const secretValue = 'rollout-unbound-secret-value';
+    const digest = await sha256Hex(secretValue);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const written = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: secretValue,
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      );
+      if (written.status !== 'ok') {
+        throw new Error(`unbound write failed: ${JSON.stringify(written)}`);
+      }
+      expect(written.request?.status).toBe('executed');
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0]?.[0] ?? '');
+      expect(JSON.parse(logged)).toMatchObject({
+        event: 'sts.secret_crud.execute_write.unbound_staff_token',
+        requestId,
+        staffSub: 'requester-serve',
+      });
+      expect(logged).not.toContain(secretValue);
+      expect(logged).not.toContain(digest);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('refuses a direct blind write from anyone but the requester without burning the approval', async () => {

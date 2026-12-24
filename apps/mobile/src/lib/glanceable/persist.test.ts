@@ -14,6 +14,7 @@ import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys
 
 import {
   _flushHomeWidgetMirrorForTests,
+  clearHomeWidgetData,
   getLastHomeWidgetData,
   rememberHomeWidgetData,
   restoreHomeWidgetData,
@@ -24,6 +25,7 @@ import {
   _setGlanceableRestoreUnavailableForTests,
   _setLastGlanceableSnapshotForTests,
   _setSecureStoreForTests,
+  adoptGlanceableScopeKey,
   getGlanceableSnapshotForSignedInScope,
   getLastGlanceableSnapshot,
   getLocalScopeKey,
@@ -514,6 +516,104 @@ describe('restorePersistedGlanceable', () => {
     // still read, so it is not reported as unavailable.
     expect(getLastHomeWidgetData()).toBeNull();
     expect(isGlanceableRestoreUnavailable()).toBe(false);
+  });
+
+  it('keeps a terminal blank and cleared Home data over stale persisted mirrors', async () => {
+    const stale = snapshotFor([{ status: 'busy' }]);
+    const staleHome = {
+      snapshot: stale,
+      details: { ...details, primaryTitle: 'Private migration' },
+    };
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    clearHomeWidgetData();
+    const terminal = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1,
+      status: 'privacy',
+    });
+    persistGlanceableSink.publish(terminal);
+    await _flushGlanceableMirrorForTests();
+    await _flushHomeWidgetMirrorForTests();
+
+    // The terminal mirror writes failed or are still queued, leaving stale
+    // records on disk for the still-signed-in identity.
+    store.set(SNAPSHOT_KEY, JSON.stringify(stale));
+    store.set(SCOPE_KEY, stale.scopeKey);
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify(staleHome));
+
+    await restorePersistedGlanceable();
+
+    expect(getLastGlanceableSnapshot()).toEqual(terminal);
+    expect(getLocalScopeKey()).toBe(terminal.scopeKey);
+    expect(getLastHomeWidgetData()).toBeNull();
+  });
+
+  it('does not overwrite an already-adopted scope from a confirmed legacy key', async () => {
+    const stale = snapshotFor([{ status: 'busy' }]);
+    const legacyScopeKey = buildOpaqueScopeKey({ userId: 'u1', organizationId: null });
+    store.set(SCOPE_KEY, legacyScopeKey);
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: stale, details }));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    adoptGlanceableScopeKey('terminal:privacy');
+
+    await restorePersistedGlanceable();
+
+    expect(getLocalScopeKey()).toBe('terminal:privacy');
+    expect(getLastHomeWidgetData()).toBeNull();
+  });
+
+  it('does not restore Home data after a cold start on a terminal snapshot', async () => {
+    const stale = snapshotFor([{ status: 'busy' }]);
+    const terminal = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1,
+      status: 'privacy',
+    });
+    store.set(SNAPSHOT_KEY, JSON.stringify(terminal));
+    store.set(SCOPE_KEY, stale.scopeKey);
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: stale, details }));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+
+    expect(getLastGlanceableSnapshot()).toEqual(terminal);
+    expect(getLocalScopeKey()).toBeNull();
+    expect(getLastHomeWidgetData()).toBeNull();
+  });
+
+  it('does not restore Home data for another scope when the glanceable record mismatches', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    const other = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u2',
+      organizationId: null,
+      now: NOW,
+    });
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(SCOPE_KEY, stored.scopeKey);
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: other, details }));
+    store.set(ACTIVE_USER_ID_KEY, 'u2');
+
+    await restorePersistedGlanceable();
+
+    expect(getLocalScopeKey()).toBeNull();
+    expect(getLastHomeWidgetData()).toBeNull();
+  });
+
+  it('keeps cleared Home data cleared when restore is called directly', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    clearHomeWidgetData();
+    await _flushHomeWidgetMirrorForTests();
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: stored, details }));
+
+    await restoreHomeWidgetData(stored.scopeKey);
+
+    expect(getLastHomeWidgetData()).toBeNull();
   });
 });
 

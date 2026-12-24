@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => {
       end: vi.fn(),
       startOrUpdate: vi.fn(),
       update: vi.fn(),
+      isDeviceLocked: vi.fn(),
     },
     getDeadline: () => deadline,
     resetNativeState: () => {
@@ -121,6 +122,7 @@ beforeEach(() => {
   mocks.getWidgetInfo.mockReset().mockResolvedValue([]);
   mocks.requestById.mockReset().mockResolvedValue(undefined);
   mocks.runWidgetApprove.mockReset();
+  mocks.native.isDeviceLocked.mockReset().mockReturnValue(false);
   // eslint-disable-next-line require-await -- mock returning a resolved promise
   secureStore.getItemAsync.mockReset().mockImplementation(async key => store.get(key) ?? null);
   // The class upgrade has run: an absent record is absent, not unreadable.
@@ -228,6 +230,46 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     mocks.runWidgetApprove.mockResolvedValue({ kind });
     const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
     await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+  });
+
+  it('hands a locked-device approve to the app without running headless approval', async () => {
+    mocks.native.isDeviceLocked.mockReturnValue(true);
+    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    expect(renders).toEqual([]);
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+  });
+
+  it('stays settled when a locked-device handoff cannot open an Activity', async () => {
+    mocks.native.isDeviceLocked.mockReturnValue(true);
+    mocks.linking.openURL.mockRejectedValueOnce(new Error('no activity'));
+    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+    await expect(runWidgetClickTask(handleWidgetTask, width, 'approve')).resolves.toEqual([]);
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+  });
+
+  it('hands off to the app without approving when the device lock check throws', async () => {
+    mocks.native.isDeviceLocked.mockImplementation(() => {
+      throw new Error('keyguard unavailable');
+    });
+    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    expect(renders).toEqual([]);
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+  });
+
+  it('opens the app without failure copy when approval requires Biometric App Lock', async () => {
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'locked' });
+    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    const last = renders.at(-1)?.light;
+    expect(collectText(last)).not.toContain(
+      width >= 266 ? "Couldn't approve. Tap Approve to try again." : 'Could not approve'
+    );
+    expect(collectControls(last)).toContain('Approve');
     expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
 });

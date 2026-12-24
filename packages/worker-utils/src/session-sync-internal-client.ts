@@ -1,4 +1,4 @@
-import { readBoundedStream } from './bounded-stream-reader';
+import { withTimeoutSignal } from './fetch-timeout';
 import {
   hostedDeleteRequestSchema,
   hostedLeaseAdvanceRequestSchema,
@@ -49,6 +49,8 @@ export type SessionSyncInternalClientConfig = {
   token: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** Cancels every request made by this client, including its fetch and response body reads. */
+  signal?: AbortSignal;
 };
 
 type Schema<T> = {
@@ -61,6 +63,7 @@ type Schema<T> = {
  */
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const ABORTED = Symbol('session-sync-request-aborted');
 
 function trimOrigin(origin: string): string {
   return origin.replace(/\/+$/, '');
@@ -87,6 +90,130 @@ function isTimeoutError(error: unknown, signal: AbortSignal): boolean {
   );
 }
 
+/**
+ * Resolves `ABORTED` as soon as the signal aborts even if a fetch implementation ignores it.
+ * A value that arrives after abort is handed to `onLateValue` so its resources can be released
+ * without delaying the already-settled caller. Rejections from the underlying work still propagate
+ * when they win the race.
+ */
+function raceAbort<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  onLateValue?: (value: T) => void
+): Promise<T | typeof ABORTED> {
+  const releaseLateValue = (value: T): void => {
+    try {
+      onLateValue?.(value);
+    } catch {
+      // Releasing a late response must never surface as a second result.
+    }
+  };
+  if (signal.aborted) {
+    void work.then(releaseLateValue, () => undefined);
+    return Promise.resolve(ABORTED);
+  }
+  let settled = false;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      void work.then(releaseLateValue, () => undefined);
+      resolve(ABORTED);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void work.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+/** Cancels a response body without waiting on or surfacing its cancellation. */
+function cancelResponseBody(response: Response): void {
+  try {
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // The body was already locked, disturbed or cancelled.
+  }
+}
+
+type ResponseBodyRead =
+  | { ok: true; bytes: Uint8Array<ArrayBuffer> }
+  | { ok: false; reason: 'too_large' | 'timeout' | 'failed' };
+
+/**
+ * Reads a response body under the caller's cancellable deadline signal. A stalled stream read is
+ * cancelled as soon as the signal aborts, and the original stream error stays classified.
+ */
+async function readResponseBody(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal
+): Promise<ResponseBodyRead> {
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = body.getReader();
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+  let aborted = false;
+  const onAbort = () => {
+    aborted = true;
+    void reader.cancel(signal.reason).catch(() => undefined);
+  };
+  if (signal.aborted) onAbort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      if (aborted || signal.aborted) return { ok: false, reason: 'timeout' };
+      const { done, value } = await reader.read();
+      if (aborted || signal.aborted) return { ok: false, reason: 'timeout' };
+      if (done) {
+        const bytes = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return { ok: true, bytes };
+      }
+      if (!(value instanceof Uint8Array)) {
+        void reader.cancel('response yielded a non-byte chunk').catch(() => undefined);
+        return { ok: false, reason: 'failed' };
+      }
+      if (value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_RESPONSE_BYTES) {
+        void reader.cancel('response too large').catch(() => undefined);
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (aborted || isTimeoutError(error, signal)) return { ok: false, reason: 'timeout' };
+    return { ok: false, reason: 'failed' };
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader was already released by a cancellation that settled first.
+    }
+  }
+}
+
 async function call<T>(
   config: SessionSyncInternalClientConfig,
   method: 'POST' | 'PATCH' | 'DELETE',
@@ -95,86 +222,116 @@ async function call<T>(
   parse: (value: unknown) => T | undefined
 ): Promise<SessionSyncInternalResult<T>> {
   const send = config.fetch ?? fetch;
-  const signal = AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  let response: Response;
+  const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
-    response = await send(`${trimOrigin(config.origin)}${path}`, {
-      method,
-      // `error` is not a valid redirect mode in workerd, which rejects the request before it is
-      // sent. `manual` is valid everywhere and hands back the 3xx unchecked below.
-      redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${config.token}`,
-        'content-type': 'application/json',
+    return await withTimeoutSignal(
+      timeoutMs,
+      async signal => {
+        const timedOut = (): SessionSyncInternalFailure =>
+          refusal(null, 'timeout', 'The Session Sync request timed out');
+        const responseTimedOut = (): SessionSyncInternalFailure =>
+          refusal(null, 'timeout', 'The Session Sync response timed out');
+        if (signal.aborted) return timedOut();
+        let response: Response;
+        try {
+          const sent = await raceAbort(
+            send(`${trimOrigin(config.origin)}${path}`, {
+              method,
+              // `error` is not a valid redirect mode in workerd, which rejects the request before
+              // it is sent. `manual` is valid everywhere and hands back the 3xx unchecked below.
+              redirect: 'manual',
+              headers: {
+                authorization: `Bearer ${config.token}`,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify(body),
+              signal,
+            }),
+            signal,
+            cancelResponseBody
+          );
+          if (sent === ABORTED) return timedOut();
+          response = sent;
+        } catch (error) {
+          // The error is not echoed: a transport message can carry the origin or a header.
+          if (isTimeoutError(error, signal)) return timedOut();
+          return refusal(null, 'transport_error', 'The Session Sync request did not complete');
+        }
+        if (signal.aborted) {
+          cancelResponseBody(response);
+          return responseTimedOut();
+        }
+
+        // The request carries a bearer token, so a redirect target never receives it: a 3xx answer
+        // (or a browser-style opaque redirect with status 0) fails like a transport error.
+        const responseType: string = response.type;
+        if (
+          responseType === 'opaqueredirect' ||
+          (response.status >= 300 && response.status <= 399)
+        ) {
+          cancelResponseBody(response);
+          return refusal(
+            response.status >= 300 ? response.status : null,
+            'transport_error',
+            'The Session Sync request was redirected'
+          );
+        }
+
+        let bytes: Uint8Array | null = null;
+        if (response.body) {
+          const read = await readResponseBody(response.body, signal);
+          if (!read.ok) {
+            if (read.reason === 'too_large')
+              return refusal(response.status, 'invalid_response', 'The response is too large');
+            if (response.status >= 400 && response.status < 500) {
+              return refusal(
+                response.status,
+                'http_error',
+                `The service answered ${response.status}`
+              );
+            }
+            if (read.reason === 'timeout' || signal.aborted) return responseTimedOut();
+            return refusal(null, 'transport_error', 'The Session Sync response stream failed');
+          }
+          bytes = read.bytes;
+        }
+        if (signal.aborted) return responseTimedOut();
+
+        let text: string;
+        try {
+          text =
+            bytes === null
+              ? ''
+              : new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+        } catch {
+          return refusal(response.status, 'invalid_response', 'The response is not valid UTF-8');
+        }
+        let value: unknown;
+        try {
+          value = text === '' ? null : JSON.parse(text);
+        } catch {
+          return refusal(response.status, 'invalid_response', 'The response is not valid JSON');
+        }
+
+        if (!response.ok) {
+          const error = sessionSyncErrorBodySchema.safeParse(value);
+          if (error.success)
+            return refusal(response.status, error.data.error.code, error.data.error.message);
+          return refusal(response.status, 'http_error', `The service answered ${response.status}`);
+        }
+
+        const parsed = parse(value);
+        return parsed === undefined
+          ? refusal(response.status, 'invalid_response', 'The response does not match the contract')
+          : { ok: true, value: parsed };
       },
-      body: JSON.stringify(body),
-      signal,
-    });
-  } catch (error) {
-    // The error is not echoed: a transport message can carry the origin or a header.
-    if (isTimeoutError(error, signal)) {
-      return refusal(null, 'timeout', 'The Session Sync request timed out');
-    }
-    return refusal(null, 'transport_error', 'The Session Sync request did not complete');
-  }
-
-  // The request carries a bearer token, so a redirect target never receives it: a 3xx answer (or a
-  // browser-style opaque redirect with status 0) fails like a transport error.
-  const responseType: string = response.type;
-  if (responseType === 'opaqueredirect' || (response.status >= 300 && response.status <= 399)) {
-    await response.body?.cancel().catch(() => undefined);
-    return refusal(
-      response.status >= 300 ? response.status : null,
-      'transport_error',
-      'The Session Sync request was redirected'
+      config.signal
     );
-  }
-
-  let bytes: Uint8Array | null = null;
-  if (response.body) {
-    try {
-      const read = await readBoundedStream(response.body, MAX_RESPONSE_BYTES);
-      if (!read.ok)
-        return refusal(response.status, 'invalid_response', 'The response is too large');
-      bytes = read.bytes;
-    } catch (error) {
-      if (response.status >= 400 && response.status < 500) {
-        return refusal(response.status, 'http_error', `The service answered ${response.status}`);
-      }
-      if (isTimeoutError(error, signal)) {
-        return refusal(null, 'timeout', 'The Session Sync response timed out');
-      }
-      return refusal(null, 'transport_error', 'The Session Sync response stream failed');
-    }
-  }
-
-  let text: string;
-  try {
-    text =
-      bytes === null
-        ? ''
-        : new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
   } catch {
-    return refusal(response.status, 'invalid_response', 'The response is not valid UTF-8');
+    return config.signal?.aborted === true
+      ? refusal(null, 'timeout', 'The Session Sync request timed out')
+      : refusal(null, 'transport_error', 'The Session Sync request did not complete');
   }
-  let value: unknown;
-  try {
-    value = text === '' ? null : JSON.parse(text);
-  } catch {
-    return refusal(response.status, 'invalid_response', 'The response is not valid JSON');
-  }
-
-  if (!response.ok) {
-    const error = sessionSyncErrorBodySchema.safeParse(value);
-    if (error.success)
-      return refusal(response.status, error.data.error.code, error.data.error.message);
-    return refusal(response.status, 'http_error', `The service answered ${response.status}`);
-  }
-
-  const parsed = parse(value);
-  return parsed === undefined
-    ? refusal(response.status, 'invalid_response', 'The response does not match the contract')
-    : { ok: true, value: parsed };
 }
 
 /**

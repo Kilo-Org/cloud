@@ -1,5 +1,4 @@
 import 'server-only';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { waitUntil } from '@vercel/functions';
 import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
 import {
@@ -74,35 +73,14 @@ const directLifecycleOperation = sql`(
   ))
 )`;
 
-/**
- * The sender generation shared by the heartbeat renewal, the outbox enqueue and
- * the hold reservation.
- *
- * A writer keeps the shared lock until commit once the fence is open. A renewal
- * holds it exclusively until the durable window commits, before calling UTS.
- * The locks order writer commits against the renewal's settled-state read.
- */
-const senderFenceKey = 'web-uts-authority-sender';
-
 const fencedWriters = new WeakSet<DrizzleTransaction>();
-
-async function writerFenceWaitMs(tx: DrizzleTransaction): Promise<number> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
-  );
-  const { rows } = await tx.execute<{ wait_ms: number }>(sql`
-    SELECT ceil(greatest(0, extract(epoch FROM max(held_until) - clock_timestamp()) * 1000))::int
-      AS wait_ms
-    FROM web_uts_authority.uts_web_authority_sender_fences
-  `);
-  return rows[0].wait_ms;
-}
 
 const committedEffects = new WeakMap<DrizzleTransaction, string[]>();
 
 /**
- * An active lease ends the transaction before waiting. Start the entire writer
- * on a new transaction only once the shared fence opens, never replay its work.
+ * Runs a Web authority mutation in one transaction, marking it so outbox writes
+ * are validated through `requireWebAuthorityWriter`, bumping the browser-session
+ * read epoch on commit, and dispatching committed effects to UTS.
  */
 export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
@@ -119,49 +97,35 @@ export async function withWebAuthorityWriter<T>(
     bumpBrowserSessionReadEpoch();
     return value;
   }
-  const deadline = signal ?? AbortSignal.timeout(30_000);
-  for (;;) {
-    deadline.throwIfAborted();
-    const attempt = await database.transaction(async tx => {
-      if (fenced) {
-        const waitMs = await writerFenceWaitMs(tx);
-        if (waitMs > 0) return { kind: 'wait' as const, waitMs };
-        deadline.throwIfAborted();
-        fencedWriters.add(tx);
-      }
-      const operations: string[] = [];
-      if (copy) committedEffects.set(tx, operations);
-      return { kind: 'written' as const, value: await work(tx), operations };
-    });
-    if (attempt.kind === 'written') {
-      // Invalidate any in-flight same-request auth reuse at the DB commit boundary.
-      bumpBrowserSessionReadEpoch();
-      if (attempt.operations.length > 0) {
-        if (awaitDelivery) {
-          // Callers that immediately follow with a mirror settle (e.g. first-time WorkOS relink)
-          // await the bounded 2s push so queued effects clear before `settleMirror` checks
-          // `pending_authority`, avoiding a spurious 503 retry on first SSO login.
-          await pushCommittedWebAuthority(attempt.operations).catch(error =>
-            console.warn('[uts-web-authority] committed effects delivery failed', error)
-          );
-        } else {
-          // The outbox rows are committed and the cron drain backs delivery, so remote UTS latency
-          // must not stall this request. Keep a rejection handler so background failures never
-          // surface as unhandled rejections.
-          waitUntil(
-            pushCommittedWebAuthority(attempt.operations).catch(error =>
-              console.warn(
-                '[uts-web-authority] background committed effects delivery failed',
-                error
-              )
-            )
-          );
-        }
-      }
-      return attempt.value;
+  signal?.throwIfAborted();
+  const attempt = await database.transaction(async tx => {
+    if (fenced) fencedWriters.add(tx);
+    const operations: string[] = [];
+    if (copy) committedEffects.set(tx, operations);
+    return { value: await work(tx), operations };
+  });
+  // Invalidate any in-flight same-request auth reuse at the DB commit boundary.
+  bumpBrowserSessionReadEpoch();
+  if (attempt.operations.length > 0) {
+    if (awaitDelivery) {
+      // Callers that immediately follow with a mirror settle (e.g. first-time WorkOS relink)
+      // await the bounded 2s push so queued effects clear before `settleMirror` checks
+      // `pending_authority`, avoiding a spurious 503 retry on first SSO login.
+      await pushCommittedWebAuthority(attempt.operations).catch(error =>
+        console.warn('[uts-web-authority] committed effects delivery failed', error)
+      );
+    } else {
+      // The outbox rows are committed and the cron drain backs delivery, so remote UTS latency
+      // must not stall this request. Keep a rejection handler so background failures never
+      // surface as unhandled rejections.
+      waitUntil(
+        pushCommittedWebAuthority(attempt.operations).catch(error =>
+          console.warn('[uts-web-authority] background committed effects delivery failed', error)
+        )
+      );
     }
-    await sleep(attempt.waitMs, undefined, { signal: deadline });
   }
+  return attempt.value;
 }
 
 export class UnfencedWebAuthorityWriterError extends Error {
@@ -173,34 +137,6 @@ export class UnfencedWebAuthorityWriterError extends Error {
 
 function requireWebAuthorityWriter(tx: DrizzleTransaction): void {
   if (!fencedWriters.has(tx)) throw new UnfencedWebAuthorityWriterError();
-}
-
-/** Records a renewal window in the transaction holding the exclusive sender lock. */
-export async function armWebAuthoritySenderFence(
-  tx: DrizzleTransaction,
-  renewalId: string,
-  untilMs: number
-): Promise<void> {
-  await tx.execute(sql`
-    WITH expired AS (
-      DELETE FROM web_uts_authority.uts_web_authority_sender_fences
-      WHERE held_until <= clock_timestamp()
-    )
-    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
-    VALUES (${renewalId}::uuid, to_timestamp(${untilMs} / 1000.0))
-  `);
-}
-
-/** Removes a known-unused renewal window by ID. */
-export async function clearWebAuthoritySenderFence(renewalId: string): Promise<void> {
-  await db.execute(sql`
-    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
-    WHERE renewal_id = ${renewalId}::uuid
-  `);
-}
-
-export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${senderFenceKey}, 0))`);
 }
 
 export function userAuthorityActor(id: string | null | undefined, fallback: string): string {

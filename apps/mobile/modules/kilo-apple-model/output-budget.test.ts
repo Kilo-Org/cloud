@@ -6,6 +6,7 @@ import { fileURLToPath, URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
+import { NATIVE_TOOL_SCHEMA_LIMITS } from '../../src/lib/chat/native-tool-schema-bounds';
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
 
 const moduleSource = readFileSync(
@@ -70,6 +71,24 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(inferSource).toContain('usageSource == "reported"');
   expect(inferSource).toContain('outputTokens >= responseLimit');
   expect(inferSource).toContain('completion.stop = "maxTokens"');
+
+  const toolsSource = swiftFunctionSource('tools');
+  expect(toolsSource).toContain('ToolSchema.decodeBounded');
+
+  const toolSchemaSource = readFileSync(
+    new URL('ios/AppleModelToolSchema.swift', import.meta.url),
+    'utf8'
+  );
+  expect(toolSchemaSource).toContain('static let maxRawBytes = 32 * 1024');
+  expect(NATIVE_TOOL_SCHEMA_LIMITS.maxRawBytes).toBe(32 * 1024);
+  expect(toolSchemaSource).toContain(`static let maxDepth = ${NATIVE_TOOL_SCHEMA_LIMITS.maxDepth}`);
+  expect(toolSchemaSource).toContain(`static let maxNodes = ${NATIVE_TOOL_SCHEMA_LIMITS.maxNodes}`);
+  expect(toolSchemaSource).toContain(
+    `static let maxNameBytes = ${NATIVE_TOOL_SCHEMA_LIMITS.maxNameBytes}`
+  );
+  expect(toolSchemaSource).toContain(
+    `static let maxChoices = ${NATIVE_TOOL_SCHEMA_LIMITS.maxChoices}`
+  );
 });
 
 // The skip decision and the compiler the body receives come from the one probe
@@ -77,6 +96,7 @@ it('uses the counted transcript budget for generation and reported truncation', 
 if (toolchain === undefined) {
   it.skip('executes the native budget boundary checks');
   it.skip('executes bounded native recovery checks');
+  it.skip('executes bounded native tool schema checks');
 } else {
   it('executes the native budget boundary checks', () => {
     runSwiftChecks(toolchain, {
@@ -91,6 +111,14 @@ if (toolchain === undefined) {
       prefix: 'apple-model-retry-',
       binaryName: 'retry-tests',
       sources: ['ios/AppleModelRetry.swift', 'tests/AppleModelRetryTests.swift'],
+    });
+  });
+
+  it('executes bounded native tool schema checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-tool-schema-',
+      binaryName: 'tool-schema-tests',
+      sources: ['ios/AppleModelToolSchema.swift', 'tests/AppleModelToolSchemaTests.swift'],
     });
   });
 }

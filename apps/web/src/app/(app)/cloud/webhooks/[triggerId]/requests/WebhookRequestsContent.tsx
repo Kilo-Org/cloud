@@ -1,6 +1,6 @@
 'use client';
 
-import React, { use, useState, useCallback } from 'react';
+import React, { use, useState, useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import Link from 'next/link';
@@ -138,6 +138,87 @@ function headersForDisplay(request: EnrichedCapturedRequest | AdminWebhookReques
   return isAdminSummary(request)
     ? Object.fromEntries(request.headers.map(header => [header.name, header.valueMask]))
     : request.headers;
+}
+
+export function formatRequestBody(body: string): string {
+  try {
+    const parsed = JSON.parse(body);
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return body || '(empty)';
+  }
+}
+
+export function WebhookRequestDetails({
+  request,
+  defaultOpen = false,
+}: {
+  request: EnrichedCapturedRequest | AdminWebhookRequestSummary;
+  defaultOpen?: boolean;
+}) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
+  const isScheduled = request.triggerSource === 'scheduled';
+  const formattedHeaders = useMemo(
+    () => (isOpen && !isScheduled ? JSON.stringify(headersForDisplay(request), null, 2) : null),
+    [isOpen, isScheduled, request]
+  );
+  const formattedBody = useMemo(() => {
+    if (!isOpen || isScheduled || isAdminSummary(request)) return null;
+    return formatRequestBody(request.body);
+  }, [isOpen, isScheduled, request]);
+
+  return (
+    <details
+      open={isOpen}
+      className="shrink-0 overflow-auto rounded-md border p-3 open:max-h-[35%]"
+      onToggle={event => setIsOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-sm font-medium">Request details</summary>
+      <div className="mt-3 space-y-4">
+        {isScheduled ? (
+          /* Scheduled trigger — no meaningful headers/body */
+          <div className="text-muted-foreground text-sm">
+            <p>
+              Scheduled trigger fired at{' '}
+              <span className="font-mono">
+                {format(new Date(request.timestamp), 'MMM d, yyyy h:mm:ss a')}
+              </span>
+            </p>
+            <p className="mt-1 text-xs">
+              The rendered prompt sent to the bot is not currently stored.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Headers */}
+            <div>
+              <p className="mb-2 text-sm font-medium">Headers</p>
+              <pre tabIndex={0} className="bg-muted max-h-48 overflow-auto rounded-md p-3 text-xs">
+                <code>{formattedHeaders}</code>
+              </pre>
+            </div>
+
+            {/* Body */}
+            <div>
+              <p className="mb-2 text-sm font-medium">Body</p>
+              {isAdminSummary(request) ? (
+                <p className="text-muted-foreground text-xs">
+                  Payload body length: {request.bodyByteLength} bytes
+                </p>
+              ) : (
+                <pre
+                  tabIndex={0}
+                  className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs"
+                >
+                  <code>{formattedBody}</code>
+                </pre>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  );
 }
 
 export function WebhookRequestsContent({
@@ -600,68 +681,7 @@ export function WebhookRequestsContent({
                               Session viewer access is required to view execution logs.
                             </p>
                           )}
-                          <details className="shrink-0 overflow-auto rounded-md border p-3 open:max-h-[35%]">
-                            <summary className="cursor-pointer text-sm font-medium">
-                              Request details
-                            </summary>
-                            <div className="mt-3 space-y-4">
-                              {request.triggerSource === 'scheduled' ? (
-                                /* Scheduled trigger — no meaningful headers/body */
-                                <div className="text-muted-foreground text-sm">
-                                  <p>
-                                    Scheduled trigger fired at{' '}
-                                    <span className="font-mono">
-                                      {format(new Date(request.timestamp), 'MMM d, yyyy h:mm:ss a')}
-                                    </span>
-                                  </p>
-                                  <p className="mt-1 text-xs">
-                                    The rendered prompt sent to the bot is not currently stored.
-                                  </p>
-                                </div>
-                              ) : (
-                                <>
-                                  {/* Headers */}
-                                  <div>
-                                    <p className="mb-2 text-sm font-medium">Headers</p>
-                                    <pre
-                                      tabIndex={0}
-                                      className="bg-muted max-h-48 overflow-auto rounded-md p-3 text-xs"
-                                    >
-                                      <code>
-                                        {JSON.stringify(headersForDisplay(request), null, 2)}
-                                      </code>
-                                    </pre>
-                                  </div>
-
-                                  {/* Body */}
-                                  <div>
-                                    <p className="mb-2 text-sm font-medium">Body</p>
-                                    {isAdminSummary(request) ? (
-                                      <p className="text-muted-foreground text-xs">
-                                        Payload body length: {request.bodyByteLength} bytes
-                                      </p>
-                                    ) : (
-                                      <pre
-                                        tabIndex={0}
-                                        className="bg-muted max-h-64 overflow-auto rounded-md p-3 text-xs"
-                                      >
-                                        <code>
-                                          {(() => {
-                                            try {
-                                              const parsed = JSON.parse(request.body);
-                                              return JSON.stringify(parsed, null, 2);
-                                            } catch {
-                                              return request.body || '(empty)';
-                                            }
-                                          })()}
-                                        </code>
-                                      </pre>
-                                    )}
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          </details>
+                          <WebhookRequestDetails request={request} />
                         </DialogContent>
                       </Dialog>
                     </TableCell>

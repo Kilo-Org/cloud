@@ -2026,7 +2026,8 @@ necessary STS grants. A signed, scoped
 `accept_by` as the absolute freshness cutoff. The receiver accepts it only in
 `clock < accept_by <= clock + 15,250 ms`, so 15,250 ms is the acceptance ceiling, not a granted
 lifetime. Web sends the primary clock plus 14,500 ms (the 15,000 ms window less 250 ms of signed
-skew on each side) and fences its own writers 1,000 ms past it. Transit time always shortens the
+skew on each side) after verifying outbox health and unsettled intents without blocking concurrent
+writers. Transit time always shortens the
 receiver's remaining window; clock skew can move it either way, since a Web clock ahead of UTS
 lengthens it up to the 15,250 ms ceiling and a Web clock behind shortens it (migrations 0064 and
 0013; the retired boolean writer's 150 seconds was invalidated with the former). The same scope

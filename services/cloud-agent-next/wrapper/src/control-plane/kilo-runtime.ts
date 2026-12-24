@@ -36,6 +36,7 @@ import {
   type KiloFeedEvent,
 } from './kilo-event-feed.js';
 import { logToFile, withTimeoutAndAbort } from '../utils.js';
+import { createSecretRedactor } from '../redact-output.js';
 import {
   createKiloMemoryHold,
   workloadMemorySampler,
@@ -50,6 +51,20 @@ import {
 import type { readSessionSnapshot } from './session-snapshot.js';
 import type { ExecutionIdentity, ExecutionFailure, ExecutionRetry } from './session-supervisor.js';
 import { writeCloudAgentRulesFile } from '../cloud-agent-rules-file.js';
+import {
+  closePinnedDescriptor,
+  ensureTrustedChildDirectory,
+  ensureTrustedSymlinkAt,
+  pinTrustedHome,
+  writeTrustedFileAt,
+  type TrustedOwner,
+} from './sandbox-files.js';
+import {
+  ensureWorkloadHome,
+  handOverWorkspace,
+  separatesFromWrapper,
+  type WorkloadIdentity,
+} from './workload-identity.js';
 import type { AgentSandboxProvider } from '../../../src/shared/sandbox-provider.js';
 import {
   createKiloServerCredential,
@@ -61,6 +76,8 @@ import {
 
 const PIDFILE_SUFFIX = '.pid.json';
 const KILO_STARTUP_OUTPUT_LIMIT = 65_536;
+/** Bound waiting for buffered startup stderr to drain after the process exits. */
+const KILO_STDERR_FLUSH_MS = 250;
 /** Stop a replaced runtime within this bound; the wrapper's own cleanup budget. */
 const KILO_STOP_TIMEOUT_MS = 30_000;
 /** Watchdog granularity: six checks per silence window detects the 30 s rule promptly. */
@@ -239,7 +256,11 @@ export function kiloServerPort(server: KiloServer | undefined): number | undefin
 export type KiloProcessSpawnInput = {
   directory: string;
   env: Record<string, string>;
+  /** Env keys whose values are secrets; redacted from startup stderr by value. */
+  secretEnvKeys?: readonly string[];
   workload?: ControlWorkload;
+  /** Unprivileged OS identity for spawning `kilo serve`; drops wrapper privileges when active. */
+  workloadIdentity?: WorkloadIdentity;
   onProcessScope?: (scope: OwnedProcessScope) => void;
   /** Aborts a hung startup; the spawner stops the process before rejecting. */
   signal?: AbortSignal;
@@ -325,25 +346,64 @@ export async function defaultSpawnKiloProcess(
   deps: KiloProcessSpawnDeps = {}
 ): Promise<KiloProcess> {
   const backend = deps.harness ?? runtimeHarness();
+  const workloadIdentity =
+    input.workloadIdentity !== undefined && separatesFromWrapper(input.workloadIdentity)
+      ? input.workloadIdentity
+      : undefined;
+  if (
+    workloadIdentity !== undefined &&
+    process.getuid?.() === 0 &&
+    (!input.env.HOME || input.env.HOME.length === 0)
+  ) {
+    ensureWorkloadHome(workloadIdentity);
+  }
+  const baseEnv: Record<string, string> =
+    workloadIdentity === undefined
+      ? input.env
+      : {
+          ...input.env,
+          HOME:
+            input.env.HOME && input.env.HOME.length > 0 ? input.env.HOME : workloadIdentity.home,
+          USER: workloadIdentity.user,
+          LOGNAME: workloadIdentity.user,
+        };
   const env =
-    backend.kind === 'kilo2' ? await prepareKilo2RuntimeEnvironment(input.env) : input.env;
+    backend.kind === 'kilo2'
+      ? await prepareKilo2RuntimeEnvironment(
+          baseEnv,
+          workloadIdentity === undefined ? undefined : { workload: workloadIdentity }
+        )
+      : baseEnv;
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
   const processes = (deps.createScope ?? createOwnedProcessScope)(placement);
   input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
-  const preparedEnv = prepareKiloServerSpawnEnv(env);
+  const preparedEnv = prepareKiloServerSpawnEnv(
+    env,
+    workloadIdentity === undefined
+      ? undefined
+      : { owner: { uid: workloadIdentity.uid, gid: workloadIdentity.gid } }
+  );
   const postGateEnv: Record<string, string> = {};
   if (preparedEnv.env.BUN_OPTIONS !== undefined) {
     postGateEnv.BUN_OPTIONS = preparedEnv.env.BUN_OPTIONS;
   }
   if (preparedEnv.env.BASH_ENV !== undefined) postGateEnv.BASH_ENV = preparedEnv.env.BASH_ENV;
   if (preparedEnv.env.ENV !== undefined) postGateEnv.ENV = preparedEnv.env.ENV;
+  const redact = createSecretRedactor(
+    input.env,
+    [preparedEnv.env, credential.env],
+    input.secretEnvKeys ?? []
+  );
   // Own process group via the owned-process scope's detached spawn.
   let proc: ReturnType<typeof processes.spawn>;
   try {
     proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
       cwd: input.directory,
+      ...(workloadIdentity === undefined
+        ? {}
+        : { uid: workloadIdentity.uid, gid: workloadIdentity.gid }),
       env: {
         ...preparedEnv.env,
         ...credential.env,
@@ -354,11 +414,15 @@ export async function defaultSpawnKiloProcess(
     preparedEnv.cleanup();
     throw error;
   }
-  proc.stderr.resume();
   const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
+      let stderr = '';
+      let stderrTruncated = false;
+      let stderrFinished = false;
+      let exitFlushTimer: ReturnType<typeof setTimeout> | undefined;
+      let exitFinish: (() => void) | undefined;
       const onAbort = (): void => fail(new Error('Kilo server startup aborted'));
       const onData = (chunk: Buffer): void => {
         output = (output + chunk.toString()).slice(-KILO_STARTUP_OUTPUT_LIMIT);
@@ -368,10 +432,73 @@ export async function defaultSpawnKiloProcess(
           resolve(match[1]);
         }
       };
-      const onExit = (): void => fail(new Error('Kilo server exited before startup'));
+      const onStderr = (chunk: Buffer): void => {
+        const next = stderr + chunk.toString();
+        if (next.length > KILO_STARTUP_OUTPUT_LIMIT) {
+          stderrTruncated = true;
+          stderr = next.slice(-KILO_STARTUP_OUTPUT_LIMIT);
+        } else {
+          stderr = next;
+        }
+      };
+      const onStderrFinished = (): void => {
+        stderrFinished = true;
+      };
+      const withStderrTail = (message: string): string => {
+        let tail = stderr;
+        if (stderrTruncated) {
+          const newline = tail.indexOf('\n');
+          tail = newline === -1 ? '' : tail.slice(newline + 1);
+        }
+        const redacted = redact(tail).trim();
+        return redacted.length === 0 ? message : `${message}\nKilo server stderr:\n${redacted}`;
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+        const failExit = (): void => {
+          fail(
+            new Error(
+              withStderrTail(
+                `Kilo server exited before startup (code=${code ?? 'null'}, signal=${signal ?? 'null'})`
+              )
+            )
+          );
+        };
+        if (stderrFinished) {
+          failExit();
+          return;
+        }
+        exitFinish = failExit;
+        proc.stderr.once('end', failExit);
+        proc.stderr.once('close', failExit);
+        exitFlushTimer = setTimeout(failExit, KILO_STDERR_FLUSH_MS);
+        exitFlushTimer.unref?.();
+      };
+      const onError = (error: Error): void => {
+        const errorCode = (error as NodeJS.ErrnoException).code;
+        const base = error.message.length > 0 ? error.message : 'unknown error';
+        const detail =
+          typeof errorCode === 'string' && errorCode.length > 0 && !base.includes(errorCode)
+            ? `${base} (${errorCode})`
+            : base;
+        fail(new Error(withStderrTail(`Kilo server failed to start: ${detail}`), { cause: error }));
+      };
       const cleanup = (): void => {
+        if (exitFlushTimer !== undefined) {
+          clearTimeout(exitFlushTimer);
+          exitFlushTimer = undefined;
+        }
+        if (exitFinish !== undefined) {
+          proc.stderr.removeListener('end', exitFinish);
+          proc.stderr.removeListener('close', exitFinish);
+          exitFinish = undefined;
+        }
+        proc.stderr.removeListener('end', onStderrFinished);
+        proc.stderr.removeListener('close', onStderrFinished);
         proc.stdout.removeListener('data', onData);
+        proc.stderr.removeListener('data', onStderr);
+        proc.stderr.resume();
         proc.removeListener('exit', onExit);
+        proc.off('error', onError);
         input.signal?.removeEventListener('abort', onAbort);
       };
       const fail = (error: Error): void => {
@@ -379,8 +506,11 @@ export async function defaultSpawnKiloProcess(
         reject(error);
       };
       proc.stdout.on('data', onData);
+      proc.stderr.on('data', onStderr);
+      proc.stderr.once('end', onStderrFinished);
+      proc.stderr.once('close', onStderrFinished);
       proc.once('exit', onExit);
-      proc.on('error', () => fail(new Error('Kilo server failed to start')));
+      proc.on('error', onError);
       input.signal?.addEventListener('abort', onAbort, { once: true });
       if (input.signal?.aborted) onAbort();
     });
@@ -414,8 +544,12 @@ export async function defaultSpawnKiloProcess(
 export type KiloRuntimeOptions = {
   directory: string;
   env: Record<string, string>;
+  /** Env keys whose values are secrets; redacted from startup stderr by value. */
+  secretEnvKeys?: readonly string[];
   timers: ControlPlaneTimers;
   workload?: ControlWorkload;
+  /** Unprivileged OS identity for spawning `kilo serve` and owning its HOME/worktree. */
+  workloadIdentity?: WorkloadIdentity;
   pidfileDirectory: string;
   log?: (message: string) => void;
   onNativeDiagnostic?: ControlDiagnosticReporter;
@@ -462,7 +596,8 @@ export type KiloRuntimeOptions = {
     env: Record<string, string>,
     directory: string,
     sandboxProvider?: AgentSandboxProvider,
-    artifacts?: boolean
+    artifacts?: boolean,
+    workloadIdentity?: WorkloadIdentity
   ) => Promise<void>;
 };
 
@@ -653,46 +788,177 @@ async function defaultIsIdle(
  * rules before Kilo starts. Kilo reads both from disk, and a route with no git
  * and no setup commands never created the worktree directory itself.
  */
+function ensurePinnedDirectory(
+  target: string,
+  homePin: { fd: number; path: string } | undefined,
+  ownership: { allowedUid?: number; owner?: TrustedOwner }
+): { fd: number; path: string; ownsFd: boolean } {
+  const resolvedTarget = path.resolve(target);
+  if (homePin !== undefined) {
+    if (resolvedTarget === homePin.path) {
+      return { fd: homePin.fd, path: homePin.path, ownsFd: false };
+    }
+    if (resolvedTarget.startsWith(`${homePin.path}${path.sep}`)) {
+      const segments = path
+        .relative(homePin.path, resolvedTarget)
+        .split(path.sep)
+        .filter(segment => segment.length > 0);
+      let currentFd = homePin.fd;
+      let currentPath = homePin.path;
+      let ownsFd = false;
+      try {
+        for (const segment of segments) {
+          const nextFd = ensureTrustedChildDirectory(currentFd, segment, {
+            lexicalParent: currentPath,
+            ...ownership,
+          });
+          if (ownsFd) closePinnedDescriptor(currentFd);
+          currentFd = nextFd;
+          currentPath = path.join(currentPath, segment);
+          ownsFd = true;
+        }
+        return { fd: currentFd, path: currentPath, ownsFd };
+      } catch (error) {
+        if (ownsFd) closePinnedDescriptor(currentFd);
+        throw error;
+      }
+    }
+  }
+  const pin = pinTrustedHome(
+    resolvedTarget,
+    ownership.allowedUid === undefined ? {} : { allowedUid: ownership.allowedUid }
+  );
+  return { fd: pin.fd, path: pin.path, ownsFd: true };
+}
+
 export async function prepareKiloFilesystem(
   env: Record<string, string>,
   directory: string,
   sandboxProvider?: AgentSandboxProvider,
-  artifacts?: boolean
+  artifacts?: boolean,
+  workloadIdentity?: WorkloadIdentity
 ): Promise<void> {
-  const home = env.HOME;
-  if (home !== undefined && home.length > 0) {
-    await writeCloudAgentRulesFile(home, {
-      bashDefaultTimeoutMs: env.KILO_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS,
-      ...(sandboxProvider ? { sandboxProvider } : {}),
-      ...(artifacts ? { artifacts } : {}),
-    });
-  }
-  const dataHome = env.XDG_DATA_HOME;
-  if (dataHome !== undefined && dataHome.length > 0) {
-    const authDirectory = path.join(dataHome, runtimeHarness().dataDirectory);
-    await fsp.mkdir(authDirectory, { recursive: true, mode: 0o700 });
-    await fsp.writeFile(path.join(authDirectory, 'auth.json'), env.KILO_AUTH_CONTENT ?? '', {
-      mode: 0o600,
-    });
-    // `gh` looks for extensions under `$XDG_DATA_HOME/gh/extensions`, while the
-    // runtime HOME is per worktree and starts empty. Expose the image-baked
-    // gh-stack extension through that path. An existing link (or an upgrade the
-    // agent installed) is left untouched.
-    const extensionsDirectory = path.join(dataHome, 'gh', 'extensions');
-    await fsp.mkdir(extensionsDirectory, { recursive: true });
-    const ghStackLink = path.join(extensionsDirectory, GH_STACK_EXTENSION_NAME);
-    try {
-      await fsp.lstat(ghStackLink);
-    } catch {
-      const ghStackSource = path.join(GH_STACK_EXTENSIONS_ROOT, GH_STACK_EXTENSION_NAME);
-      await fsp.symlink(ghStackSource, ghStackLink, 'dir');
+  const workload =
+    workloadIdentity !== undefined && separatesFromWrapper(workloadIdentity)
+      ? workloadIdentity
+      : undefined;
+  const allowedUid = workload?.uid;
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
+  const ownership = {
+    ...(allowedUid === undefined ? {} : { allowedUid }),
+    ...(owner === undefined ? {} : { owner }),
+  };
+  const home = env.HOME !== undefined && env.HOME.length > 0 ? env.HOME : workload?.home;
+  const homePin =
+    home !== undefined && home.length > 0
+      ? pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid })
+      : undefined;
+  try {
+    if (homePin !== undefined) {
+      await writeCloudAgentRulesFile(
+        homePin.path,
+        {
+          bashDefaultTimeoutMs: env.KILO_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS,
+          ...(sandboxProvider ? { sandboxProvider } : {}),
+          ...(artifacts ? { artifacts } : {}),
+        },
+        ownership
+      );
     }
+    const dataHome = env.XDG_DATA_HOME;
+    if (dataHome !== undefined && dataHome.length > 0) {
+      const dataHomePin = ensurePinnedDirectory(dataHome, homePin, ownership);
+      try {
+        const dataSubdir = runtimeHarness().dataDirectory;
+        const authDirFd = ensureTrustedChildDirectory(dataHomePin.fd, dataSubdir, {
+          lexicalParent: dataHomePin.path,
+          ...ownership,
+        });
+        try {
+          writeTrustedFileAt(authDirFd, 'auth.json', env.KILO_AUTH_CONTENT ?? '', {
+            createMode: 0o600,
+            lexicalParent: path.join(dataHomePin.path, dataSubdir),
+            ...ownership,
+          });
+        } finally {
+          closePinnedDescriptor(authDirFd);
+        }
+        // `gh` looks for extensions under `$XDG_DATA_HOME/gh/extensions`, while the
+        // runtime HOME is per worktree and starts empty. Expose the image-baked
+        // gh-stack extension through that path. An existing link (or an upgrade the
+        // agent installed) is left untouched.
+        const ghFd = ensureTrustedChildDirectory(dataHomePin.fd, 'gh', {
+          lexicalParent: dataHomePin.path,
+          ...ownership,
+        });
+        let extensionsFd: number | null = null;
+        try {
+          const ghPath = path.join(dataHomePin.path, 'gh');
+          extensionsFd = ensureTrustedChildDirectory(ghFd, 'extensions', {
+            lexicalParent: ghPath,
+            ...ownership,
+          });
+          const ghStackSource = path.join(GH_STACK_EXTENSIONS_ROOT, GH_STACK_EXTENSION_NAME);
+          ensureTrustedSymlinkAt(extensionsFd, GH_STACK_EXTENSION_NAME, ghStackSource, {
+            lexicalParent: path.join(ghPath, 'extensions'),
+            ...(owner === undefined ? {} : { owner }),
+          });
+        } finally {
+          if (extensionsFd !== null) closePinnedDescriptor(extensionsFd);
+          closePinnedDescriptor(ghFd);
+        }
+      } finally {
+        if (dataHomePin.ownsFd) closePinnedDescriptor(dataHomePin.fd);
+      }
+    }
+    const extraXdgDirs = [
+      env.XDG_RUNTIME_DIR,
+      ...(owner === undefined ? [] : [env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_STATE_HOME]),
+    ].filter((value): value is string => value !== undefined && value.length > 0);
+    for (const xdgDir of extraXdgDirs) {
+      const pin = ensurePinnedDirectory(xdgDir, homePin, ownership);
+      try {
+        if (owner !== undefined && pin.ownsFd && homePin === undefined) {
+          fs.fchownSync(pin.fd, owner.uid, owner.gid);
+        }
+      } finally {
+        if (pin.ownsFd) closePinnedDescriptor(pin.fd);
+      }
+    }
+    const dirStat = await fsp.lstat(directory).catch(() => null);
+    if (dirStat !== null && !dirStat.isDirectory()) {
+      throw Object.assign(new Error(`Refusing non-directory workspace ${directory}`), {
+        code: dirStat.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR',
+      });
+    }
+    await fsp.mkdir(directory, { recursive: true });
+
+    if (workload !== undefined && process.getuid?.() === 0) {
+      if (homePin !== undefined) {
+        await handOverWorkspace(workload, homePin.path);
+      }
+      for (const xdgDir of [
+        env.XDG_DATA_HOME,
+        env.XDG_CONFIG_HOME,
+        env.XDG_CACHE_HOME,
+        env.XDG_STATE_HOME,
+        env.XDG_RUNTIME_DIR,
+      ]) {
+        if (xdgDir === undefined || xdgDir.length === 0) continue;
+        const resolved = path.resolve(xdgDir);
+        const insideHome =
+          homePin !== undefined &&
+          (resolved === homePin.path || resolved.startsWith(`${homePin.path}${path.sep}`));
+        if (!insideHome) await handOverWorkspace(workload, resolved);
+      }
+      await handOverWorkspace(workload, directory);
+    }
+  } finally {
+    if (homePin !== undefined) closePinnedDescriptor(homePin.fd);
   }
-  const runtimeDir = env.XDG_RUNTIME_DIR;
-  if (runtimeDir !== undefined && runtimeDir.length > 0) {
-    await fsp.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-  }
-  await fsp.mkdir(directory, { recursive: true });
 }
 
 export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
@@ -1091,7 +1357,13 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     // Spec §7 pre-spawn filesystem: Kilo reads auth.json from disk, and a route
     // with no git and no setup commands never created the worktree directory.
     const env = options.env;
-    await prepareFilesystem(env, options.directory, options.sandboxProvider, options.artifacts);
+    await prepareFilesystem(
+      env,
+      options.directory,
+      options.sandboxProvider,
+      options.artifacts,
+      options.workloadIdentity
+    );
     if (currentPhase() === 'stopped') throw new Error('Kilo runtime is shutting down');
     const controller = new AbortController();
     startAbort = controller;
@@ -1105,7 +1377,9 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
         directory: options.directory,
         env,
         signal: controller.signal,
+        ...(options.secretEnvKeys ? { secretEnvKeys: options.secretEnvKeys } : {}),
         ...(options.workload ? { workload: options.workload } : {}),
+        ...(options.workloadIdentity ? { workloadIdentity: options.workloadIdentity } : {}),
         onProcessScope: scope => {
           latestScope = scope;
         },
@@ -1542,6 +1816,7 @@ export type KiloRuntimesOptions = Omit<
   KiloRuntimeOptions,
   | 'directory'
   | 'env'
+  | 'secretEnvKeys'
   | 'pidfileDirectory'
   | 'onRestart'
   | 'onUnavailable'
@@ -1572,6 +1847,7 @@ export type KiloRuntimes = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
   get(key: string): KiloRuntime | undefined;
@@ -1764,35 +2040,35 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
 
   const anySuspected = (): boolean => [...runtimes.values()].some(runtime => runtime.isSuspected());
 
+  function join(existing: KiloRuntime, env: Record<string, string>): Promise<Harness> {
+    // One runtime holds one credential source: a proxy handle and a legacy
+    // alias must never share it. Compare presence only; a proxy handle's
+    // grant id or string is deliberately ignored.
+    if (
+      isProxyHandleToken(existing.env.KILOCODE_TOKEN) !== isProxyHandleToken(env.KILOCODE_TOKEN)
+    ) {
+      throw new KiloWorktreeCredentialClassMismatchError();
+    }
+    // A runtime is shared by every route on its key: reuse only when the
+    // materialized servers are unchanged.
+    if (mcpConfigurationSignature(existing.env) !== mcpConfigurationSignature(env)) {
+      throw new KiloWorktreeMcpMismatchError();
+    }
+    // The generated authorization policy travels with the runtime process.
+    // A route whose prepared policy differs must fail instead of running
+    // under the policy of the route that started the runtime.
+    if (
+      authorizationConfigurationSignature(existing.env) !== authorizationConfigurationSignature(env)
+    ) {
+      throw new KiloWorktreePolicyMismatchError();
+    }
+    return existing.ensure();
+  }
+
   return {
     async ensure(input) {
       const existing = runtimes.get(input.key);
-      if (existing && !existing.isUnavailable()) {
-        // One runtime holds one credential source: a proxy handle and a legacy
-        // alias must never share it. Compare presence only; a proxy handle's
-        // grant id or string is deliberately ignored.
-        if (
-          isProxyHandleToken(existing.env.KILOCODE_TOKEN) !==
-          isProxyHandleToken(input.env.KILOCODE_TOKEN)
-        ) {
-          throw new KiloWorktreeCredentialClassMismatchError();
-        }
-        // A runtime is shared by every route on its key: reuse only when the
-        // materialized servers are unchanged.
-        if (mcpConfigurationSignature(existing.env) !== mcpConfigurationSignature(input.env)) {
-          throw new KiloWorktreeMcpMismatchError();
-        }
-        // The generated authorization policy travels with the runtime process.
-        // A route whose prepared policy differs must fail instead of running
-        // under the policy of the route that started the runtime.
-        if (
-          authorizationConfigurationSignature(existing.env) !==
-          authorizationConfigurationSignature(input.env)
-        ) {
-          throw new KiloWorktreePolicyMismatchError();
-        }
-        return existing.ensure();
-      }
+      if (existing && !existing.isUnavailable()) return join(existing, input.env);
       if (existing) {
         // Retire the old runtime before awaiting its shutdown: a second session
         // on the same key must not see the shutting-down runtime (`stopped`
@@ -1800,12 +2076,17 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
         // `retireDirectory` already delete before shutting down.
         runtimes.delete(input.key);
         await existing.shutdown();
+        // Another session on the key can have started the replacement during
+        // the shutdown. Creating a second one would orphan its Kilo server.
+        const replacement = runtimes.get(input.key);
+        if (replacement) return join(replacement, input.env);
       }
       const runtime = createRuntime({
         ...options,
         directory: input.directory,
         env: input.env,
         pidfileDirectory,
+        ...(input.secretEnvKeys ? { secretEnvKeys: input.secretEnvKeys } : {}),
         ...(input.workload ? { workload: input.workload } : {}),
         onEvent: event => options.onEvent?.({ ...event, runtimeKey: input.key }),
         onHarnessActivity: event =>

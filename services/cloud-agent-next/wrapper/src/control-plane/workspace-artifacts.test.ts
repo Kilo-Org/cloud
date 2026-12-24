@@ -502,6 +502,22 @@ describe('workspace artifact synchronizer scan rules', () => {
     }
   });
 
+  it('escapes control characters of a rejected name in its diagnostic', async () => {
+    const fixture = await createFixture();
+    try {
+      const sync = await fixture.startBaseline();
+      const name = 'report\nforged log line\u001b[2J.txt';
+      await fsp.writeFile(path.join(fixture.artifacts, name), 'x');
+      await sync.flush(5_000);
+      expect(fixture.client.puts).toEqual([]);
+      expect(fixture.diagnostics).toEqual([
+        'workspace artifact skipped: report\\u{a}forged log line\\u{1b}[2J.txt (invalid_character)',
+      ]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it('skips files over the per-file cap without publishing or deleting them', async () => {
     const fixture = await createFixture();
     try {

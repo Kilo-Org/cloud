@@ -15,6 +15,11 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   getStripeClient: () => getStripeClient(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/stripe-seat-line-items', () => ({
+  isSeatLineItem: (item: { id?: string }) =>
+    item.id === 'si_seat' || item.id === 'si_paid_seat' || item.id === 'si_free_seat',
+  SEAT_PRICE_IDS: new Set(['price_paid_seat']),
+}));
 
 const chain = {
   from: (): unknown => chain,
@@ -33,11 +38,24 @@ function purchase(organizationId: string, subscriptionId: string) {
   };
 }
 
+const DEFAULT_PERIOD_END = Math.floor(Date.parse('2026-09-01T00:00:00.000Z') / 1000);
+
 function subscription(id: string, overrides: Partial<Stripe.Subscription> = {}) {
   return {
     id,
     status: 'active',
     ended_at: null,
+    items: {
+      data: [
+        {
+          id: 'si_seat',
+          quantity: 3,
+          price: { id: 'price_seat', recurring: { interval: 'month' } },
+          current_period_start: DEFAULT_PERIOD_END - 31 * 24 * 60 * 60,
+          current_period_end: DEFAULT_PERIOD_END,
+        },
+      ],
+    },
     ...overrides,
   } as unknown as Stripe.Subscription;
 }
@@ -185,6 +203,85 @@ describe('getActiveKiloPassSeatSubscription', () => {
     expect(select).toHaveBeenCalledTimes(2);
     expect(retrieve).toHaveBeenCalledTimes(2);
   });
+
+  test('derives purchase snapshot from the live seat item when webhooks are stale', async () => {
+    const organizationId = `org-${crypto.randomUUID()}`;
+    const subscriptionId = `sub-${crypto.randomUUID()}`;
+    limit.mockResolvedValue([purchase(organizationId, subscriptionId)]);
+    retrieve.mockResolvedValue(
+      subscription(subscriptionId, {
+        items: {
+          data: [
+            {
+              id: 'si_seat',
+              quantity: 7,
+              price: { id: 'price_seat', recurring: { interval: 'year' } },
+              current_period_start: Math.floor(Date.parse('2026-08-01T00:00:00.000Z') / 1000),
+              current_period_end: Math.floor(Date.parse('2027-08-01T00:00:00.000Z') / 1000),
+            },
+          ],
+        } as Stripe.ApiList<Stripe.SubscriptionItem>,
+      })
+    );
+
+    const active = await seatSubscription.getActiveKiloPassSeatSubscription(organizationId);
+
+    expect(active?.purchase).toEqual({
+      subscriptionId,
+      cadence: 'yearly',
+      renewalAt: '2027-08-01T00:00:00.000Z',
+      paidSeatCount: 7,
+    });
+  });
+
+  test.each([
+    ['free promotional seat item first', ['si_free_seat', 'si_paid_seat']],
+    ['paid seat item first', ['si_paid_seat', 'si_free_seat']],
+  ] as const)(
+    'aggregates seat quantities and prefers the paid seat item for cadence and period (%s)',
+    async (_label, order) => {
+      const organizationId = `org-${crypto.randomUUID()}`;
+      const subscriptionId = `sub-${crypto.randomUUID()}`;
+      limit.mockResolvedValue([purchase(organizationId, subscriptionId)]);
+      const freeItem = {
+        id: 'si_free_seat',
+        quantity: 3,
+        price: {
+          id: 'price_free_seat',
+          unit_amount: 0,
+          recurring: { interval: 'month' },
+        },
+        current_period_start: Math.floor(Date.parse('2026-08-01T00:00:00.000Z') / 1000),
+        current_period_end: Math.floor(Date.parse('2026-09-01T00:00:00.000Z') / 1000),
+      };
+      const paidItem = {
+        id: 'si_paid_seat',
+        quantity: 5,
+        price: {
+          id: 'price_paid_seat',
+          unit_amount: 2000,
+          recurring: { interval: 'year' },
+        },
+        current_period_start: Math.floor(Date.parse('2026-08-01T00:00:00.000Z') / 1000),
+        current_period_end: Math.floor(Date.parse('2027-08-01T00:00:00.000Z') / 1000),
+      };
+      const items = order.map(id => (id === 'si_free_seat' ? freeItem : paidItem));
+      retrieve.mockResolvedValue(
+        subscription(subscriptionId, {
+          items: { data: items } as Stripe.ApiList<Stripe.SubscriptionItem>,
+        })
+      );
+
+      const active = await seatSubscription.getActiveKiloPassSeatSubscription(organizationId);
+
+      expect(active?.purchase).toEqual({
+        subscriptionId,
+        cadence: 'yearly',
+        renewalAt: '2027-08-01T00:00:00.000Z',
+        paidSeatCount: 8,
+      });
+    }
+  );
 
   test('does not cache Stripe missing-subscription errors', async () => {
     const organizationId = `org-${crypto.randomUUID()}`;

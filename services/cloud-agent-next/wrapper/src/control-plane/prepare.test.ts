@@ -759,7 +759,12 @@ function routeSpec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlane
   };
 }
 
-type EnsureInput = { key: string; directory: string; env: Record<string, string> };
+type EnsureInput = {
+  key: string;
+  directory: string;
+  env: Record<string, string>;
+  secretEnvKeys?: readonly string[];
+};
 
 type Harness = {
   manager: ReturnType<typeof createPreparationManager>;
@@ -911,7 +916,12 @@ function createHarness(
   const defaultRuntimes: PrepareRuntimePort = {
     ensure: async input => {
       ensureCalls += 1;
-      ensureInputs.push({ key: input.key, directory: input.directory, env: input.env });
+      ensureInputs.push({
+        key: input.key,
+        directory: input.directory,
+        env: input.env,
+        secretEnvKeys: input.secretEnvKeys,
+      });
       runtimeKeys.add(input.key);
       await options.beforeEnsure?.();
       if (ensureHung) return new Promise<HarnessClient>(() => undefined);
@@ -4933,6 +4943,7 @@ describe('createPreparationManager', () => {
       .map(event => event.properties.output);
     expect(outputs).toEqual(['connecting [REDACTED]\nwarning: [REDACTED]\n']);
     expect(outputs.join('')).not.toContain('localhost');
+    expect(harness.ensureInputs[0]?.secretEnvKeys).toEqual(['DATABASE_URL']);
   });
 
   describe('managed GitHub invocation options', () => {
@@ -5041,6 +5052,32 @@ describe('createPreparationManager', () => {
 
 const FOREIGN_STAMP = { allocationId: 'alloc-builder', commit: 'old-commit' };
 const REPO = 'https://github.com/acme/repo.git';
+
+it('gives a proxy with credentials to the clone but not to the runtime or setup commands', async () => {
+  // Built at runtime so a secret scanner does not read it as a credential URL.
+  const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+  const setupEnvs: Array<Record<string, string>> = [];
+  const harness = createHarness(FAST_TIMERS, {
+    inheritedEnv: { HTTPS_PROXY: proxy },
+    runSetup: async (_command, _directory, env) => {
+      setupEnvs.push(env);
+      return result(0);
+    },
+  });
+  let cloneEnv: ProcessOptions['env'];
+  harness.setGit((args, options) => {
+    if (args.includes('clone')) cloneEnv = options?.env;
+    return result(0);
+  });
+  await harness.manager.prepare(
+    routeSpec({ git: { url: 'https://git.test/repo' }, setupCommands: ['true'] })
+  );
+
+  expect(cloneEnv?.HTTPS_PROXY).toBe(proxy);
+  expect(setupEnvs).toHaveLength(1);
+  expect(harness.ensureInputs).toHaveLength(1);
+  expect(JSON.stringify([setupEnvs, harness.ensureInputs])).not.toContain('SYN_value');
+});
 
 function gitKinds(calls: string[][]): string[] {
   return calls.map(args => args.slice(0, args[0] === 'remote' ? 2 : 1).join(' '));
@@ -5154,8 +5191,8 @@ describe('restoring a workspace tail snapshot', () => {
 });
 
 describe('adopting an environment snapshot', () => {
-  function adoptHarness() {
-    const harness = createHarness(FAST_TIMERS, { hasGit: true });
+  function adoptHarness(inheritedEnv: Record<string, string> = {}) {
+    const harness = createHarness(FAST_TIMERS, { hasGit: true, inheritedEnv });
     harness.setStamp(FOREIGN_STAMP);
     harness.setGit(args => {
       if (args[0] === 'show-ref') return result(1);
@@ -5213,6 +5250,33 @@ describe('adopting an environment snapshot', () => {
       sessionId: spec.sessionId,
       workspace: 'adopted',
     });
+  });
+
+  it('gives a proxy with credentials to the wrapper checkout but not to the runtime', async () => {
+    // Built at runtime so a secret scanner does not read it as a credential URL.
+    const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+    const harness = adoptHarness({ HTTPS_PROXY: proxy });
+    const proxies = new Map<string, string | undefined>();
+    harness.setGit((args, options) => {
+      if (args[0] === 'fetch' || args[0] === 'checkout') {
+        proxies.set(args[0], options?.env?.HTTPS_PROXY);
+      }
+      if (args[0] === 'show-ref') return result(1);
+      if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
+      return result(0);
+    });
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect([...proxies]).toEqual([
+      ['fetch', proxy],
+      ['checkout', proxy],
+    ]);
+    expect(harness.ensureInputs).toHaveLength(1);
+    expect(JSON.stringify(harness.ensureInputs)).not.toContain('SYN_value');
   });
 
   it('adopts a stamp written by a snapshot-capturing wrapper', async () => {

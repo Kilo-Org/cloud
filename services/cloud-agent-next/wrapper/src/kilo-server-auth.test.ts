@@ -492,6 +492,44 @@ describe('kilo server spawn environment', () => {
     }
   });
 
+  it('places startup scripts in a wrapper-owned parent directory outside workload XDG_RUNTIME_DIR when owner is set', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kilo-server-isolated-'));
+    try {
+      const workloadRuntimeDir = join(root, 'workload-run');
+      const wrapperRuntimeRoot = join(root, 'wrapper-env');
+      mkdirSync(workloadRuntimeDir, { mode: 0o700 });
+      const prepared = prepareKiloServerSpawnEnv(
+        {
+          ...baseEnv,
+          XDG_RUNTIME_DIR: workloadRuntimeDir,
+        },
+        {
+          owner: { uid: 10001, gid: 10001 },
+          wrapperRuntimeRoot,
+        }
+      );
+      const bashEnvPath = prepared.env.BASH_ENV;
+      const envPath = prepared.env.ENV;
+      const preloadPath = prepared.env.BUN_OPTIONS?.slice('--preload='.length);
+      if (bashEnvPath === undefined || envPath === undefined || preloadPath === undefined) {
+        throw new Error('expected startup hook paths');
+      }
+      expect(bashEnvPath.startsWith(`${wrapperRuntimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(envPath.startsWith(`${wrapperRuntimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(preloadPath.startsWith(`${wrapperRuntimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(bashEnvPath.startsWith(workloadRuntimeDir)).toBe(false);
+      expect(statSync(wrapperRuntimeRoot).mode & 0o777).toBe(0o755);
+
+      prepared.cleanup();
+      expect(existsSync(bashEnvPath)).toBe(false);
+      expect(existsSync(envPath)).toBe(false);
+      expect(existsSync(preloadPath)).toBe(false);
+      expect(existsSync(wrapperRuntimeRoot)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('drops untrusted BUN_OPTIONS and loader env vars so attacker preloads cannot run', () => {
     const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-untrusted-preload-'));
     try {

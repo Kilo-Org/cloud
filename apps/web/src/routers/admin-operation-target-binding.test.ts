@@ -1,8 +1,14 @@
 const mockMint = jest.fn();
+const mockSecretCrud = jest.fn();
 
 jest.mock('@/lib/internal-read-proxy/client', () => ({
   ...jest.requireActual('@/lib/internal-read-proxy/client'),
   mintInternalReadProxyToken: (...args: unknown[]) => mockMint(...args),
+}));
+
+jest.mock('@/lib/admin-secrets/sts-secret-crud-client', () => ({
+  ...jest.requireActual('@/lib/admin-secrets/sts-secret-crud-client'),
+  callStsSecretCrud: (...args: unknown[]) => mockSecretCrud(...args),
 }));
 
 import { TRPCError } from '@trpc/server';
@@ -12,6 +18,7 @@ import type {
   PrivilegedActionClass,
   PrivilegedTarget,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { derivedTargetForAdminProcedure } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -20,6 +27,7 @@ import { withAdminStepUpEnabled } from '@/tests/helpers/admin-network.helper';
 
 beforeEach(() => {
   mockMint.mockReset();
+  mockSecretCrud.mockReset();
 });
 
 /** One operation proof for exactly this procedure and target, as the step-up dialog mints it. */
@@ -187,6 +195,97 @@ describe('admin.readProxy.mintToken operation proof', () => {
         .catch((error: unknown) => error);
       expect(confirmed instanceof TRPCError && confirmed.code === 'FORBIDDEN').toBe(false);
       expect(await consumedAt(proofId)).not.toBeNull();
+    });
+  });
+});
+
+describe('worker_admin fallback operation proofs', () => {
+  it('binds admin.secrets.devWrite to the exact payload digest and rejects unbound or altered payloads', async () => {
+    await withAdminStepUpEnabled(async () => {
+      const sessionId = crypto.randomUUID();
+      const operator = await insertTestUser({ is_admin: true });
+      const caller = await createSessionCallerForUser(operator.id, { webSessionId: sessionId });
+      const confirmedInput = {
+        folder: '/workloads/web',
+        key: 'CONFIRMED_KEY',
+        operation: 'update' as const,
+        value: 'confirmed-secret-value',
+      };
+      const confirmedId =
+        derivedTargetForAdminProcedure('admin.secrets.devWrite')?.id(confirmedInput);
+      expect(confirmedId).not.toBeNull();
+      expect(confirmedId).not.toContain(confirmedInput.value);
+
+      const unboundProofId = await proofFor({
+        operatorId: operator.id,
+        sessionId,
+        actionClass: 'worker_admin',
+        route: 'admin.secrets.devWrite',
+        target: { kind: 'service', id: null },
+      });
+      await expect(caller.admin.secrets.devWrite(confirmedInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+      });
+      expect(await consumedAt(unboundProofId)).toBeNull();
+
+      const boundProofId = await proofFor({
+        operatorId: operator.id,
+        sessionId,
+        actionClass: 'worker_admin',
+        route: 'admin.secrets.devWrite',
+        target: { kind: 'none', id: confirmedId ?? null },
+      });
+      for (const altered of [
+        { ...confirmedInput, value: 'tampered-secret-value' },
+        { ...confirmedInput, key: 'OTHER_KEY' },
+      ]) {
+        await expect(caller.admin.secrets.devWrite(altered)).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+        });
+      }
+      expect(await consumedAt(boundProofId)).toBeNull();
+      expect(mockSecretCrud).not.toHaveBeenCalled();
+
+      mockSecretCrud.mockResolvedValueOnce({ status: 'ok', version: 2 });
+      await expect(caller.admin.secrets.devWrite(confirmedInput)).resolves.toEqual({ version: 2 });
+      expect(await consumedAt(boundProofId)).not.toBeNull();
+      expect(mockSecretCrud).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('binds admin.secrets.devDelete to the exact payload digest', async () => {
+    await withAdminStepUpEnabled(async () => {
+      const sessionId = crypto.randomUUID();
+      const operator = await insertTestUser({ is_admin: true });
+      const caller = await createSessionCallerForUser(operator.id, { webSessionId: sessionId });
+      const confirmedInput = { folder: '/workloads/web', key: 'CONFIRMED_KEY' };
+      const confirmedId =
+        derivedTargetForAdminProcedure('admin.secrets.devDelete')?.id(confirmedInput);
+      expect(confirmedId).not.toBeNull();
+
+      const proofId = await proofFor({
+        operatorId: operator.id,
+        sessionId,
+        actionClass: 'worker_admin',
+        route: 'admin.secrets.devDelete',
+        target: { kind: 'none', id: confirmedId ?? null },
+      });
+
+      await expect(
+        caller.admin.secrets.devDelete({ folder: '/workloads/web', key: 'OTHER_KEY' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+      });
+      expect(await consumedAt(proofId)).toBeNull();
+      expect(mockSecretCrud).not.toHaveBeenCalled();
+
+      mockSecretCrud.mockResolvedValueOnce({ status: 'ok' });
+      await expect(caller.admin.secrets.devDelete(confirmedInput)).resolves.toEqual({ ok: true });
+      expect(await consumedAt(proofId)).not.toBeNull();
+      expect(mockSecretCrud).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -39,6 +39,7 @@ export type LiveUpdateCard = {
 type LiveUpdateNativeModule = {
   isPromotionCapable(): boolean;
   isDndAccessGranted(): boolean;
+  isDeviceLocked(): boolean;
   start(
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
@@ -75,6 +76,19 @@ function isPromotionCapable(): boolean {
  */
 export function getDndAccessGranted(): boolean | null {
   return nativeModule?.isDndAccessGranted() ?? null;
+}
+
+/**
+ * Whether the device is locked behind a credential. False when the native
+ * module is absent (iOS, where the OS authentication flag guards the action),
+ * and fails closed to true if the native query throws.
+ */
+export function isDeviceLocked(): boolean {
+  try {
+    return nativeModule?.isDeviceLocked() ?? false;
+  } catch {
+    return true;
+  }
 }
 
 // i18n-dup-ok: 'glanceable.openSession' repeats the English word of the open-state keys of a pull

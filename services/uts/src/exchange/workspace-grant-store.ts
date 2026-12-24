@@ -26,6 +26,11 @@ import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
+import {
   authorityAnswerVersion,
   authorityFenceSql,
   authorityForBoundRow,
@@ -148,6 +153,11 @@ function browserAccountConditions(tx: UtsDb, values: BrowserAdmissionValues): SQ
   ];
 }
 
+type PersonalWorkspaceMeta = {
+  flow: 'worktree_grant' | 'workspace_sidebar_grant';
+  grantId: string;
+};
+
 function browserSessionAdmitted(
   source: {
     orgId: string | null;
@@ -155,19 +165,33 @@ function browserSessionAdmitted(
     ssoOrganizationId: string | null;
   },
   authority: OrgAuthorityAnswer | null,
-  sessionSso: OrgAuthority | null | undefined
+  sessionSso: OrgAuthority | null | undefined,
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  personalMeta?: PersonalWorkspaceMeta
 ): boolean {
   if (
     source.orgId !== null &&
     !browserSessionSatisfiesOrgSso(authorityForBoundRow(source.orgId, authority), source)
   )
     return false;
-  // The parent session's original WorkOS connection must still be live, whatever the
-  // organization's SSO policy: a disabled or rotated connection ends derived grants from it.
-  return originalConnectionLive(sessionSso, {
+  const proof = {
     connection: source.ssoConnectionId,
     organization: source.ssoOrganizationId,
-  });
+  };
+  if (source.orgId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    return personalGrantSsoAllows(effectivePersonal, proof, {
+      flow: personalMeta?.flow ?? 'worktree_grant',
+      clientKind: 'first_party',
+      ...(personalMeta?.grantId === undefined ? {} : { grantId: personalMeta.grantId }),
+    });
+  }
+  // The parent session's original WorkOS connection must still be live, whatever the
+  // organization's SSO policy: a disabled or rotated connection ends derived grants from it.
+  return originalConnectionLive(sessionSso, proof);
 }
 
 async function browserDeadline(
@@ -179,7 +203,9 @@ async function browserDeadline(
   kid: string,
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null,
-  options: BrowserDeadlineOptions = {}
+  options: BrowserDeadlineOptions = {},
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  personalMeta?: PersonalWorkspaceMeta
 ): Promise<BrowserDeadlineOutcome> {
   const issued = sql`${issuedAt instanceof Date ? issuedAt.toISOString() : issuedAt}::timestamptz`;
   const session = browserSessions;
@@ -211,7 +237,7 @@ async function browserDeadline(
   if (source === undefined) return { kind: 'refused' };
   if (source.revoked === true || source.fenced === true)
     return { kind: 'probe', revoked: source.revoked === true, fenced: source.fenced === true };
-  if (!browserSessionAdmitted({ ...source, orgId }, authority, sessionSso))
+  if (!browserSessionAdmitted({ ...source, orgId }, authority, sessionSso, personal, personalMeta))
     return { kind: 'refused' };
   if (source.qualifies !== true) return { kind: 'refused' };
   return { kind: 'admitted', deadline: source.deadline };
@@ -280,7 +306,8 @@ export function worktreeGrant(
   destination: Destination,
   source: Admission | null,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   return store.transaction(async tx => {
     const { action, binding } = input;
@@ -324,6 +351,7 @@ export function worktreeGrant(
         if (existingProbe.fenced) orgAuthorityUnavailable();
         return null;
       }
+      const personalMeta: PersonalWorkspaceMeta = { flow: 'worktree_grant', grantId };
       const admission = await browserDeadline(
         tx,
         ownerId,
@@ -337,7 +365,9 @@ export function worktreeGrant(
           probe,
           qualifies: sessionDeadline =>
             sql`${sessionDeadline} >= date_trunc('second', now()) + interval '1 second'`,
-        }
+        },
+        personal,
+        personalMeta
       );
       if (admission.kind === 'probe') {
         if (admission.revoked) return null;
@@ -387,7 +417,10 @@ export function worktreeGrant(
             stored.subjectIssuedAt,
             stored.subjectKid,
             authority,
-            sessionSso
+            sessionSso,
+            {},
+            personal,
+            personalMeta
           )
         ).kind !== 'admitted'
       )
@@ -440,7 +473,14 @@ export function worktreeGrant(
       }
       if (row.revoked) return null;
       if (row.fenced) orgAuthorityUnavailable();
-      if (!row.live || !browserSessionAdmitted(row, authority, sessionSso)) return null;
+      if (
+        !row.live ||
+        !browserSessionAdmitted(row, authority, sessionSso, personal, {
+          flow: 'worktree_grant',
+          grantId,
+        })
+      )
+        return null;
       stored = row;
     }
     const storedDestination = WorktreeGrantDestinationSchema.parse(stored.destination);
@@ -484,7 +524,8 @@ export function sidebarGrant(
   authority: OrgAuthorityAnswer | null,
   proofKid?: string,
   proofIssuedAt?: number,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   return store.transaction(async tx => {
     const { action, parent } = input;
@@ -533,6 +574,7 @@ export function sidebarGrant(
         return null;
       }
       const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
+      const personalMeta: PersonalWorkspaceMeta = { flow: 'workspace_sidebar_grant', grantId };
       const admissionOutcome = await browserDeadline(
         tx,
         ownerId,
@@ -547,7 +589,9 @@ export function sidebarGrant(
           probe: { subject: ownerId, authorityVersion },
           qualifies: () =>
             sql`${cutoff} > clock_timestamp() and ${cutoff} <= now() + interval '24 hours'`,
-        }
+        },
+        personal,
+        personalMeta
       );
       if (admissionOutcome.kind === 'probe') {
         if (admissionOutcome.revoked) return null;
@@ -609,7 +653,10 @@ export function sidebarGrant(
             stored.subjectIssuedAt,
             stored.subjectKid,
             authority,
-            sessionSso
+            sessionSso,
+            {},
+            personal,
+            personalMeta
           )
         ).kind !== 'admitted'
       )
@@ -663,11 +710,14 @@ export function sidebarGrant(
       }
       if (row.fenced) return action === 'status' ? null : orgAuthorityUnavailable();
       stored = row;
+      const personalMeta: PersonalWorkspaceMeta = { flow: 'workspace_sidebar_grant', grantId };
       if (action === 'status') {
         // The same live predicate `derive` applies below, answered without minting a
         // proof or writing an audit event.
         if (row.endedAt !== null || !row.live) return { allowed: false };
-        return { allowed: browserSessionAdmitted(row, authority, sessionSso) };
+        return {
+          allowed: browserSessionAdmitted(row, authority, sessionSso, personal, personalMeta),
+        };
       }
       if (action === 'verify') {
         if (proofKid === undefined || proofIssuedAt === undefined) return null;
@@ -676,7 +726,11 @@ export function sidebarGrant(
         // even though the renewed parent itself is live.
         if (proofIssuedAt < Math.floor(Date.parse(row.subjectIssuedAt) / 1000)) return null;
       }
-      if (row.endedAt !== null || !row.live || !browserSessionAdmitted(row, authority, sessionSso))
+      if (
+        row.endedAt !== null ||
+        !row.live ||
+        !browserSessionAdmitted(row, authority, sessionSso, personal, personalMeta)
+      )
         return null;
     }
     const storedParent = WorkspaceParentBindingSchema.parse(stored.parent);

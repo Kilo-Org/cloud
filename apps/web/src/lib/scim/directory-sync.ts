@@ -53,6 +53,7 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
+import type { Organization as WorkOsOrganization } from '@workos-inc/node';
 import { getWorkOsClient } from '@/lib/workos';
 import { lookupLiveSso } from '@/lib/organizations/workos-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -90,6 +91,7 @@ import { createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
 import {
   dnsVerifiedDomains,
   listVerifiedDomains,
+  verifiedDomainsOf,
   VerifiedDomainLookupError,
   VerifiedDomainOwnerMissingError,
 } from '@/lib/scim/directory-verified-domains';
@@ -242,7 +244,9 @@ const directoryBindingColumns = {
 };
 
 /** A WorkOS organization, or null when WorkOS does not have one with that id. */
-async function findWorkOsOrganization(workOsOrganizationId: string) {
+async function findWorkOsOrganization(
+  workOsOrganizationId: string
+): Promise<WorkOsOrganization | null> {
   const workos = await getWorkOsClient();
   try {
     return await workos.organizations.getOrganization(workOsOrganizationId);
@@ -357,7 +361,7 @@ async function adoptUnboundRoot(
 async function adoptDirectoryOrganization(
   directoryId: string,
   workOsOrganizationId: string,
-  workosOrganization: Awaited<ReturnType<typeof findWorkOsOrganization>>
+  workosOrganization: WorkOsOrganization | null | undefined
 ): Promise<{ id: string } | null> {
   if (!workosOrganization) return null;
 
@@ -456,7 +460,7 @@ export async function upsertDirectoryOrganization(
   const workosOrganization =
     existing === undefined || existing.directoryId === null
       ? await findWorkOsOrganization(input.workOSOrganizationId)
-      : null;
+      : undefined;
   if (existing) {
     // A binding WorkOS does not know keeps the organization from adopting any directory: the
     // conflict is structural, so it parks instead of returning a missing directory.
@@ -480,7 +484,7 @@ export async function upsertDirectoryOrganization(
           'operator must resolve the conflicting binding before the directory can be adopted.'
       );
     }
-    await captureDirectoryDomain(existing, directoryId, input.capturedDomains);
+    await captureDirectoryDomain(existing, directoryId, input.capturedDomains, workosOrganization);
     return { id: existing.id, created: false };
   }
 
@@ -493,7 +497,8 @@ export async function upsertDirectoryOrganization(
     await captureDirectoryDomain(
       { id: adopted.id, directoryId, externalId: input.workOSOrganizationId },
       directoryId,
-      input.capturedDomains
+      input.capturedDomains,
+      workosOrganization
     );
     return { id: adopted.id, created: false };
   }
@@ -523,23 +528,71 @@ export async function upsertDirectoryOrganization(
   await captureDirectoryDomain(
     { id: created.id, directoryId: null, externalId: input.workOSOrganizationId },
     directoryId,
-    input.capturedDomains
+    input.capturedDomains,
+    workosOrganization
   );
 
   return { id: created.id, created: true };
 }
 
 /**
+ * Filters candidate domains from a `dsync.activated` event to those WorkOS
+ * reports as `verified` for the organization.
+ *
+ * `dsync.activated` carries `{ id, domain, object }` only — no verification
+ * state — so accepting its list directly would promote pending or failed
+ * domains into `organization_sso_domains` (which `assertDirectoryOwnsEmailDomain`
+ * and SSO login trust without calling WorkOS). Must run before entering the
+ * writer transaction so no external HTTP call occurs under database locks.
+ */
+async function resolveVerifiedCandidateDomains(
+  organizationId: string,
+  externalOrgId: string | null,
+  rawCandidates: readonly string[],
+  workosOrganization: WorkOsOrganization | null | undefined
+): Promise<string[]> {
+  if (rawCandidates.length === 0 || externalOrgId === null) return [];
+
+  // `captureDirectoryDomain` only ever fills an empty domain set. Skip the
+  // WorkOS read when the organization already holds an SSO domain so replays
+  // preserve existing rows without adding network latency or failing during a
+  // WorkOS outage; `select` still re-checks under the lock.
+  const existing = await db
+    .select({ id: organization_sso_domains.id })
+    .from(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId))
+    .limit(1);
+  if (existing.length > 0) return [];
+
+  let verified: string[];
+  if (workosOrganization !== undefined) {
+    verified = workosOrganization === null ? [] : verifiedDomainsOf(workosOrganization);
+  } else {
+    try {
+      verified = await listVerifiedDomains(externalOrgId);
+    } catch (error) {
+      if (error instanceof VerifiedDomainOwnerMissingError) return [];
+      throw error;
+    }
+  }
+
+  if (verified.length === 0) return [];
+  const verifiedSet = new Set(verified);
+  return rawCandidates.filter(domain => verifiedSet.has(domain));
+}
+
+/**
  * Confirms or adopts the directory binding and fills an organization's empty
  * SSO domain set.
  *
- * The domain is trusted: our administrators gate directory intake, so a domain
- * on the event has already passed a human. What is not trusted is that it is
- * free — Policy Resolution rule 6 forbids two authorities claiming one domain,
- * and `resolveSsoAuthorityForDomain` fails closed on an ambiguous one, which
- * would break authentication for both organizations. So this takes the first
- * candidate no other live organization holds, under the same advisory lock the
- * domain writers use, and leaves the set empty when every candidate is taken.
+ * Candidate domains from `dsync.activated` carry no verification state, so each
+ * candidate must first be confirmed as `verified` on the WorkOS organization
+ * before it can become SSO authority. Policy Resolution rule 6 also forbids two
+ * authorities claiming one domain, and `resolveSsoAuthorityForDomain` fails
+ * closed on an ambiguous one, which would break authentication for both
+ * organizations. So this takes the first verified candidate no other live
+ * organization holds, under the same advisory lock the domain writers use, and
+ * leaves the set empty when no verified candidate is free.
  *
  * It only ever fills an empty set. Adding to an existing one would change who
  * must authenticate through SSO and which addresses a takeover may claim, and
@@ -563,11 +616,18 @@ type DirectoryAuthorityChoice = {
 async function captureDirectoryDomain(
   expected: { id: string; directoryId: string | null; externalId: string | null },
   directoryId: string,
-  capturedDomains: readonly string[] | undefined
+  capturedDomains: readonly string[] | undefined,
+  workosOrganization?: WorkOsOrganization | null
 ): Promise<void> {
-  const candidates = (capturedDomains ?? [])
+  const rawCandidates = (capturedDomains ?? [])
     .map(candidate => candidate.trim().toLowerCase())
     .filter(candidate => candidate !== '');
+  const candidates = await resolveVerifiedCandidateDomains(
+    expected.id,
+    expected.externalId,
+    rawCandidates,
+    workosOrganization
+  );
 
   const organizationId = expected.id;
   const bindDirectoryId = expected.directoryId !== directoryId ? directoryId : null;

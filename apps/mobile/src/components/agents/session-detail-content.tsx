@@ -3360,6 +3360,7 @@ export function SessionDetailContent({
               permission={activePermission.permission}
               patterns={activePermission.patterns}
               metadata={activePermission.metadata}
+              always={activePermission.always}
               onRespond={response => {
                 void handleRespondToPermission(response);
               }}

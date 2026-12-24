@@ -628,6 +628,16 @@ const EXCEPTIONS = {
       'STS_TOKEN_HTTP_PATH',
     ],
   },
+  'services/sts/src/secret-crud/serve.ts': {
+    reason:
+      'STS secret CRUD (Step 14): compares the SHA-256 digest of a submitted blind-write secret value against the already-verified staff token decision_binding.value_sha256 in constant time; it checks a payload digest binding, not an inbound credential',
+    signals: { primitive: 1 },
+    pins: [
+      'SECRET_CRUD_EXECUTE_WRITE_ACTION',
+      '!timingSafeEqual(submittedDigest, expectedDigest)',
+      "return refused('decision_binding_mismatch');",
+    ],
+  },
   'services/sts/src/secret-crud/staff-token.ts': {
     reason:
       'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) with @kilocode/verify against the UTS key set and the signed revocation feed, so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',

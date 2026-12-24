@@ -53,12 +53,7 @@ type ProviderOption = inferRouterOutputs<MobileRouter>['byok']['listProviders'][
  */
 const NO_FIELD_ERRORS: Partial<Record<CredentialFieldId, string>> = {};
 
-/**
- * The form for one provider's credential, entered from the provider picker or
- * from a key row that replaces its value. The value lives in a ref, is sent
- * once, and is never readable after saving. A structured provider gets the
- * fields of the credential the web BYOK form accepts as JSON.
- */
+/** One provider's credential form; the value lives in a ref, is sent once and is unreadable after saving. */
 export function ProviderKeyNewScreen() {
   const { t } = useTranslation();
   const trpc = useTRPC();
@@ -67,10 +62,8 @@ export function ProviderKeyNewScreen() {
   const params = useLocalSearchParams();
   // A repeated `?org=` arrives as an array; every other org route takes its
   // first value rather than failing the parse this screen answers with.
-  const parsedParam = providerKeyNewParams.safeParse({
-    ...params,
-    org: normalizeOrgQueryParam(params.org),
-  });
+  const normalizedOrg = normalizeOrgQueryParam(params.org);
+  const parsedParam = providerKeyNewParams.safeParse({ ...params, org: normalizedOrg });
   const keyRef = useRef('');
   const valuesRef = useRef<CredentialDraft>({});
   const mappingsRef = useRef(new Map<number, Partial<ModelMapping>>());
@@ -85,6 +78,7 @@ export function ProviderKeyNewScreen() {
     scope.kind === 'organization' ? scope.organizationId : undefined
   );
   const permissions = providerKeyPermissions(scope, role);
+  const organizationName = scope.kind === 'organization' ? org?.organizationName : undefined;
   const providers = useQuery(trpc.byok.listProviders.queryOptions(scopeInput));
   // The credential is plaintext until it is stored: drop every copy on unmount.
   useEffect(
@@ -105,10 +99,14 @@ export function ProviderKeyNewScreen() {
     : t('profile.providerKeys.newKeyTitle');
 
   if (scope.kind === 'organization' && (isResolving || org == null)) {
-    // Not resolved, a failed organization list, or an id the viewer is not a
-    // member of: the boundary owns all three, and its failed list is retryable
-    // rather than a membership refusal this screen cannot distinguish.
-    return <OrganizationBoundary title={title} organizationIdOverride={scope.organizationId} />;
+    // The boundary owns the unresolved, failed-list and non-membership states.
+    return (
+      <OrganizationBoundary
+        title={title}
+        reserveSubtitle={isResolving}
+        organizationIdOverride={scope.organizationId}
+      />
+    );
   }
 
   if (scope.kind === 'organization' && !permissions.canEdit) {
@@ -116,7 +114,7 @@ export function ProviderKeyNewScreen() {
     // who reads them cannot open this form at all.
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={title} backFallback={PROFILE_TAB_HREF} />
+        <ScreenHeader title={title} subtitle={organizationName} backFallback={PROFILE_TAB_HREF} />
         <QueryError variant="permission" />
       </View>
     );
@@ -125,11 +123,10 @@ export function ProviderKeyNewScreen() {
   if (providers.isPending || providers.isError) {
     return (
       <View className="flex-1 bg-background">
-        {/* The loaded header names the provider on its subtitle line, so the
-            pending header holds that line and the form does not move when the
-            provider list answers. */}
+        {/* Hold the subtitle line while providers load so the header does not jump. */}
         <ScreenHeader
           title={title}
+          subtitle={organizationName}
           reserveSubtitle={providers.isPending}
           backFallback={PROFILE_TAB_HREF}
         />
@@ -156,10 +153,6 @@ export function ProviderKeyNewScreen() {
   }
 
   const form = credentialForm(provider.id, authMode);
-  const fieldLabel = (id: CredentialFieldId) => {
-    const field = form?.fields.find(candidate => candidate.id === id);
-    return field ? t(field.labelKey) : t('profile.providerKeys.apiKeyLabel');
-  };
 
   /**
    * The credential changed: a refusal shown beside the old value is about a
@@ -204,9 +197,10 @@ export function ProviderKeyNewScreen() {
     const credential = readCredential();
     if (credential.tag === 'missing') {
       if (form) {
+        const field = form.fields.find(candidate => candidate.id === credential.field);
         setFieldErrors({
           [credential.field]: t('profile.providerKeys.fieldRequired', {
-            field: fieldLabel(credential.field),
+            field: field ? t(field.labelKey) : t('profile.providerKeys.apiKeyLabel'),
           }),
         });
       }
@@ -281,25 +275,15 @@ export function ProviderKeyNewScreen() {
     router.dismissTo(backHref);
   };
 
-  const saveFailure = (
-    <ProviderKeySaveFailure
-      failure={save.failure}
-      onRetry={() => void submit()}
-      retryLabel={t('common.retry')}
-    />
-  );
-
   const pending = save.feedback.status === 'pending';
+  const providerName = providerKeyName(provider.id, provider.name);
+  const subtitle = organizationName ? `${organizationName} · ${providerName}` : providerName;
 
   return (
     <View className="flex-1 bg-background">
-      {/* The provider is the scope of the key, so it is the header's subtitle,
-          not a body line that read as a field label with no field. */}
-      <ScreenHeader
-        title={title}
-        subtitle={providerKeyName(provider.id, provider.name)}
-        backFallback={PROFILE_TAB_HREF}
-      />
+      {/* The organization, when scoped, leads the provider in the header's
+          subtitle so truncation never hides which account receives the key. */}
+      <ScreenHeader title={title} subtitle={subtitle} backFallback={PROFILE_TAB_HREF} />
       <TabScreenScrollView
         className="flex-1"
         contentContainerClassName={SCREEN_BODY_CLASS}
@@ -313,6 +297,9 @@ export function ProviderKeyNewScreen() {
               ? t('profile.providerKeys.newKeyDescription')
               : t('profile.providerKeys.editKeyDescription')}
           </Text>
+          {scope.kind === 'organization' ? (
+            <Text variant="muted">{t('profile.providerKeys.orgDescription')}</Text>
+          ) : null}
           {keyId === undefined || !form?.showsModelMappings ? null : (
             <Text variant="caption">{t('profile.providerKeys.editKeyMappingsWarning')}</Text>
           )}
@@ -343,7 +330,11 @@ export function ProviderKeyNewScreen() {
             }}
           />
         )}
-        {saveFailure}
+        <ProviderKeySaveFailure
+          failure={save.failure}
+          onRetry={() => void submit()}
+          retryLabel={t('common.retry')}
+        />
         <Button
           className={STATE_ACTION_CLASS}
           loading={pending}

@@ -25,6 +25,7 @@ vi.mock('@kilocode/uts-contracts', async importOriginal => {
     KILO_API_AUDIENCE: 'drift-api',
     KILO_MCP_AUDIENCE: 'drift-mcp',
     KILO_EXTENSION_ORG_AGENT_SCOPES: ['drift-api:agent.read', 'drift-api:agent.write'],
+    UTS_NATIVE_CODE_LIFETIME_SECONDS: 45,
   };
 });
 
@@ -64,6 +65,7 @@ type State = {
   authCodeInsert: { sql: string; params: unknown[] } | null;
   updates: number;
   inserts: number;
+  dpopReplay: boolean;
 };
 
 const state: State = {
@@ -75,6 +77,7 @@ const state: State = {
   authCodeInsert: null,
   updates: 0,
   inserts: 0,
+  dpopReplay: false,
 };
 
 function selectBuilder() {
@@ -177,7 +180,7 @@ function fakeTx(): UtsDb {
           state.inserts++;
           return {
             onConflictDoNothing() {
-              return { returning: async () => [{ jti: 'jti' }] };
+              return { returning: async () => (state.dpopReplay ? [] : [{ jti: 'jti' }]) };
             },
           };
         },
@@ -369,6 +372,13 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
     expect(state.browserQueries).toBe(1);
+  });
+
+  it('issueCode stamps authorization code expiry from the contract lifetime', async () => {
+    const result = await issueCode(fakeTx(), issueInput(), requiredAuthority(), null);
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    expect(state.authCodeInsert?.sql).toContain("now() + interval '45 seconds'");
   });
 
   it('issueCode persists the approving SSO connection for an optional-SSO org-bound code', async () => {
@@ -589,5 +599,25 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
     expect(state.browserQueries).toBe(1);
+  });
+
+  it('exchangeCode returns dpop_replay without revoking the grant when a consumed first-party code replays an already-spent DPoP proof', async () => {
+    state.codeRow = codeRow({ status: 'consumed', grantId: GRANT_ID });
+    state.dpopReplay = true;
+    try {
+      const result = await exchangeCode(
+        fakeTx(),
+        firstPartyExchangeInput(),
+        optionalAuthority(),
+        undefined,
+        null,
+        null
+      );
+
+      expect(result).toEqual({ outcome: 'dpop_replay', feedEntries: [] });
+      expect(state.updates).toBe(0);
+    } finally {
+      state.dpopReplay = false;
+    }
   });
 });

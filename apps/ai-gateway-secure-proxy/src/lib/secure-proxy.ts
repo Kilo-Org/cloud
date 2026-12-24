@@ -9,6 +9,14 @@ import {
 import type { WaitUntil } from '@kilocode/verify';
 import { NextResponse, after } from 'next/server';
 import { createServiceTokenAdmission } from './credential-admission';
+import {
+  createPinnedLookup,
+  pinnedHttpsRequest,
+  validateAndResolveUpstreamUrl,
+  type ResolveHostAddresses,
+  type UpstreamTransport,
+  type UpstreamUrlDecision,
+} from './upstream-url-policy';
 
 function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
@@ -55,26 +63,38 @@ function describeFetchError(error: unknown) {
 export type SecureProxyHandlerOptions = {
   /** Keeps the verifier's key-set refresh alive after the response; Next's `after` by default. */
   waitUntil?: WaitUntil;
+  /** Resolves an upstream hostname to its IP addresses; uses system DNS (c-ares) by default. */
+  resolveHostAddresses?: ResolveHostAddresses;
+  /** Sends a validated, DNS-pinned HTTPS request; uses `pinnedHttpsRequest` by default. */
+  sendUpstreamRequest?: UpstreamTransport;
+};
+
+type ForwardDeps = {
+  resolveHostAddresses?: ResolveHostAddresses;
+  sendUpstreamRequest: UpstreamTransport;
 };
 
 /**
  * The relay verifies the gateway service token before reading the body.
  */
-export function createSecureProxyHandler({ waitUntil = after }: SecureProxyHandlerOptions = {}): (
-  request: Request
-) => Promise<Response> {
+export function createSecureProxyHandler({
+  waitUntil = after,
+  resolveHostAddresses,
+  sendUpstreamRequest = pinnedHttpsRequest,
+}: SecureProxyHandlerOptions = {}): (request: Request) => Promise<Response> {
   const admitServiceToken = createServiceTokenAdmission(waitUntil);
+  const deps: ForwardDeps = { resolveHostAddresses, sendUpstreamRequest };
 
   return async request => {
     const refused = await admitServiceToken(request);
-    return refused ?? forward(request);
+    return refused ?? forward(request, deps);
   };
 }
 
 export const handleSecureProxyRequest = createSecureProxyHandler();
 
 // Upstream URLs, headers, and error messages can carry credentials, so logs name only the host.
-async function forward(request: Request): Promise<Response> {
+async function forward(request: Request, deps: ForwardDeps): Promise<Response> {
   const traceContext = parseTraceContext(request.headers);
   const traceFields = traceLogFields(traceContext);
   const parsed = SecureProxyRequestBodySchema.safeParse(
@@ -101,6 +121,7 @@ async function forward(request: Request): Promise<Response> {
     });
     return errorResponse(400, 'Invalid secure proxy headers');
   }
+  headers.delete('host');
   headers.delete('traceparent');
   headers.delete('tracestate');
   for (const [key, value] of Object.entries(traceHeaders(traceContext))) {
@@ -108,19 +129,49 @@ async function forward(request: Request): Promise<Response> {
   }
   headers.set('Content-Type', 'application/json');
 
+  // Re-validate the upstream URL and resolve DNS once on the relay hop itself,
+  // then dial only a verified public IP from that single resolution.
+  let decision: UpstreamUrlDecision;
+  try {
+    decision = await validateAndResolveUpstreamUrl(config.url, {
+      resolveHostAddresses: deps.resolveHostAddresses,
+      signal: request.signal,
+    });
+  } catch (error) {
+    const details = { upstreamHost, ...describeFetchError(error), ...traceFields };
+    if (request.signal.aborted) {
+      console.warn('[secure-proxy] Client disconnected before upstream responded', details);
+    } else {
+      console.error('[secure-proxy] Upstream request failed', details);
+    }
+    return errorResponse(502, 'Upstream request failed');
+  }
+
+  if (!decision.allowed) {
+    const transient = decision.violation === 'dns_lookup_failed';
+    const logRejection = transient ? console.warn : console.error;
+    logRejection('[secure-proxy] Upstream URL rejected', {
+      upstreamHost,
+      violation: decision.violation,
+      ...traceFields,
+    });
+    return transient
+      ? errorResponse(503, 'Upstream host could not be resolved')
+      : errorResponse(502, 'Upstream URL is not allowed');
+  }
+
+  const lookup = createPinnedLookup(decision.hostname, decision.addresses);
   const startedAt = performance.now();
   let response: Response;
   try {
-    // No SSRF check here on purpose: this is an internal service whose only
-    // caller is the gateway, which applies its upstream URL policy to
-    // `config.url` before relaying. The endpoint is publicly reachable, but
-    // admission requires an STS forward token from the `ai-gateway` workload.
-    response = await fetch(config.url, {
+    response = await deps.sendUpstreamRequest({
+      url: decision.url,
+      hostname: decision.hostname,
+      addresses: decision.addresses,
+      lookup,
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      // Following a redirect would resend the upstream credentials to a host the config did not name.
-      redirect: 'manual',
       signal: request.signal,
     });
   } catch (error) {

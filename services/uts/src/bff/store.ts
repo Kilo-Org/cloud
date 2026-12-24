@@ -1,6 +1,8 @@
 import type {
   BrowserInheritedMembership,
+  BrowserReadProxyMintTarget,
   BrowserRecoveryClearTarget,
+  BrowserSecretCrudWriteTarget,
   DeviceGrant,
   UtsEnvironment,
   UtsOAuthProvider,
@@ -12,6 +14,15 @@ import {
   type UtsDb,
   type WaitUntil,
 } from '../db/client';
+import {
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from '../grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import type { Minted } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -112,6 +123,19 @@ export type MintInput = HandleInput & {
    * (`uts:recovery.clear` scope only).
    */
   recoveryClear?: BrowserRecoveryClearTarget;
+  /**
+   * The production blind-write target to bind into `decision_binding` (`sts:secret-crud` scope
+   * only). Optional for non-write secret-CRUD routes and during the expand rollout while older
+   * Web instances still mint unbound blind-write tokens.
+   */
+  secretCrudWrite?: BrowserSecretCrudWriteTarget;
+  /**
+   * The internal-read-proxy mint target to bind into `decision_binding`
+   * (`internal-read-proxy:staff.manage` scope only). Optional because list/revoke calls share
+   * this scope without a mint binding and older Web instances still mint unbound tokens during
+   * the expand rollout.
+   */
+  readProxyMint?: BrowserReadProxyMintTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
   /**
@@ -193,10 +217,13 @@ export type WebSessionAccess = <Result>(
   work: (store: WebSessionStore) => Promise<Result>
 ) => Promise<Result>;
 
+export type WebSessionStoreOptions = { personalDomainSsoMode?: PersonalDomainSsoMode };
+
 export function webSessionAccess(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  options: WebSessionStoreOptions = {}
 ): WebSessionAccess {
   return work => {
     const session = createIdentityStoreSession(connectionString, context);
@@ -209,7 +236,7 @@ export function webSessionAccess(
       ) => session.access(inner => inner.transaction(work, options)),
     } as unknown as IdentityStore;
     return session.scope(() =>
-      work(identityStoreWebSessions(store, ports, () => session.release()))
+      work(identityStoreWebSessions(store, ports, () => session.release(), options))
     );
   };
 }
@@ -244,21 +271,61 @@ async function sessionSsoOf(
 export function identityStoreWebSessions(
   store: IdentityStore,
   ports: AuthorityPorts,
-  release?: () => void
+  release?: () => void,
+  options: WebSessionStoreOptions = {}
 ): WebSessionStore {
+  const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
+
+  async function resolveHandleAuthority(
+    orgId: string | null,
+    target: {
+      accountId: string;
+      connection: string | null;
+      primaryEmail?: string | null;
+    } | null
+  ): Promise<{
+    authority: OrgAuthorityAnswer | null;
+    sessionSso: OrgAuthority | null | undefined;
+    personal: PersonalGrantSso;
+  }> {
+    if (orgId === null) {
+      if (target !== null && (target.connection !== null || target.primaryEmail != null)) {
+        release?.();
+      }
+      const personal = await resolvePersonalGrantSso(
+        ports,
+        target === null
+          ? null
+          : {
+              accountId: target.accountId,
+              orgId: null,
+              ssoConnectionId: target.connection,
+              primaryEmail: target.primaryEmail ?? null,
+            },
+        personalMode
+      );
+      return {
+        authority: null,
+        sessionSso: target === null ? undefined : personal.sessionSso,
+        personal,
+      };
+    }
+    if (target !== null) release?.();
+    const [authority, sessionSso] = await Promise.all([
+      target === null ? null : authorityOf(ports, target.accountId, orgId),
+      sessionSsoOf(ports, target),
+    ]);
+    return { authority, sessionSso, personal: noPersonalGrantSso };
+  }
+
   return {
     async exchangeCode(input) {
       const target = await store.drizzle(db => codeSessionTarget(db, input.codeHash));
-      if (target !== null && (target.orgId !== null || target.connection !== null)) release?.();
-      const authority =
-        target === null || target.orgId === null
-          ? null
-          : authorityOf(ports, target.accountId, target.orgId);
-      const [resolvedAuthority, sessionSso] = await Promise.all([
-        authority,
-        sessionSsoOf(ports, target),
-      ]);
-      return store.transaction(tx => exchangeWebCode(tx, input, resolvedAuthority, sessionSso));
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(
+        target?.orgId ?? null,
+        target
+      );
+      return store.transaction(tx => exchangeWebCode(tx, input, authority, sessionSso, personal));
     },
 
     async read(input) {
@@ -285,17 +352,9 @@ export function identityStoreWebSessions(
 
     async issueTicket(input) {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
-      if (target !== null && (input.orgId !== null || target.connection !== null)) release?.();
-      const authority =
-        input.orgId === null || target === null
-          ? null
-          : authorityOf(ports, target.accountId, input.orgId);
-      const [resolvedAuthority, sessionSso] = await Promise.all([
-        authority,
-        sessionSsoOf(ports, target),
-      ]);
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
       return store.transaction(tx =>
-        issueWebSessionTicket(tx, input, resolvedAuthority, sessionSso)
+        issueWebSessionTicket(tx, input, authority, sessionSso, personal)
       );
     },
 
@@ -309,33 +368,17 @@ export function identityStoreWebSessions(
     async prepareMint(input) {
       // Read-only preflight: no assertion spend, confirmation redemption, session touch or audit.
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
-      if (target !== null && (input.orgId !== null || target.connection !== null)) release?.();
-      const authority =
-        input.orgId === null || target === null
-          ? null
-          : authorityOf(ports, target.accountId, input.orgId);
-      const [resolvedAuthority, sessionSso] = await Promise.all([
-        authority,
-        sessionSsoOf(ports, target),
-      ]);
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
       return store.transaction(
-        tx => prepareBrowserToken(tx, input, resolvedAuthority, sessionSso),
+        tx => prepareBrowserToken(tx, input, authority, sessionSso, personal),
         { accessMode: 'read only' }
       );
     },
 
     async mint(input) {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
-      if (target !== null && (input.orgId !== null || target.connection !== null)) release?.();
-      const authority =
-        input.orgId === null || target === null
-          ? null
-          : authorityOf(ports, target.accountId, input.orgId);
-      const [resolvedAuthority, sessionSso] = await Promise.all([
-        authority,
-        sessionSsoOf(ports, target),
-      ]);
-      return store.transaction(tx => mintBrowserToken(tx, input, resolvedAuthority, sessionSso));
+      const { authority, sessionSso, personal } = await resolveHandleAuthority(input.orgId, target);
+      return store.transaction(tx => mintBrowserToken(tx, input, authority, sessionSso, personal));
     },
 
     end: input => store.transaction(tx => endWebSession(tx, input)),

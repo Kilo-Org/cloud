@@ -135,7 +135,9 @@ export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<v
     }
     state.storage.kv.delete('window_check_script_baseline');
     state.storage.kv.delete('window_check_custom_domains');
+    state.storage.kv.delete('window_check_script_evidence_cursor');
     state.storage.kv.delete('window_check_route_evidence_cursor');
+    state.storage.kv.delete('window_check_domain_evidence_cursor');
   });
   await resetObject(stub, [
     'deploy_token',

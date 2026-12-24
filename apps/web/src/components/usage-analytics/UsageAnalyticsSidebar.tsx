@@ -127,6 +127,8 @@ export type UsageAnalyticsSidebarProps = {
   granularity: Granularity;
 
   // Accounts (organization-wide views only)
+  /** False when the scope has no bot accounts to tell apart. */
+  showAccountFilter: boolean;
   accountFilter: AccountFilter;
   onAccountFilterChange: (value: AccountFilter) => void;
 
@@ -196,6 +198,7 @@ export function UsageAnalyticsSidebar({
   showUsageControls,
   coverage,
   granularity,
+  showAccountFilter,
   accountFilter,
   onAccountFilterChange,
   costSource,
@@ -296,7 +299,7 @@ export function UsageAnalyticsSidebar({
 
         {showUsageControls && (
           <>
-            {isOrgWideView && (
+            {showAccountFilter && (
               <Section title="Accounts">
                 <Select
                   value={accountFilter}

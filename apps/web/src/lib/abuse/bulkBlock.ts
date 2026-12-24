@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   accumulateUnconfirmedDeviceClosures,
   emptyUnconfirmedDeviceClosures,
@@ -42,6 +43,24 @@ export type BulkBlockResponse = CustomResult<
   }
 >;
 
+function normalizeBulkBlockIdentifiers(kilo_user_emails_or_ids: readonly string[]): string[] {
+  return [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
+}
+
+/**
+ * SHA-256 hex digest of the canonical sorted recipient set `bulkBlockUsers`
+ * acts on, or null when the list holds no non-empty identifiers. Binds the
+ * REST bulk-block step-up proof to the exact recipient set without putting raw
+ * emails or unbounded lists in the binding descriptor.
+ */
+export function bulkBlockRecipientSetDigest(
+  kilo_user_emails_or_ids: readonly string[]
+): string | null {
+  const recipients = normalizeBulkBlockIdentifiers(kilo_user_emails_or_ids).sort();
+  if (recipients.length === 0) return null;
+  return createHash('sha256').update(JSON.stringify(recipients)).digest('hex');
+}
+
 /**
  * `onBlocked` receives the ids actually blocked after each committed batch,
  * even if a later batch's outcome is unknown.
@@ -74,7 +93,7 @@ export async function bulkBlockUsers(
       foundIds: [],
     };
   }
-  const idsOrEmails = [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
+  const idsOrEmails = normalizeBulkBlockIdentifiers(kilo_user_emails_or_ids);
 
   const existing = await db
     .select({

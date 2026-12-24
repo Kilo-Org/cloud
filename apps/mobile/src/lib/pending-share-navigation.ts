@@ -14,21 +14,61 @@ type ShareIntentOptions = NonNullable<ComponentProps<typeof ShareIntentProvider>
  * for `isShellReadyForShare`, and a signed-out share reaches that state only
  * after a sign-in that leaves the app (OAuth browser, Apple/Google sheet), so
  * the default would drop the payload before the ingest ever runs. The ingest
- * resets the intent itself once it has copied the files.
+ * resets the intent itself once it has copied the files, and sign-out/account
+ * switches reset any intent that was not ingested yet.
  */
 export const SHARE_INTENT_OPTIONS: ShareIntentOptions = { resetOnBackground: false };
+
+/**
+ * How long an uningested share intent stays eligible for ingestion. A share
+ * captured while signed out can survive the OAuth sign-in flow because
+ * `resetOnBackground` is off, but it must not stay armed indefinitely and be
+ * ingested by whichever account signs in later.
+ */
+export const PENDING_SHARE_INTENT_TTL_MS = 10 * 60 * 1000;
 
 /**
  * Guard for the share ingest effect in `_layout.tsx`. Copying the shared files
  * while signed out registers temp files that the sign-in reap in
  * `clearSessionScopedState` deletes before the gate ever reads them, so the
  * copy waits for the same `isShellReadyForShare` result the gate effect uses.
+ *
+ * A resolved `userId` is also required: staging without one would stamp the
+ * share with no owning account, which account-boundary cleanup skips.
  */
 export function shouldIngestShareIntent(input: {
   hasShareIntent: boolean;
   isShellReady: boolean;
+  userId: string | undefined;
 }): boolean {
-  return input.hasShareIntent && input.isShellReady;
+  return (
+    input.hasShareIntent && input.isShellReady && input.userId !== undefined && input.userId !== ''
+  );
+}
+
+/**
+ * Whether an account boundary was crossed in a way that must discard any
+ * uningested share intent: a signed-in account changed (including direct
+ * account switch), or the session signed out. Resolving the first account
+ * from a signed-out shell is not an account exit.
+ */
+export function shouldResetShareIntentOnAccountChange(input: {
+  previousUserId: string | undefined;
+  previousHasSession: boolean;
+  nextUserId: string | undefined;
+  nextHasSession: boolean;
+}): boolean {
+  const switchedAccount =
+    input.previousUserId !== undefined &&
+    input.previousUserId !== '' &&
+    input.previousUserId !== input.nextUserId;
+  const signedOut = input.previousHasSession && !input.nextHasSession;
+  return switchedAccount || signedOut;
+}
+
+/** Whether an uningested share intent has outlived the pending-share TTL. */
+export function isPendingShareIntentExpired(input: { observedAt: number; now: number }): boolean {
+  return input.now - input.observedAt > PENDING_SHARE_INTENT_TTL_MS;
 }
 
 /**

@@ -510,6 +510,7 @@ function RootLayoutNav({
   const isShellReady = isShellReadyForShare(shellGate);
   const { pendingShareId, releasePendingShare } = usePendingShareIntake({
     userId: accountUserId,
+    hasSession,
     isShellReady,
   });
 

@@ -5,12 +5,15 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import {
+  isPendingShareIntentExpired,
   resolveSupersededPendingShareId,
   shouldIngestShareIntent,
+  shouldResetShareIntentOnAccountChange,
 } from '@/lib/pending-share-navigation';
 import {
   clearSharePayload,
   discardUnstoredSharePayload,
+  getSharePersistUserId,
   loadPendingShareIdDraft,
   normalizeShareIntent,
   peekSharePayload,
@@ -41,9 +44,11 @@ export type PendingShareIntake = {
 
 export function usePendingShareIntake(input: {
   readonly userId: string | undefined;
+  readonly hasSession: boolean;
   readonly isShellReady: boolean;
 }): PendingShareIntake {
   const userId = input.userId;
+  const hasSession = input.hasSession;
   const isShellReady = input.isShellReady;
 
   const {
@@ -56,6 +61,12 @@ export function usePendingShareIntake(input: {
   // the ingest/error effect deps via ref (same pattern as share-prefill.ts).
   const resetShareIntentRef = useRef(resetShareIntent);
   resetShareIntentRef.current = resetShareIntent;
+  // Account-exit cleanup runs in an effect that only keys on the account, so
+  // read the latest intent through refs instead of widening those deps.
+  const shareIntentRef = useRef(shareIntent);
+  shareIntentRef.current = shareIntent;
+  const hasShareIntentRef = useRef(hasShareIntent);
+  hasShareIntentRef.current = hasShareIntent;
   const [pendingShareId, setPendingShareId] = useState<ShareId | null>(null);
   // Mirror pendingShareId so the ingest effect can release a superseded share
   // without reading stale state or adding the id to effect deps.
@@ -90,8 +101,49 @@ export function usePendingShareIntake(input: {
   // (in-memory only, and a same-process sign-in can still open the gate). This
   // runs before restore and ingest so both see the same owner.
   useEffect(() => {
-    setSharePersistUserId(userId ?? null);
+    setSharePersistUserId(userId && userId !== '' ? userId : null);
   }, [userId]);
+
+  // The provider keeps an uningested intent across backgrounding so a
+  // signed-out share can survive OAuth sign-in, but it must not survive an
+  // account exit. Record the discarded reference so the ingest effect cannot
+  // re-ingest the same intent before the provider's reset reaches context.
+  const previousAccountRef = useRef({ userId, hasSession });
+  const discardedShareIntentRef = useRef<typeof shareIntent | null>(null);
+  useEffect(() => {
+    const previous = previousAccountRef.current;
+    previousAccountRef.current = { userId, hasSession };
+    if (
+      !shouldResetShareIntentOnAccountChange({
+        previousUserId: previous.userId,
+        previousHasSession: previous.hasSession,
+        nextUserId: userId,
+        nextHasSession: hasSession,
+      })
+    ) {
+      return;
+    }
+    resetShareIntentRef.current();
+    if (hasShareIntentRef.current) {
+      discardedShareIntentRef.current = shareIntentRef.current;
+    }
+  }, [userId, hasSession]);
+
+  // Track when the current uningested share intent was first observed so a
+  // stale intent can be dropped instead of handed to a later account.
+  const observedShareIntentRef = useRef<{ intent: typeof shareIntent; observedAt: number } | null>(
+    null
+  );
+  useEffect(() => {
+    if (!hasShareIntent) {
+      observedShareIntentRef.current = null;
+      return;
+    }
+    const observed = observedShareIntentRef.current;
+    if (observed === null || observed.intent !== shareIntent) {
+      observedShareIntentRef.current = { intent: shareIntent, observedAt: Date.now() };
+    }
+  }, [hasShareIntent, shareIntent]);
 
   // Cold-start share restore. The pending-share hint is read first: it is the
   // only thing that re-opens the gate after process death, so both restores
@@ -162,10 +214,38 @@ export function usePendingShareIntake(input: {
   // error path. Calls go through resetShareIntentRef so the unstable context
   // function stays out of the deps.
   useEffect(() => {
-    // Copy the shared files only once the shell can open the gate. The
-    // provider keeps the intent across a backgrounding (SHARE_INTENT_OPTIONS)
-    // so a sign-in that leaves the app cannot drop the deferred payload.
-    if (!shouldIngestShareIntent({ hasShareIntent, isShellReady })) {
+    if (!hasShareIntent) {
+      // The provider replaced the discarded intent with an empty one; allow the
+      // next share reference to ingest.
+      if (
+        discardedShareIntentRef.current !== null &&
+        shareIntent !== discardedShareIntentRef.current
+      ) {
+        discardedShareIntentRef.current = null;
+      }
+      return undefined;
+    }
+    if (shareIntent === discardedShareIntentRef.current) {
+      // This intent was abandoned on account exit; wait for a new share.
+      return undefined;
+    }
+    if (discardedShareIntentRef.current !== null) {
+      discardedShareIntentRef.current = null;
+    }
+    const observed = observedShareIntentRef.current;
+    if (
+      observed !== null &&
+      isPendingShareIntentExpired({ observedAt: observed.observedAt, now: Date.now() })
+    ) {
+      discardedShareIntentRef.current = shareIntent;
+      resetShareIntentRef.current();
+      return undefined;
+    }
+    // Copy the shared files only once the shell can open the gate and an
+    // account owns the share. The provider keeps the intent across a
+    // backgrounding (SHARE_INTENT_OPTIONS) so a sign-in that leaves the app
+    // cannot drop the deferred share.
+    if (!shouldIngestShareIntent({ hasShareIntent, isShellReady, userId })) {
       return undefined;
     }
 
@@ -176,6 +256,12 @@ export function usePendingShareIntake(input: {
         const payload: SharePayload = await normalizeShareIntent(shareIntent);
         if (cancelled) {
           // Superseded mid-copy: never stored, so no lifecycle path can clean it.
+          discardUnstoredSharePayload(payload);
+          return;
+        }
+        if (getSharePersistUserId() !== userId) {
+          // The account changed while the files were being copied; the share
+          // has no valid owner, so drop it instead of stamping the wrong one.
           discardUnstoredSharePayload(payload);
           return;
         }
@@ -210,7 +296,7 @@ export function usePendingShareIntake(input: {
     return () => {
       cancelled = true;
     };
-  }, [hasShareIntent, shareIntent, isShellReady, userId]);
+  }, [hasShareIntent, shareIntent, hasSession, isShellReady, userId]);
 
   // Consume the pending share so the gate never re-opens on it: the layout's
   // gate effect navigates first, then releases the slot.

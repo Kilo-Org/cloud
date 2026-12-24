@@ -124,6 +124,27 @@ describe('organizations.auditLog.list actor details', () => {
     expect(actors['customer change']).toEqual(CUSTOMER_ACTOR);
   });
 
+  it('never confirms a masked staff address through the actor filter', async () => {
+    const organization = await seedOrganizationWithAuditEntries();
+    const owner = await insertTestUser();
+    await addMemberWithRole(organization.id, owner.id, 'owner');
+    const caller = await createSessionCallerForUser(owner.id);
+    const messages = async (actorEmail: string) =>
+      (
+        await caller.organizations.auditLogs.list({ organizationId: organization.id, actorEmail })
+      ).logs
+        .map(log => log.message)
+        .sort();
+
+    expect(await messages(STAFF_ACTOR.actor_email)).toEqual([]);
+    expect(await messages(SECOND_DOMAIN_STAFF_ACTOR.actor_email)).toEqual([]);
+    expect(await messages(MASKED_ACTOR.actor_email)).toEqual([
+      'second domain staff change',
+      'staff change',
+    ]);
+    expect(await messages(CUSTOMER_ACTOR.actor_email)).toEqual(['customer change']);
+  });
+
   it('shows generic actor fields to a staff bearer owner without running the guard', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({

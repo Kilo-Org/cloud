@@ -19,6 +19,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { generateApiToken } from '../auth/kilo-token-signing';
 import { kfactoryRouter } from '@/routers/kfactory-router';
 import { admitKFactoryApiRequest } from './api-access';
+import { acknowledgeKFactoryArtifactConsumption, withdrawKFactoryArtifact } from './artifacts';
 import { kfactoryBlobStore } from './blob';
 import type { KFactoryBlobStore } from './blob-store';
 import { getKFactoryBrowserAccess } from './browser-access';
@@ -31,7 +32,12 @@ import {
   readKFactoryContent,
   stageKFactoryContent,
 } from './content';
-import { kfactoryPgConfig, openKFactoryDatabase, type KFactoryTransaction } from './database';
+import {
+  kfactoryPgConfig,
+  openKFactoryDatabase,
+  type KFactoryDatabase,
+  type KFactoryTransaction,
+} from './database';
 import {
   kfactoryIdempotencyKeySchema,
   hashKFactoryRequest,
@@ -185,16 +191,22 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 8 }]);
+    expect(result.rows).toEqual([{ count: 9 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
     expect(columns.rows).toEqual([
+      { table_name: 'artifact_acceptances', column_name: 'owner_id' },
+      { table_name: 'artifact_acknowledgments', column_name: 'owner_id' },
+      { table_name: 'artifact_consumptions', column_name: 'owner_id' },
+      { table_name: 'artifact_publications', column_name: 'owner_id' },
       { table_name: 'configuration_profile_bindings', column_name: 'owner_id' },
       { table_name: 'configuration_profile_publications', column_name: 'owner_id' },
       { table_name: 'configurations', column_name: 'owner_id' },
       { table_name: 'content_versions', column_name: 'owner_id' },
+      { table_name: 'context_links', column_name: 'owner_id' },
       { table_name: 'documents', column_name: 'owner_id' },
+      { table_name: 'handoffs', column_name: 'owner_id' },
       { table_name: 'idempotency_records', column_name: 'owner_id' },
       { table_name: 'instruction_versions', column_name: 'owner_id' },
       { table_name: 'journal', column_name: 'actor_kind' },
@@ -202,9 +214,13 @@ describe('KFactory storage with real PostgreSQL', () => {
       { table_name: 'tasks', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
-      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'document_revisions', 'documents', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
+      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('artifact_acceptances', 'artifact_acknowledgments', 'artifact_consumptions', 'artifact_publications', 'configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'context_links', 'document_revisions', 'documents', 'handoff_revision_outputs', 'handoff_revisions', 'handoffs', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
     );
     expect(tables.rows).toEqual([
+      { table_name: 'artifact_acceptances' },
+      { table_name: 'artifact_acknowledgments' },
+      { table_name: 'artifact_consumptions' },
+      { table_name: 'artifact_publications' },
       { table_name: 'configuration_profile_bindings' },
       { table_name: 'configuration_profile_managed_items' },
       { table_name: 'configuration_profile_publications' },
@@ -212,8 +228,12 @@ describe('KFactory storage with real PostgreSQL', () => {
       { table_name: 'configuration_revisions' },
       { table_name: 'configurations' },
       { table_name: 'content_versions' },
+      { table_name: 'context_links' },
       { table_name: 'document_revisions' },
       { table_name: 'documents' },
+      { table_name: 'handoff_revision_outputs' },
+      { table_name: 'handoff_revisions' },
+      { table_name: 'handoffs' },
       { table_name: 'idempotency_records' },
       { table_name: 'task_revision_milestones' },
       { table_name: 'task_revision_unit_checklist' },
@@ -343,6 +363,21 @@ describe('KFactory storage with real PostgreSQL', () => {
     });
     expect(documentRevisionConstraint.rows[0]?.definition).toMatch(
       /foreign key \(id, current_revision_id\) references factory\.document_revisions\(document_id, id\) deferrable initially deferred/i
+    );
+    const handoffRevisionConstraint = await client!.query<{
+      condeferrable: boolean;
+      condeferred: boolean;
+      definition: string;
+    }>(
+      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_handoffs_current_revision_fk'"
+    );
+    expect(handoffRevisionConstraint.rows).toHaveLength(1);
+    expect(handoffRevisionConstraint.rows[0]).toMatchObject({
+      condeferrable: true,
+      condeferred: true,
+    });
+    expect(handoffRevisionConstraint.rows[0]?.definition).toMatch(
+      /foreign key \(id, current_revision_id\) references factory\.handoff_revisions\(handoff_id, id\) deferrable initially deferred/i
     );
     await expect(
       migrateKFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
@@ -5551,6 +5586,189 @@ describe('KFactory storage with real PostgreSQL', () => {
           ])
         ).rejects.toThrow(/permission denied/);
         await expect(client!.query('delete from factory.document_revisions')).rejects.toThrow(
+          /permission denied/
+        );
+        const handoffContentIds = [randomUUID(), randomUUID()];
+        for (const handoffContentId of handoffContentIds) {
+          await client!.query(
+            'insert into factory.content_versions (id, owner_id, object_key) values ($1, $2, $3)',
+            [handoffContentId, 'grant-owner', `content/${handoffContentId}`]
+          );
+        }
+        const artifactPublicationId = randomUUID();
+        const artifactConsumptionId = randomUUID();
+        const handoffId = randomUUID();
+        const handoffRevisionId = randomUUID();
+        const contextLinkId = randomUUID();
+        await client!.query('begin');
+        await client!.query(
+          `insert into factory.artifact_publications
+             (id, owner_id, task_id, producer_unit_id, document_id, document_revision_id, version, created_by)
+           values ($1, 'grant-owner', $2, 'A', $3, $4, 1, 'grant-owner')`,
+          [artifactPublicationId, taskId, documentId, documentRevisionId]
+        );
+        await client!.query(
+          `insert into factory.artifact_acceptances
+             (id, owner_id, task_id, publication_id, action, actor, version)
+           values ($1, 'grant-owner', $2, $3, 'accept', 'grant-owner', 1)`,
+          [randomUUID(), taskId, artifactPublicationId]
+        );
+        await client!.query(
+          `insert into factory.artifact_consumptions
+             (id, owner_id, task_id, consumer_unit_id, publication_id, document_id, document_revision_id, version, created_by)
+           values ($1, 'grant-owner', $2, 'B', $3, $4, $5, 1, 'grant-owner')`,
+          [artifactConsumptionId, taskId, artifactPublicationId, documentId, documentRevisionId]
+        );
+        await client!.query(
+          `insert into factory.artifact_acknowledgments
+             (id, owner_id, task_id, consumption_id, consumer_unit_id, publication_id, document_id, document_revision_id, actor)
+           values ($1, 'grant-owner', $2, $3, 'B', $4, $5, $6, 'grant-owner')`,
+          [
+            randomUUID(),
+            taskId,
+            artifactConsumptionId,
+            artifactPublicationId,
+            documentId,
+            documentRevisionId,
+          ]
+        );
+        await client!.query(
+          `insert into factory.handoffs
+             (id, owner_id, task_id, producer_unit_id, version, current_revision_id)
+           values ($1, 'grant-owner', $2, 'A', 1, $3)`,
+          [handoffId, taskId, handoffRevisionId]
+        );
+        await client!.query(
+          `insert into factory.handoff_revisions
+             (id, handoff_id, task_id, producer_unit_id, version, kind, summary_content_id, notes_content_id, implementation_refs, created_by)
+           values ($1, $2, $3, 'A', 1, 'intermediate', $4, $5, '[]'::jsonb, 'grant-owner')`,
+          [handoffRevisionId, handoffId, taskId, handoffContentIds[0], handoffContentIds[1]]
+        );
+        await client!.query(
+          `update factory.handoffs
+             set version = 2, current_revision_id = $1, updated_at = now()
+           where id = $2`,
+          [handoffRevisionId, handoffId]
+        );
+        await client!.query(
+          `insert into factory.handoff_revision_outputs
+             (revision_id, task_id, producer_unit_id, position, publication_id, document_id, document_revision_id)
+           values ($1, $2, 'A', 0, $3, $4, $5)`,
+          [handoffRevisionId, taskId, artifactPublicationId, documentId, documentRevisionId]
+        );
+        await client!.query(
+          `insert into factory.context_links
+             (id, owner_id, task_id, source_unit_id, target_kind, target_unit_id, created_by)
+           values ($1, 'grant-owner', $2, 'A', 'unit', 'B', 'grant-owner')`,
+          [contextLinkId, taskId]
+        );
+        await client!.query('commit');
+        const storedPublication = await client!.query(
+          'select id, version from factory.artifact_publications where id = $1',
+          [artifactPublicationId]
+        );
+        expect(storedPublication.rows).toEqual([{ id: artifactPublicationId, version: 1 }]);
+        const storedHandoff = await client!.query(
+          'select id, version from factory.handoffs where id = $1',
+          [handoffId]
+        );
+        expect(storedHandoff.rows).toEqual([{ id: handoffId, version: 2 }]);
+        await expect(
+          client!.query('select id from factory.artifact_publications where id = $1 for update', [
+            artifactPublicationId,
+          ])
+        ).rejects.toThrow(/permission denied/);
+        const taskLock = await client!.query(
+          'select id from factory.tasks where id = $1 for update',
+          [taskId]
+        );
+        expect(taskLock.rows).toHaveLength(1);
+        const grantDb = drizzle(client!) as unknown as KFactoryDatabase;
+        const withdrawal = await withdrawKFactoryArtifact(grantDb, {
+          ownerId: 'grant-owner',
+          taskId,
+          publicationId: artifactPublicationId,
+          idempotencyKey: `grant-withdraw-${randomUUID()}`,
+          input: { expectedVersion: 1 },
+        });
+        expect(withdrawal.status).toBe('applied');
+        const storedAcceptances = await client!.query(
+          'select action, version from factory.artifact_acceptances where publication_id = $1 order by version',
+          [artifactPublicationId]
+        );
+        expect(storedAcceptances.rows).toEqual([
+          { action: 'accept', version: 1 },
+          { action: 'withdraw', version: 2 },
+        ]);
+        const secondArtifactPublicationId = randomUUID();
+        await client!.query(
+          `insert into factory.artifact_publications
+             (id, owner_id, task_id, producer_unit_id, document_id, document_revision_id, version, created_by)
+           values ($1, 'grant-owner', $2, 'A', $3, $4, 2, 'grant-owner')`,
+          [secondArtifactPublicationId, taskId, documentId, documentRevisionId]
+        );
+        const acknowledgment = await acknowledgeKFactoryArtifactConsumption(grantDb, {
+          ownerId: 'grant-owner',
+          taskId,
+          consumptionId: artifactConsumptionId,
+          idempotencyKey: `grant-ack-${randomUUID()}`,
+          input: { publicationId: secondArtifactPublicationId, expectedConsumptionVersion: 1 },
+        });
+        expect(acknowledgment.status).toBe('applied');
+        await expect(
+          client!.query(
+            `insert into factory.context_links
+               (id, owner_id, task_id, source_unit_id, target_kind, target_unit_id, created_by)
+             values ($1, 'grant-owner', $2, 'A', 'unit', '', 'grant-owner')`,
+            [randomUUID(), taskId]
+          )
+        ).rejects.toThrow(/factory_context_link_target/);
+        await expect(
+          client!.query("update factory.artifact_publications set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.artifact_publications')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query("update factory.artifact_acceptances set action = 'withdraw'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.artifact_acceptances')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query("update factory.artifact_consumptions set consumer_unit_id = 'C'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.artifact_consumptions')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query("update factory.artifact_acknowledgments set actor = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.artifact_acknowledgments')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query("update factory.handoffs set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.handoffs')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query("update factory.handoff_revisions set kind = 'final'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.handoff_revisions')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query('update factory.handoff_revision_outputs set position = 1')
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.handoff_revision_outputs')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query("update factory.context_links set source_unit_id = 'B'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.context_links')).rejects.toThrow(
           /permission denied/
         );
         await expect(

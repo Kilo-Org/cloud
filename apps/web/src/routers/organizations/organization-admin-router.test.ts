@@ -3459,6 +3459,21 @@ describe('organization admin router', () => {
     });
   });
 
+  describe('clearKiloPassPaymentReview', () => {
+    it('requires credit management access', async () => {
+      const input = { organizationId: testOrganization.id, reason: 'reviewed' };
+      const refused = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      await expect(
+        refused.organizations.admin.clearKiloPassPaymentReview(input)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const admitted = await createSessionCallerForUser(adminUser.id);
+      await expect(admitted.organizations.admin.clearKiloPassPaymentReview(input)).rejects.toThrow(
+        'Kilo Pass organization agreement not found'
+      );
+    });
+  });
+
   describe('serviceFeeExemption', () => {
     async function createExemptionTestOrganization(name = 'Service fee exemption') {
       return createTestOrganization(`${name} ${crypto.randomUUID()}`, adminUser.id, 0);

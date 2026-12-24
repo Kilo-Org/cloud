@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { confirmAndOpenMarkdownLink, formatLinkHost } from './markdown-link-confirm';
+import {
+  confirmAndOpenMarkdownLink,
+  confirmAndOpenViewLink,
+  formatLinkHost,
+} from './markdown-link-confirm';
 
 const { alert } = vi.hoisted(() => ({ alert: vi.fn() }));
 vi.mock('react-native', () => ({ Alert: { alert } }));
@@ -150,4 +154,44 @@ describe('confirmAndOpenMarkdownLink', () => {
     expect(openExternalUrl).toHaveBeenCalledWith('mailto:hello@kilo.ai', { label: 'link' });
     expect(alert).not.toHaveBeenCalled();
   });
+});
+
+describe('confirmAndOpenViewLink', () => {
+  it('asks before it opens, even for a trusted host, and asks once at a time', () => {
+    trusted.add('example.com');
+
+    confirmAndOpenViewLink('https://example.com/path');
+    confirmAndOpenViewLink('https://example.com/other');
+
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    const [, message, buttons] = alert.mock.calls[0] as AlertCall;
+    expect(message).toBe('This link opens example.com in your browser.');
+
+    buttons[1]?.onPress?.();
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/path', {
+      retryOnError: true,
+    });
+  });
+
+  it('asks again after the person cancels', () => {
+    confirmAndOpenViewLink('https://example.com/path');
+    (alert.mock.calls[0] as AlertCall)[2][0]?.onPress?.();
+    confirmAndOpenViewLink('https://example.com/path');
+
+    expect(alert).toHaveBeenCalledTimes(2);
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    (alert.mock.calls[1] as AlertCall)[2][0]?.onPress?.();
+  });
+
+  it.each(['http://example.com', 'tel:+15550100', 'kiloapp://settings', 'https://'])(
+    'refuses %s without asking',
+    href => {
+      confirmAndOpenViewLink(href);
+
+      expect(alert).not.toHaveBeenCalled();
+      expect(openExternalUrl).not.toHaveBeenCalled();
+      expect(toastError).toHaveBeenCalledOnce();
+    }
+  );
 });

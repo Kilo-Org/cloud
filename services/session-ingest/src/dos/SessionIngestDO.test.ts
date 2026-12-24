@@ -3885,45 +3885,16 @@ describe('SessionIngestDO clone primitives', () => {
 
   /**
    * Recover the ingest-order cursor bound into an `afterIngestOrderCursor` SQL
-   * condition. The non-null branch binds [ingestedAt, ingestedAt, id]; the null
+   * condition. The non-null branch binds [ingestedAt, id]; the null
    * branch binds [id]; no cursor binds no numbers.
    */
   function extractIngestCursor(
     condition: unknown
   ): { ingestedAt: number | null; id: number } | null {
-    const numbers = collectConditionParams(condition).filter(
-      (p): p is number => typeof p === 'number'
-    );
+    const numbers = collectBoundParams(condition).filter((p): p is number => typeof p === 'number');
     if (numbers.length === 0) return null;
     if (numbers.length === 1) return { ingestedAt: null, id: numbers[0] };
     return { ingestedAt: numbers[0], id: numbers[numbers.length - 1] };
-  }
-
-  /**
-   * Walk a drizzle SQL condition and collect every bound Param value (string or
-   * number), including Params nested inside the plain array that `inArray`
-   * inlines. `collectBoundParams` above stops at that array, so this walker is
-   * needed for the clone export condition.
-   */
-  function collectConditionParams(
-    condition: unknown,
-    out: Array<string | number> = []
-  ): Array<string | number> {
-    if (condition == null) return out;
-    if (Array.isArray(condition)) {
-      for (const item of condition) collectConditionParams(item, out);
-      return out;
-    }
-    if (typeof condition !== 'object') return out;
-    const value = (condition as { value?: unknown }).value;
-    if (typeof value === 'string' || typeof value === 'number') {
-      out.push(value);
-    }
-    const chunks = (condition as { queryChunks?: unknown[] }).queryChunks;
-    if (Array.isArray(chunks)) {
-      for (const chunk of chunks) collectConditionParams(chunk, out);
-    }
-    return out;
   }
 
   function compareIngestOrder(
@@ -3987,7 +3958,7 @@ describe('SessionIngestDO clone primitives', () => {
       }),
       all: vi.fn(() => {
         if (selectKind === 'items_export') {
-          const params = collectConditionParams(whereCondition);
+          const params = collectBoundParams(whereCondition);
           const allowedTypes = params.filter((p): p is string => typeof p === 'string');
           const cursor = extractIngestCursor(whereCondition);
           return items

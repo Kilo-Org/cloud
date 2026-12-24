@@ -23,6 +23,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { MAX_WORKTREE_REVIEW_COMMENT_LENGTH, type WorktreeReviewComment } from './worktree-review';
 import type { useWorktreeReview } from './useWorktreeReview';
 import { worktreeReviewScopeKey } from './worktree-review-state';
+import type { WorktreeReviewCommentFormControls } from './WorktreeReviewCommentForm';
 import { WorktreeReviewList } from './WorktreeReviewList';
 
 const OVERALL_SUMMARY_COMMIT_DEBOUNCE_MS = 250;
@@ -88,6 +89,20 @@ function OverallSummaryField({
   }, [value]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const commitPending = () => commitRef.current();
+    const commitIfHidden = () => {
+      if (document.visibilityState === 'hidden') commitRef.current();
+    };
+    window.addEventListener('pagehide', commitPending);
+    document.addEventListener('visibilitychange', commitIfHidden);
+    return () => {
+      window.removeEventListener('pagehide', commitPending);
+      document.removeEventListener('visibilitychange', commitIfHidden);
+    };
+  }, []);
+
+  useEffect(() => {
     controls.current = {
       flush: () => commitRef.current(),
       cancel: () => cancelRef.current(),
@@ -126,11 +141,15 @@ export function WorktreeReviewDialog({
 }) {
   const overallId = useId();
   const summaryControls = useRef<OverallSummaryControls | null>(null);
+  const editorControls = useRef<WorktreeReviewCommentFormControls | null>(null);
   const draft = review.draft;
   if (!review.visible || !draft) return null;
   const summaryKey = review.scope ? worktreeReviewScopeKey(review.scope) : 'no-scope';
   const closeDialog = (open: boolean) => {
-    if (!open) summaryControls.current?.flush();
+    if (!open) {
+      summaryControls.current?.flush();
+      editorControls.current?.flush();
+    }
     review.setOpen(open);
   };
   const sendReview = () => {
@@ -139,6 +158,7 @@ export function WorktreeReviewDialog({
   };
   const discardReview = () => {
     summaryControls.current?.cancel();
+    editorControls.current?.cancel();
     review.discardDraft();
   };
   const busy = draft.delivery.phase === 'preparing' || draft.delivery.phase === 'sending';
@@ -214,6 +234,7 @@ export function WorktreeReviewDialog({
             onEditorChange={review.setEditor}
             onSaveEditor={review.saveEditor}
             onOpenComment={comment => onOpenComment(comment)}
+            editorControls={editorControls}
           />
         </div>
         <div className="shrink-0 space-y-2 text-sm" aria-live="polite">

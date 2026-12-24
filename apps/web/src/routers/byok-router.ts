@@ -1148,6 +1148,7 @@ export const byokRouter = createTRPCRouter({
     .output(KiloCreditsFallbackSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId } = input;
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
@@ -1161,6 +1162,7 @@ export const byokRouter = createTRPCRouter({
     .output(KiloCreditsFallbackSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, enabled } = input;
+      assertSignedOrganizationScope(ctx, organizationId);
       if (!organizationId) {
         await db
           .update(kilocode_users)

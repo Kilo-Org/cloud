@@ -14,6 +14,7 @@ import {
   type CancelAndRefundKiloPassStripeClient,
 } from '@/lib/kilo-pass/cancel-and-refund';
 import { isReservedDeletionBlockReason } from '@/lib/user/block';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   type AdminActionEntry,
   adminAuditErrorCode,
@@ -264,9 +265,8 @@ export async function runBulkCancelAndRefundKiloPass({
         error: null,
       });
     } catch (err) {
-      captureException(err, {
+      captureException(sanitizeErrorForTelemetry(err, [email, userId]), {
         tags: { source: 'admin.kiloPass.cancelAndRefundKiloPassBulk' },
-        extra: { email, userId },
       });
       await record(activeIndexes[index], {
         email,

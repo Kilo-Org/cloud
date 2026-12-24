@@ -46,6 +46,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
+  organizationAccessRole,
   ensureOrganizationAccess,
   getOrganizationsAccessRoles,
   assertOrganizationSso,
@@ -66,7 +67,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, notLike, or } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   getCreditTransactionsForOrganization,
@@ -75,7 +76,10 @@ import {
 import { getCreditBlocks, computeExpiringCreditGroups } from '@/lib/getCreditBlocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
-import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
+import {
+  processOrganizationExpirations,
+  type CreditTransactionForBlocks,
+} from '@kilocode/web-shared/lib/creditExpiration';
 import { credit_transactions } from '@kilocode/db/schema';
 import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
 import {
@@ -138,6 +142,9 @@ const OrganizationOnboardingSummarySchema = z.object({
 const OrganizationInvoicesInputSchema = OrganizationIdInputSchema.extend({
   period: TimePeriodSchema.optional().default('month'),
 });
+
+/** Most recent deductions one credit-blocks answer lists; the paged ledger holds the rest. */
+const MAX_CREDIT_BLOCK_DEDUCTIONS = 100;
 
 const OrganizationTransactionsPageInputSchema = OrganizationIdInputSchema.extend({
   cursor: z.string().optional(),
@@ -727,7 +734,7 @@ export const organizationsRouter = createTRPCRouter({
       )
     ),
 
-  creditTransactions: organizationMemberProcedure.query(async opts => {
+  creditTransactions: organizationBillingProcedure.query(async opts => {
     return await getCreditTransactionsForOrganization(opts.input.organizationId);
   }),
 
@@ -751,10 +758,33 @@ export const organizationsRouter = createTRPCRouter({
       if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
 
       const transactions = await db.query.credit_transactions.findMany({
-        where: eq(credit_transactions.organization_id, organizationId),
+        columns: {
+          id: true,
+          amount_microdollars: true,
+          expiration_baseline_microdollars_used: true,
+          consumed_microdollars: true,
+          retired_microdollars: true,
+          paid_credit_policy: true,
+          credit_source: true,
+          source_transaction_id: true,
+          expiry_date: true,
+          description: true,
+          is_free: true,
+          credit_category: true,
+          original_transaction_id: true,
+          created_at: true,
+        } satisfies Record<keyof CreditTransactionForBlocks, true>,
+        // One consumption row is written per billed request, and none of them holds a credit lot.
+        where: and(
+          eq(credit_transactions.organization_id, organizationId),
+          or(
+            isNull(credit_transactions.credit_category),
+            notLike(credit_transactions.credit_category, 'kpo:consumption:%')
+          )
+        ),
       });
 
-      return getCreditBlocks(
+      const blocks = await getCreditBlocks(
         transactions,
         now,
         {
@@ -764,6 +794,14 @@ export const organizationsRouter = createTRPCRouter({
         },
         ORGANIZATION_CREDIT_ACTOR
       );
+      // Every member sees the balance; the ledger itself is a billing surface.
+      const readsLedger = canManageOrganizationBilling(
+        organizationAccessRole(opts.ctx, opts.ctx.organizationAccess)
+      );
+      return {
+        ...blocks,
+        deductions: readsLedger ? blocks.deductions.slice(0, MAX_CREDIT_BLOCK_DEDUCTIONS) : [],
+      };
     }),
 
   getExpiringCredits: organizationMemberProcedure

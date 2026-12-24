@@ -8,7 +8,7 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -79,17 +79,36 @@ export function useModelPreferences(
   );
 
   const rollbackFavorites = useCallback(
-    (
-      error: { message: string },
-      context: { previous?: ModelPreferences; generation: number } | undefined
-    ) => {
+    (error: unknown, context: { previous?: ModelPreferences; generation: number } | undefined) => {
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       if (context?.previous && isLatestMutationGeneration(hashKey(queryKey), context.generation)) {
         queryClient.setQueryData(queryKey, context.previous);
       }
-      setFavoritesError(error.message || i18n.t('models.couldNotUpdateFavorites'));
+      if (error instanceof AccountChangedError) {
+        // The person who tapped has left, and the next account asked for nothing.
+        return;
+      }
+      const message = error instanceof Error ? error.message : '';
+      setFavoritesError(message || i18n.t('models.couldNotUpdateFavorites'));
     },
     [queryClient, trpc.modelPreferences.get, input]
+  );
+
+  const settleFavorites = useCallback(
+    async (_data: unknown, error: unknown) => {
+      if (!(error instanceof AccountChangedError)) {
+        await invalidate();
+        return;
+      }
+      // The save was dropped, so the optimistic value is unconfirmed. A sign-out
+      // that fails keeps this cache: it is marked stale for the next read, and
+      // nothing is fetched for whoever is signed in now.
+      await queryClient.invalidateQueries({
+        queryKey: trpc.modelPreferences.get.queryKey(),
+        refetchType: 'none',
+      });
+    },
+    [invalidate, queryClient, trpc.modelPreferences.get]
   );
 
   // Reopened forms resolve the server preference before the local saved pick,
@@ -104,7 +123,7 @@ export function useModelPreferences(
     // replace that reconcile.
     onSettled: undefined,
     mutationFn: (selection: LastSelectedSelection) =>
-      chainSave(LAST_SELECTED_CHAIN_KEY, () =>
+      chainAccountSave(LAST_SELECTED_CHAIN_KEY, () =>
         trpcClient.modelPreferences.setLastSelected.mutate(selection)
       ),
     onMutate: async (selection: LastSelectedSelection): Promise<LastSelectedContext> => {
@@ -133,7 +152,9 @@ export function useModelPreferences(
       // and the model resolves from that cache first, so a failed sync must
       // not silently switch the form back to the older model. The local
       // preference already holds this pick; the toast reports the failure.
-      onError(error);
+      if (!(error instanceof AccountChangedError)) {
+        onError(error);
+      }
     },
   });
 
@@ -153,7 +174,9 @@ export function useModelPreferences(
   // the caller renders the error inline (no toast).
   const addFavorite = useMutation({
     mutationFn: (vars: { model: string }) =>
-      chainSave(FAVORITES_CHAIN_KEY, () => trpcClient.modelPreferences.addFavorite.mutate(vars)),
+      chainAccountSave(FAVORITES_CHAIN_KEY, () =>
+        trpcClient.modelPreferences.addFavorite.mutate(vars)
+      ),
     onMutate: ({ model }) => {
       setFavoritesError(null);
       return applyOptimisticFavorites(favorites =>
@@ -163,12 +186,14 @@ export function useModelPreferences(
     onError: (error, _input, context) => {
       rollbackFavorites(error, context);
     },
-    onSettled: invalidate,
+    onSettled: settleFavorites,
   });
 
   const removeFavorite = useMutation({
     mutationFn: (vars: { model: string }) =>
-      chainSave(FAVORITES_CHAIN_KEY, () => trpcClient.modelPreferences.removeFavorite.mutate(vars)),
+      chainAccountSave(FAVORITES_CHAIN_KEY, () =>
+        trpcClient.modelPreferences.removeFavorite.mutate(vars)
+      ),
     onMutate: ({ model }) => {
       setFavoritesError(null);
       return applyOptimisticFavorites(favorites => favorites.filter(id => id !== model));
@@ -176,7 +201,7 @@ export function useModelPreferences(
     onError: (error, _input, context) => {
       rollbackFavorites(error, context);
     },
-    onSettled: invalidate,
+    onSettled: settleFavorites,
   });
 
   const setFavorites = useMutation(

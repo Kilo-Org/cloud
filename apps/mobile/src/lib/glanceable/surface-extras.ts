@@ -40,6 +40,11 @@ export function setSurfaceExtras(next: GlanceableSurfaceExtras): void {
   extras = next;
 }
 
+/** Drop the extras with the scope they name: a terminal blank calls this. */
+export function resetSurfaceExtras(): void {
+  extras = EMPTY;
+}
+
 export function getSurfaceExtras(): GlanceableSurfaceExtras {
   return extras;
 }

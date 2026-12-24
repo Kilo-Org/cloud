@@ -3863,7 +3863,9 @@
       "properties": {
         "message": {
           "type": "object",
-          "properties": {},
+          "propertyNames": {
+            "type": "string"
+          },
           "additionalProperties": {}
         },
         "cli_session_id": {
@@ -3879,15 +3881,25 @@
           ]
         },
         "mode": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "model": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "report_type": {
@@ -10782,13 +10794,16 @@
         "createdOnPlatform": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               }
             }
           ]
@@ -10836,7 +10851,8 @@
       "properties": {
         "search_string": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "limit": {
           "default": 10,
@@ -10846,19 +10862,23 @@
         },
         "offset": {
           "default": 0,
-          "type": "number",
-          "minimum": 0
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4000
         },
         "createdOnPlatform": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               }
             }
           ]
@@ -11629,6 +11649,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -11657,13 +11678,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -11730,6 +11754,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -11742,14 +11767,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
               "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -12194,7 +12221,8 @@
       "properties": {
         "search_string": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "limit": {
           "default": 10,
@@ -12231,6 +12259,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -12267,13 +12296,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -12520,6 +12552,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -12532,14 +12565,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
               "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -18720,7 +18755,8 @@
       "properties": {
         "signedTransactionJws": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 65536
         }
       },
       "required": [
@@ -18744,11 +18780,13 @@
       "properties": {
         "productId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 255
         },
         "purchaseToken": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 4096
         }
       },
       "required": [
@@ -19299,21 +19337,25 @@
       "properties": {
         "feedback_text": {
           "default": "",
-          "type": "string"
+          "type": "string",
+          "maxLength": 32000
         },
         "feedback_for": {
           "default": "unknown",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "feedback_batch": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "source": {
           "default": "web",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "context_json": {
           "default": {},
@@ -39047,16 +39089,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -39078,11 +39124,17 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
@@ -39093,9 +39145,14 @@
               "maxItems": 500,
               "type": "array",
               "items": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               }
             },
@@ -39103,9 +39160,14 @@
               "maxItems": 500,
               "type": "array",
               "items": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               }
             }
@@ -39116,6 +39178,7 @@
           ]
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -39124,10 +39187,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -39148,9 +39213,14 @@
             "type": "object",
             "properties": {
               "repositoryId": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               },
               "repoFullName": {
@@ -39366,11 +39436,17 @@
           ]
         },
         "councilEnabledRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
@@ -39519,16 +39595,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -39550,15 +39630,22 @@
           ]
         },
         "selectedRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -39567,10 +39654,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -39591,9 +39680,14 @@
             "type": "object",
             "properties": {
               "repositoryId": {
-                "type": [
-                  "number",
-                  "string"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  }
                 ]
               },
               "repoFullName": {
@@ -39809,11 +39903,17 @@
           ]
         },
         "councilEnabledRepositoryIds": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
-            "type": [
-              "number",
-              "string"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 100
+              }
             ]
           }
         },
@@ -42068,9 +42168,11 @@
           "exclusiveMinimum": 0
         },
         "minimum_balance_alert_email": {
+          "maxItems": 50,
           "type": "array",
           "items": {
             "type": "string",
+            "maxLength": 254,
             "format": "email",
             "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
           }
@@ -43661,16 +43763,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -43728,6 +43834,7 @@
           ]
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -43736,10 +43843,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -43949,16 +44058,20 @@
           ]
         },
         "focusAreas": {
+          "maxItems": 50,
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200
           }
         },
         "customInstructions": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 50000
         },
         "modelSlug": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 512
         },
         "thinkingEffort": {
           "anyOf": [
@@ -43989,6 +44102,7 @@
           }
         },
         "manuallyAddedRepositories": {
+          "maxItems": 1000,
           "type": "array",
           "items": {
             "type": "object",
@@ -43997,10 +44111,12 @@
                 "type": "number"
               },
               "name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "full_name": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 511
               },
               "private": {
                 "type": "boolean"
@@ -48771,6 +48887,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -48807,13 +48924,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -48887,7 +49007,8 @@
       "properties": {
         "search_string": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "limit": {
           "default": 10,
@@ -48897,8 +49018,9 @@
         },
         "offset": {
           "default": 0,
-          "type": "number",
-          "minimum": 0
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4000
         },
         "createdOnPlatform": {
           "anyOf": [
@@ -48909,6 +49031,7 @@
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
                 "type": "string",
@@ -48937,13 +49060,16 @@
         "gitUrl": {
           "anyOf": [
             {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             },
             {
               "minItems": 1,
+              "maxItems": 100,
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 2048
               }
             }
           ]
@@ -50903,7 +51029,8 @@
       "properties": {
         "token": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 1024
         },
         "kind": {
           "type": "string",
@@ -50926,7 +51053,8 @@
           "anyOf": [
             {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 64
             },
             {
               "type": "null"
@@ -50935,7 +51063,8 @@
         },
         "sessionId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "required": [
@@ -50966,7 +51095,8 @@
       "properties": {
         "token": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 1024
         },
         "platform": {
           "type": "string",
@@ -51410,11 +51540,13 @@
           "properties": {
             "token": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 1024
             },
             "sessionId": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 200
             }
           },
           "required": [
@@ -51426,6 +51558,7 @@
           "properties": {
             "registrations": {
               "minItems": 1,
+              "maxItems": 200,
               "type": "array",
               "items": {
                 "type": "object",
@@ -51475,7 +51608,8 @@
           "properties": {
             "token": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 1024
             }
           },
           "required": [
@@ -51765,21 +51899,25 @@
       "properties": {
         "feedback_text": {
           "default": "",
-          "type": "string"
+          "type": "string",
+          "maxLength": 32000
         },
         "feedback_for": {
           "default": "unknown",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "feedback_batch": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "source": {
           "default": "web",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "context_json": {
           "default": {},

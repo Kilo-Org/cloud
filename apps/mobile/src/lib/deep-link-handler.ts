@@ -1,7 +1,12 @@
 import { resolveIncomingResume } from '@kilocode/app-shared/universal-links';
 
 import { opensAppRoutePath, opensDestination, shellRouteHref } from './deep-link-destination';
-import { resumeDeepLinkHref, setPendingDeepLink, wasLaunchLinkHandled } from './deep-link-launch';
+import {
+  admitsSessionBoundDestination,
+  resumeDeepLinkHref,
+  setPendingDeepLink,
+  wasLaunchLinkHandled,
+} from './deep-link-launch';
 import { isRemovedMobileDeepLink } from './deep-link-policy';
 import { parseGitHubReturnParams, setGitHubInstallReturnOutcome } from './github-install-return';
 import { isSystemSearchFamilyLink } from './system-search-families';
@@ -73,6 +78,12 @@ export function redirectSystemPath({
         if (!initial || wasLaunchLinkHandled() !== shellRoute) {
           setPendingDeepLink(shellRoute, 'universal-link');
         }
+        return null;
+      }
+      // A search result the table does not map reaches the navigator with its
+      // own path. It is bound to the session that indexed it, like the mapped
+      // families below, so a signed-out app does not follow it.
+      if (isSystemSearchFamilyLink(path) && !admitsSessionBoundDestination()) {
         return null;
       }
       return opensAppRoutePath(path) ? path : null;

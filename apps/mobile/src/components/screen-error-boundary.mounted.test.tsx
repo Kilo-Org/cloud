@@ -211,4 +211,11 @@ describe('ScreenErrorBoundary', () => {
       fingerprint: ['agent-chat', 'render_screen', 'Error', 'route render failed'],
     });
   });
+
+  it('keeps a token in the error text out of the fingerprint', () => {
+    const opaque = ['abcdefghij', 'klmnopqrst'].join('');
+    mount({ error: new Error(`route failed for ${opaque}`), retry: vi.fn() });
+
+    expect(events[0]?.fingerprint?.slice(2)).toEqual(['Error', 'route failed for [redacted]']);
+  });
 });

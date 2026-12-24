@@ -28,6 +28,22 @@ const MAX_BATCH_TIMEOUT_MS = 60_000;
 /** Each extra text adds this much to the batch's abort deadline. */
 const PER_TEXT_TIMEOUT_MS = 2000;
 
+/** Longest single summary text accepted at the gateway boundary. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+/** Total source characters one request may carry. */
+const MAX_BATCH_CHARS = 4000;
+/** Most distinct texts one request may carry. */
+const MAX_BATCH_TEXTS = 20;
+/** Longest single translated entry accepted from the model. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
+/** Bounds for the completion budget sent with each request. */
+const MIN_MAX_TOKENS = 128;
+const MAX_MAX_TOKENS = 8192;
+/** Headroom per entry for JSON quoting, delimiters and translation expansion. */
+const PER_TEXT_MAX_TOKENS = 32;
+/** Output tokens budgeted per source character, above one token per character. */
+const MAX_TOKENS_PER_SOURCE_CHAR = 2;
+
 const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/v1/chat/completions';
 const FEATURE_VALUE: FeatureValue = 'tool-summary-translation';
 
@@ -107,7 +123,9 @@ function parseTranslations(content: string, count: number): (string | null)[] {
       return null;
     }
     const translated = entry.data.trim();
-    return translated === '' ? null : translated;
+    return translated === '' || translated.length > TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH
+      ? null
+      : translated;
   });
 }
 
@@ -127,6 +145,18 @@ export async function requestToolSummaryTranslations({
 }: RequestToolSummaryTranslationsInput): Promise<(string | null)[]> {
   if (texts.length === 0) {
     return [];
+  }
+  // Fail closed on an oversized text or batch: never build a massive prompt
+  // or read credentials for a request the runtime should have rejected.
+  let totalChars = 0;
+  for (const text of texts) {
+    if (text.length > TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
+      return nullResults(texts.length);
+    }
+    totalChars += text.length;
+  }
+  if (texts.length > MAX_BATCH_TEXTS || totalChars > MAX_BATCH_CHARS) {
+    return nullResults(texts.length);
   }
   // The batch is already fenced: no credential read, nothing sent.
   if (!scope.isCurrent()) {
@@ -178,6 +208,13 @@ export async function requestToolSummaryTranslations({
   const timeoutId = setTimeout(() => {
     controller.abort();
   }, timeoutMs);
+  const maxTokens = Math.min(
+    MAX_MAX_TOKENS,
+    Math.max(
+      MIN_MAX_TOKENS,
+      Math.ceil(totalChars * MAX_TOKENS_PER_SOURCE_CHAR) + texts.length * PER_TEXT_MAX_TOKENS
+    )
+  );
 
   try {
     const response = await fetch(`${gatewayOrigin()}${GATEWAY_CHAT_COMPLETIONS_PATH}`, {
@@ -186,6 +223,7 @@ export async function requestToolSummaryTranslations({
       body: JSON.stringify({
         model,
         stream: false,
+        max_tokens: maxTokens,
         messages: [
           { role: 'system', content: prompt },
           { role: 'user', content: JSON.stringify(texts) },

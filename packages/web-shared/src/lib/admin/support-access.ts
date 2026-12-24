@@ -220,7 +220,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['usageAnalytics.getTable', 'billing'],
   ['usageAnalytics.getBenchmarkCharges', 'billing'],
   ['usageAnalytics.resolveOrgUsers', 'billing'],
-  ['organizations.creditTransactions'],
+  ['organizations.creditTransactions', 'billing'],
   ['organizations.creditTransactionsPage', 'billing'],
   ['organizations.getCreditBlocks'],
   ['organizations.getExpiringCredits'],

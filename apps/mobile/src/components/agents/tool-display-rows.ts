@@ -4,6 +4,7 @@ import { buildToolDetailSummary } from '@kilocode/app-shared/tool-detail';
 
 import { i18n } from '@/i18n';
 import { truncateText } from './tool-card-utils';
+import { withToolPartInput } from './tool-part-input';
 
 export type ToolDisplay = {
   title: string;
@@ -68,7 +69,7 @@ export function summaryToolDisplay(part: ToolPart, title: string): ToolDisplay {
   const state = part.state;
   const stateTitle =
     state.status === 'running' || state.status === 'completed' ? state.title : undefined;
-  const detail = buildToolDetailSummary(part);
+  const detail = buildToolDetailSummary(withToolPartInput(part));
   const summary = detail.name === part.tool ? detail.summary : undefined;
   // A tool that reports its own id as the state title names nothing the reader
   // can use, so the row keeps the catalog name instead. Any other state title is

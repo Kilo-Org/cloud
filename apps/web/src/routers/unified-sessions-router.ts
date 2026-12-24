@@ -3,29 +3,21 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, type SQL } from 'drizzle-orm';
-import { TRPCError } from '@trpc/server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-  type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  callerRoleFields,
-  selectCallerRoleRows,
-} from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  resolveAccessibleOrganizationIds,
+  type AccessibleOrganizationsContext,
+} from './accessible-organizations';
 
 const PAGE_SIZE = 10;
 const RECENT_DAYS_LIMIT = 200;
+const MAX_SEARCH_LENGTH = 256;
+const MAX_SEARCH_OFFSET = 20 * RECENT_DAYS_LIMIT;
 
 type UnifiedSession = {
   session_id: string;
@@ -47,30 +39,32 @@ type UnifiedSession = {
 };
 
 const createdOnPlatformField = z.string().min(1).max(100);
+const createdOnPlatformFilter = z.union([
+  createdOnPlatformField,
+  z.array(createdOnPlatformField).min(1).max(100),
+]);
+const gitUrlField = z.string().max(2048);
+const gitUrlFilter = z.union([gitUrlField, z.array(gitUrlField).min(1).max(100)]);
 
 const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
   organizationId: z.uuid().nullable().optional(),
   includeSubSessions: z.boolean().optional().default(false),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  gitUrl: gitUrlFilter.optional(),
   updatedSince: z.iso.datetime().optional(),
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1),
+  search_string: z.string().min(1).max(MAX_SEARCH_LENGTH),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).optional().default(0),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
+  offset: z.number().int().min(0).max(MAX_SEARCH_OFFSET).optional().default(0),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
   includeSubSessions: z.boolean().optional().default(false),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 /**
@@ -221,57 +215,6 @@ function v2Columns(): SQL {
     'v2' AS source`;
 }
 
-type UnifiedScopeContext = Parameters<typeof ensureOrganizationAccess>[0] & {
-  signedOrganizationId?: string;
-  utsPersonalScopeOnly?: true;
-};
-
-function ssoProofFromContext(ctx: UnifiedScopeContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
-/**
- * Live organizations an unfiltered query may read beyond personal rows: the
- * caller's direct and inherited memberships whose effective SSO policy admits
- * the credential's verified provenance. Fails closed when policy lookup fails.
- */
-async function resolveAccessibleOrganizationIds(ctx: UnifiedScopeContext): Promise<string[]> {
-  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
-  const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
-  if (candidateIds.length === 0) {
-    return [];
-  }
-
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(candidateIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-
-  const proof = ssoProofFromContext(ctx);
-  return candidateIds.filter(organizationId => {
-    const policy = policies.get(organizationId);
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
-}
-
 /**
  * The tenant a unified list may read: a personal-only delegated grant sees
  * personal rows only, a signed organization credential sees its organization,
@@ -279,7 +222,7 @@ async function resolveAccessibleOrganizationIds(ctx: UnifiedScopeContext): Promi
  * the SSO-filtered union in `buildScopeFragments`.
  */
 async function resolveUnifiedScope(
-  ctx: UnifiedScopeContext,
+  ctx: AccessibleOrganizationsContext,
   organizationId: string | null | undefined
 ): Promise<string | null | undefined> {
   if (ctx.utsPersonalScopeOnly === true) {

@@ -54,6 +54,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { sendOrganizationInviteEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
+import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
+import type * as MemberRemovalModule from '@/lib/organizations/organization-member-removal';
 import { resetInviteEmailForResend } from '@kilocode/db/external-side-effect-outbox';
 import {
   assertInviteSeatCapacity,
@@ -137,6 +139,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
     inviteUserToOrganization: jest.fn(
       actual.inviteUserToOrganization as typeof inviteUserToOrganization
     ),
+  };
+});
+
+jest.mock('@/lib/organizations/organization-member-removal', () => {
+  const actual = jest.requireActual<typeof MemberRemovalModule>(
+    '@/lib/organizations/organization-member-removal'
+  );
+  return {
+    ...actual,
+    removeUserFromOrganization: jest.fn(actual.removeUserFromOrganization),
   };
 });
 
@@ -236,11 +248,12 @@ describe('organizations members trpc router', () => {
 
     testOrganization = await createOrganization('Test Members Organization', regularUser.id);
     // The invite procedure refuses a seat-consuming invitation when the
-    // organization has no free seat, so the fixture buys enough for the invite
-    // tests; the seat-limit tests shrink it to its used count themselves.
+    // organization has no free seat, and every test here adds members and
+    // invitations to this one organization, so the fixture buys far more than
+    // the file uses; the seat-limit tests shrink it to its used count themselves.
     await db
       .update(organizations)
-      .set({ seat_count: 50 })
+      .set({ seat_count: 1000 })
       .where(eq(organizations.id, testOrganization.id));
 
     await addUserToOrganization(testOrganization.id, memberUser.id, 'member');
@@ -972,6 +985,99 @@ describe('organizations members trpc router', () => {
         code: 'FORBIDDEN',
         message: 'You cannot change your own daily usage limit',
       });
+    });
+
+    it('refuses an organization admin changing the daily usage limit of an owner', async () => {
+      const caller = await createCallerForUser(orgAdminUser.id);
+
+      await expect(
+        caller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: regularUser.id,
+          dailyUsageLimitUsd: 0,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Only an organization owner can manage owners',
+      });
+      expect(
+        await db
+          .select()
+          .from(organization_user_limits)
+          .where(
+            and(
+              eq(organization_user_limits.organization_id, testOrganization.id),
+              eq(organization_user_limits.kilo_user_id, regularUser.id)
+            )
+          )
+      ).toEqual([]);
+    });
+
+    it('refuses an organization admin setting the limit of a member promoted to owner meanwhile', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const targetMembership = and(
+        eq(organization_memberships.organization_id, testOrganization.id),
+        eq(organization_memberships.kilo_user_id, target.id)
+      );
+      let pending: Promise<unknown> | undefined;
+      try {
+        await db.transaction(async tx => {
+          await tx.update(organization_memberships).set({ role: 'owner' }).where(targetMembership);
+          const {
+            rows: [{ pid }],
+          } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          let complete = false;
+          pending = caller.organizations.members
+            .update({
+              organizationId: testOrganization.id,
+              memberId: target.id,
+              dailyUsageLimitUsd: 0,
+            })
+            .finally(() => {
+              complete = true;
+            });
+          void pending.catch(() => undefined);
+          let waiting = false;
+          for (let attempt = 0; attempt < 2000 && !waiting && !complete; attempt++) {
+            const result = await db.execute(
+              sql`SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))`
+            );
+            waiting = result.rows.length > 0;
+          }
+          expect(waiting).toBe(true);
+        });
+        await expect(pending).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        await pending?.catch(() => undefined);
+      }
+      expect(
+        await db
+          .select()
+          .from(organization_user_limits)
+          .where(eq(organization_user_limits.kilo_user_id, target.id))
+      ).toEqual([]);
+    });
+
+    it('writes the limit sent together with a role change', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+
+      await caller.organizations.members.update({
+        organizationId: testOrganization.id,
+        memberId: target.id,
+        role: 'billing_manager',
+        dailyUsageLimitUsd: 12,
+      });
+
+      expect(
+        await db
+          .select({ limit: organization_user_limits.microdollar_limit })
+          .from(organization_user_limits)
+          .where(eq(organization_user_limits.kilo_user_id, target.id))
+      ).toEqual([{ limit: 12_000_000 }]);
     });
 
     it('lets an organization admin update a member role, matching owner authority', async () => {
@@ -3344,6 +3450,36 @@ describe('organizations members trpc router', () => {
           memberId: targetUser.id,
         })
       ).rejects.toThrow('Only an organization owner can manage owners');
+    });
+
+    it('does not let an administrator remove a target promoted after admission', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const real = jest.requireActual<typeof MemberRemovalModule>(
+        '@/lib/organizations/organization-member-removal'
+      );
+      jest.mocked(removeUserFromOrganization).mockImplementationOnce(async (...args) => {
+        await updateUserRoleInOrganization(testOrganization.id, target.id, 'owner');
+        return real.removeUserFromOrganization(...args);
+      });
+
+      await expect(
+        caller.organizations.members.remove({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, testOrganization.id),
+            eq(organization_memberships.kilo_user_id, target.id)
+          )
+        );
+      expect(membership?.role).toBe('owner');
     });
 
     it('should reject billing managers removing owners', async () => {

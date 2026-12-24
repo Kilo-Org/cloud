@@ -32,6 +32,8 @@ import {
 } from '@kilocode/cloud-agent-sdk/create-session';
 import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
 
+import { namesStoredSession } from '@/lib/deep-link-destination';
+
 export type { CreateRemoteSessionInput };
 
 /**
@@ -169,7 +171,8 @@ export function classifyCreateSessionResult(
 ): CreateSessionOutcome {
   if (result.status === 'fulfilled') {
     const parsed = parseCreateSessionResponse(result.value);
-    if (parsed.ok) {
+    // The id becomes a route segment, and the CLI's answer only claims a shape.
+    if (parsed.ok && namesStoredSession(parsed.kiloSessionId)) {
       return { status: 'ready', sessionID: parsed.kiloSessionId };
     }
     return {

@@ -1,6 +1,5 @@
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
-  AUTO_SMALL_PAID_FALLBACK_ALIASES,
   AUTO_SMALL_TARGET_MODELS,
   customRouterAutoModel,
   KILO_AUTO_BALANCED_MODEL,
@@ -40,16 +39,16 @@ export async function addAutoRoutingModels(
     return models;
   }
 
-  const smallFallbackTargetsPromise = availableModelIds.has(KILO_AUTO_SMALL_MODEL.id)
+  const smallTargetsPromise = availableModelIds.has(KILO_AUTO_SMALL_MODEL.id)
     ? Promise.all(
-        AUTO_SMALL_PAID_FALLBACK_ALIASES.map(alias => resolveOpenRouterModelAlias(alias))
-      ).then(ids => ids.filter(id => !isLatestAliasId(id)))
+        AUTO_SMALL_TARGET_MODELS.paid.map(target => resolveOpenRouterModelAlias(target))
+      ).then(ids => [AUTO_SMALL_TARGET_MODELS.free, ...ids.filter(id => !isLatestAliasId(id))])
     : Promise.resolve([]);
-  const [table, frontierTable, autoFreeCandidates, smallFallbackTargets] = await Promise.all([
+  const [table, frontierTable, autoFreeCandidates, smallTargets] = await Promise.all([
     getCachedRoutingTable(),
     getCachedRoutingTable('frontier'),
     getAutoFreeCandidates(null).catch(() => null),
-    smallFallbackTargetsPromise,
+    smallTargetsPromise,
   ]);
   if (revisionParts !== undefined) {
     revisionParts.push(
@@ -60,7 +59,7 @@ export async function addAutoRoutingModels(
     if (autoFreeCandidates !== null) {
       for (const modelId of autoFreeCandidates) revisionParts.push(modelId);
     }
-    for (const modelId of smallFallbackTargets) revisionParts.push(modelId);
+    for (const modelId of smallTargets) revisionParts.push(modelId);
   }
 
   const efficientModelIds = visibleConcreteModelIds(
@@ -76,10 +75,7 @@ export async function addAutoRoutingModels(
     availableModelIds
   );
   const freeModelIds = visibleConcreteModelIds(autoFreeCandidates ?? [], availableModelIds);
-  const smallModelIds = visibleConcreteModelIds(
-    [...Object.values(AUTO_SMALL_TARGET_MODELS), ...smallFallbackTargets],
-    availableModelIds
-  );
+  const smallModelIds = visibleConcreteModelIds(smallTargets, availableModelIds);
   const hideAutoFreeModel = autoFreeCandidates !== null && freeModelIds.length === 0;
   const autoRoutingChoices = new Map([
     [KILO_AUTO_FRONTIER_MODEL.id, frontierModelIds],

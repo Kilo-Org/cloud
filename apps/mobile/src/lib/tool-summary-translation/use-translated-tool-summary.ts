@@ -10,6 +10,7 @@ import {
   releaseTranslationInterest,
   retryUnresolvedTranslations,
   subscribe,
+  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
 } from './tool-summary-translation-runtime';
 
 /** A tool summary as a row shows it, and whether its translation is still on its way. */
@@ -174,7 +175,11 @@ export function useToolSummaryTranslation(
   const { i18n } = useTranslation();
   const language = i18n.language;
   const config = useSyncExternalStore(subscribe, getConfig, getConfig);
-  const active = enabled && config.enabled && text !== '';
+  const active =
+    enabled &&
+    config.enabled &&
+    text !== '' &&
+    text.length <= TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH;
   const getSnapshot = (): string | undefined =>
     active ? getTranslation(itemId ?? '', text, language, config.model.id) : undefined;
   const translated = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -182,6 +187,12 @@ export function useToolSummaryTranslation(
     active && isTranslationFailed(itemId ?? '', text, language, config.model.id);
   const failed = useSyncExternalStore(subscribe, getFailedSnapshot, getFailedSnapshot);
 
+  // Surface interest is independent of the shared retry timer: an exhausted
+  // row keeps its interest (so its failure budget survives) while the timer
+  // effect below disarms once `failed` turns true. `translated` is a
+  // dependency so a cached translation that later disappears (TTL expiry,
+  // eviction, or a memory clear) re-runs `ensureTranslation` and re-queues the
+  // summary instead of leaving the row with no interest and no request.
   useEffect(() => {
     if (!active) {
       return undefined;
@@ -189,11 +200,14 @@ export function useToolSummaryTranslation(
     const model = config.model;
     const id = itemId ?? '';
     ensureTranslation({ itemId: id, text, language, model });
-    const release = () => {
+    return () => {
       releaseTranslationInterest({ itemId: id, text, language, model });
     };
-    if (translated !== undefined) {
-      return release;
+  }, [active, itemId, text, language, config.model, translated]);
+
+  useEffect(() => {
+    if (!active || translated !== undefined || failed) {
+      return undefined;
     }
     // A request that settled without a translation is not final: while the row
     // stays mounted it joins the one shared, backed-off retry, so a transient
@@ -203,14 +217,14 @@ export function useToolSummaryTranslation(
     // in one batch, and the runtime still drops each replay while the key is
     // cached, in flight or already queued, so no replay stacks a second copy of
     // the same summary. The shared timer never wakes while the device is
-    // offline, and it stops as soon as the translation lands (this cleanup
-    // disarms it) or the last mounted row unmounts.
-    const disarm = armTranslationRetry();
-    return () => {
-      disarm();
-      release();
-    };
-  }, [active, itemId, text, language, config.model, translated]);
+    // offline, and it stops as soon as the translation lands or the failure
+    // budget is spent without releasing the row's interest. The subscription
+    // only tracks whether this row still waits (`active`, `translated`,
+    // `failed`): a source, id, language or model change is handled by the
+    // interest effect above and must not disarm the shared timer or reset its
+    // backoff while the row remains unresolved.
+    return armTranslationRetry();
+  }, [active, translated, failed]);
 
   return {
     text: translated ?? text,

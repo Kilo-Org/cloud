@@ -14,9 +14,11 @@ import { useOpenPartDetail } from '../open-part-detail-context';
 import { getToolFileAttachments, getToolImageAttachments } from '../tool-card-attachments';
 import { toolPartHasDetails } from '../tool-card-display';
 import { toolFieldLabel } from '../tool-field-label';
+import { withToolPartInput } from '../tool-part-input';
 import { toolStatusLabel } from '../tool-status-label';
 import { useToolDisplay } from '../use-tool-display';
 import { TOOL_VALUE_SURFACE_CLASS } from './value-surface';
+import { ToolErrorText } from './tool-error-text';
 
 /**
  * Sheet body for a generic tool part (including unknown tools): one labelled
@@ -41,7 +43,7 @@ export function GenericToolCardBody({
   inputMaxLength,
 }: Readonly<{ part: ToolPart; inputMaxLength?: number }>) {
   const { t } = useTranslation();
-  const detail = buildToolDetail(part, { valueMaxLength: inputMaxLength });
+  const detail = buildToolDetail(withToolPartInput(part), { valueMaxLength: inputMaxLength });
   // Attachments render above this body in the dispatcher and are themselves
   // output, so their presence keeps the `No output.` line off. Pending and
   // running parts already carry the dispatcher's status line, so only a
@@ -82,9 +84,7 @@ export function GenericToolCardBody({
       {detail.output ? (
         <MonoScrollBlock content={detail.output.text} textClassName="text-foreground" />
       ) : null}
-      {errorText ? (
-        <SelectableText className="text-xs text-destructive">{errorText}</SelectableText>
-      ) : null}
+      <ToolErrorText error={errorText} />
       {showEmptyState ? (
         <SelectableText className="text-sm text-muted-foreground">
           {t('agentChat.toolCard.noOutput')}

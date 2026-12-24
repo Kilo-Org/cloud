@@ -65,6 +65,7 @@ import {
   type UsageSelectionBucket,
   type UsageSelectionUserBucket,
 } from '@/routers/auto-routing-analytics-schemas';
+import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
 import {
   UsageAnalyticsFiltersSchema,
   type UsageAnalyticsFilters,
@@ -322,10 +323,12 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
               registry: AUTO_ROUTING_DIMENSIONS,
               select: sql`${metricSql(input.metric)} AS value`,
               orderBy: splitBy ? sql`1, 2` : sql`1`,
+              limit: TIMESERIES_QUERY_LIMIT,
             })
         ),
         availability,
       ]);
+      assertTimeseriesRowLimit(rows.length);
 
       return {
         timeseries: rows.map(row => {

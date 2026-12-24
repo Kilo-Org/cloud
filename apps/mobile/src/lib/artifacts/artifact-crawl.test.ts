@@ -804,6 +804,32 @@ describe('materializeArtifact', () => {
     expect(tracked.created).toBe(false);
   });
 
+  it('stops a body that grows past the size cap without declaring a length', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    probeFetch.mockImplementation(async (_url, init) =>
+      init?.headers === undefined
+        ? new Response(
+            new ReadableStream<Uint8Array>({
+              pull: controller => {
+                controller.enqueue(chunk);
+              },
+            }),
+            { status: 200 }
+          )
+        : new Response(null, { status: 200 })
+    );
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({
+      ok: false,
+      reason: { cause: 'too-large', kind: 'terminal', status: null },
+    });
+    expect(tracked.streamed).toBeLessThanOrEqual(MAX_ARTIFACT_BYTES);
+    expect(tracked.aborted).toBe(true);
+  });
+
   it('gives up on a body that never completes, and leaves no bytes behind', async () => {
     vi.useFakeTimers();
     try {

@@ -16,6 +16,7 @@ import {
   replicaWalMetrics,
   REPLICA_LAG_ALERT_SECONDS,
   samplePrimaryWal,
+  samplePrimaryWalCounters,
   type ReplicaHealth,
 } from './replication-health';
 
@@ -141,8 +142,16 @@ describe('classifyReplicaRow', () => {
 
 describe('replica WAL telemetry', () => {
   const replica = okProbe('us-west');
-  const before = { sampled_at: '2026-07-30 09:39:06+00', flush_position_bytes: '100' };
-  const after = { sampled_at: '2026-07-30 09:39:07+00', flush_position_bytes: '120' };
+  const before = {
+    sampled_at: '2026-07-30 09:39:06+00',
+    flush_position_bytes: '100',
+    server_version_num: 150008,
+  };
+  const after = {
+    sampled_at: '2026-07-30 09:39:07+00',
+    flush_position_bytes: '120',
+    server_version_num: 150008,
+  };
 
   it('keeps transport and total backlog distinct above the safe integer range', () => {
     const metrics = replicaWalMetrics(
@@ -184,26 +193,31 @@ describe('replica WAL telemetry', () => {
     });
   });
 
-  it('reports a failed sample by phase and SQLSTATE without exposing the query or driver error', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      mockExecute.mockRejectedValueOnce(
-        new Error('Failed query', {
-          cause: Object.assign(new Error('driver details'), { code: '55000' }),
-        })
-      );
-      await expect(samplePrimaryWal('after')).resolves.toBeNull();
-      expect(warn).toHaveBeenCalledWith(
-        JSON.stringify({
-          type: 'db_replication_primary_sample_failed',
-          phase: 'after',
-          sqlstate: '55000',
-        })
-      );
-    } finally {
-      warn.mockRestore();
+  it.each(['after', 'counters'] as const)(
+    'reports a failed %s sample by phase and SQLSTATE without exposing the query or driver error',
+    async phase => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        mockExecute.mockRejectedValueOnce(
+          new Error('Failed query', {
+            cause: Object.assign(new Error('driver details'), { code: '55000' }),
+          })
+        );
+        const sample =
+          phase === 'counters' ? samplePrimaryWalCounters(150008) : samplePrimaryWal(phase);
+        await expect(sample).resolves.toBeNull();
+        expect(warn).toHaveBeenCalledWith(
+          JSON.stringify({
+            type: 'db_replication_primary_sample_failed',
+            phase,
+            sqlstate: '55000',
+          })
+        );
+      } finally {
+        warn.mockRestore();
+      }
     }
-  });
+  );
 
   it('drops bounds if the primary regresses, a sample fails, or the target is not a standby', () => {
     for (const metrics of [

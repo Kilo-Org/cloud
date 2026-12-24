@@ -2,6 +2,8 @@ import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 
 /** The largest file the text preview opens; larger files are shared, not read. */
 export const MAX_PREVIEW_BYTES = 1024 * 1024;
+/** The largest image the preview decodes. */
+export const MAX_IMAGE_PREVIEW_BYTES = 25 * 1024 * 1024;
 
 export function joinRemotePath(directory: string, name: string): string {
   if (directory === '/' || directory === '') {
@@ -137,13 +139,21 @@ export function previewKindOf(
     return null;
   }
   const extension = extensionOf(entry.name);
+  let kind: PreviewKind | null = null;
   if (IMAGE_EXTENSIONS.has(extension)) {
-    return 'image';
+    kind = 'image';
+  } else if (TEXT_EXTENSIONS.has(extension)) {
+    kind = 'text';
   }
-  if (TEXT_EXTENSIONS.has(extension) && entry.size <= MAX_PREVIEW_BYTES) {
-    return 'text';
-  }
-  return null;
+  return kind !== null && entry.size <= previewByteLimit(kind) ? kind : null;
+}
+
+/**
+ * The bytes a preview of this kind may hold. The listing's size is the server's
+ * claim, so the download is held to the same limit.
+ */
+export function previewByteLimit(kind: PreviewKind): number {
+  return kind === 'image' ? MAX_IMAGE_PREVIEW_BYTES : MAX_PREVIEW_BYTES;
 }
 
 function extensionOf(name: string): string {

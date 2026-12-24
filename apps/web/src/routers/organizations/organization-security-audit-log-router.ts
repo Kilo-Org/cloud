@@ -25,6 +25,7 @@ import {
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 import { csvLiteral } from '@/lib/admin-csv';
 import {
+  auditActorEmailFilter,
   canCallerReadStaffAuditActors,
   logSecurityAudit,
   maskKiloAdminActors,
@@ -83,7 +84,11 @@ export const organizationSecurityAuditLogRouter = createTRPCRouter({
           whereConditions.push(inArray(security_audit_log.action, action));
         }
       }
-      if (actorEmail) whereConditions.push(eq(security_audit_log.actor_email, actorEmail));
+      if (actorEmail) {
+        whereConditions.push(
+          auditActorEmailFilter(security_audit_log.actor_email, actorEmail, callerReadsStaffActors)
+        );
+      }
       if (resourceType) whereConditions.push(eq(security_audit_log.resource_type, resourceType));
       if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
       if (fuzzySearch) {

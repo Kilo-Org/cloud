@@ -477,16 +477,34 @@ export class SessionPresenceDO extends DurableObject<Env> {
     const frame = parsed.data;
     if (frame.type === 'reauth') {
       const expected = state.ticket;
-      const renewed = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
+      const verified = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
       state = this.attachment(ws);
       if (!state || state.closed || state.ticket !== expected) return;
-      const fresh = presenceTicketSchema.safeParse(renewed);
-      if (
-        !fresh.success ||
-        !sameTicket(state.ticket, fresh.data) ||
-        fresh.data.exp * 1000 <= Date.now() ||
-        state.ticket.exp * 1000 <= Date.now()
-      ) {
+      const now = Date.now();
+      if (state.ticket.exp * 1000 <= now) {
+        this.closeAndBroadcast(ws, state, 4001, 'Ticket expired', 'ticket_expired');
+        return;
+      }
+      if (!verified.ok) {
+        if (verified.retryable) {
+          this.emit(ws, state, 'error', {
+            code: 'auth_unavailable',
+            message: 'Authentication is temporarily unavailable',
+          });
+          await this.schedule();
+          return;
+        }
+        this.closeAndBroadcast(
+          ws,
+          state,
+          4001,
+          'Invalid reauthorization',
+          'reauthorization_failed'
+        );
+        return;
+      }
+      const fresh = presenceTicketSchema.safeParse(verified.ticket);
+      if (!fresh.success || !sameTicket(state.ticket, fresh.data) || fresh.data.exp * 1000 <= now) {
         this.closeAndBroadcast(
           ws,
           state,

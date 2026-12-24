@@ -8,6 +8,7 @@ import {
   MAX_FILTER_VALUES,
   MAX_SCOPE_ORGANIZATION_IDS,
   MetricSchema,
+  refineTimeseriesSpan,
   refineUsageWindow,
   SummaryOutputSchema,
   TableOutputSchema,
@@ -104,12 +105,14 @@ export type AutoRoutingBreakdownDimension = z.infer<typeof AutoRoutingBreakdownD
 /** Enough rows for every subtask label and `unknown`. */
 export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = 100;
 
-export const AutoRoutingTimeseriesInputSchema = AutoRoutingFiltersSchema.extend({
-  metric: MetricSchema,
-  splitBy: AutoRoutingDimensionSchema.optional().describe(
-    `Splits the series by a task, subtask or usage dimension. ${TASK_LABELS_DESCRIPTION}`
-  ),
-});
+export const AutoRoutingTimeseriesInputSchema = refineTimeseriesSpan(
+  AutoRoutingFiltersSchema.extend({
+    metric: MetricSchema,
+    splitBy: AutoRoutingDimensionSchema.optional().describe(
+      `Splits the series by a task, subtask or usage dimension. ${TASK_LABELS_DESCRIPTION}`
+    ),
+  })
+);
 
 export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
   dimension: AutoRoutingBreakdownDimensionSchema.describe(

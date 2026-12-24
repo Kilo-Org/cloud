@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as React from 'react';
 
+import { AccountChangedError } from './account-save-chain';
 import { useModelPreferences } from './use-model-preferences';
 
 type MutationOptions = {
@@ -155,6 +156,24 @@ describe('useModelPreferences (generation guard)', () => {
     addFavorite?.onError?.(new Error('boom'), { model: 'm1' }, older);
     expect(setQueryDataMock).not.toHaveBeenCalled();
     expect(setFavoritesErrorMock).toHaveBeenCalledWith('boom');
+  });
+
+  it('says and fetches nothing when the account left, and leaves the favorites stale', async () => {
+    getQueryDataMock.mockReturnValue({ favorites: [], lastSelected: null });
+    useModelPreferences(undefined);
+    for (const mutation of [capturedMutations[2], capturedMutations[3]]) {
+      const error = new AccountChangedError();
+      mutation?.onError?.(error, { model: 'm1' }, undefined);
+      // eslint-disable-next-line no-await-in-loop -- one mutation after the other
+      await mutation?.onSettled?.(undefined, error);
+    }
+
+    expect(setFavoritesErrorMock).not.toHaveBeenCalled();
+    // `refetchType: 'none'` marks the unconfirmed value stale without a request.
+    expect(invalidateQueriesMock.mock.calls).toEqual([
+      [expect.objectContaining({ refetchType: 'none' })],
+      [expect.objectContaining({ refetchType: 'none' })],
+    ]);
   });
 
   it('serializes last-selected saves and refetches only for the newest pick', async () => {

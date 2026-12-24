@@ -46,7 +46,10 @@ and checklists, are append-only: the runtime role may read and insert them and u
 configuration's or task's version, current revision and `updated_at`. Task documents follow the
 same split: `documents` may update only its version, current revision, retirement timestamp and
 `updated_at`, while `document_revisions` is append-only; the runtime role may not delete document
-rows or revisions. Configuration workflow
+rows or revisions. Artifact publications, acceptance decisions, consumption pin and acknowledgment
+receipts, handoff revisions and outputs, and context links are append-only; `handoffs` may update
+only its version, current revision and `updated_at`, and the runtime role may not delete any of
+them. Configuration workflow
 defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
 table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
 additive migration. Profile bindings and publications are separate mutable projection state: the
@@ -83,6 +86,15 @@ GRANT SELECT, INSERT ON factory.task_revision_unit_checklist TO factory_app;
 GRANT SELECT, INSERT ON factory.documents TO factory_app;
 GRANT UPDATE (version, current_revision_id, retired_at, updated_at) ON factory.documents TO factory_app;
 GRANT SELECT, INSERT ON factory.document_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.artifact_publications TO factory_app;
+GRANT SELECT, INSERT ON factory.artifact_acceptances TO factory_app;
+GRANT SELECT, INSERT ON factory.artifact_consumptions TO factory_app;
+GRANT SELECT, INSERT ON factory.artifact_acknowledgments TO factory_app;
+GRANT SELECT, INSERT ON factory.handoffs TO factory_app;
+GRANT UPDATE (version, current_revision_id, updated_at) ON factory.handoffs TO factory_app;
+GRANT SELECT, INSERT ON factory.handoff_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.handoff_revision_outputs TO factory_app;
+GRANT SELECT, INSERT ON factory.context_links TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_bindings TO factory_app;
 GRANT UPDATE (status, pending_profile_name, updated_at) ON factory.configuration_profile_bindings TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_managed_items TO factory_app;
@@ -147,8 +159,9 @@ shape. Responses are private, no-store downloads or JSON; provider URLs, object 
 idempotency keys and credentials are never logged or returned. Configuration routes and payload
 limits for task and profile consumers are documented in
 [kfactory-configurations-api.md](kfactory-configurations-api.md); task routes are documented in
-[kfactory-tasks-api.md](kfactory-tasks-api.md) and task/unit document routes in
-[kfactory-documents-api.md](kfactory-documents-api.md).
+[kfactory-tasks-api.md](kfactory-tasks-api.md), task/unit document routes in
+[kfactory-documents-api.md](kfactory-documents-api.md), and artifact, handoff, discovery and
+context-link routes in [kfactory-handoffs-api.md](kfactory-handoffs-api.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
 placeholder and keep tokens out of prompts, logs, repository files and shell history):

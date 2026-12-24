@@ -2508,8 +2508,23 @@ export class SessionIngestDO extends DurableObject<Env> {
         : lt(ingestItems.ingested_at, options.ingestedBeforeMs);
 
     let cancelled = false;
-    const cancelSignal = Promise.withResolvers<void>();
+    let activeCancel: (() => void) | null = null;
     const pending: QueuedExportEntry[] = [];
+    const raceWithCancel = (
+      promise: Promise<SettledExportItem>
+    ): Promise<SettledExportItem | null> => {
+      if (cancelled) return Promise.resolve(null);
+      const { promise: raced, resolve } = Promise.withResolvers<SettledExportItem | null>();
+      const cancelCurrent = () => resolve(null);
+      activeCancel = cancelCurrent;
+      void promise.then(settled => {
+        if (activeCancel === cancelCurrent) {
+          activeCancel = null;
+        }
+        resolve(settled);
+      });
+      return raced;
+    };
     const drainPendingR2Bodies = () => {
       while (pending.length > 0) {
         const leftover = pending.shift();
@@ -2525,7 +2540,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     return new ReadableStream<Uint8Array>({
       cancel() {
         cancelled = true;
-        cancelSignal.resolve();
+        activeCancel?.();
+        activeCancel = null;
         drainPendingR2Bodies();
       },
       async start(controller) {
@@ -2641,10 +2657,7 @@ export class SessionIngestDO extends DurableObject<Env> {
               // never fails the whole export.
               if (entry.kind === 'part' && omitCurrentMessage) {
                 if (entry.r2Promise !== null) {
-                  const raced = await Promise.race([
-                    entry.r2Promise,
-                    cancelSignal.promise.then(() => null),
-                  ]);
+                  const raced = await raceWithCancel(entry.r2Promise);
                   if (raced === null || cancelled) {
                     void entry.r2Promise.then(settled => {
                       if (settled.ok) {
@@ -2664,10 +2677,7 @@ export class SessionIngestDO extends DurableObject<Env> {
               if (entry.r2Promise === null) {
                 resolved = { kind: 'inline', data: entry.row.item_data };
               } else {
-                const raced = await Promise.race([
-                  entry.r2Promise,
-                  cancelSignal.promise.then(() => null),
-                ]);
+                const raced = await raceWithCancel(entry.r2Promise);
                 if (raced === null || cancelled) {
                   void entry.r2Promise.then(settled => {
                     if (settled.ok) {

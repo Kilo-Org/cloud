@@ -14,7 +14,7 @@ import {
 import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
-import { DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-issuance-path';
+import { DEV_ACCOUNT_ID, DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-paths';
 import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
@@ -39,7 +39,7 @@ for (const suffix of ['', '_PAT', '_REPLICA', '_IMPORT']) {
 }
 assert.ok(isLoopbackHost(base) && base.protocol === 'http:' && base.port !== '');
 
-const account = 'dev:uts-local';
+const account = DEV_ACCOUNT_ID;
 const callback = 'http://127.0.0.1:4100/callback';
 const profile = 'kilo-api:profile.read';
 const pats = 'uts:pats.manage';

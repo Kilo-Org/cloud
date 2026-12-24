@@ -38,6 +38,7 @@ import {
 import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_FEED_STOP_PATH } from '../src/dev-paths';
 import { startFakeSts } from './fake-sts';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl, lookupInferencePatId } from './e2e-store';
@@ -48,7 +49,7 @@ const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 /** The account the development sign-in hand-off signs in; this run imports it first. */
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const CLI_CALLBACK = 'http://127.0.0.1:4100/callback';
 const MOBILE_CALLBACK = 'com.kilocode.kiloapp:/oauth/callback';
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
@@ -481,7 +482,7 @@ async function main() {
   // A 503 while no feed object answers, then the same operation id once they do.
   const recoveryPat = await createPat(cli.accessToken);
   for (const feed of [0, 1]) {
-    await fetch(new URL('__dev/feed/stop', base), {
+    await fetch(new URL(DEV_FEED_STOP_PATH, base), {
       method: 'POST',
       body: JSON.stringify({ feed, seconds: 6 }),
     });

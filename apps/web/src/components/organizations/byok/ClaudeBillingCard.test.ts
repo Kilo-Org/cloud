@@ -3,6 +3,17 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+// Distinct test values prove the card reads the shared refusal table instead of
+// hardcoding the production codes.
+const TEST_REFUSAL_CODES = {
+  spendingLimit: 'test_spending_limit',
+  billingUnavailable: 'test_billing_unavailable',
+  notBillable: 'test_not_billable',
+  notAuthorized: 'test_not_authorized',
+  forbiddenWithoutCode: 'test_permission_error',
+  paymentRequiredWithoutCode: 'test_billing_error',
+} as const;
+
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
@@ -11,14 +22,18 @@ import {
   CLAUDE_BILLING_PROVIDER_ID,
   CLAUDE_BILLING_PROVIDER_NAME,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
+import { CLAUDE_BILLING_REFUSALS } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/refusal';
 import { ClaudeBillingCardView, type ClaudeBillingCardViewProps } from './ClaudeBillingCard';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
 
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+const originalRefusalCodes = { ...CLAUDE_BILLING_REFUSALS };
+Object.assign(CLAUDE_BILLING_REFUSALS, TEST_REFUSAL_CODES);
 beforeAll(() => {
   Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
 });
 afterAll(() => {
+  Object.assign(CLAUDE_BILLING_REFUSALS, originalRefusalCodes);
   if (originalReact) Object.defineProperty(globalThis, 'React', originalReact);
   else Reflect.deleteProperty(globalThis, 'React');
 });
@@ -183,9 +198,13 @@ describe('ClaudeBillingCardView', () => {
   );
 
   it.each([
-    ['linked_organization_spend_limit_reached', 'A Claude spend limit was reached'],
-    ['linked_organization_billing_unavailable', 'Anthropic cannot bill your Claude organization'],
-    ['billing_error', 'Anthropic cannot bill your Claude organization'],
+    [CLAUDE_BILLING_REFUSALS.spendingLimit, 'A Claude spend limit was reached'],
+    [CLAUDE_BILLING_REFUSALS.billingUnavailable, 'Anthropic cannot bill your Claude organization'],
+    [
+      CLAUDE_BILLING_REFUSALS.paymentRequiredWithoutCode,
+      'Anthropic cannot bill your Claude organization',
+    ],
+    [CLAUDE_BILLING_REFUSALS.forbiddenWithoutCode, 'Claude refused the request'],
   ] as const)('explains the %s refusal', (code, copy) => {
     expect(render({ status: { ...status('connected'), lastRefusalCode: code } })).toContain(copy);
   });

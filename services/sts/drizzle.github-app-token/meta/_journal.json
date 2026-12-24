@@ -15,6 +15,13 @@
       "when": 1796662284882,
       "tag": "0001_previous_zeigeist",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797000000000,
+      "tag": "0002_atomic_revocation_metadata",
+      "breakpoints": true
     }
   ]
 }

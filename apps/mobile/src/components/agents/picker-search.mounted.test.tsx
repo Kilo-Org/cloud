@@ -29,20 +29,25 @@ vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }
 // each row through the real `renderItem` so the suite sees the row hosts.
 vi.mock('@shopify/flash-list', () => ({
   FlashList: (props: {
-    data?: { key: string }[];
-    keyExtractor?: (item: { key: string }) => string;
-    renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
+    data?: { key?: string }[];
+    keyExtractor?: (item: { key?: string } | undefined, index: number) => string;
+    renderItem: (info: { item: { key?: string }; index: number }) => ReactNode;
+    ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+    ref?: unknown;
   }) =>
     createElement(
       'FlashList',
       { ...props, ref: undefined },
+      props.ListHeaderComponent ?? null,
       (props.data ?? []).map((item, index) =>
         createElement(
           Fragment,
-          { key: props.keyExtractor?.(item) ?? index },
+          { key: props.keyExtractor?.(item, index) ?? index },
           props.renderItem({ item, index })
         )
-      )
+      ),
+      props.ListFooterComponent ?? null
     ),
 }));
 vi.mock('react-native', () => ({
@@ -347,9 +352,9 @@ function inputStyle(input: ReturnType<typeof hosts>[number]): Record<string, unk
   );
 }
 
-// The model picker hosts its rows in a FlashList and manages its own scrolling
-// (PickerSheet scrollable=false); the repository picker renders mapped rows
-// inside the shell ScrollView and so always keeps that ScrollView mounted.
+// Both the model and repository pickers host their rows in a FlashList and
+// manage their own scrolling (PickerSheet scrollable=false), so neither nests
+// a shell ScrollView around its rows.
 describe.each([
   {
     name: 'model',
@@ -360,8 +365,8 @@ describe.each([
   {
     name: 'repository',
     Component: RepoPickerScreen,
-    rowsOf: repoRows,
-    hasShellScrollView: true,
+    rowsOf: (renderer: Awaited<ReturnType<typeof mount>>) => hosts(renderer, 'FlashList'),
+    hasShellScrollView: false,
   },
 ])('$name picker centering', ({ Component, rowsOf, hasShellScrollView }) => {
   it('keeps the search input and native header mounted when replacing the list', async () => {

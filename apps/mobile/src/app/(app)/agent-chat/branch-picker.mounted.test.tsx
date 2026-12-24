@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,36 @@ import { type BranchPickerBridge } from '@/lib/picker-bridge';
 
 const router = vi.hoisted(() => ({ back: vi.fn() }));
 const slot = vi.hoisted(() => ({ bridge: undefined as BranchPickerBridge | undefined }));
+// The mounted viewport keeps only the first window of rows; the branch picker
+// must hand its rows to this virtualized list instead of eagerly mounting
+// every branch.
+const FLASH_LIST_VIEWPORT_ROWS = 12;
+
+const flashListMock = vi.hoisted(
+  () =>
+    (props: {
+      data?: (string | undefined)[];
+      renderItem?: (info: { item: string | undefined; index: number }) => ReactNode;
+      keyExtractor?: (item: string | undefined, index: number) => string;
+      ListHeaderComponent?: ReactNode;
+    }) => {
+      const visible = (props.data ?? []).slice(0, FLASH_LIST_VIEWPORT_ROWS);
+      return createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...visible.map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        )
+      );
+    }
+);
+
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 
 vi.mock('expo-router', () => ({
   useRouter: () => router,
@@ -18,6 +48,7 @@ vi.mock('react-native', () => ({
   ScrollView: 'ScrollView',
   View: 'View',
 }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock('@/components/picker-sheet', () => ({
   // The fake shell renders the header contract (title + both dismiss
   // controls) and the rows below it, so a test can assert the header
@@ -27,6 +58,7 @@ vi.mock('@/components/picker-sheet', () => ({
     onDone: () => void;
     onCancel?: () => void;
     expired?: boolean;
+    scrollable?: boolean;
     children?: React.ReactNode;
   }) =>
     createElement(
@@ -34,6 +66,7 @@ vi.mock('@/components/picker-sheet', () => ({
       {
         title: props.title,
         expired: props.expired === true,
+        scrollable: props.scrollable,
         onCancel: props.onCancel,
         onDone: props.onDone,
       },
@@ -50,7 +83,7 @@ vi.mock('@/components/ui/icons', () => ({ Check: 'Check' }));
 // evaluate. Haptics are decoration; the stub keeps the press behavior.
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: vi.fn() }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ primary: '#0a84ff' }),
+  useThemeColors: () => ({ background: '#ffffff', primary: '#0a84ff' }),
 }));
 vi.mock('@/lib/route-registry', () => ({
   UNFENCED_ROUTE_KEY: 'unscoped',
@@ -78,6 +111,14 @@ function branchRow(renderer: TestRenderer.ReactTestRenderer, branch: string) {
       node.props.accessibilityLabel === branchLabel(branch) &&
       typeof node.props.onPress === 'function'
   )[0];
+}
+
+function flashListOf(renderer: TestRenderer.ReactTestRenderer) {
+  const [list] = renderer.root.findAll(node => String(node.type) === 'FlashList');
+  if (!list) {
+    throw new Error('The branch picker did not mount a FlashList');
+  }
+  return list;
 }
 
 /** Fire a node's `onPress`, the way a tap would. */
@@ -191,6 +232,7 @@ describe('BranchPickerScreen', () => {
     const renderer = mount();
 
     expect(texts(renderer)).toContain(i18n.t('agentChat.newSession.branchListIncomplete'));
+    expect(flashListOf(renderer).props.ListHeaderComponent).toBeTruthy();
   });
 
   it('says nothing about truncation when the list is the whole repository', () => {
@@ -198,6 +240,57 @@ describe('BranchPickerScreen', () => {
     const renderer = mount();
 
     expect(texts(renderer)).not.toContain(i18n.t('agentChat.newSession.branchListIncomplete'));
+    expect(flashListOf(renderer).props.ListHeaderComponent).toBeUndefined();
+  });
+
+  it('virtualizes rows in a direct-child FlashList of the non-scrolling sheet', () => {
+    setBridge();
+    const renderer = mount();
+
+    const shell = renderer.root.findByType('PickerSheet' as never);
+    expect(shell.props.scrollable).toBe(false);
+    const list = flashListOf(renderer);
+    // Skip the mocked FlashList component fiber so this asserts the host parent:
+    // the list must be a direct child of the non-scrolling sheet, not a View.
+    let parent = list.parent;
+    while (parent && typeof parent.type !== 'string') {
+      parent = parent.parent;
+    }
+    expect(String(parent?.type)).toBe('PickerSheet');
+    expect(parent?.props).toMatchObject({ scrollable: false });
+    expect(renderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(0);
+  });
+
+  it('mounts only the visible viewport of rows on a large branch list', () => {
+    setBridge({
+      branches: Array.from({ length: 400 }, (_, index) => `branch-${index}`),
+      truncated: true,
+    });
+    const renderer = mount();
+
+    const rows = renderer.root.findAll(
+      node => String(node.type) === 'Pressable' && typeof node.props.accessibilityLabel === 'string'
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThanOrEqual(FLASH_LIST_VIEWPORT_ROWS);
+    expect(rows.length).toBeLessThan(400);
+  });
+
+  it('guards the list callbacks against an undefined row', () => {
+    setBridge();
+    const renderer = mount();
+    const list = flashListOf(renderer);
+    const keyExtractor = list.props.keyExtractor as (
+      item: string | undefined,
+      index: number
+    ) => string;
+    const renderItem = list.props.renderItem as (info: {
+      item: string | undefined;
+      index: number;
+    }) => ReactNode;
+
+    expect(keyExtractor(undefined, 5)).toBe('5');
+    expect(renderItem({ item: undefined, index: 5 })).toBeNull();
   });
 
   it('dismisses from the header Cancel without reporting a pick', () => {
@@ -219,6 +312,7 @@ describe('BranchPickerScreen', () => {
 
     const shell = renderer.root.findByType('PickerSheet' as never);
     expect(shell.props.expired).toBe(true);
+    expect(shell.props.scrollable).toBe(false);
     expect(typeof shell.props.onCancel).toBe('function');
     expect(texts(renderer)).not.toContain('main');
   });

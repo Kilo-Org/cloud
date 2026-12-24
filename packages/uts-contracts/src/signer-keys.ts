@@ -179,6 +179,19 @@ export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
  * `SignerKeysReadSchema`). workerd gives the object an RPC call returns a disposer, and the call
  * stays open until it runs, so the caller disposes the result once it holds the validated copy.
  * https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
+ *
+ * `auth` is the feed RPC HMAC proof minted with `mintFeedRpcProof` for the target
+ * `{ entrypoint: 'SignerKeys', method: 'jwks', environment, caller }`, where `caller` is the
+ * feed deployment expected for the mint Worker's environment. It is required whenever
+ * `UTS_FEED_RPC_HMAC_KEY` or `UTS_FEED_RPC_HMAC_KEY_PREVIOUS` is configured and unconditionally
+ * in production; a missing or invalid proof, or a binding whose `props.caller` is not that feed
+ * deployment, gets `{ status: 'refused' }` before any key-set shard call.
+ *
+ * Failure to configure a key fails closed as an answer, not a refusal: when the HMAC key is
+ * misconfigured (for example explicitly blank or malformed) in any environment, or absent in
+ * production, the result is `{ status: 'answered' }` with every signer marked
+ * `status: 'unavailable'`, and every requested feed object likewise unavailable, never `refused`
+ * or `misconfigured`. Outside production, an absent HMAC key admits the call without a proof.
  */
 export type SignerKeysBinding = {
   signerKeys(request?: SignerKeysRequest, auth?: string): Promise<unknown>;

@@ -20,7 +20,7 @@
     "e2e:local": "node scripts/run-e2e-local.mjs",
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox --mv3",
-    "typecheck": "([ \"${KILO_TYPECHECK_TRPC_BUILT:-}\" = \"1\" ] || pnpm --filter @kilocode/trpc build) && tsc --noEmit",
+    "typecheck": "([ \"${KILO_TYPECHECK_TRPC_BUILT:-}\" = \"1\" ] || pnpm --filter @kilocode/trpc build) && tsgo --noEmit",
     "compile": "pnpm run typecheck",
     "lint": "pnpm -w exec oxlint --type-aware --type-check --import-plugin --react-plugin --react-perf-plugin --jsx-a11y-plugin --promise-plugin --vitest-plugin --deny-warnings --config apps/extension/.oxlintrc.json apps/extension",
     "format": "pnpm -w exec oxfmt apps/extension",

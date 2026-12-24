@@ -274,16 +274,22 @@ export function workspaceOpenTabOrderSql(scope: WorkspaceScope): SQL<string[]> {
   const storedManifest = manifestArraySql();
   const manifestTabs = sql`select manifest_entry->>'sessionId' as session_id,
       array_position(${cloud_agent_worktrees.tab_order}, manifest_entry->>'sessionId') as tab_position,
-      (manifest_tab.ordinal * 2)::bigint as order_key,
-      (manifest_entry->>'createdAt')::timestamptz as created_at
+      ((
+        select count(*) from jsonb_array_elements(${storedManifest}) with ordinality as valid_tab(valid_entry, valid_ordinal)
+        where valid_ordinal <= manifest_tab.ordinal
+          and ${manifestEntryIsValidSql(sql`valid_tab.valid_entry`)}
+      ) * 2)::bigint as order_key,
+      case when ${manifestEntryIsValidSql(sql`manifest_tab.manifest_entry`)}
+        then (manifest_entry->>'createdAt')::timestamptz end as created_at
     from jsonb_array_elements(${storedManifest}) with ordinality as manifest_tab(manifest_entry, ordinal)
     where ${manifestEntryIsValidSql(sql`manifest_tab.manifest_entry`)}`;
   const legacyTabs = sql`select ${cli_sessions_v2.session_id} as session_id,
       array_position(${cloud_agent_worktrees.tab_order}, ${cli_sessions_v2.session_id}) as tab_position,
       ((
         select count(*) from jsonb_array_elements(${storedManifest}) as manifest_before(manifest_entry)
-        where ${manifestEntryIsValidSql(sql`manifest_before.manifest_entry`)}
-          and (manifest_before.manifest_entry->>'createdAt')::timestamptz <= ${cli_sessions_v2.created_at}
+        where case when ${manifestEntryIsValidSql(sql`manifest_before.manifest_entry`)}
+          then (manifest_before.manifest_entry->>'createdAt')::timestamptz <= ${cli_sessions_v2.created_at}
+          else false end
       ) * 2 + 1)::bigint as order_key,
       ${cli_sessions_v2.created_at} as created_at
     from ${cli_sessions_v2}

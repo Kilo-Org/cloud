@@ -58,6 +58,8 @@ import {
 import {
   ISOLATED_INFERENCE_TIMEOUT_MS,
   ISOLATED_OUTBOUND_TIMEOUT_MS,
+  ISOLATED_REJECTED_RESPONSE_MAX_BYTES,
+  ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS,
   ISOLATED_SESSION_SYNC_TIMEOUT_MS,
 } from './isolated-repository-outbound.js';
 
@@ -945,6 +947,110 @@ describe('isolated repository egress boundary', () => {
     const response = await worker.fetch(request);
     expect(response.status).toBe(403);
     expect(response.headers.has('Location')).toBe(false);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('aborts an active upload and returns the rejection when reading the error body fails', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error('synthetic response reset'));
+          },
+        }),
+        { status: 502, headers: { 'X-Error-Code': 'reset' } }
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(502);
+    expect(response.headers.get('X-Error-Code')).toBe('reset');
+    expect(await response.text()).toBe('');
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('bounds buffering a stalled rejection body before aborting an active upload', async () => {
+    vi.useFakeTimers();
+    let forwarded: Request | undefined;
+    const readStarted = Promise.withResolvers<void>();
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              readStarted.resolve();
+              return new Promise<never>(() => {});
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { status: 429 }
+      );
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const pendingResponse = worker.fetch(request);
+    await readStarted.promise;
+    await vi.advanceTimersByTimeAsync(ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS + 1);
+    const response = await pendingResponse;
+    expect(response.status).toBe(429);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('bounds buffering an oversized rejection body before aborting an active upload', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(new Uint8Array(ISOLATED_REJECTED_RESPONSE_MAX_BYTES + 1), {
+        status: 429,
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(429);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('aborts an active managed upload on rejection after buffering the error response', async () => {
+    let forwarded: Request | undefined;
+    vi.mocked(handleManagedScmOutbound).mockImplementationOnce(async request => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response('quota exceeded', {
+        status: 429,
+        headers: { 'X-Error-Code': 'quota' },
+      });
+    });
+    const worker = outbound(props);
+    const { request, canceled } = streamingRequest(
+      'https://github.com/owner/repo.git/git-upload-pack',
+      { headers: { 'Content-Type': 'application/x-git-upload-pack-request' } }
+    );
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('X-Error-Code')).toBe('quota');
+    expect(await response.text()).toBe('quota exceeded');
     expect(forwarded?.signal.aborted).toBe(true);
     expect(canceled).not.toHaveBeenCalled();
   });

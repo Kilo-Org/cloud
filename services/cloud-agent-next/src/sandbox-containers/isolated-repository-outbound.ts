@@ -42,7 +42,10 @@ export const ISOLATED_INFERENCE_TIMEOUT_MS = 120_000;
 export const ISOLATED_SESSION_SYNC_TIMEOUT_MS = 30_000;
 /** Time to response headers for other isolated-repository outbound calls. */
 export const ISOLATED_OUTBOUND_TIMEOUT_MS = 30_000;
-
+/** Maximum rejected response body buffered before aborting an active upload. */
+export const ISOLATED_REJECTED_RESPONSE_MAX_BYTES = 1024 * 1024;
+/** Time limit for buffering a rejected response body before aborting an active upload. */
+export const ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS = 5_000;
 const ISOLATED_OUTBOUND_TIMEOUT_TEXT = 'Egress upstream timeout';
 
 function outboundTimeout(): Response {
@@ -65,6 +68,54 @@ function cancelUnreadRequestBody(request: Request): void {
   cancelUnreadBody(request.body, request.bodyUsed);
 }
 
+async function bufferRejectedResponse(response: Response): Promise<Response> {
+  const body: ReadableStream<Uint8Array> | null = response.body;
+  if (!body) return response;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timeout'>(resolve => {
+    timer = setTimeout(() => resolve('timeout'), ISOLATED_REJECTED_RESPONSE_TIMEOUT_MS);
+  });
+  try {
+    while (true) {
+      const raced = await Promise.race([reader.read(), timeout]);
+      if (raced === 'timeout') throw new Error('Rejected response body timed out');
+      if (raced.done) break;
+      const value = raced.value;
+      bytes += value.byteLength;
+      if (bytes > ISOLATED_REJECTED_RESPONSE_MAX_BYTES) {
+        throw new Error('Rejected response body exceeded size limit');
+      }
+      chunks.push(value);
+    }
+    const buffered = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      buffered.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new Response(buffered, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } catch {
+    void reader.cancel().catch(() => {});
+    const headers = new Headers(response.headers);
+    headers.delete('Content-Length');
+    headers.delete('Content-Encoding');
+    return new Response(null, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function cleanRejectedResponse(
   response: Response,
   forwardedRequest: Request,
@@ -72,17 +123,14 @@ async function cleanRejectedResponse(
 ): Promise<Response> {
   const body = forwardedRequest.body;
   if (body?.locked) {
-    if (response.status >= 400 && response.body) {
-      const buffered = await response.arrayBuffer();
+    try {
+      if (response.status >= 400 && response.body) {
+        return await bufferRejectedResponse(response);
+      }
+      return response;
+    } finally {
       uploadController.abort();
-      return new Response(buffered, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
     }
-    uploadController.abort();
-    return response;
   }
   cancelUnreadBody(body, forwardedRequest.bodyUsed);
   return response;
@@ -254,14 +302,27 @@ export async function isolatedRepositoryOutbound(input: {
       'Git-Protocol',
       'User-Agent',
     ]);
-    const managedRequest = new Request(request, { headers, redirect: 'manual' });
-    response = await handleManagedScmOutbound(managedRequest, env, {
-      containerId,
-      credentialTarget: 'sandbox',
-      executionCtx: ctx,
-      requireReadOnlyGitHub: true,
+    const uploadController = new AbortController();
+    const managedRequest = new Request(request, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.any([request.signal, uploadController.signal]),
     });
-    if (response.status >= 300) cancelUnreadRequestBody(managedRequest);
+    try {
+      response = await handleManagedScmOutbound(managedRequest, env, {
+        containerId,
+        credentialTarget: 'sandbox',
+        executionCtx: ctx,
+        requireReadOnlyGitHub: true,
+      });
+    } catch (error) {
+      uploadController.abort();
+      cancelUnreadRequestBody(managedRequest);
+      throw error;
+    }
+    if (response.status >= 300) {
+      response = await cleanRejectedResponse(response, managedRequest, uploadController);
+    }
   } else {
     const workerOrigin = isolatedRepositoryWorkerOrigin(env.WORKER_URL);
     const controlPath = `/sandbox-control/${encodeURIComponent(sandboxId)}`;

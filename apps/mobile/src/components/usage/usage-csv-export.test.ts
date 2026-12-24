@@ -18,12 +18,16 @@ const fsState = vi.hoisted(() => ({
     delete: ReturnType<typeof vi.fn>;
   }[],
   failWrite: false,
+  failDelete: false,
+  onWrite: undefined as (() => void) | undefined,
 }));
 
 vi.mock('expo-file-system', () => {
   class FakeFile {
     uri: string;
     write = vi.fn((content: string): Promise<void> => {
+      fsState.onWrite?.();
+      fsState.onWrite = undefined;
       if (fsState.failWrite) {
         return Promise.reject(new Error('write failed'));
       }
@@ -33,7 +37,11 @@ vi.mock('expo-file-system', () => {
       }
       return Promise.resolve();
     });
-    delete = vi.fn(() => undefined);
+    delete = vi.fn(() => {
+      if (fsState.failDelete) {
+        throw new Error('delete failed');
+      }
+    });
 
     constructor(_directory: unknown, name: string) {
       this.uri = `file:///cache/${name}`;
@@ -89,9 +97,22 @@ const ROWS: UsageTableRow[] = [
 
 const labelForDimensionValue = (_dimension: string, value: string) => value;
 
+function exportCsv(overrides: Partial<Parameters<typeof exportUsageTableCsv>[0]> = {}) {
+  return exportUsageTableCsv({
+    rows: ROWS,
+    groupBy: [],
+    granularity: 'day',
+    range: '7d',
+    labelForDimensionValue,
+    ...overrides,
+  });
+}
+
 beforeEach(() => {
   fsState.files = [];
   fsState.failWrite = false;
+  fsState.failDelete = false;
+  fsState.onWrite = undefined;
   setSignOutActive(false);
   shareState.shareLocalFile.mockReset();
   shareState.shareLocalFile.mockResolvedValue(undefined);
@@ -171,14 +192,7 @@ describe('buildUsageCsvFilename', () => {
 
 describe('exportUsageTableCsv', () => {
   it('writes to a unique cache file, shares the CSV, registers it and keeps it on success', async () => {
-    await exportUsageTableCsv({
-      rows: ROWS,
-      groupBy: ['model'],
-      granularity: 'day',
-      range: '7d',
-      filename: 'usage-test.csv',
-      labelForDimensionValue,
-    });
+    await exportCsv({ groupBy: ['model'], filename: 'usage-test.csv' });
     expect(fsState.files).toHaveLength(1);
     const uri = fsState.files[0]?.uri;
     expect(uri).toMatch(/^file:\/\/\/cache\/usage-test-[a-z0-9]+\.csv$/);
@@ -189,26 +203,12 @@ describe('exportUsageTableCsv', () => {
   });
 
   it('gives each export attempt a distinct file so a failure cannot remove an earlier share', async () => {
-    await exportUsageTableCsv({
-      rows: ROWS,
-      groupBy: ['model'],
-      granularity: 'day',
-      range: '7d',
-      filename: 'usage-test.csv',
-      labelForDimensionValue,
-    });
+    await exportCsv({ groupBy: ['model'], filename: 'usage-test.csv' });
     const first = fsState.files[0];
     shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: ['model'],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-test.csv',
-        labelForDimensionValue,
-      })
-    ).rejects.toThrow('share failed');
+    await expect(exportCsv({ groupBy: ['model'], filename: 'usage-test.csv' })).rejects.toThrow(
+      'share failed'
+    );
     const second = fsState.files[1];
     expect(second?.uri).not.toBe(first?.uri);
     expect(first?.delete).not.toHaveBeenCalled();
@@ -217,48 +217,21 @@ describe('exportUsageTableCsv', () => {
 
   it('deletes the file and rethrows when sharing fails', async () => {
     shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-fail.csv',
-        labelForDimensionValue,
-      })
-    ).rejects.toThrow('share failed');
+    await expect(exportCsv({ filename: 'usage-fail.csv' })).rejects.toThrow('share failed');
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
 
   it('deletes the file and rethrows when writing fails', async () => {
     fsState.failWrite = true;
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-write-fail.csv',
-        labelForDimensionValue,
-      })
-    ).rejects.toThrow('write failed');
+    await expect(exportCsv({ filename: 'usage-write-fail.csv' })).rejects.toThrow('write failed');
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
   });
 
   it('deletes the file and does not register it when sharing is cancelled by an account change', async () => {
     shareState.shareLocalFile.mockResolvedValueOnce('cancelled');
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-cancel.csv',
-        labelForDimensionValue,
-      })
-    ).resolves.toBe('cancelled');
+    await expect(exportCsv({ filename: 'usage-cancel.csv' })).resolves.toBe('cancelled');
     expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
     expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
@@ -268,32 +241,58 @@ describe('exportUsageTableCsv', () => {
       setSignOutActive(true);
       return Promise.resolve(undefined);
     });
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-open.csv',
-        labelForDimensionValue,
-      })
-    ).resolves.toBeUndefined();
+    await expect(exportCsv({ filename: 'usage-open.csv' })).resolves.toBeUndefined();
     expect(fsState.files[0]?.delete).not.toHaveBeenCalled();
     expect(tempState.registerTempFile).toHaveBeenCalledWith(fsState.files[0]?.uri);
   });
 
+  it('suppresses cleanup delete errors and rethrows the write failure', async () => {
+    fsState.failWrite = true;
+    fsState.failDelete = true;
+    await expect(exportCsv({ filename: 'usage-write-delete-fail.csv' })).rejects.toThrow(
+      'write failed'
+    );
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses cleanup delete errors and rethrows the share failure', async () => {
+    shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
+    fsState.failDelete = true;
+    await expect(exportCsv({ filename: 'usage-share-delete-fail.csv' })).rejects.toThrow(
+      'share failed'
+    );
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses cleanup delete errors and resolves cancelled when sharing is cancelled', async () => {
+    shareState.shareLocalFile.mockResolvedValueOnce('cancelled');
+    fsState.failDelete = true;
+    await expect(exportCsv({ filename: 'usage-cancel-delete-fail.csv' })).resolves.toBe(
+      'cancelled'
+    );
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('suppresses delete errors and resolves cancelled on sign-out during write', async () => {
+    fsState.failDelete = true;
+    fsState.onWrite = () => {
+      setSignOutActive(true);
+    };
+    await expect(exportCsv({ filename: 'usage-signout-write-delete-fail.csv' })).resolves.toBe(
+      'cancelled'
+    );
+    expect(fsState.files[0]?.delete).toHaveBeenCalledTimes(1);
+    expect(shareState.shareLocalFile).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).not.toHaveBeenCalled();
+  });
+
   it('stops before writing when a sign-out is already pending', async () => {
     setSignOutActive(true);
-    await expect(
-      exportUsageTableCsv({
-        rows: ROWS,
-        groupBy: [],
-        granularity: 'day',
-        range: '7d',
-        filename: 'usage-signing-out.csv',
-        labelForDimensionValue,
-      })
-    ).resolves.toBe('cancelled');
+    await expect(exportCsv({ filename: 'usage-signing-out.csv' })).resolves.toBe('cancelled');
     expect(fsState.files).toHaveLength(0);
     expect(shareState.shareLocalFile).not.toHaveBeenCalled();
     expect(tempState.registerTempFile).not.toHaveBeenCalled();

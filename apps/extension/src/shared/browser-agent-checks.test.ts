@@ -489,22 +489,35 @@ describe('sensitive form fields', () => {
     expect(classifyFormField({ name: 'email', type: 'email' })).toBeUndefined();
   });
 
-  it('classifies a password shown as text, and not the control that shows it', () => {
+  it('classifies a password shown as text', () => {
     expect(classifyFormField({ autocomplete: 'current-password', type: 'text' })).toBe('password');
     expect(classifyFormField({ autocomplete: 'section-a new-password' })).toBe('password');
     expect(classifyFormField({ name: 'userPassword', type: 'text' })).toBe('password');
     expect(classifyFormField({ id: 'login_pwd' })).toBe('password');
+  });
+
+  it('leaves the control that shows a password ordinary', () => {
     expect(classifyFormField({ id: 'show-password', type: 'checkbox' })).toBeUndefined();
     expect(classifyFormField({ name: 'password', type: 'submit' })).toBeUndefined();
   });
 
   it('knows the current consent routes of Slack, Atlassian and Facebook', () => {
-    expect(isOAuthConsentUrl('https://slack.com/oauth/v2/authorize?client_id=1')).toBe(true);
-    expect(isOAuthConsentUrl('https://slack.com/oauth/authorize')).toBe(true);
-    expect(isOAuthConsentUrl('https://auth.atlassian.com/authorize?audience=api')).toBe(true);
-    expect(isOAuthConsentUrl('https://auth.atlassian.com/authorizexyz')).toBe(false);
-    expect(isOAuthConsentUrl('https://www.facebook.com/v19.0/dialog/oauth?client_id=1')).toBe(true);
-    expect(isOAuthConsentUrl('https://www.facebook.com/groups/dialog/oauth')).toBe(false);
+    const cases = [
+      'https://slack.com/oauth/v2/authorize?client_id=1',
+      'https://slack.com/oauth/authorize',
+      'https://auth.atlassian.com/authorize?audience=api',
+      'https://auth.atlassian.com/authorizexyz',
+      'https://www.facebook.com/v19.0/dialog/oauth?client_id=1',
+      'https://www.facebook.com/groups/dialog/oauth',
+    ];
+    expect(cases.map(url => isOAuthConsentUrl(url))).toStrictEqual([
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+    ]);
   });
 
   it('names the reason a human sees', () => {

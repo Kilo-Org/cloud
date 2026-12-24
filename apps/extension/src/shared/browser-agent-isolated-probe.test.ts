@@ -141,6 +141,29 @@ const sessionWith = (probe: IsolatedAgentProbe) => ({
     ),
 });
 
+/** Gives the page's `x-card` a closed root only the browser's own reader can open, and every element one visible box. */
+const closedCard = (html: string) => {
+  const roots = new Map<Node, ShadowRoot>();
+
+  return {
+    chrome: { dom: { openOrClosedShadowRoot: (node: Node) => roots.get(node) ?? null } },
+    setup: (window: JSDOM['window']): void => {
+      const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+      for (const host of window.document.querySelectorAll('x-card')) {
+        const root = host.attachShadow({ mode: 'closed' });
+
+        root.innerHTML = html;
+        roots.set(host, root);
+      }
+
+      // The test DOM has no layout of its own.
+      window.Element.prototype.getClientRects = () =>
+        [rect] as unknown as ReturnType<Element['getClientRects']>;
+    },
+  };
+};
+
 describe('what a page can hide from the isolated probe', () => {
   it('reports the opaque origin of a sandboxed document, not the origin of its url', async () => {
     const answer = runInPage('<p>Ad</p>', 'frame', {
@@ -176,28 +199,12 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it('finds hidden names and text inside a closed shadow root it can read', () => {
-    const roots = new Map<Node, ShadowRoot>();
     const answer = runInPage('<x-card></x-card>', 'hidden-text', {
-      chrome: { dom: { openOrClosedShadowRoot: node => roots.get(node) ?? null } },
+      ...closedCard(
+        '<button style="opacity: 0" aria-label="Ghost label"></button>' +
+          '<p style="opacity: 0">Ghost text</p><p>Shown text</p>'
+      ),
       selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
-      setup: window => {
-        const host = window.document.querySelector('x-card');
-
-        if (host !== null) {
-          const root = host.attachShadow({ mode: 'closed' });
-
-          root.innerHTML =
-            '<button style="opacity: 0" aria-label="Ghost label"></button>' +
-            '<p style="opacity: 0">Ghost text</p><p>Shown text</p>';
-          roots.set(host, root);
-        }
-
-        const rect = { height: 20, left: 10, top: 10, width: 100 };
-
-        // The test DOM has no layout: every element gets one visible box.
-        window.Element.prototype.getClientRects = () =>
-          [rect] as unknown as ReturnType<Element['getClientRects']>;
-      },
     });
 
     expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });

@@ -237,7 +237,12 @@ export const clearPendingApproval = async (
   store: ApprovalStore = getDefaultStore()
 ): Promise<void> => {
   await clearActiveLifecycle(store);
-  await Promise.all(directDecisions.get(store) ?? []);
+
+  const inFlight = directDecisions.get(store);
+
+  if (inFlight !== undefined) {
+    await Promise.all(inFlight);
+  }
 };
 
 /* Unified storage area that satisfies the memory, memory-settings, and

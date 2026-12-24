@@ -48,10 +48,10 @@ import {
   downloadResponseName,
   downloadResponsePause,
   INTERCEPT_IDLE_DISARM_MS,
-  isDownloadBody,
   isDownloadResponse,
   needsBodySniff,
 } from './browser-download-intercept';
+import { isDownloadBody } from './browser-download-body-sniff';
 import type { DownloadResponsePause } from './browser-download-intercept';
 import { INTERCEPT_POLL_MS, interceptWait } from './browser-download-intercept-wait';
 import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';

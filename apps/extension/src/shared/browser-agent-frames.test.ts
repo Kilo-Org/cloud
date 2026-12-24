@@ -245,22 +245,18 @@ describe('frame tree reading', () => {
   });
 
   it('is incomplete until the browser agrees to report out-of-process iframes', async () => {
-    let refused = true;
+    let attach: () => Record<string, unknown> = () => {
+      throw new Error('Not allowed');
+    };
     const session = createFakeSession({
       'Page.getFrameTree': () => frameTreePayload(FRAMES),
-      'Target.setAutoAttach': () => {
-        if (refused) {
-          throw new Error('Not allowed');
-        }
-
-        return {};
-      },
+      'Target.setAutoAttach': () => attach(),
     });
 
     await expect(enableAgentFrameAutoAttach(session)).resolves.toBe(false);
     await expect(readAgentFrames(session)).resolves.toMatchObject({ complete: false });
 
-    refused = false;
+    attach = () => ({});
     await expect(enableAgentFrameAutoAttach(session)).resolves.toBe(true);
     await expect(readAgentFrames(session)).resolves.toMatchObject({ complete: true });
   });
@@ -296,14 +292,14 @@ describe('a page that changes while it is read', () => {
   };
 
   it('withholds a granted frame that navigated to an ungranted origin', async () => {
-    const [main] = FRAMES;
     const evil = {
       id: 'f1',
       origin: 'https://evil.example.com',
       parentId: 'main',
       url: 'https://evil.example.com/',
     };
-    const session = navigatingSession(main === undefined ? [evil] : [main, evil]);
+    const afterFrames = [...FRAMES.slice(0, 1), evil];
+    const session = navigatingSession(afterFrames);
     const capture = await captureAgentAriaSnapshot(session, grants);
 
     expect(capture.text).toContain('- button "Submit" [ref=e2]');
@@ -311,23 +307,25 @@ describe('a page that changes while it is read', () => {
     expect(capture.readableFrameIds).toStrictEqual(['main']);
   });
 
+  const quotedMainTree = (params?: Record<string, unknown>): Record<string, unknown> =>
+    params?.['frameId'] === 'main'
+      ? {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 2,
+              name: { value: 'Your code is SYN"VALUE' },
+              nodeId: '2',
+              role: { value: 'button' },
+            },
+          ],
+        }
+      : CHILD_TREE;
+
   it('masks a sensitive value the printed name spells without its quotes', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),
-      'Accessibility.getFullAXTree': params =>
-        params?.['frameId'] === 'main'
-          ? {
-              nodes: [
-                { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
-                {
-                  backendDOMNodeId: 2,
-                  name: { value: 'Your code is SYN"VALUE' },
-                  nodeId: '2',
-                  role: { value: 'button' },
-                },
-              ],
-            }
-          : CHILD_TREE,
+      'Accessibility.getFullAXTree': quotedMainTree,
       'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
       'Runtime.evaluate': () => ({
         result: { value: JSON.stringify({ hidden: [], values: ['SYN"VALUE', 'SYNVALUE'] }) },

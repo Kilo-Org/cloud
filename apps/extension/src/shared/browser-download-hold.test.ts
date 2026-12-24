@@ -245,6 +245,29 @@ const makeStorage = ({
   };
 };
 
+/** A `storage.session` stand-in whose next writes the browser refuses. */
+const makeFailingStorage = () => {
+  const stored = makeStorage({});
+  let failures = 0;
+
+  return {
+    failNextWrites: (count: number): void => {
+      failures = count;
+    },
+    storage: {
+      ...stored,
+      setItem: async (key: string, value: unknown): Promise<void> => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error('the browser refused the write');
+        }
+
+        await stored.setItem(key, value);
+      },
+    },
+  };
+};
+
 const agentTab = (
   overrides: { readonly page?: string; readonly session?: string; readonly tabId?: number } = {}
 ) => ({
@@ -1432,19 +1455,7 @@ describe('the recorded state', () => {
   });
 
   it('never re-arms a spent approval whose record could not be written', async () => {
-    const stored = makeStorage({});
-    let failures = 0;
-    const storage: FakeStorage = {
-      ...stored,
-      setItem: async (key, value) => {
-        if (failures > 0) {
-          failures -= 1;
-          throw new Error('the browser refused the write');
-        }
-
-        await stored.setItem(key, value);
-      },
-    };
+    const { failNextWrites, storage } = makeFailingStorage();
     const first = makeDownloads();
     const firstHold = startChrome(first, storage);
     const attachment = 'https://app.example/reports/q4.pdf';
@@ -1452,10 +1463,10 @@ describe('the recorded state', () => {
     firstHold.tab(agentTab());
     firstHold.arm(armedNeed({ url: attachment }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(JSON.stringify(stored.store())).toContain('armed');
+    expect(JSON.stringify(storage.store())).toContain('armed');
 
     // The approved file lands, and the browser refuses to store that the approval is spent.
-    failures = 2;
+    failNextWrites(2);
     firstHold.handle({ id: 1, referrer: page, url: attachment }, () => {});
     await vi.advanceTimersByTimeAsync(0);
 

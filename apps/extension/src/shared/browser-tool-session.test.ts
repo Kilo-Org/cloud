@@ -2840,10 +2840,13 @@ describe('page scripts of an agent on the scripting backend', () => {
     expect(clicks).toBe(0);
   });
 
+  const okResultText = (result: { readonly ok: boolean; readonly value?: unknown }): string =>
+    result.ok && typeof result.value === 'string' ? result.value : '';
+
   it('cuts a snapshot in the page, and again when the page ignores the cap', async () => {
     const { session } = createScriptingSession({ result: truncatedSnapshotResultForCode });
     const result = await session.callTool('browser_snapshot', {});
-    const lines = String(result.ok ? result.value : '').split('\n');
+    const lines = okResultText(result).split('\n');
 
     expect(lines).toHaveLength(MAX_BROWSER_TOOL_SNAPSHOT_LINES + 1);
     expect(lines.at(-1)).toBe(
@@ -2853,11 +2856,119 @@ describe('page scripts of an agent on the scripting backend', () => {
 
   it('refuses a find regex whose worst case never ends', async () => {
     const { session } = createScriptingSession();
+    const result = await session.callTool('browser_find', { regex: '(a|a)*$' });
 
-    await expect(session.callTool('browser_find', { regex: '(a|a)*$' })).resolves.toMatchObject({
-      error: expect.stringContaining('could take too long to run'),
-      ok: false,
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain('could take too long to run');
+  });
+
+  it('refuses to go back where no grant can be checked first', async () => {
+    const { scriptApi, session } = createScriptingSession();
+    const result = await session.callTool(
+      'browser_navigate_back',
+      {},
+      { navigateOrigins: [SHOP_ORIGIN], readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain('browser_navigate_back is blocked');
+    expect(scriptApi.codes).toStrictEqual([]);
+  });
+});
+
+describe('the buffered history of a child frame', () => {
+  const evil = 'https://evil.example.com';
+  const startEvilFrame = async () => {
+    const created = createSession();
+    const { debuggerApi, session } = created;
+    const request = (requestId: string, loaderId: string, type: string) => {
+      debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+        frameId: 'child',
+        loaderId,
+        request: { url: `https://any.example.com/${requestId}` },
+        requestId,
+        type,
+      });
+    };
+    const navigate = (loaderId: string, origin: string, sessionId?: string) => {
+      debuggerApi.emitEvent(
+        7,
+        'Page.frameNavigated',
+        {
+          frame: {
+            id: 'child',
+            loaderId,
+            parentId: 'main',
+            securityOrigin: origin,
+            url: `${origin}/`,
+          },
+        },
+        sessionId
+      );
+    };
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'l-main', securityOrigin: SHOP_ORIGIN, url: SHOP_ORIGIN },
     });
+    request('evil-doc', 'l-evil', 'Document');
+    navigate('l-evil', evil);
+    request('evil-api', 'l-evil', 'XHR');
+
+    for (const [id, frameId] of [
+      [1, 'main'],
+      [2, 'child'],
+    ] as const) {
+      debuggerApi.emitEvent(7, 'Runtime.executionContextCreated', {
+        context: { auxData: { frameId }, id },
+      });
+      debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+        args: [{ type: 'string', value: `from ${frameId}` }],
+        executionContextId: id,
+        type: 'log',
+      });
+    }
+
+    return { ...created, navigate, request };
+  };
+  const historyOf = (session: ReturnType<typeof createSession>['session']) => [
+    ...session.networkRequests().map(request => request.requestId),
+    ...session.consoleMessages().map(message => message.text),
+  ];
+
+  it('goes when the frame navigates to another origin, and stays within one', async () => {
+    const { navigate, request, session } = await startEvilFrame();
+
+    request('evil-next', 'l-evil-next', 'Document');
+    navigate('l-evil-next', evil);
+    expect(historyOf(session)).toStrictEqual([
+      'evil-doc',
+      'evil-api',
+      'evil-next',
+      'from main',
+      'from child',
+    ]);
+
+    request('pay-doc', 'l-pay', 'Document');
+    navigate('l-pay', PAY_ORIGIN);
+    // Only the new document's own request is left for a caller with a grant for it.
+    expect(historyOf(session)).toStrictEqual(['pay-doc', 'from main']);
+  });
+
+  it('goes when the frame moves to another renderer process', async () => {
+    const { debuggerApi, navigate, request, session } = await startEvilFrame();
+
+    request('pay-doc', 'l-pay', 'Document');
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child', reason: 'swap' });
+    debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
+      sessionId: 'child-session',
+      targetInfo: { targetId: 'child', type: 'iframe', url: `${PAY_ORIGIN}/` },
+    });
+    expect(historyOf(session)).toStrictEqual(['pay-doc', 'from main']);
+
+    request('shop-doc', 'l-shop', 'Document');
+    navigate('l-shop', SHOP_ORIGIN, 'child-session');
+    expect(historyOf(session)).toStrictEqual(['shop-doc', 'from main']);
   });
 });
 

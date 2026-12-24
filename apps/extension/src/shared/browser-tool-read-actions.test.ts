@@ -327,6 +327,10 @@ describe('shared frame reader', () => {
       url: 'https://pay.example.com/widget',
     },
   ];
+  const asAppFrame = (frame: BrowserAgentFrame): BrowserAgentFrame => ({
+    ...frame,
+    origin: 'https://app.example.com',
+  });
   const frameInventory = (): AgentFrameInventory => ({
     childSessions: new Map(),
     complete: true,
@@ -484,7 +488,7 @@ describe('shared frame reader', () => {
       agentScope: { readableOrigins: ['https://app.example.com'] },
       readFrames: async () => ({
         ...frameInventory(),
-        frames: AGENT_FRAMES.map(frame => ({ ...frame, origin: 'https://app.example.com' })),
+        frames: AGENT_FRAMES.map(frame => asAppFrame(frame)),
       }),
     });
 

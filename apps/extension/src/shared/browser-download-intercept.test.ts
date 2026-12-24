@@ -7,10 +7,10 @@ import {
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
   downloadResponsePause,
-  isDownloadBody,
   isDownloadResponse,
   needsBodySniff,
 } from './browser-download-intercept';
+import { isDownloadBody } from './browser-download-body-sniff';
 import type { DownloadResponsePause } from './browser-download-intercept';
 import {
   INTERCEPT_POLL_MS,
@@ -197,6 +197,18 @@ describe('the response pause', () => {
     expect(isDownloadBody('', false)).toBe(false);
     expect(isDownloadBody(btoa('\u0089PNG\r\n\u001A\n\u0000\u0000'), true)).toBe(false);
     expect(isDownloadBody(btoa('%PDF-1.7\n\u0000'), true)).toBe(false);
+    expect(isDownloadBody(btoa('RIFF\u0000\u0000\u0000\u0000WEBPVP8 '), true)).toBe(false);
+  });
+
+  it.each([
+    ['an MP4', '\u0000\u0000\u0000\u0018ftypmp42'],
+    ['an Ogg file', 'OggS\u0000\u0002'],
+    ['a FLAC file', 'fLaC\u0000\u0000'],
+    ['an icon', '\u0000\u0000\u0001\u0000\u0001'],
+    ['a WAVE file', 'RIFF\u0000\u0000\u0000\u0000WAVEfmt '],
+    ['a program', 'MZ'],
+  ])('reads %s as a file, because Chrome saves it when no header names it', (_name, bytes) => {
+    expect(isDownloadBody(btoa(bytes), true)).toBe(true);
   });
 
   it('resolves duplicate Content-Type headers like Chromium and fails closed on malformed types', () => {

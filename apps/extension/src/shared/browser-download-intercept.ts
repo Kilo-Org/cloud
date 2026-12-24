@@ -210,57 +210,6 @@ export const isDownloadResponse = (pause: DownloadResponsePause): boolean => {
 export const needsBodySniff = (pause: DownloadResponsePause): boolean =>
   pause.redirect !== true && pause.mediaType === undefined && !isDownloadResponse(pause);
 
-/** The bytes Chromium's sniffer reads before it settles on a media type. */
-const SNIFFED_BODY_BYTES = 1445;
-
-/** The leading bytes of the binary formats Chrome sniffs and renders inline. */
-const RENDERED_SIGNATURES: readonly string[] = [
-  '%PDF-',
-  '\u0089PNG\r\n\u001A\n',
-  'GIF87a',
-  'GIF89a',
-  '\u00FF\u00D8\u00FF',
-  'BM',
-  '\u0000\u0000\u0001\u0000',
-  'OggS\u0000',
-  'ID3',
-  'fLaC',
-  '\u001A\u0045\u00DF\u00A3',
-  // Byte order marks: the body is text in the encoding they name.
-  '\u00FE\u00FF',
-  '\u00FF\u00FE',
-  '\u00EF\u00BB\u00BF',
-];
-
-const hasRenderedSignature = (head: string): boolean =>
-  RENDERED_SIGNATURES.some(signature => head.startsWith(signature)) ||
-  head.slice(4, 8) === 'ftyp' ||
-  (head.startsWith('RIFF') && ['WAVE', 'WEBP'].includes(head.slice(8, 12)));
-
-const isBinaryCode = (code: number): boolean =>
-  code <= 0x08 || code === 0x0b || (code >= 0x0e && code <= 0x1a) || (code >= 0x1c && code <= 0x1f);
-
-/**
- * Whether Chrome would save a document response that names no media type: its
- * sniffer renders text and the binary formats it knows, and saves every other
- * binary body, and PostScript, as a file.
- */
-export const isDownloadBody = (body: string, base64Encoded: boolean): boolean => {
-  // Four base64 characters carry three bytes, so the prefix decodes on its own.
-  const head = base64Encoded
-    ? atob(body.slice(0, Math.ceil(SNIFFED_BODY_BYTES / 3) * 4))
-    : body.slice(0, SNIFFED_BODY_BYTES);
-
-  if (head.startsWith('%!PS-Adobe-')) {
-    return true;
-  }
-
-  return (
-    [...head].some(character => isBinaryCode(character.codePointAt(0) ?? 0)) &&
-    !hasRenderedSignature(head)
-  );
-};
-
 /** The name a `Content-Disposition` asks for: `filename*` first, then the plain quoted or bare `filename`. */
 const dispositionName = (disposition: string): string | undefined => {
   const extended = /filename\*=(?:[^']*'[^']*')?([^;]+)/iu.exec(disposition)?.[1];

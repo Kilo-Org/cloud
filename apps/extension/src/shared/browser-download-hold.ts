@@ -607,9 +607,11 @@ export const createDownloadHold = ({
       return false;
     }
 
+    const named: SettledFile = { guid, since: unnamed.since, url: unnamed.url };
+
     settledFiles.set(
       tabId,
-      files.map(entry => (entry === unnamed ? { ...entry, guid } : entry))
+      files.map(entry => (entry === unnamed ? named : entry))
     );
 
     return true;

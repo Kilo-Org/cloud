@@ -38,6 +38,35 @@ describe('url redaction', () => {
     expect(redactSensitiveUrl(url)).toBe(printed);
   });
 
+  it('follows the URL another URL carries, plain or encoded', () => {
+    const userinfo = ['SYN_USER', 'SYN_SECRET'].join(':');
+    const nested = 'https://b.test/cb?token=SYN_SECRET';
+
+    expect(redactSensitiveUrl('https://a.test/?next=/cb?token=SYN_SECRET&p=1')).toBe(
+      'https://a.test/?next=/cb?token=[REDACTED]&p=1'
+    );
+    expect(redactSensitiveUrl(`https://a.test/?next=https://${userinfo}@b.test/`)).toBe(
+      'https://a.test/?next=https://[REDACTED]@b.test/'
+    );
+
+    for (const encoded of [
+      encodeURIComponent(nested),
+      encodeURIComponent(encodeURIComponent(nested)),
+      encodeURIComponent(`https://c.test/?to=${encodeURIComponent(nested)}`),
+      encodeURIComponent(`https://${userinfo}@b.test/`),
+    ]) {
+      expect(redactSensitiveUrl(`https://a.test/?next=${encoded}&p=1`)).toBe(
+        'https://a.test/?next=[REDACTED]&p=1'
+      );
+    }
+
+    // A question mark inside a sensitive value does not end it.
+    expect(redactSensitiveUrl('https://a.test/?token=SYN?SECRET')).toBe(
+      'https://a.test/?token=[REDACTED]'
+    );
+    expect(redactSensitiveUrl(`https://a.test/${'?a='.repeat(50_000)}SYN?b`)).not.toContain('SYN');
+  });
+
   it('drops the user and password a url carries', () => {
     const userinfo = ['SYN_USER', 'SYN_SECRET'].join(':');
 
@@ -219,6 +248,21 @@ describe('body redaction', () => {
 
     expect(redactSensitiveBody(body)).toBe(
       `${'{"a":'.repeat(depth)}{"password":"[REDACTED]","ok":1}${'}'.repeat(depth)}`
+    );
+  });
+
+  it('reads malformed JSON once, however its quotes are arranged', () => {
+    const size = 100_000;
+    const startedAt = performance.now();
+
+    expect(redactSensitiveBody(`{"${String.raw`\"`.repeat(size)}`)).toBeUndefined();
+    expect(redactSensitiveBody(`{${'"'.repeat(size * 2)}`)).toBeUndefined();
+    expect(redactSensitiveBody(`{${'" '.repeat(size)}`)).toBeUndefined();
+    // Quadratic work on these takes many seconds.
+    expect(performance.now() - startedAt).toBeLessThan(1500);
+    // A stray quote before a key does not hide it.
+    expect(redactSensitiveBody('{"a":"b"c","token":"SYN_A"')).toBe(
+      '{"a":"b"c","token":"[REDACTED]"'
     );
   });
 

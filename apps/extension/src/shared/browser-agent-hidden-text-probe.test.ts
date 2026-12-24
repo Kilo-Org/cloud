@@ -332,6 +332,15 @@ const rowsPage = (cells: string): ProbePage =>
       .join('')
   );
 
+/** Gives each named element of the page an open shadow root with this markup. */
+const attachShadows = (document: Document, shadows: Readonly<Record<string, string>>): void => {
+  for (const [name, html] of Object.entries(shadows)) {
+    for (const host of document.querySelectorAll(name)) {
+      host.attachShadow({ mode: 'open' }).innerHTML = html;
+    }
+  }
+};
+
 describe('hidden text outside the light text nodes', () => {
   it('finds text a component hides in its open shadow root, or whose host is hidden', () => {
     const page = probePage(
@@ -339,20 +348,12 @@ describe('hidden text outside the light text nodes', () => {
       {},
       {
         setup: document => {
-          const shadows = {
+          attachShadows(document, {
             'x-card':
               '<p style="display: none">Shadow secret</p><p>Shadow shown</p><x-inner></x-inner>',
             'x-gone': '<p>Hidden host text</p>',
             'x-slot': '<div aria-hidden="true"><slot></slot></div>',
-          };
-
-          for (const [name, html] of Object.entries(shadows)) {
-            const host = document.querySelector(name);
-
-            if (host !== null) {
-              host.attachShadow({ mode: 'open' }).innerHTML = html;
-            }
-          }
+          });
         },
       }
     );

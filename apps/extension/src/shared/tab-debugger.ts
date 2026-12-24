@@ -928,9 +928,11 @@ const runGuardedEval = async (
       typeof document === 'object' && document !== null && document.location !== undefined
         ? document.location.origin
         : undefined;
-    if (locationOrigin !== expectedOrigin) {
+    // A child frame runs under its own origin, whatever its url spells: a srcdoc frame inherits its parent's and a sandboxed one has none. The tab's own document is granted by url.
+    const documentOrigin = globalThis.self === globalThis.top ? locationOrigin : globalThis.origin;
+    if (documentOrigin !== expectedOrigin) {
       return {
-        error: `Origin mismatch: expected ${expectedOrigin}, got ${String(locationOrigin)}.`,
+        error: `Origin mismatch: expected ${expectedOrigin}, got ${String(documentOrigin)}.`,
         ok: false,
       };
     }

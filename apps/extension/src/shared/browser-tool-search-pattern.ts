@@ -28,27 +28,38 @@ export type SearchPattern =
       readonly unsafe: boolean;
     };
 
+interface QuantifierRange {
+  readonly max: number;
+  readonly min: number;
+}
+
 interface PatternGroup {
   alternatives: number;
+  /** Atoms one pass through the group matches at most, with every finite repeat written out. */
+  size: number;
   /** Whether the group can match one text in more than one way. */
   variable: boolean;
 }
 
 const QUANTIFIER = /^(?:[*+?]|\{(?<min>\d+)(?<range>,(?<max>\d*))?\})\??/u;
 const GROUP_START = /^\((?:\?(?:[:=!]|<[=!]|<[^>]*>|[a-z-]*:))?/u;
-const ATOM = /^(?:\\[pPu]\{[^}]*\}|\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
+const ATOM = /^(?:\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
+/** Only a unicode pattern has `\p{…}` and `\u{…}`; elsewhere they are a letter and its repeat. */
+const UNICODE_ATOM = /^(?:\\[pPu]\{[^}]*\}|\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
 const BACKREFERENCE = /^\\[1-9k]/u;
 
-const quantifierRange = (
-  quantifier: RegExpExecArray
-): { readonly max: number; readonly min: number } => {
-  const [symbol] = quantifier[0];
+const quantifierRange = (quantifier: RegExpExecArray): QuantifierRange => {
+  const [text] = quantifier;
 
-  if (symbol === '*' || symbol === '+') {
-    return { max: Infinity, min: symbol === '*' ? 0 : 1 };
+  if (text.startsWith('*')) {
+    return { max: Infinity, min: 0 };
   }
 
-  if (symbol === '?') {
+  if (text.startsWith('+')) {
+    return { max: Infinity, min: 1 };
+  }
+
+  if (text.startsWith('?')) {
     return { max: 1, min: 0 };
   }
 
@@ -66,10 +77,12 @@ const quantifierRange = (
  * The longest text the pattern can be tested against inside the step bound, or
  * `undefined` when no length is safe. With no repeat around anything that can
  * itself match in two ways, the paths through one match are the ways to place
- * each unbounded repeat's end in the text, times the finite choices.
+ * each unbounded repeat's end in the text, times the finite choices. Exact
+ * repeats add no paths, but nested ones multiply the length of each.
  */
-const testedLength = (source: string): number | undefined => {
-  const groups: PatternGroup[] = [{ alternatives: 1, variable: false }];
+const testedLength = (source: string, unicode: boolean): number | undefined => {
+  const atom = unicode ? UNICODE_ATOM : ATOM;
+  const groups: PatternGroup[] = [{ alternatives: 1, size: 0, variable: false }];
   let choices = 1;
   let unbounded = 0;
   let rest = source;
@@ -82,7 +95,7 @@ const testedLength = (source: string): number | undefined => {
     }
 
     if (rest.startsWith('(')) {
-      groups.push({ alternatives: 1, variable: false });
+      groups.push({ alternatives: 1, size: 0, variable: false });
       rest = rest.slice(GROUP_START.exec(rest)?.[0].length ?? 1);
     } else if (rest.startsWith('|')) {
       group.alternatives += 1;
@@ -101,17 +114,22 @@ const testedLength = (source: string): number | undefined => {
         groups.pop();
       }
 
-      rest = rest.slice(ATOM.exec(rest)?.[0].length ?? 1);
+      rest = rest.slice(atom.exec(rest)?.[0].length ?? 1);
 
       const quantifier = QUANTIFIER.exec(rest);
       const repeat = quantifier === null ? { max: 1, min: 1 } : quantifierRange(quantifier);
       const variableAtom = closes && group.variable;
+      const finiteRepeat = repeat.max === Infinity ? repeat.min : repeat.max;
+      const size = (closes ? group.size : 1) * Math.max(1, finiteRepeat);
 
-      if (
-        (variableAtom && repeat.max > 1) ||
-        repeat.min > MAX_REPEAT ||
-        (repeat.max > MAX_REPEAT && repeat.max !== Infinity)
-      ) {
+      if ((variableAtom && repeat.max > 1) || finiteRepeat > MAX_REPEAT) {
+        return undefined;
+      }
+
+      parent.size += size;
+
+      // Room for the longest pattern and one largest repeat, not for repeats of repeats.
+      if (parent.size > MAX_REPEAT + MAX_PATTERN_LENGTH) {
         return undefined;
       }
 
@@ -158,7 +176,9 @@ export const compileSearchPattern = (source: string, flags: string): SearchPatte
 
   // A `v` class nests other classes, which the shape check does not read.
   const maxLength =
-    source.length > MAX_PATTERN_LENGTH || pattern.unicodeSets ? undefined : testedLength(source);
+    source.length > MAX_PATTERN_LENGTH || pattern.unicodeSets
+      ? undefined
+      : testedLength(source, pattern.unicode);
 
   if (maxLength === undefined) {
     return { ok: false, unsafe: true };

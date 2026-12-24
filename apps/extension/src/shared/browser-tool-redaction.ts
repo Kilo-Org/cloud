@@ -137,20 +137,48 @@ const isSensitiveUrlParameter = (rawName: string): boolean => {
   );
 };
 
-/**
- * Replaces the credentials a URL carries: its userinfo, and the value of every
- * query, fragment or path parameter with a sensitive name. The rest of the URL
- * keeps its exact spelling.
- */
-export const redactSensitiveUrl = (url: string): string =>
-  url
-    .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/iu, `$1${BODY_MASK}@`)
-    .replaceAll(/([?&#])([^=&#?]+)=([^&#]*)/gu, (match: string, separator: string, name: string) =>
-      isSensitiveUrlParameter(name) ? `${separator}${name}=${BODY_MASK}` : match
-    )
+/** URLs carried inside URL parameters are followed this deep; past it a value that may hold another is replaced. */
+const MAX_NESTED_URL_DEPTH = 4;
+
+/** A parameter's value can be a URL of its own, spelled plainly or percent-encoded, so values are read the same way. */
+const redactUrlAt = (url: string, depth: number): string => {
+  if (depth > MAX_NESTED_URL_DEPTH) {
+    return /[?%@]/u.test(url) ? BODY_MASK : url;
+  }
+
+  const redacted = url
+    .replaceAll(/:\/\/[^/?#\s]*@/gu, `://${BODY_MASK}@`)
+    .replaceAll(/([?&#])([^=&#?]+)=[^&#]*/gu, (match: string, separator: string, name: string) => {
+      const start = `${separator}${name}=`;
+      const value = match.slice(start.length);
+
+      return `${start}${isSensitiveUrlParameter(name) ? BODY_MASK : redactUrlAt(value, depth + 1)}`;
+    })
     .replaceAll(/;([^=&#?;/]+)=([^&#?;/]*)/gu, (match: string, name: string) =>
       isSensitiveUrlParameter(name) ? `;${name}=${BODY_MASK}` : match
     );
+
+  if (depth === 0 || !redacted.includes('%')) {
+    return redacted;
+  }
+
+  try {
+    const decoded = decodeURIComponent(redacted);
+
+    // Encoding the replaced text again would hide the mask, so an encoded value goes whole.
+    return redactUrlAt(decoded, depth + 1) === decoded ? redacted : BODY_MASK;
+  } catch {
+    // A malformed escape is not a URL the page could follow.
+    return redacted;
+  }
+};
+
+/**
+ * Replaces the credentials a URL carries: its userinfo, and the value of every
+ * query, fragment or path parameter with a sensitive name, also in a URL one of
+ * its parameters holds. The rest of the URL keeps its exact spelling.
+ */
+export const redactSensitiveUrl = (url: string): string => redactUrlAt(url, 0);
 
 /** A JSON container produced by `JSON.parse`. */
 type JsonContainer = unknown[] | Record<string, unknown>;
@@ -275,6 +303,27 @@ const jsonKeyText = (raw: string): string => {
   }
 };
 
+/** The index of the first character at or after `start` that `stops` names; a backslash hides the one after it. */
+const scanJsonText = (text: string, start: number, stops: string): number => {
+  let index = start;
+
+  while (index < text.length && !stops.includes(text[index] ?? '')) {
+    index += text[index] === '\\' ? 2 : 1;
+  }
+
+  return Math.min(index, text.length);
+};
+
+const skipJsonSpace = (text: string, start: number): number => {
+  let index = start;
+
+  while (index < text.length && ' \t\r\n'.includes(text[index] ?? '')) {
+    index += 1;
+  }
+
+  return index;
+};
+
 /** Where the JSON value at `start` ends. A container is not walked: it ends with the text, so nothing in it survives. */
 const jsonValueEnd = (text: string, start: number): number => {
   const first = text[start];
@@ -283,31 +332,41 @@ const jsonValueEnd = (text: string, start: number): number => {
     return text.length;
   }
 
-  const value = first === '"' ? /"(?:[^"\\]|\\.)*"?/suy : /[^,}\]\s]*/uy;
-
-  value.lastIndex = start;
-
-  return start + (value.exec(text)?.[0].length ?? 0);
+  return first === '"'
+    ? Math.min(scanJsonText(text, start + 1, '"') + 1, text.length)
+    : scanJsonText(text, start, ',}] \t\r\n');
 };
 
 /**
  * Replaces the values of sensitive keys in text that looks like JSON but could
  * not be walked: a body nested past the walk, a truncated one, or one record
- * per line. It scans the text once and never recurses.
+ * per line. A key is the text between two neighbouring quotes that a colon
+ * follows, so a stray quote cannot hide the next key, and the scan reads each
+ * character once.
  */
 const redactJsonText = (text: string): RedactedBody | undefined => {
-  const keys = /"((?:[^"\\]|\\.)*)"\s*:\s*/gsu;
   const parts: string[] = [];
   let copied = 0;
+  let opening = scanJsonText(text, 0, '"');
 
-  for (let key = keys.exec(text); key !== null; key = keys.exec(text)) {
-    if (matchesAnyFragment(jsonKeyText(key[1] ?? ''), REPLACED_BODY_KEY_FRAGMENTS)) {
-      const start = keys.lastIndex;
-      const end = jsonValueEnd(text, start);
+  while (opening < text.length) {
+    const closing = scanJsonText(text, opening + 1, '"');
+    const colon = skipJsonSpace(text, closing + 1);
+    const isSensitiveKey =
+      text[colon] === ':' &&
+      matchesAnyFragment(
+        jsonKeyText(text.slice(opening + 1, closing)),
+        REPLACED_BODY_KEY_FRAGMENTS
+      );
+
+    if (isSensitiveKey) {
+      const start = skipJsonSpace(text, colon + 1);
 
       parts.push(text.slice(copied, start), `"${BODY_MASK}"`);
-      copied = end;
-      keys.lastIndex = end;
+      copied = jsonValueEnd(text, start);
+      opening = scanJsonText(text, copied, '"');
+    } else {
+      opening = closing;
     }
   }
 

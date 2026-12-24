@@ -19,8 +19,11 @@ import type {
 } from './browser-tool-snapshot';
 import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
-import type { EvalTabResult } from './tab-debugger';
-import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
+import type {
+  BrowserConsoleMessage,
+  BrowserNetworkRequest,
+  BrowserToolCallResult,
+} from './browser-tool-session';
 import type {
   AgentFrameInventory,
   AgentReadScope,
@@ -109,7 +112,7 @@ export interface BrowserReadActionDeps extends BrowserReadToolOptions {
 export type BrowserReadActionHandler = (
   arguments_: Record<string, unknown>,
   deps: BrowserReadActionDeps
-) => Promise<EvalTabResult>;
+) => Promise<BrowserToolCallResult>;
 
 /** The screenshot value: the image the caller gates on `supportsImages`, plus its text line. */
 export interface BrowserToolScreenshotValue {
@@ -220,10 +223,10 @@ const responseBodySchema = z.object({
   body: z.string().optional(),
 });
 
-const fail = (error: string): EvalTabResult => ({ error, ok: false });
-const done = (text: string): EvalTabResult => ({ ok: true, value: text });
+const fail = (error: string): BrowserToolCallResult => ({ error, ok: false });
+const done = (text: string): BrowserToolCallResult => ({ ok: true, value: text });
 
-const invalidArguments = (name: string, error: z.ZodError): EvalTabResult =>
+const invalidArguments = (name: string, error: z.ZodError): BrowserToolCallResult =>
   fail(
     `Invalid arguments for ${name}: ${error.issues
       .map(issue => `${issue.path.join('.') || '(root)'} ${issue.message}`)
@@ -1074,7 +1077,7 @@ const fullPageClip = async (
   scale: number
 ): Promise<z.infer<typeof elementClipSchema> | undefined> => {
   const measured = contentSizeSchema.safeParse(
-    await session.send('Page.getLayoutMetrics').catch(() => undefined)
+    await session.send('Page.getLayoutMetrics').catch(() => ({}))
   );
 
   if (!measured.success) {
@@ -1570,7 +1573,7 @@ export const runReadBrowserTool = async (
   arguments_: Record<string, unknown>,
   session: BrowserToolPageSession,
   options: BrowserReadToolOptions = {}
-): Promise<EvalTabResult> => {
+): Promise<BrowserToolCallResult> => {
   const upstreamName = toUpstreamToolName(name);
 
   if (!isReadBrowserToolName(upstreamName)) {

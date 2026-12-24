@@ -55,11 +55,8 @@ import {
   getInspectableTab,
   getViewportScreenshotWithTabsApi,
 } from './tab-debugger';
-import {
-  buildWebMcpDefinitionSignature,
-  isBoundedWebMcpTool,
-  readableWebMcpTools,
-} from './web-mcp-tools';
+import { buildWebMcpDefinitionSignature, readableWebMcpTools } from './web-mcp-tools';
+import { isBoundedWebMcpTool } from './web-mcp-tool-bounds';
 import type {
   BrowserScriptingApi,
   BrowserTabInfo,
@@ -81,6 +78,9 @@ import type {
  * entries are dropped first.
  */
 export const MAX_BROWSER_TOOL_CONSOLE_MESSAGES = 200;
+/** An agent's back navigation on the scripting backend, which shows no script where the history leads. */
+const SCRIPTING_BACK_UNVERIFIABLE_ERROR =
+  'browser_navigate_back is blocked: this browser does not say which page the history leads to, so its navigate grant cannot be checked. Use browser_navigate with the page’s URL instead.';
 /** A page script found another document than the one the caller's grant was checked against. */
 const DOCUMENT_CHANGED_ERROR =
   'The page changed before the action ran, so it did not run. Take a fresh snapshot, then retry.';
@@ -1676,6 +1676,18 @@ const browserToolSnapshotResultSchema = z.object({
   url: z.string().optional(),
 });
 
+const toAriaSnapshotLine = (
+  line: z.infer<typeof browserToolSnapshotResultSchema>['lines'][number]
+): BrowserAriaSnapshotLine => ({
+  depth: line.depth,
+  name: line.name,
+  role: line.role,
+  ...(line.attributes === undefined ? {} : { attributes: line.attributes }),
+  ...(line.box === undefined ? {} : { box: line.box }),
+  ...(line.ref === undefined ? {} : { ref: line.ref }),
+  ...(line.textLeaf === undefined ? {} : { textLeaf: line.textLeaf }),
+});
+
 /** `maxLines` holds here as well as in the page: the page that built this answer can ignore the cap it was given. */
 const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
   const parsed = browserToolSnapshotResultSchema.safeParse(value);
@@ -1684,15 +1696,7 @@ const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
     return;
   }
 
-  const lines: BrowserAriaSnapshotLine[] = parsed.data.lines.slice(0, maxLines).map(line => ({
-    depth: line.depth,
-    name: line.name,
-    role: line.role,
-    ...(line.attributes === undefined ? {} : { attributes: line.attributes }),
-    ...(line.box === undefined ? {} : { box: line.box }),
-    ...(line.ref === undefined ? {} : { ref: line.ref }),
-    ...(line.textLeaf === undefined ? {} : { textLeaf: line.textLeaf }),
-  }));
+  const lines = parsed.data.lines.slice(0, maxLines).map(line => toAriaSnapshotLine(line));
 
   return {
     ...parsed.data,
@@ -2220,6 +2224,63 @@ export const createBrowserToolSession = ({
     frameLoaderIds.set(frameId, loaderId);
   };
 
+  /**
+   * A child frame now shows another document. Unless that document has the
+   * origin of the one before it, the frame's buffered entries go: a grant for
+   * the new origin says nothing about what the old one logged and requested.
+   * The requests that loaded the new document stay.
+   */
+  const replaceFrameDocument = (
+    frameId: string,
+    next: { readonly loaderId: string | undefined; readonly sameOrigin: boolean }
+  ): void => {
+    for (const [requestId, request] of networkById) {
+      if (request.frameId === frameId) {
+        const meta = networkMetaById.get(requestId);
+
+        if (meta !== undefined && next.loaderId !== undefined && meta.loaderId === next.loaderId) {
+          meta.committed = true;
+        } else if (!next.sameOrigin) {
+          networkById.delete(requestId);
+          networkMetaById.delete(requestId);
+        }
+      }
+    }
+
+    if (next.sameOrigin) {
+      return;
+    }
+
+    const earlier = consoleBuffer.length - readConsoleMessages().length;
+    const keptEarlier = consoleBuffer
+      .slice(0, earlier)
+      .filter(message => message.frameId !== frameId);
+    const keptSince = consoleBuffer.slice(earlier).filter(message => message.frameId !== frameId);
+
+    consoleBuffer.splice(0, consoleBuffer.length, ...keptEarlier, ...keptSince);
+    consoleMessagesSinceNavigation = keptSince.length;
+  };
+
+  /** The loader of a frame's newest document request no commit has claimed yet: the document a process swap brings in. */
+  const pendingFrameLoaderId = (frameId: string): string | undefined => {
+    let pending: string | undefined = undefined;
+
+    for (const [requestId, request] of networkById) {
+      const meta = networkMetaById.get(requestId);
+
+      if (
+        request.frameId === frameId &&
+        request.resourceType === 'Document' &&
+        request.failure === undefined &&
+        meta?.committed !== true
+      ) {
+        pending = meta?.loaderId;
+      }
+    }
+
+    return pending;
+  };
+
   // Loader ids are globally unique, so a retired loader is ignored regardless of which frame id accompanies a late event (including no frame id, an old frame after a swap, or a detached frame).
   const isRetiredLoader = (loaderId: string | undefined): boolean =>
     loaderId !== undefined && retiredLoaderIds.has(loaderId);
@@ -2489,6 +2550,16 @@ export const createBrowserToolSession = ({
       normalizeDocumentOrigin(
         mainFrameId === undefined ? undefined : frameOrigins.get(mainFrameId)
       );
+
+    if (frame.id !== undefined && (sessionId !== undefined || frame.parentId !== undefined)) {
+      replaceFrameDocument(frame.id, {
+        loaderId: frameLoaderId,
+        sameOrigin: sameDocumentOrigin(
+          normalizeDocumentOrigin(frameOrigins.get(frame.id)),
+          normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url)
+        ),
+      });
+    }
 
     if (frame.id !== undefined && frame.securityOrigin !== undefined) {
       // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
@@ -2775,8 +2846,12 @@ export const createBrowserToolSession = ({
       return;
     }
 
-    retiredFrameIds.delete(parsed.data.targetInfo.targetId);
-    childFrames.set(parsed.data.targetInfo.targetId, {
+    const { targetId } = parsed.data.targetInfo;
+
+    // The frame moved to another renderer process, which only a document of another site makes it do.
+    replaceFrameDocument(targetId, { loaderId: pendingFrameLoaderId(targetId), sameOrigin: false });
+    retiredFrameIds.delete(targetId);
+    childFrames.set(targetId, {
       sessionId: parsed.data.sessionId,
       url: parsed.data.targetInfo.url ?? '',
     });
@@ -4652,6 +4727,11 @@ export const createBrowserToolSession = ({
       }
 
       case 'browser_navigate_back': {
+        // Only an agent call carries a scope, and its navigate grant needs a destination to check.
+        if (call.scope !== undefined) {
+          return { error: SCRIPTING_BACK_UNVERIFIABLE_ERROR, ok: false };
+        }
+
         return loadInTab(async () => {
           const back = await runPageTool(buildNavigateBackPageScript());
 

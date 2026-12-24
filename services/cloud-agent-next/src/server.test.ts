@@ -174,6 +174,7 @@ const {
   OUTCOME_AGGREGATE_CRON,
   TRPC_MAX_BODY_BYTES,
 } = await import('./server.js');
+const { authMiddleware } = await import('./middleware/auth.js');
 
 const secret = 'test-secret';
 
@@ -2448,6 +2449,9 @@ describe('server /trpc body limit', () => {
     ['declared', { 'Content-Length': String(TRPC_MAX_BODY_BYTES + 1) }, 1],
     ['streamed', {}, TRPC_MAX_BODY_BYTES + 1],
   ])('refuses a %s body over the limit', async (_name, headers, bytes) => {
+    vi.mocked(authMiddleware).mockImplementationOnce(async (_c, next) => {
+      await next();
+    });
     const init: RequestInit & { duplex: 'half' } = {
       method: 'POST',
       headers: { Authorization: `Bearer ${signKiloToken()}`, ...headers },

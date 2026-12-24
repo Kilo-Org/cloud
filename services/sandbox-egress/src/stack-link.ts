@@ -734,9 +734,8 @@ export function createStackLink(input: {
       await discardUnreadBody(request);
       return new Response(null, { status: 502 });
     }
-    let reply: Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }> | undefined;
     try {
-      reply = await ask(
+      const reply = await ask(
         'scm_result',
         grant.sandboxId,
         id => ({
@@ -765,30 +764,30 @@ export function createStackLink(input: {
         if (error instanceof UnsendableRequest) return undefined;
         throw error;
       });
+      const result = reply?.result ?? { kind: 'deny', status: 400 };
+      if (result.kind === 'deny') {
+        await discardUnreadBody(request);
+        return new Response(null, { status: result.status });
+      }
+      const headers = cleanEgressHeaders(request.headers);
+      for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
+      for (const [name, value] of result.headers) {
+        if (value === '') headers.delete(name);
+        else headers.set(name, value);
+      }
+      for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
+      const options: RequestInit & { duplex: 'half' } = {
+        method: request.method,
+        headers,
+        body: body.kind === 'body' ? body.bytes : request.body,
+        duplex: 'half',
+        redirect: 'manual',
+        signal,
+      };
+      return await input.upstream(new Request(target, options));
     } finally {
       release?.();
     }
-    const result = reply?.result ?? { kind: 'deny', status: 400 };
-    if (result.kind === 'deny') {
-      await discardUnreadBody(request);
-      return new Response(null, { status: result.status });
-    }
-    const headers = cleanEgressHeaders(request.headers);
-    for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
-    for (const [name, value] of result.headers) {
-      if (value === '') headers.delete(name);
-      else headers.set(name, value);
-    }
-    for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
-    const options: RequestInit & { duplex: 'half' } = {
-      method: request.method,
-      headers,
-      body: body.kind === 'body' ? body.bytes : request.body,
-      duplex: 'half',
-      redirect: 'manual',
-      signal,
-    };
-    return input.upstream(new Request(target, options));
   }
 
   /**

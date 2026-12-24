@@ -97,11 +97,17 @@ function isTlsError(error: Error): boolean {
 }
 
 /** A response body that fails once it passes the limit; the source is destroyed with it. */
-function limitedBody(incoming: IncomingMessage, maxBytes: number, tooLarge: () => void): Readable {
+function limitedBody(
+  incoming: IncomingMessage,
+  maxBytes: number,
+  tooLarge: () => void,
+  onChunk?: () => void
+): Readable {
   let received = 0;
   let reported = false;
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, done) {
+      onChunk?.();
       received += chunk.length;
       if (received > maxBytes) {
         if (!reported) {
@@ -188,6 +194,8 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
       let deadline: NodeJS.Timeout | null = null;
       let setup: NodeJS.Timeout | null = null;
       let watchedSocket: Socket | null = null;
+      let stopBodyReading: (() => void) | null = null;
+      let onBodyError: (() => void) | null = null;
 
       function clearSetup(): void {
         if (setup !== null) {
@@ -235,6 +243,10 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         if (deadline !== null) clearTimeout(deadline);
         upstream?.removeListener('socket', watchSocket);
         input.signal.removeEventListener('abort', onAbort);
+        if (input.body !== null && onBodyError !== null) {
+          input.body.removeListener('error', onBodyError);
+          onBodyError = null;
+        }
       }
       function fail(code: UpstreamErrorCode): void {
         if (settled) return;
@@ -257,6 +269,10 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
       // An abort between the check above and the listener must not start an exchange.
       if (input.signal.aborted) {
         fail('aborted');
+        return;
+      }
+      if (input.body !== null && (input.body.destroyed || input.body.errored !== null)) {
+        fail('connection_failed');
         return;
       }
 
@@ -314,6 +330,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             incoming.destroy();
             return;
           }
+          const uploadIncomplete = input.body !== null && !created.writableFinished;
           created.setTimeout(0);
           const status = incoming.statusCode ?? 0;
           if (status < 200 || status > 599) {
@@ -321,18 +338,90 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             fail('connection_failed');
             return;
           }
+          if (uploadIncomplete) {
+            // Upstream answered before the upload finished: stop reading the caller's body right
+            // away and keep a bounded teardown on the unfinished request instead of leaving it
+            // piping untimed on a pooled socket.
+            stopBodyReading?.();
+          }
           const responseHeaders = new Headers();
           for (let index = 0; index < incoming.rawHeaders.length; index += 2)
             responseHeaders.append(incoming.rawHeaders[index], incoming.rawHeaders[index + 1]);
           if (input.method === 'HEAD' || [204, 205, 304].includes(status)) {
             incoming.resume();
+            if (uploadIncomplete) {
+              created.on('error', () => undefined);
+              created.destroy();
+            }
             succeed({ status, headers: responseHeaders, body: null });
             return;
+          }
+          let onEarlyChunk: (() => void) | undefined;
+          const responseBody = limitedBody(
+            incoming,
+            maxResponseBytes,
+            hooks.responseTooLarge,
+            () => onEarlyChunk?.()
+          );
+          if (uploadIncomplete) {
+            let uploadDestroyed = false;
+            let earlyTimer: NodeJS.Timeout | null = null;
+            const clearEarlyTimer = (): void => {
+              if (earlyTimer !== null) {
+                clearTimeout(earlyTimer);
+                earlyTimer = null;
+              }
+            };
+            const cleanupEarly = (): void => {
+              clearEarlyTimer();
+              onEarlyChunk = undefined;
+              incoming.removeListener('end', destroyUpload);
+              incoming.removeListener('close', destroyUpload);
+              incoming.removeListener('error', destroyUpload);
+              responseBody.removeListener('close', destroyUpload);
+              responseBody.removeListener('error', destroyUpload);
+              input.signal.removeEventListener('abort', onEarlyAbort);
+            };
+            const destroyUpload = (): void => {
+              if (uploadDestroyed) return;
+              uploadDestroyed = true;
+              cleanupEarly();
+              stopBodyReading?.();
+              created.on('error', () => undefined);
+              created.destroy();
+            };
+            const onEarlyAbort = (): void => {
+              incoming.destroy();
+              destroyUpload();
+            };
+            const onEarlyTimeout = (): void => {
+              incoming.destroy(new Error('timeout'));
+              destroyUpload();
+            };
+            const resetEarlyTimer = (): void => {
+              clearEarlyTimer();
+              if (uploadDestroyed) return;
+              earlyTimer = setTimeout(onEarlyTimeout, connectTimeoutMs);
+            };
+            // Bound a stalled or unconsumed early response while the upload request is still open.
+            onEarlyChunk = resetEarlyTimer;
+            resetEarlyTimer();
+            incoming.once('end', destroyUpload);
+            incoming.once('close', destroyUpload);
+            incoming.once('error', destroyUpload);
+            responseBody.once('close', destroyUpload);
+            responseBody.once('error', destroyUpload);
+            input.signal.addEventListener('abort', onEarlyAbort, { once: true });
+            if (input.signal.aborted) {
+              onEarlyAbort();
+            } else if (incoming.readableEnded || incoming.destroyed) {
+              destroyUpload();
+            }
           }
           succeed({
             status,
             headers: responseHeaders,
-            body: limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge),
+            body: responseBody,
           });
         } catch {
           incoming.destroy();
@@ -352,9 +441,11 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
           body.unpipe(created);
           if (!body.readableEnded) body.pause();
         };
+        stopBodyReading = stopReading;
+        onBodyError = () => fail('connection_failed');
         created.once('error', stopReading);
         created.once('close', stopReading);
-        body.once('error', () => fail('connection_failed'));
+        body.once('error', onBodyError);
         body.pipe(created);
       }
     });

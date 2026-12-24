@@ -680,6 +680,7 @@ async function secretProxy(overrides: Partial<AwsStackProxyGrant>) {
     ...f,
     upstream,
     post,
+    port,
     close() {
       proxy.close();
       upstream.close();
@@ -714,6 +715,119 @@ describe('network secrets at the stack proxy', () => {
       expect(response).not.toContain('invented-secret-value');
       expect(f.upstream.received).toEqual([]);
     } finally {
+      f.close();
+    }
+  });
+
+  it('records substituted network secret metadata in egress audit', async () => {
+    const f = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    try {
+      expect(await f.post('api.example.com', '{}')).toContain('upstream-ok');
+      const requestAudits = f.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'POST',
+        hostname: 'api.example.com',
+        decision: 'allowed',
+        credentialKey: 'API_TOKEN',
+        credentialDecision: 'substituted',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('records denied network secret metadata in egress audit for host mismatch and unknown alias', async () => {
+    const mismatch = await secretProxy({ allowlist: ['other.example.com'] });
+    try {
+      const response = await mismatch.post('other.example.com', '{}');
+      expect(response).toMatch(/^HTTP\/1\.1 403/);
+      const requestAudits = mismatch.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'POST',
+        hostname: 'other.example.com',
+        decision: 'denied',
+        credentialKey: 'API_TOKEN',
+        credentialDecision: 'denied_host_mismatch',
+      });
+    } finally {
+      mismatch.close();
+    }
+
+    const unknown = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    unknown.control.resolveSecret.mockResolvedValue(null);
+    try {
+      const response = await unknown.post('api.example.com', '{}');
+      expect(response).toMatch(/^HTTP\/1\.1 403/);
+      expect(response).toContain('network_secret_unknown');
+      const requestAudits = unknown.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'POST',
+        hostname: 'api.example.com',
+        decision: 'denied',
+        credentialDecision: 'denied_unknown',
+      });
+      expect(requestAudits[0].credentialKey).toBeUndefined();
+      expect(unknown.upstream.received).toEqual([]);
+    } finally {
+      unknown.close();
+    }
+  });
+
+  it('fails closed when auditing a substituted network secret fails', async () => {
+    const f = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    f.control.audit
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('audit unavailable'));
+    try {
+      const response = await f.post('api.example.com', '{}');
+      expect(response).toMatch(/^HTTP\/1\.1 503/);
+      expect(f.upstream.received).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('records denied_location in egress audit when a WebSocket upgrade carries a network secret alias', async () => {
+    const f = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    const socket = connectTls({
+      host: '127.0.0.1',
+      port: f.port,
+      servername: 'api.example.com',
+      ca: certificates.authority,
+      checkServerIdentity: () => undefined,
+    });
+    socket.on('error', () => {});
+    try {
+      await once(socket, 'secureConnect');
+      const key = Buffer.alloc(16, 7).toString('base64');
+      const closed = once(socket, 'close');
+      socket.write(
+        `GET /ws HTTP/1.1\r\nHost: api.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Authorization: Bearer ${alias}\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+      );
+      await closed;
+      const requestAudits = f.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'GET',
+        hostname: 'api.example.com',
+        decision: 'denied',
+        credentialDecision: 'denied_location',
+      });
+      expect(f.upstream.received).toEqual([]);
+    } finally {
+      socket.destroy();
       f.close();
     }
   });

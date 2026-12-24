@@ -1002,6 +1002,69 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('keeps a body-carrying slot held until the upstream upload settles', async () => {
+    const uploads: Array<PromiseWithResolvers<Response>> = [];
+    const f = link({
+      upstream: vi.fn(() => {
+        const deferred = Promise.withResolvers<Response>();
+        uploads.push(deferred);
+        return deferred.promise;
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX }, () =>
+      call(new AbortController().signal)
+    );
+    try {
+      // Every Worker SCM decision has already returned `forward`, while the buffered GraphQL
+      // bodies are still retained by the in-flight upstream uploads.
+      await vi.waitFor(() =>
+        expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX)
+      );
+      const refused = await refusedResponse(call);
+      expect(refused.status).toBe(503);
+      expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+
+      // Completing one upstream upload frees its slot.
+      uploads[0].resolve(new Response('uploaded-0'));
+      await expect(held[0].then(response => response.text())).resolves.toBe('uploaded-0');
+      const retried = call(new AbortController().signal);
+      await vi.waitFor(() =>
+        expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1)
+      );
+      uploads[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX].resolve(new Response('uploaded-retry'));
+      await expect(retried.then(response => response.text())).resolves.toBe('uploaded-retry');
+
+      // A failed upstream upload also releases its slot without leaking.
+      uploads[1].reject(new Error('upstream failed'));
+      await expect(held[1]).rejects.toThrow('upstream failed');
+      const afterError = call(new AbortController().signal);
+      await vi.waitFor(() =>
+        expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 2)
+      );
+      uploads[MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1].resolve(new Response('uploaded-after'));
+      await expect(afterError.then(response => response.text())).resolves.toBe('uploaded-after');
+    } finally {
+      for (const deferred of uploads) deferred.resolve(new Response('cleanup'));
+      await Promise.allSettled(held);
+      lease.release();
+      await f.stop();
+    }
+  });
+
   it('keeps body-carrying slots available for other sandboxes when one stalls GraphQL bodies', async () => {
     const f = link();
     const [socket] = f.sockets;

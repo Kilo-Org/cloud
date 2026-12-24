@@ -331,7 +331,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
         };
-        const parked: { launchUrl: string | null } = { launchUrl: null };
+        type ParkedLaunch = {
+          url: string | null;
+        };
+        const parked: ParkedLaunch = { url: null };
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           // Blank the prior account's glanceable surface before any credential
@@ -344,7 +347,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
           // A Quick Action tapped while the app was signed out parks its launch
           // URL natively. The clear below drops that slot, so it is read first.
-          parked.launchUrl = takeAccountIndependentLaunchUrl();
+          parked.url = takeAccountIndependentLaunchUrl();
           // Clear the previous account's local state and wait for its durable
           // deletes to settle before the new grant is written, so a process
           // killed around the account switch cannot restore the new session over
@@ -377,8 +380,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setBlockedAccountExplanation(null);
         setSignOutActive(false);
         restoreUtsFences = undefined;
-        const parkedLaunchHref =
-          parked.launchUrl === null ? null : resolveIncomingUrl(parked.launchUrl);
+        const parkedLaunchHref = parked.url === null ? null : resolveIncomingUrl(parked.url);
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }

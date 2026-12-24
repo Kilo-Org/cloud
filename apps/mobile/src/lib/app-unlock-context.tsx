@@ -12,6 +12,7 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import { setAppLockStatus } from '@/lib/app-lock-state';
 import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { widgetStoreOptions } from '@/lib/auth/secure-store-value';
@@ -44,6 +45,21 @@ type Outcome =
       status: 'setup-required';
       reason: 'missing-hardware' | 'not-enrolled' | 'not-available' | 'passcode-not-set';
     };
+
+const authOutcomes = {
+  user_cancel: { status: 'cancelled' },
+  app_cancel: { status: 'cancelled' },
+  system_cancel: { status: 'cancelled' },
+  user_fallback: { status: 'cancelled' },
+  not_enrolled: { status: 'setup-required', reason: 'not-enrolled' },
+  not_available: { status: 'setup-required', reason: 'not-available' },
+  passcode_not_set: { status: 'setup-required', reason: 'passcode-not-set' },
+  lockout: { status: 'lockout' },
+} satisfies Record<string, Outcome>;
+
+function outcomeForError(error: string): Outcome {
+  return Object.entries(authOutcomes).find(([key]) => key === error)?.[1] ?? { status: 'failed' };
+}
 
 type UnlockState = {
   enabled: boolean;
@@ -92,29 +108,7 @@ async function authenticateDevice(promptMessage: string): Promise<Outcome> {
     if (result.success) {
       return { status: 'success' };
     }
-    switch (result.error) {
-      case 'user_cancel':
-      case 'app_cancel':
-      case 'system_cancel':
-      case 'user_fallback': {
-        return { status: 'cancelled' };
-      }
-      case 'not_enrolled': {
-        return { status: 'setup-required', reason: 'not-enrolled' };
-      }
-      case 'not_available': {
-        return { status: 'setup-required', reason: 'not-available' };
-      }
-      case 'passcode_not_set': {
-        return { status: 'setup-required', reason: 'passcode-not-set' };
-      }
-      case 'lockout': {
-        return { status: 'lockout' };
-      }
-      default: {
-        return { status: 'failed' };
-      }
-    }
+    return outcomeForError(result.error);
   } catch {
     return { status: 'failed' };
   }
@@ -150,8 +144,12 @@ export function AppUnlockProvider({
 
   const publish = useCallback((patch: Partial<UnlockState>) => {
     if (mounted.current) {
-      // Native events must see the committed value and busy phase before React renders.
       current.current = { ...current.current, ...patch };
+      // Non-React dispatchers must observe a lock transition before React's effect flush.
+      if (patch.status !== undefined) {
+        setAppLockStatus(patch.status);
+      }
+      // Native events must see the committed value and busy phase before React renders.
       setState(current.current);
     }
   }, []);

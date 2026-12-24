@@ -81,6 +81,9 @@ struct StartAgentIntent: AppIntent {
     if let session = Self.named(session) {
       payload["sessionId"] = session
     }
+    if KiloSessionCatalogStore.isLocked() {
+      throw Self.reported(.refused(message: nil, retryable: true))
+    }
     do {
       return .result(value: try await KiloAppActionBridge.shared.perform(payload: payload))
     } catch let error as KiloAppActionError {

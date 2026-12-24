@@ -431,16 +431,20 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
   });
   assert.equal(canTestPlusMobileManifest.cloud_agent_next_targeted_parts, '[]');
 
-  // Non-disjoint workspaces (e.g. apps/web for cloud-agent-next, services/git-token-service for web) fail closed.
+  // Non-disjoint workspaces and runtime data files (e.g. services/kilo-mcp/catalog.json) fail closed.
   const webPlusGitToken = evaluateFilters({
-    changedFiles: [
-      'apps/web/src/routers/user-router.ts',
-      'services/git-token-service/src/index.ts',
-    ],
+    changedFiles: ['apps/web/src/routers/user-router.ts', 'services/git-token-service/src/index.ts'],
     baseValid: true,
     eventName: 'merge_group',
   });
   assert.equal(webPlusGitToken.web_test_mode, 'full');
+
+  const webPlusCatalogJson = evaluateFilters({
+    changedFiles: ['apps/web/src/routers/user-router.ts', 'services/kilo-mcp/catalog.json'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(webPlusCatalogJson.web_test_mode, 'full');
 
   const canTestPlusWeb = evaluateFilters({
     changedFiles: [
@@ -495,12 +499,7 @@ test('WEB_DISJOINT_PREFIXES and CAN_DISJOINT_PREFIXES have zero workspace or rel
     const manifest = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'));
     if (manifest.name) dirByPkg.set(manifest.name, `${dir}/`);
   }
-  const depFields = [
-    'dependencies',
-    'devDependencies',
-    'peerDependencies',
-    'optionalDependencies',
-  ];
+  const depFields = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
   const checkManifestDeps = (ownerDirs, disjointPrefixes, label) => {
     const violations = [];
     for (const dir of ownerDirs) {

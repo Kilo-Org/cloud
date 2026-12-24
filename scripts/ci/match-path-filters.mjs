@@ -103,7 +103,8 @@ export const WEB_DISJOINT_PREFIXES = [
   'services/gmail-push/',
   'services/internal-read-proxy/',
   'services/kilo-chat/',
-  'services/kilo-mcp/',
+  // Exclude services/kilo-mcp/catalog.json, which 4 web Jest suites read at runtime.
+  'services/kilo-mcp/src/',
   'services/kiloclaw/src/',
   'services/kiloclaw/plugins/',
   'services/kiloclaw-inbound-email/',
@@ -154,16 +155,13 @@ export const CAN_DISJOINT_PREFIXES = [
   'services/latency-ingest/',
   'services/model-eval-ingest/',
   'services/models-health-check/',
-  'services/notifications/',
   'services/o11y/',
   'services/pages/',
   'services/pages-output/',
   'services/pages-prod/',
-  'services/sandbox-egress/',
   'services/scim-sync/',
   'services/security-auto-analysis/',
   'services/security-sync/',
-  'services/session-ingest/',
   'services/session-sync/',
   'services/sts/',
   'services/usage-ingest/',
@@ -173,8 +171,12 @@ export const CAN_DISJOINT_PREFIXES = [
   'services/webhook-agent-ingest/',
 ];
 
+const NESTED_MANIFEST_RE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/;
+
 const isDisjointFor = (file, prefixes) =>
-  !isDependencyInput(file) && prefixes.some(prefix => file.startsWith(prefix));
+  !isDependencyInput(file) &&
+  !NESTED_MANIFEST_RE.test(file) &&
+  prefixes.some(prefix => file.startsWith(prefix));
 
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.

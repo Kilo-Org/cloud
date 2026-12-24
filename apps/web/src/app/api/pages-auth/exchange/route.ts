@@ -197,6 +197,7 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * revocation feed. Sign-in codes and Pages tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
+  const startedAt = performance.now();
   let body: unknown;
   try {
     body = await readBoundedJson(request, MAX_EXCHANGE_BODY_BYTES);
@@ -208,7 +209,9 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   if (!exchange) return refuse(400, 'invalid_request');
   const { audience } = exchange;
 
+  const callerStartedAt = performance.now();
   const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_SCOPE);
+  const callerMs = Math.max(0, Math.round(performance.now() - callerStartedAt));
   if ('refusal' in caller) return caller.refusal;
   const deployment = pagesAuthDeployment(audience);
   if (!deployment) return refuse(401, 'invalid_client');
@@ -224,6 +227,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     }
   }
 
+  const grantStartedAt = performance.now();
   let userId: string;
   let browserSso: PagesMemberSearchBrowserSso = {};
   if (exchange.kind === 'code') {
@@ -274,20 +278,26 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     }
   }
 
+  const grantMs = Math.max(0, Math.round(performance.now() - grantStartedAt));
   // The credential and the code/token both validated: this is an accepted caller.
   observeInternalAuth('web', 'pages_auth_exchange', caller.auth, caller.caller);
 
+  const userStartedAt = performance.now();
   const user = await findUserById(userId);
   if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {
     return refuse(403, 'account_unavailable');
   }
+  const userMs = Math.max(0, Math.round(performance.now() - userStartedAt));
 
+  const profileStartedAt = performance.now();
   const [organizations, providers, quarantine, quotaSignals] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
     readAccountMailboxProofQuarantine(user.id),
     loadPagesAuthQuotaSignals(user.id).catch(() => EMPTY_PAGES_AUTH_QUOTA_SIGNALS),
   ]);
+  const profileMs = Math.max(0, Math.round(performance.now() - profileStartedAt));
+  const ssoStartedAt = performance.now();
   let ssoPolicies = new Map<string, EffectiveOrganizationSsoPolicy>();
   try {
     if (organizations.length > 0) {
@@ -299,6 +309,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   } catch {
     return refuse(503, 'temporarily_unavailable');
   }
+  const ssoMs = Math.max(0, Math.round(performance.now() - ssoStartedAt));
   const proof = ssoProofFromBrowserSso(browserSso);
   const admittedOrganizations = organizations.filter(organization => {
     const policy = ssoPolicies.get(organization.id.toLowerCase());
@@ -320,6 +331,15 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const memberSearchProof = capabilities.includes('member_search')
     ? await createPagesMemberSearchProof({ userId: user.id, audience, browserSso })
     : null;
+  const totalMs = Math.max(0, Math.round(performance.now() - startedAt));
+  const serverTiming = [
+    `caller;dur=${callerMs}`,
+    `grant;dur=${grantMs}`,
+    `user;dur=${userMs}`,
+    `profile;dur=${profileMs}`,
+    `sso;dur=${ssoMs}`,
+    `total;dur=${totalMs}`,
+  ].join(', ');
 
   return NextResponse.json(
     {
@@ -334,6 +354,6 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       ...(memberSearchProof === null ? {} : { member_search_proof: memberSearchProof }),
       ...(pageLimit !== undefined ? { page_limit: pageLimit } : {}),
     },
-    { headers: { 'Cache-Control': 'no-store' } }
+    { headers: { 'Cache-Control': 'no-store', 'Server-Timing': serverTiming } }
   );
 });

@@ -69,6 +69,9 @@ describe('GET /pages-auth', () => {
       expect(response.headers.get('referrer-policy')).toBe('strict-origin');
       expect(response.headers.get('x-frame-options')).toBe('DENY');
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('server-timing')).toMatch(
+        /^auth;dur=\d+, code;dur=\d+, total;dur=\d+$/
+      );
 
       const html = await response.text();
       const { action, code, state, script } = parseFormPost(html);

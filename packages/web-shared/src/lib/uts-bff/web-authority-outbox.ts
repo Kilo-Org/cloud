@@ -18,6 +18,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
@@ -253,7 +254,7 @@ export async function membershipRemovedEvent(
     .where(
       and(
         eq(organization_memberships.organization_id, organizationId),
-        inArray(organization_memberships.role, ['owner', 'admin']),
+        inArray(organization_memberships.role, ORGANIZATION_MANAGE_ROLES),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason),
         eq(kilocode_users.is_bot, false),

@@ -623,6 +623,66 @@ describe('providers and models tabs', () => {
     expect(container.querySelector('[aria-label="OpenRouter required"]')).toBeNull();
   });
 
+  it('mounts only a bounded window of rows for a large catalog and reaches the final row', () => {
+    const rows: ModelRow[] = Array.from({ length: 604 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+    const table = container.querySelector('[aria-label="Models"]');
+    if (!table) throw new Error('Models table missing');
+    const dataRows = () =>
+      Array.from(table.querySelectorAll('tbody tr')).filter(row => row.querySelector('input'));
+    expect(dataRows().length).toBeGreaterThan(0);
+    expect(dataRows().length).toBeLessThan(40);
+    expect(table.getAttribute('aria-rowcount')).toBe('605');
+
+    const scroller = table.parentElement;
+    if (!scroller) throw new Error('Models scroller missing');
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: 604 * 41,
+      writable: true,
+      configurable: true,
+    });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(dataRows().length).toBeLessThan(40);
+    expect(dataRows().at(-1)?.textContent).toContain('Model 603');
+  });
+
+  it('spans spacer rows across every rendered table column', () => {
+    const rows: ModelRow[] = Array.from({ length: 40 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const container = mount(
+      createElement(
+        ModelsTab,
+        modelProps({
+          filteredModelRows: rows,
+          showDetails: true,
+          showRegions: true,
+          routePolicyByModelId: new Map(),
+          providerGrantsByModelId: new Map(),
+        })
+      )
+    );
+    const table = container.querySelector('[aria-label="Models"]');
+    if (!table) throw new Error('Models table missing');
+    const headerCount = table.querySelectorAll('thead th').length;
+    const spacerCells = Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td'));
+    expect(spacerCells.length).toBeGreaterThan(0);
+    for (const cell of spacerCells) {
+      const colSpan = cell.getAttribute('colspan') ?? cell.getAttribute('colSpan');
+      expect(Number(colSpan)).toBe(headerCount);
+    }
+  });
+
   it('omits organization-only model columns in group scope', () => {
     const container = mount(createElement(ModelsTab, modelProps({ scope: 'group' })));
     expect(headers(container)).toEqual(['Allowed', 'Model', 'Providers']);

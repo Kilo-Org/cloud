@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -32,6 +32,24 @@ import { InferenceRegionFlags } from './InferenceRegionFlags';
 import { ProviderFilters } from './ProviderFilters';
 import type { PolicyFilters } from './policyFilters';
 
+const MODELS_TABLE_VIEWPORT_HEIGHT = 560;
+const MODELS_TABLE_ROW_HEIGHT = 41;
+const MODELS_TABLE_OVERSCAN_ROWS = 8;
+
+export function computeModelsTableWindow(rowCount: number, scrollTop: number) {
+  const count = Math.max(0, Math.floor(rowCount));
+  if (count === 0) return { start: 0, end: 0 };
+  const maxScrollTop = Math.max(0, count * MODELS_TABLE_ROW_HEIGHT - MODELS_TABLE_VIEWPORT_HEIGHT);
+  const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
+  const firstVisibleRow = Math.floor(clampedScrollTop / MODELS_TABLE_ROW_HEIGHT);
+  const lastVisibleRow = Math.ceil(
+    (clampedScrollTop + MODELS_TABLE_VIEWPORT_HEIGHT) / MODELS_TABLE_ROW_HEIGHT
+  );
+  const start = Math.max(0, firstVisibleRow - MODELS_TABLE_OVERSCAN_ROWS);
+  const end = Math.min(count, Math.max(lastVisibleRow, start + 1) + MODELS_TABLE_OVERSCAN_ROWS);
+  return { start, end };
+}
+
 function ProviderGrants({ names }: { names: readonly string[] }) {
   return (
     <span className="inline-flex max-w-full items-center gap-1 align-bottom">
@@ -57,6 +75,182 @@ function ProviderGrants({ names }: { names: readonly string[] }) {
     </span>
   );
 }
+
+const ModelTableRow = memo(function ModelTableRow({
+  row,
+  rowIndex,
+  checkboxId,
+  checked,
+  canEdit,
+  isSaving,
+  unavailable,
+  showEnabledProviders,
+  showOpenRouterRequired,
+  showRegions,
+  hasRoutePolicyColumn,
+  hasProviderGrantsColumn,
+  showDetails,
+  routePolicy,
+  providerGrants,
+  isPendingAutoEnable,
+  enabledProviderCount,
+  onToggleModelAllowed,
+  onOpenModelDetails,
+}: {
+  row: ModelRow;
+  rowIndex: number;
+  checkboxId: string;
+  checked: boolean;
+  canEdit: boolean;
+  isSaving: boolean;
+  unavailable: boolean;
+  showEnabledProviders: boolean;
+  showOpenRouterRequired: boolean;
+  showRegions: boolean;
+  hasRoutePolicyColumn: boolean;
+  hasProviderGrantsColumn: boolean;
+  showDetails: boolean;
+  routePolicy: ModelRoutePolicy | undefined;
+  providerGrants: readonly string[] | undefined;
+  isPendingAutoEnable: boolean;
+  enabledProviderCount: number;
+  onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
+  onOpenModelDetails: (modelId: string) => void;
+}) {
+  const providerCount = row.providerSlugs.length;
+  const noEnabledProviders = showEnabledProviders && checked && enabledProviderCount === 0;
+  return (
+    <TableRow aria-rowindex={rowIndex + 2}>
+      <TableCell className="pl-4">
+        <Checkbox
+          id={checkboxId}
+          className="block"
+          checked={checked}
+          disabled={!canEdit || isSaving || (unavailable && !checked)}
+          onCheckedChange={nextChecked => {
+            onToggleModelAllowed(row.modelId, Boolean(nextChecked));
+          }}
+        />
+      </TableCell>
+      <TableCell>
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor={checkboxId}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
+          >
+            <ModelFamilyIcon modelId={row.modelId} />
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium">{row.modelName}</span>
+              <span className="text-muted-foreground block truncate text-xs">{row.modelId}</span>
+            </span>
+          </label>
+          {showEnabledProviders && (
+            <RouteRequirements
+              openRouter={showOpenRouterRequired && routePolicy?.openRouterRequired}
+              byok={routePolicy?.byokRequired}
+              byokDescription={routePolicy?.byokDescription}
+            />
+          )}
+        </div>
+        <div className="text-muted-foreground text-xs @2xl:hidden">
+          {providerCount} {providerCount === 1 ? 'provider' : 'providers'}
+          {showEnabledProviders && checked && (
+            <span className={noEnabledProviders ? 'text-status-warning' : ''}>
+              {' '}
+              •{' '}
+              {noEnabledProviders && (
+                <TriangleAlert aria-hidden="true" className="inline size-3.5 align-text-bottom" />
+              )}{' '}
+              {enabledProviderCount} enabled
+              {noEnabledProviders && (
+                <span className="sr-only">: no enabled provider offers this model</span>
+              )}
+            </span>
+          )}
+          {providerGrants && (
+            <>
+              {' '}
+              • Granted by <ProviderGrants names={providerGrants} />
+            </>
+          )}
+        </div>
+        {routePolicy && (
+          <div className="mt-1 flex flex-wrap gap-1 @2xl:hidden">
+            <ProviderPolicyTags provider={routePolicy} />
+            {showRegions && routePolicy.inferenceRegions.length > 0 && (
+              <InferenceRegionFlags regions={routePolicy.inferenceRegions} />
+            )}
+          </div>
+        )}
+        {isPendingAutoEnable && (
+          <PendingModelNotice
+            isSaving={isSaving}
+            onKeepDisabled={canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined}
+          />
+        )}
+        {row.unavailableReason && (
+          <div className="type-label text-status-warning mt-1">{row.unavailableReason}</div>
+        )}
+      </TableCell>
+      {hasRoutePolicyColumn && (
+        <>
+          <DataPrivacyCells
+            policy={routePolicy ?? { noTraining: false, zdr: false }}
+            className="hidden @2xl:table-cell"
+          />
+          {showRegions && (
+            <TableCell className="hidden text-center @2xl:table-cell">
+              <InferenceRegionFlags regions={routePolicy?.inferenceRegions ?? []} />
+            </TableCell>
+          )}
+        </>
+      )}
+      <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+        {providerCount}
+      </TableCell>
+      {showEnabledProviders && (
+        <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+          {noEnabledProviders ? (
+            <span
+              className="text-status-warning inline-flex items-center gap-1"
+              title="No enabled provider offers this model"
+            >
+              <TriangleAlert aria-hidden="true" className="size-4" />0
+              <span className="sr-only">: no enabled provider offers this model</span>
+            </span>
+          ) : checked ? (
+            enabledProviderCount
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </TableCell>
+      )}
+      {hasProviderGrantsColumn && (
+        <TableCell className="hidden truncate pl-6 @2xl:table-cell">
+          {providerGrants ? (
+            <ProviderGrants names={providerGrants} />
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </TableCell>
+      )}
+      {showDetails && (
+        <TableCell>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-8"
+            aria-label={`View details for ${row.modelName}`}
+            onClick={() => onOpenModelDetails(row.modelId)}
+          >
+            <Info className="size-4" />
+          </Button>
+        </TableCell>
+      )}
+    </TableRow>
+  );
+});
 
 export function ModelsTab({
   isLoading,
@@ -113,23 +307,73 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+
   // "Show enabled only" also lists models granted by a provider, which are enabled already.
-  const modelsToEnable = enabledOnly
-    ? []
-    : filteredModelRows
-        .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
-        .map(row => row.modelId);
-  const modelsToDisable = filteredModelRows
-    .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
-    .map(row => row.modelId);
+  const { modelsToEnable, modelsToDisable } = useMemo(() => {
+    const toEnable: string[] = [];
+    const toDisable: string[] = [];
+    for (const row of filteredModelRows) {
+      const allowed = allowedModelIds.has(row.modelId);
+      if (!enabledOnly && !row.unavailableReason && !allowed) toEnable.push(row.modelId);
+      if (allowed || pendingAutoEnable?.has(row.modelId)) toDisable.push(row.modelId);
+    }
+    return { modelsToEnable: toEnable, modelsToDisable: toDisable };
+  }, [filteredModelRows, enabledOnly, allowedModelIds, pendingAutoEnable]);
 
   const excludedRegion = OrganizationDataRegionSchema.options.find(
     region => filters?.region === `not-${region}`
   );
 
-  const onlyProviderGrantedCount = providerGrantsByModelId
-    ? [...providerGrantsByModelId.keys()].filter(modelId => !allowedModelIds.has(modelId)).length
-    : 0;
+  const onlyProviderGrantedCount = useMemo(() => {
+    if (!providerGrantsByModelId) return 0;
+    let count = 0;
+    for (const modelId of providerGrantsByModelId.keys()) {
+      if (!allowedModelIds.has(modelId)) count += 1;
+    }
+    return count;
+  }, [providerGrantsByModelId, allowedModelIds]);
+
+  const filterKey = [
+    search,
+    enabledOnly ? '1' : '0',
+    filters?.noTraining ?? '',
+    filters?.zdr ?? '',
+    filters?.requirement ?? '',
+    filters?.region ?? '',
+  ].join('\0');
+
+  useEffect(() => {
+    setScrollTop(0);
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+  }, [filterKey]);
+
+  useEffect(() => {
+    if (isLoading) return;
+    const element = scrollContainerRef.current;
+    if (!element) return;
+    const handleScroll = () => {
+      const nextScrollTop =
+        Math.floor(Math.max(0, element.scrollTop) / MODELS_TABLE_ROW_HEIGHT) *
+        MODELS_TABLE_ROW_HEIGHT;
+      setScrollTop(previous => (previous === nextScrollTop ? previous : nextScrollTop));
+    };
+    element.addEventListener('scroll', handleScroll, { passive: true });
+    return () => element.removeEventListener('scroll', handleScroll);
+  }, [isLoading]);
+
+  const { start, end } = computeModelsTableWindow(filteredModelRows.length, scrollTop);
+  const topSpacerRows = start;
+  const bottomSpacerRows = filteredModelRows.length - end;
+  let columnCount = 3;
+  if (routePolicyByModelId) {
+    columnCount += 2;
+    if (showRegions) columnCount += 1;
+  }
+  if (showEnabledProviders) columnCount += 1;
+  if (providerGrantsByModelId) columnCount += 1;
+  if (showDetails) columnCount += 1;
 
   return (
     <div className="flex flex-col gap-y-4">
@@ -219,8 +463,15 @@ export function ModelsTab({
                 </div>
               )}
             </div>
-            <div className="@container relative max-h-[560px] overflow-y-auto">
-              <Table aria-label="Models" className="table-fixed [&_td]:py-1">
+            <div
+              ref={scrollContainerRef}
+              className="@container relative max-h-[560px] overflow-y-auto"
+            >
+              <Table
+                aria-label="Models"
+                aria-rowcount={filteredModelRows.length + 1}
+                className="table-fixed [&_td]:py-1"
+              >
                 <TableHeader className="bg-card sticky top-0 z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0">
                   <TableRow>
                     <TableHead scope="col" className="w-11 pl-4">
@@ -270,169 +521,59 @@ export function ModelsTab({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredModelRows.map(row => {
+                  {topSpacerRows > 0 && (
+                    <TableRow aria-hidden="true">
+                      <TableCell
+                        colSpan={columnCount}
+                        className="p-0"
+                        style={{ height: topSpacerRows * MODELS_TABLE_ROW_HEIGHT }}
+                      />
+                    </TableRow>
+                  )}
+                  {filteredModelRows.slice(start, end).map((row, offset) => {
+                    const rowIndex = start + offset;
                     const checkboxId = `${id}-${row.modelId}`;
                     const checked = allowedModelIds.has(row.modelId);
-                    const providerCount = row.providerSlugs.length;
-                    const enabledProviderCount = row.providerSlugs.filter(slug =>
-                      enabledProviderSlugs.has(slug)
-                    ).length;
-                    const noEnabledProviders =
-                      showEnabledProviders && checked && enabledProviderCount === 0;
-                    const routePolicy = routePolicyByModelId?.get(row.modelId);
-                    const providerGrants = providerGrantsByModelId?.get(row.modelId);
-                    const unavailable = Boolean(row.unavailableReason);
+                    let enabledProviderCount = 0;
+                    if (showEnabledProviders) {
+                      for (const slug of row.providerSlugs) {
+                        if (enabledProviderSlugs.has(slug)) enabledProviderCount += 1;
+                      }
+                    }
                     return (
-                      <TableRow key={row.modelId}>
-                        <TableCell className="pl-4">
-                          <Checkbox
-                            id={checkboxId}
-                            className="block"
-                            checked={checked}
-                            disabled={!canEdit || isSaving || (unavailable && !checked)}
-                            onCheckedChange={nextChecked => {
-                              onToggleModelAllowed(row.modelId, Boolean(nextChecked));
-                            }}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <label
-                              htmlFor={checkboxId}
-                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
-                            >
-                              <ModelFamilyIcon modelId={row.modelId} />
-                              <span className="min-w-0">
-                                <span className="block truncate text-sm font-medium">
-                                  {row.modelName}
-                                </span>
-                                <span className="text-muted-foreground block truncate text-xs">
-                                  {row.modelId}
-                                </span>
-                              </span>
-                            </label>
-                            {showEnabledProviders && (
-                              <RouteRequirements
-                                openRouter={
-                                  showOpenRouterRequired && routePolicy?.openRouterRequired
-                                }
-                                byok={routePolicy?.byokRequired}
-                                byokDescription={routePolicy?.byokDescription}
-                              />
-                            )}
-                          </div>
-                          <div className="text-muted-foreground text-xs @2xl:hidden">
-                            {providerCount} {providerCount === 1 ? 'provider' : 'providers'}
-                            {showEnabledProviders && checked && (
-                              <span className={noEnabledProviders ? 'text-status-warning' : ''}>
-                                {' '}
-                                •{' '}
-                                {noEnabledProviders && (
-                                  <TriangleAlert
-                                    aria-hidden="true"
-                                    className="inline size-3.5 align-text-bottom"
-                                  />
-                                )}{' '}
-                                {enabledProviderCount} enabled
-                                {noEnabledProviders && (
-                                  <span className="sr-only">
-                                    : no enabled provider offers this model
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                            {providerGrants && (
-                              <>
-                                {' '}
-                                • Granted by <ProviderGrants names={providerGrants} />
-                              </>
-                            )}
-                          </div>
-                          {routePolicy && (
-                            <div className="mt-1 flex flex-wrap gap-1 @2xl:hidden">
-                              <ProviderPolicyTags provider={routePolicy} />
-                              {showRegions && routePolicy.inferenceRegions.length > 0 && (
-                                <InferenceRegionFlags regions={routePolicy.inferenceRegions} />
-                              )}
-                            </div>
-                          )}
-                          {pendingAutoEnable?.has(row.modelId) && (
-                            <PendingModelNotice
-                              isSaving={isSaving}
-                              onKeepDisabled={
-                                canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined
-                              }
-                            />
-                          )}
-                          {row.unavailableReason && (
-                            <div className="type-label text-status-warning mt-1">
-                              {row.unavailableReason}
-                            </div>
-                          )}
-                        </TableCell>
-                        {routePolicyByModelId && (
-                          <>
-                            <DataPrivacyCells
-                              policy={routePolicy ?? { noTraining: false, zdr: false }}
-                              className="hidden @2xl:table-cell"
-                            />
-                            {showRegions && (
-                              <TableCell className="hidden text-center @2xl:table-cell">
-                                <InferenceRegionFlags
-                                  regions={routePolicy?.inferenceRegions ?? []}
-                                />
-                              </TableCell>
-                            )}
-                          </>
-                        )}
-                        <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
-                          {providerCount}
-                        </TableCell>
-                        {showEnabledProviders && (
-                          <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
-                            {noEnabledProviders ? (
-                              <span
-                                className="text-status-warning inline-flex items-center gap-1"
-                                title="No enabled provider offers this model"
-                              >
-                                <TriangleAlert aria-hidden="true" className="size-4" />0
-                                <span className="sr-only">
-                                  : no enabled provider offers this model
-                                </span>
-                              </span>
-                            ) : checked ? (
-                              enabledProviderCount
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </TableCell>
-                        )}
-                        {providerGrantsByModelId && (
-                          <TableCell className="hidden truncate pl-6 @2xl:table-cell">
-                            {providerGrants ? (
-                              <ProviderGrants names={providerGrants} />
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </TableCell>
-                        )}
-                        {showDetails && (
-                          <TableCell>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="size-8"
-                              aria-label={`View details for ${row.modelName}`}
-                              onClick={() => onOpenModelDetails(row.modelId)}
-                            >
-                              <Info className="size-4" />
-                            </Button>
-                          </TableCell>
-                        )}
-                      </TableRow>
+                      <ModelTableRow
+                        key={row.modelId}
+                        row={row}
+                        rowIndex={rowIndex}
+                        checkboxId={checkboxId}
+                        checked={checked}
+                        canEdit={canEdit}
+                        isSaving={isSaving}
+                        unavailable={Boolean(row.unavailableReason)}
+                        showEnabledProviders={showEnabledProviders}
+                        showOpenRouterRequired={showOpenRouterRequired}
+                        showRegions={showRegions}
+                        hasRoutePolicyColumn={Boolean(routePolicyByModelId)}
+                        hasProviderGrantsColumn={Boolean(providerGrantsByModelId)}
+                        showDetails={showDetails}
+                        routePolicy={routePolicyByModelId?.get(row.modelId)}
+                        providerGrants={providerGrantsByModelId?.get(row.modelId)}
+                        isPendingAutoEnable={Boolean(pendingAutoEnable?.has(row.modelId))}
+                        enabledProviderCount={enabledProviderCount}
+                        onToggleModelAllowed={onToggleModelAllowed}
+                        onOpenModelDetails={onOpenModelDetails}
+                      />
                     );
                   })}
+                  {bottomSpacerRows > 0 && (
+                    <TableRow aria-hidden="true">
+                      <TableCell
+                        colSpan={columnCount}
+                        className="p-0"
+                        style={{ height: bottomSpacerRows * MODELS_TABLE_ROW_HEIGHT }}
+                      />
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
               {filteredModelRows.length === 0 && (

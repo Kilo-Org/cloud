@@ -317,7 +317,6 @@
       "directWorkflow": true
     },
     "secrets": [
-      "COMMUNITY_CONTRIBUTIONS_APP_KEY",
       "COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY",
       "COMMUNITY_CONTRIBUTIONS_CRON_SECRET"
     ],
@@ -3079,9 +3078,7 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [
-      "WORKOS_API_KEY"
-    ],
+    "secrets": [],
     "localOnlySecrets": [
       "WORKOS_API_KEY"
     ],
@@ -3142,9 +3139,6 @@
     },
     "secrets": [
       "SUPABASE_SECRET_KEY",
-      "TRIAGE_PASSWORD",
-      "AGENT_API_TOKEN",
-      "SYNC_SECRET",
       "COMMUNITY_CONTRIBUTIONS_CRON_SECRET"
     ],
     "localOnlySecrets": [
@@ -3209,8 +3203,7 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "FACTORY_CSRF_KEY",
-      "FACTORY_GITHUB_APP_PRIVATE_KEY"
+      "FACTORY_CSRF_KEY"
     ],
     "localOnlySecrets": [
       "FACTORY_GITHUB_APP_PRIVATE_KEY"
@@ -3409,9 +3402,7 @@
       ]
     },
     "secrets": [
-      "ENTERPRISE_WEBHOOK_URL",
       "IMPACT_AUTH_TOKEN",
-      "LAUNCH_PARTNER_WEBHOOK_URL",
       "PYLON_API_TOKEN"
     ],
     "localOnlySecrets": [
@@ -3429,11 +3420,7 @@
       "serviceAccountEmail": "kwf-e2e-runner@kilocode.iam.gserviceaccount.com",
       "subject": "109949975672859945241"
     },
-    "secrets": [
-      "KWF_E2E_WEB_PASSKEY_JSON",
-      "KWF_E2E_EXT_PASSKEY_JSON",
-      "KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM"
-    ],
+    "secrets": [],
     "localOnlySecrets": [
       "KWF_E2E_WEB_PASSKEY_JSON",
       "KWF_E2E_EXT_PASSKEY_JSON",
@@ -3991,9 +3978,7 @@
     "secrets": [
       "NEXTAUTH_SECRET",
       "USER_DATA_EXPORT_DISPATCH_SECRET",
-      "CLIENT_GEO_HASH_KEY",
-      "R2_ACCESS_KEY_ID",
-      "R2_SECRET_ACCESS_KEY"
+      "CLIENT_GEO_HASH_KEY"
     ],
     "localOnlySecrets": [
       "R2_ACCESS_KEY_ID",

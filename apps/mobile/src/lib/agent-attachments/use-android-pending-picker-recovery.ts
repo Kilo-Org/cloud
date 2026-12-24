@@ -19,7 +19,7 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 type UseAndroidPendingPickerRecoveryOptions = {
   surface: AttachmentSurface;
   sessionId: string | null;
-  organizationId?: string | null;
+  organizationId: string | null;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
 };
 
@@ -49,8 +49,8 @@ export function useAndroidPendingPickerRecovery(
   surfaceRef.current = surface;
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  const organizationIdRef = useRef(organizationId ?? null);
-  organizationIdRef.current = organizationId ?? null;
+  const organizationIdRef = useRef(organizationId);
+  organizationIdRef.current = organizationId;
   const addCandidatesRef = useRef(addCandidates);
   addCandidatesRef.current = addCandidates;
   const inFlightRef = useRef(false);

@@ -2746,7 +2746,7 @@ describe('applyProviderSpecificLogic cold-default fail-closed', () => {
     jest.mocked(applyVercelSettings).mockImplementationOnce(async (_model, req) => {
       if (req.kind !== 'generate_content' && req.kind !== 'messages') {
         req.body.providerOptions = {
-          gateway: { sessionId: req.body.prompt_cache_key, sessionAffinity: true },
+          gateway: { sessionId: req.body.prompt_cache_key ?? undefined, sessionAffinity: true },
         };
       }
     });

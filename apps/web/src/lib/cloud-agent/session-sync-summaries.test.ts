@@ -38,10 +38,12 @@ import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-s
 import {
   collectSessionSummaryPages,
   getHostedSessionSummaries,
+  isRetryableSummaryFailure,
   listHostedSessionSummaries,
   lookupHostedSessionSummary,
   withTransientSummaryRetry,
   type HostedListPage,
+  type HostedSummaryFailureReason,
   type HostedSummaryRead,
 } from './session-sync-summaries';
 
@@ -256,6 +258,26 @@ describe('withTransientSummaryRetry', () => {
     expect(result).toEqual({ ok: false, failure: { reason: 'invalid_response', status: 200 } });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
+  });
+});
+
+describe('isRetryableSummaryFailure', () => {
+  it.each<{ reason: HostedSummaryFailureReason; status: number | null; expected: boolean }>([
+    { reason: 'credential_unavailable', status: null, expected: true },
+    { reason: 'transport_error', status: null, expected: true },
+    { reason: 'timeout', status: null, expected: true },
+    { reason: 'http_error', status: null, expected: true },
+    { reason: 'http_error', status: 500, expected: true },
+    { reason: 'http_error', status: 503, expected: true },
+    { reason: 'http_error', status: 400, expected: false },
+    { reason: 'http_error', status: 403, expected: false },
+    { reason: 'http_error', status: 499, expected: false },
+    { reason: 'unconfigured', status: null, expected: false },
+    { reason: 'sender_refused', status: null, expected: false },
+    { reason: 'invalid_response', status: 200, expected: false },
+    { reason: 'rejected', status: 403, expected: false },
+  ])('classifies $reason ($status) as retryable=$expected', ({ reason, status, expected }) => {
+    expect(isRetryableSummaryFailure({ reason, status })).toBe(expected);
   });
 });
 

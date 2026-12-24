@@ -70,7 +70,7 @@ const replayingSockets = new WeakMap<WebSocket, HeldLiveEvents>();
 function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
   const held = replayingSockets.get(ws);
   if (held === undefined) return false;
-  held.bytes += event.payload.length;
+  held.bytes += Buffer.byteLength(event.payload, 'utf8');
   if (held.events.length >= MAX_HELD_LIVE_EVENTS || held.bytes > MAX_HELD_LIVE_BYTES) {
     // The client reconnects and resumes from the last row it received.
     held.events = [];

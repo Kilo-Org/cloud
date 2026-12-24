@@ -256,7 +256,11 @@ describe('stream handler replayEvents', () => {
       expect(cursors()).toEqual([10, 12, 21, 22, 23]);
     });
 
-    it('closes a socket for retry when held live events pass the limit', async () => {
+    it.each([
+      ['ASCII', makePayload(5 * 1024 * 1024)],
+      // 1.5 Mi characters, but 4.5 MiB in UTF-8.
+      ['multibyte', JSON.stringify({ text: '\u20ac'.repeat(1.5 * 1024 * 1024) })],
+    ])('closes a socket for retry when held %s events pass the limit', async (_name, payload) => {
       const rows = [
         { ...makeEvent(1, makePayload(1024 * 1024)), mutation_cursor: 1 },
         { ...makeEvent(2), mutation_cursor: 2 },
@@ -266,7 +270,7 @@ describe('stream handler replayEvents', () => {
         () => 2,
         broadcaster =>
           broadcaster.broadcastEvent({
-            ...makeEvent(3, makePayload(5 * 1024 * 1024)),
+            ...makeEvent(3, payload),
             mutation_cursor: 3,
           })
       );

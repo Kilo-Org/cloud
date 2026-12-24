@@ -28,29 +28,40 @@ type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 
 const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
 
+/** The selected claim columns, with `matchedDomain` lowercased by PostgreSQL. */
+export function ssoDomainClaimProjection() {
+  return {
+    id: organizations.id,
+    domain: organization_sso_domains.domain,
+    matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
+    parentOrganizationId: organizations.parent_organization_id,
+    workosOrganizationId: organizations.external_org_id,
+  };
+}
+
+/** Matches stored domains directly while excluding claims from soft-deleted organizations. */
+export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
+  return and(
+    inArray(organization_sso_domains.domain, [...domains]),
+    isNull(organizations.deleted_at)
+  );
+}
+
 /**
  * The live organization claims for each of the given normalized domains, as the shared policy
  * decision reads them. A soft-deleted organization claims nothing.
  */
-async function loadLiveDomainAuthorities(
+export async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
 
   return db
-    .select({
-      id: organizations.id,
-      domain: organization_sso_domains.domain,
-      matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
-      parentOrganizationId: organizations.parent_organization_id,
-      workosOrganizationId: organizations.external_org_id,
-    })
+    .select(ssoDomainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(
-      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
-    );
+    .where(liveSsoDomainClaimPredicate(domains));
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -66,7 +77,7 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
  * lookup uses the domain unique index and skips the authority scan when the
  * organization has no claimed domains.
  */
-function organizationAuthorityRows(organizationId: SQLWrapper) {
+export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
       'id', authority_org.id,
@@ -112,11 +123,59 @@ async function loadOrganizationSsoRows(
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
-      domainAuthorities: organizationAuthorityRows(organizations.id),
+      domainAuthorities: organizationSsoAuthorityRowsSql(organizations.id),
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
     .where(eq(organizations.id, organizationId));
+}
+
+/** Collects the normalized domains and those whose normalization changes the stored value. */
+export function collectOrganizationSsoDomains(
+  rows: readonly Pick<OrganizationSsoRow, 'domains' | 'parentDomains'>[]
+) {
+  const normalizedDomains = new Set<string>();
+  const edgeNormalizedDomains = new Set<string>();
+  for (const organization of rows) {
+    for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
+      const domain = normalizeSsoDomain(rawDomain);
+      if (!domain) continue;
+      normalizedDomains.add(domain);
+      // The inline authority read matches stored domains, while the previous two-query
+      // implementation matched JavaScript-normalized domains. A stored value whose
+      // normalization changes it keeps the exact old lookup through the fallback.
+      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+    }
+  }
+  return { normalizedDomains, edgeNormalizedDomains };
+}
+
+/** Builds deduplicated authorities per matched domain from inline and fallback rows. */
+export function buildSsoAuthoritiesByDomain(
+  rows: readonly {
+    authorityRows?: readonly SsoAuthorityRow[];
+    domainAuthorities?: readonly SsoAuthorityRow[];
+  }[],
+  normalizedDomains: ReadonlySet<string>,
+  fallbackRows: readonly SsoAuthorityRow[]
+): Map<string, SsoAuthorityRow[]> {
+  const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
+  const seenAuthorityDomains = new Set<string>();
+  const addAuthority = (authority: SsoAuthorityRow) => {
+    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    if (seenAuthorityDomains.has(authority.domain)) return;
+    seenAuthorityDomains.add(authority.domain);
+    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    matches.push(authority);
+    authoritiesByDomain.set(authority.matchedDomain, matches);
+  };
+  for (const row of rows) {
+    for (const authority of row.authorityRows ?? row.domainAuthorities ?? []) {
+      addAuthority(authority);
+    }
+  }
+  for (const authority of fallbackRows) addAuthority(authority);
+  return authoritiesByDomain;
 }
 
 /**
@@ -128,46 +187,20 @@ async function effectivePolicyForRows(
   organizationRows: readonly OrganizationSsoRow[],
   organizationId: string
 ): Promise<EffectiveOrganizationSsoPolicy> {
-  const normalizedDomains = new Set<string>();
-  const edgeNormalizedDomains = new Set<string>();
   let preloadedAuthorities = true;
   for (const organization of organizationRows) {
     if (organization.domainAuthorities === undefined) preloadedAuthorities = false;
-    for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
-      const domain = normalizeSsoDomain(rawDomain);
-      if (!domain) continue;
-      normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. A stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
-    }
   }
-
-  const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
-  const seenAuthorityDomains = new Set<string>();
-  const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
-    if (seenAuthorityDomains.has(authority.domain)) return;
-    seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
-    matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
-  };
-  if (preloadedAuthorities) {
-    for (const organization of organizationRows) {
-      for (const authority of organization.domainAuthorities ?? []) addAuthority(authority);
-    }
-    if (edgeNormalizedDomains.size > 0) {
-      for (const authority of await loadLiveDomainAuthorities(db, [...edgeNormalizedDomains])) {
-        addAuthority(authority);
-      }
-    }
-  } else {
-    for (const authority of await loadLiveDomainAuthorities(db, [...normalizedDomains])) {
-      addAuthority(authority);
-    }
-  }
+  const { normalizedDomains, edgeNormalizedDomains } =
+    collectOrganizationSsoDomains(organizationRows);
+  const fallbackDomains = preloadedAuthorities ? edgeNormalizedDomains : normalizedDomains;
+  const fallbackRows =
+    fallbackDomains.size > 0 ? await loadLiveDomainAuthorities(db, [...fallbackDomains]) : [];
+  const authoritiesByDomain = buildSsoAuthoritiesByDomain(
+    preloadedAuthorities ? organizationRows : [],
+    normalizedDomains,
+    fallbackRows
+  );
 
   return decideOrganizationSsoPolicy(
     {

@@ -62,7 +62,7 @@ export const LOCK_READABLE_METADATA_KEYS = [ACTIVE_USER_ID_KEY, ORGANIZATION_STO
  */
 export const WIDGET_STORE_CLASS_MARKER = {
   key: 'widget-store-accessibility',
-  value: 'after-first-unlock-v2',
+  value: 'after-first-unlock-v3',
 } as const;
 
 /**

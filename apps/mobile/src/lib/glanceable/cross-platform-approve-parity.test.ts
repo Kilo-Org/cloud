@@ -51,7 +51,7 @@ const mocks = vi.hoisted(() => ({
     getResolvedLanguage: vi.fn<() => SupportedLanguage>(),
   },
   liveActivity: {
-    whenLoaded: vi.fn<() => Promise<void>>(),
+    whenLoaded: vi.fn<() => Promise<boolean>>(),
   },
   getInstances: vi.fn(),
   toastError: vi.fn(),
@@ -178,7 +178,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.language.getResolvedLanguage.mockReturnValue('en');
-  mocks.liveActivity.whenLoaded.mockResolvedValue(undefined);
+  mocks.liveActivity.whenLoaded.mockResolvedValue(true);
   mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
   mocks.readWaitingAsk.mockResolvedValue(ASK);
   mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });

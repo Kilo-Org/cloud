@@ -9,15 +9,15 @@ import {
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
+import { APP_UNLOCK_ENABLED_KEY, LIVE_ACTIVITY_KEY } from '@/lib/storage-keys';
 
 /**
  * The SecureStore items of the Home widget, the glanceable mirror, the followed
- * session cards, the two identity hints the glanceable fences compare, and the
- * App Lock preference.
+ * session cards, the two identity hints the glanceable fences compare, the App
+ * Lock preference, and the Live Activity switch.
  *
  * None of them is a credential: they carry counts, statuses, timestamps, an
- * opaque scope key, two account ids and one device preference. A push and a
+ * opaque scope key, two account ids and two device preferences. A push and a
  * background task mirror, read and fence them while the phone is locked, so the
  * widget store writes them `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, and an install
  * that stored them under the expo-secure-store default (`WHEN_UNLOCKED`) is
@@ -43,29 +43,34 @@ const WIDGET_STORE_KEYS = [
   // The App Lock preference is read by a background approval while the device
   // is locked, so it carries the same lock-readable class as the widget items.
   APP_UNLOCK_ENABLED_KEY,
+  // The Live Activity switch is read by a background press while the device is
+  // locked, so it carries the same class too.
+  LIVE_ACTIVITY_KEY,
   // The two identity hints are written by `lib/auth/account-metadata-write` with
   // this store's class; the upgrade owns that class for every item, so it
   // upgrades them too.
   ...LOCK_READABLE_METADATA_KEYS,
 ] as const;
 
-// The identity hints and the App Lock preference have owners with their own
-// per-key serializer.
+// The identity hints, the App Lock preference, and the Live Activity switch
+// have owners with their own per-key serializer.
 const lockReadableKeys: ReadonlySet<string> = new Set([
   ...LOCK_READABLE_METADATA_KEYS,
   APP_UNLOCK_ENABLED_KEY,
+  LIVE_ACTIVITY_KEY,
 ]);
 
 /**
  * Upgrade one item, on the chain its owner serializes on.
  *
- * The two identity hints belong to `lib/auth/account-metadata-write`, and the
- * App Lock preference belongs to `lib/app-unlock-context`; their writes chain
- * on `chainSave`, so their rewrite joins that chain: a sign-out delete, an
- * organization save, or a preference toggle that lands meanwhile is either the
- * value this read repeats or the value that wins after it, never an older value
- * restored over it. The other items have no writer outside this module and are
- * serialized by `upgradeGatedValue`'s own per-key queue.
+ * The two identity hints and the Live Activity switch belong to
+ * `lib/auth/account-metadata-write`, and the App Lock preference belongs to
+ * `lib/app-unlock-context`; their writes chain on `chainSave`, so their rewrite
+ * joins that chain: a sign-out delete, an organization save, or a preference
+ * toggle that lands meanwhile is either the value this read repeats or the
+ * value that wins after it, never an older value restored over it. The other
+ * items have no writer outside this module and are serialized by
+ * `upgradeGatedValue`'s own per-key queue.
  */
 function upgradeWidgetStoreItem(
   resolveStore: () => GatedSecureStore,

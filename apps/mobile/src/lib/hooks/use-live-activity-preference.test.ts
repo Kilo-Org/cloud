@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { LIVE_ACTIVITY_KEY } from '@/lib/storage-keys';
 
 const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
@@ -48,6 +50,74 @@ describe('live-activity preference store', () => {
     await flushMicrotasks();
 
     expect(getLiveActivityEnabled()).toBe(false);
+  });
+
+  it('reports the switch confirmed once the widget marker covers an absent value', async () => {
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
+    });
+    const { getLiveActivityEnabled, whenLiveActivityPreferenceLoaded } =
+      await import('./use-live-activity-preference');
+
+    await flushMicrotasks();
+
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(true);
+    expect(getLiveActivityEnabled()).toBe(true);
+  });
+
+  it('reports the switch unconfirmed when an absent value has no marker proof', async () => {
+    getItemAsync.mockResolvedValue(null);
+    const { whenLiveActivityPreferenceLoaded } = await import('./use-live-activity-preference');
+
+    await flushMicrotasks();
+
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(false);
+  });
+
+  it('reads the stored switch while the device is locked', async () => {
+    setProtectedDataAvailable(false);
+    try {
+      getItemAsync.mockImplementation(async (key: string) => {
+        await Promise.resolve();
+        return key === LIVE_ACTIVITY_KEY ? 'false' : WIDGET_STORE_CLASS_MARKER.value;
+      });
+      const { getLiveActivityEnabled, whenLiveActivityPreferenceLoaded } =
+        await import('./use-live-activity-preference');
+
+      await flushMicrotasks();
+
+      await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(true);
+      expect(getLiveActivityEnabled()).toBe(false);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('reports the switch unconfirmed when the keychain read rejects', async () => {
+    getItemAsync.mockRejectedValue(new Error('keychain unavailable'));
+    const { whenLiveActivityPreferenceLoaded } = await import('./use-live-activity-preference');
+
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(false);
+  });
+
+  it('confirms the switch once the widget marker is written after the first read', async () => {
+    let markerWritten = false;
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key !== WIDGET_STORE_CLASS_MARKER.key) {
+        return null;
+      }
+      return markerWritten ? WIDGET_STORE_CLASS_MARKER.value : null;
+    });
+    const { getLiveActivityEnabled, whenLiveActivityPreferenceLoaded } =
+      await import('./use-live-activity-preference');
+    await flushMicrotasks();
+
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(false);
+    markerWritten = true;
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(true);
+    expect(getLiveActivityEnabled()).toBe(true);
   });
 
   it('waits for the disk read before reporting the switch', async () => {

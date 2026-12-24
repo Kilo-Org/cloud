@@ -6,6 +6,7 @@ import {
   setAccountMetadata,
 } from '@/lib/auth/account-metadata-write';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
+import { type StoredValueRead } from '@/lib/auth/secure-store-value';
 import {
   assertProtectedDataAvailable,
   isProtectedDataAvailable,
@@ -53,9 +54,22 @@ export function createSecureStorePreference<T>(options: {
    * in-memory value at load time.
    */
   mergeOnLoad?: (disk: T, pending: T) => T;
+  /**
+   * Reads the stored string. Defaults to the retrying SecureStore read, which
+   * waits for and skips a locked keychain. A lock-readable item supplies the
+   * widget store's gated read instead, so a background caller can reach it
+   * while the device is locked and an absence is proven by the upgrade marker.
+   */
+  read?: () => Promise<StoredValueRead>;
 }) {
-  const { key, defaultValue, parse, serialize, mergeOnLoad } = options;
+  const { key, defaultValue, parse, serialize, mergeOnLoad, read } = options;
   let value = defaultValue;
+  /**
+   * Whether `value` came from storage rather than the default kept when a read
+   * could not complete. A caller gating an action reads this so a default does
+   * not pass for a confirmed stored choice.
+   */
+  let confirmed = false;
   /**
    * The newest target whose write has not been persisted yet. A second choice
    * made while one write is in flight replaces it, so superseded choices are
@@ -190,6 +204,7 @@ export function createSecureStorePreference<T>(options: {
     /* A queued write landing does not settle `hasLoaded`: it says what the disk
        now holds, not that the list it was merged into has been read. */
     value = next;
+    confirmed = true;
     emit();
   };
 
@@ -293,7 +308,7 @@ export function createSecureStorePreference<T>(options: {
     // latching the default for the rest of the process. While the data is
     // available the check is synchronous, so the read still starts in the
     // construction turn, and the wait is bounded so a headless caller settles.
-    if (!isProtectedDataAvailable()) {
+    if (read === undefined && !isProtectedDataAvailable()) {
       await whenProtectedDataAvailableWithin(LOCKED_KEYCHAIN_WAIT_MS);
     }
     // Read after the wait: a clear() that ran meanwhile queued a delete this
@@ -303,16 +318,39 @@ export function createSecureStorePreference<T>(options: {
     // than absent and this read cannot report it as read.
     let locked = false;
     try {
-      // The wait above is bounded, so the device may still be locked here. The
-      // read must not run against it: the refusal would leave the value
-      // unknown, which the catch below handles like any other locked attempt.
-      assertProtectedDataAvailable();
+      // The bounded wait can end with the device still locked. The default read
+      // must not run against it: the refusal would leave the value unknown,
+      // which the catch below handles like any other locked attempt. A
+      // lock-readable item attempts its own class-ruled read instead.
+      if (read === undefined) {
+        assertProtectedDataAvailable();
+      }
       if (deletion && !(await deletion)) {
         // The delete a clear() queued never landed, so the disk still holds the
         // snapshot that clear removed. The clear wins: drop it.
+        if (!isProtectedDataAvailable()) {
+          locked = true;
+          armRetryOnUnlock();
+        }
         return;
       }
-      const raw = await readStoredValueWithRetry(key);
+      let raw: string | null = null;
+      if (read === undefined) {
+        raw = await readStoredValueWithRetry(key);
+      } else {
+        const stored = await read();
+        if (stored.status === 'unreadable') {
+          // A lock-readable item can still be unknown: the keychain refused the
+          // read, or no upgrade marker vouches for an absent record. Keep the
+          // default without claiming it was read.
+          if (!isProtectedDataAvailable()) {
+            locked = true;
+            armRetryOnUnlock();
+          }
+          return;
+        }
+        raw = stored.value;
+      }
       if (clearEpoch !== loadEpoch) {
         // A clear() ran while this read was out. Its snapshot belongs to the
         // state that clear reset, so neither branch below may apply it, even
@@ -321,6 +359,7 @@ export function createSecureStorePreference<T>(options: {
       }
       if (!dirty) {
         value = parse(raw);
+        confirmed = true;
       } else if (mergeOnLoad && !cleared) {
         // The disk value and the choice made before the read settled are both
         // real entries, so the merge is applied at once: it already contains
@@ -332,6 +371,7 @@ export function createSecureStorePreference<T>(options: {
         writeEpoch += 1;
         inFlight = undefined;
         value = mergeOnLoad(parse(raw), pendingBeforeLoad);
+        confirmed = true;
         emit();
         requested = value;
         void drainWrites();
@@ -397,6 +437,13 @@ export function createSecureStorePreference<T>(options: {
     whenLoaded: async () => {
       await readInFlight;
     },
+    /** Re-reads when the last one did not confirm a value, e.g. a proof that
+     *  landed after the first attempt. */
+    refresh: async () => {
+      if (!confirmed) {
+        await load();
+      }
+    },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -405,6 +452,8 @@ export function createSecureStorePreference<T>(options: {
     },
     get: () => value,
     getHasLoaded: () => hasLoaded,
+    /** Whether `get()` reflects a value read from or written to storage. */
+    getIsConfirmed: () => confirmed,
     /**
      * The value the next relative change starts from: the newest requested
      * target (or the one being written) while a write is pending, otherwise the
@@ -495,6 +544,7 @@ export function createSecureStorePreference<T>(options: {
       value = next;
       dirty = true;
       hasLoaded = true;
+      confirmed = true;
       emit();
       return true;
     },
@@ -508,6 +558,7 @@ export function createSecureStorePreference<T>(options: {
       inFlight = undefined;
       asyncWriteTarget = undefined;
       value = defaultValue;
+      confirmed = false;
       // Keep dirty set so an in-flight initial read does not restore the old
       // value after sign-out.
       dirty = true;

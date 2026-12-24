@@ -197,10 +197,16 @@ describe('handleApproveTask', () => {
   });
 
   it('clears the in-flight indicator silently and keeps the ask when the answer is locked', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+    let approvingDuringAnswer = false;
+    mocks.runGlanceableApprove.mockImplementation(async () => {
+      approvingDuringAnswer = mocks.approving;
+      await Promise.resolve();
+      return { kind: 'locked' };
+    });
 
     await handleApproveTask();
 
+    expect(approvingDuringAnswer).toBe(true);
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();

@@ -79,6 +79,7 @@ describe('createSecureStorePreference', () => {
 
       expect(store.get()).toBe(false);
       expect(store.getHasLoaded()).toBe(true);
+      expect(store.getIsConfirmed()).toBe(false);
       expect(events.map(event => event.fingerprint)).toEqual([['secure-store-failure', 'read']]);
       expect(captureException).not.toHaveBeenCalled();
       expect(toastError).not.toHaveBeenCalled();
@@ -329,9 +330,47 @@ describe('createSecureStorePreference', () => {
 
       expect(store.get()).toBe(true);
       expect(store.getHasLoaded()).toBe(true);
+      expect(store.getIsConfirmed()).toBe(true);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('confirms a value supplied by a lock-readable reader', async () => {
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: true,
+      parse: raw => raw !== 'false',
+      serialize: value => (value ? 'true' : 'false'),
+      read: async () => {
+        await Promise.resolve();
+        return { status: 'value', value: 'false' };
+      },
+    });
+
+    await store.whenLoaded();
+
+    expect(store.get()).toBe(false);
+    expect(store.getIsConfirmed()).toBe(true);
+  });
+
+  it('keeps the default unconfirmed when a lock-readable reader cannot confirm it', async () => {
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: true,
+      parse: raw => raw !== 'false',
+      serialize: value => (value ? 'true' : 'false'),
+      read: async () => {
+        await Promise.resolve();
+        return { status: 'unreadable' };
+      },
+    });
+
+    await store.whenLoaded();
+
+    expect(store.get()).toBe(true);
+    expect(store.getHasLoaded()).toBe(true);
+    expect(store.getIsConfirmed()).toBe(false);
   });
 
   it('shows a toast and keeps the last stored value when the write fails', async () => {

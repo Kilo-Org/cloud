@@ -91,9 +91,17 @@ function isActiveAgentsLiveActivity(source: string): boolean {
   }
 }
 
-/** The stored switch after its read settles, for a press with no mounted app root. */
-async function liveActivityEnabled(): Promise<boolean> {
-  await whenLiveActivityPreferenceLoaded();
+/**
+ * The stored switch after its read settles, for a press with no mounted app
+ * root. `null` means the read could not confirm the stored value (a locked
+ * keychain or a failed read), so the default is never read as an enabled
+ * switch.
+ */
+async function liveActivityEnabled(): Promise<boolean | null> {
+  const confirmed = await whenLiveActivityPreferenceLoaded();
+  if (!confirmed) {
+    return null;
+  }
   return getLiveActivityEnabled();
 }
 
@@ -298,7 +306,11 @@ export async function handleGlanceableInteraction(
     return { kind: 'ignored' };
   }
   try {
-    if (!(await liveActivityEnabled())) {
+    const enabled = await liveActivityEnabled();
+    if (enabled === null) {
+      return { kind: 'retryable' };
+    }
+    if (!enabled) {
       return { kind: 'none' };
     }
     if (event.target === GLANCEABLE_APPROVE_TARGET) {

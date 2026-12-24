@@ -327,7 +327,8 @@ export function parseNumstatZ(raw) {
 
 /**
  * In a shallow clone, git reports a cut-off commit as a root commit, so its diff
- * is the whole repository. If the range holds one, fetch the full history first.
+ * is the whole repository. If the range holds one, fetch the full history first,
+ * without old file contents: git loads the few that the range needs.
  */
 function ensureCompleteRange(repoDir, commits) {
   const shallowFile = git(repoDir, [
@@ -339,7 +340,7 @@ function ensureCompleteRange(repoDir, commits) {
   if (!existsSync(shallowFile)) return false;
   const cutOff = new Set(readFileSync(shallowFile, 'utf8').split('\n').filter(Boolean));
   if (!commits.some(commit => cutOff.has(commit))) return false;
-  git(repoDir, ['fetch', '--unshallow', '--no-tags', '--quiet']);
+  git(repoDir, ['fetch', '--unshallow', '--filter=blob:none', '--no-tags', '--quiet']);
   return true;
 }
 

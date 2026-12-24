@@ -240,8 +240,10 @@ export const clearPendingApproval = async (
 
   const inFlight = directDecisions.get(store);
 
-  if (inFlight !== undefined) {
-    await Promise.all(inFlight);
+  // A decision can start while an earlier one is awaited, so the set is drained rather than read once.
+  while (inFlight !== undefined && inFlight.size > 0) {
+    // eslint-disable-next-line no-await-in-loop -- each round waits for the decisions that joined during the last
+    await Promise.allSettled(inFlight);
   }
 };
 
@@ -443,13 +445,16 @@ export const decidePendingApproval = async (
     return { status: 'aborted' };
   }
   if (lifecycle.phase !== 'pending' || lifecycle.entry.kind !== kind) {
-    const decision = applyDecision();
+    // The outcome handler is part of the decision: it can touch storage too.
+    const decision = (async (): Promise<ApprovalOutcome> => {
+      const outcome = await applyDecision();
+      options?.onOutcome?.(outcome);
+      return outcome;
+    })();
     const inFlight = directDecisions.get(store) ?? new Set<Promise<ApprovalOutcome>>();
     directDecisions.set(store, inFlight.add(decision));
     try {
-      const outcome = await decision;
-      options?.onOutcome?.(outcome);
-      return outcome;
+      return await decision;
     } finally {
       inFlight.delete(decision);
     }

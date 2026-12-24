@@ -189,6 +189,9 @@ const flushMicrotasks = async (): Promise<void> => {
   }
 };
 
+/** The next of several buffer reads, and an empty buffer after the last. */
+const nextRead = <Entry>(reads: Entry[][]): Entry[] => reads.shift() ?? [];
+
 const consoleMessage = (
   level: string,
   text: string,
@@ -493,6 +496,32 @@ describe('shared frame reader', () => {
     });
 
     expect(result).toStrictEqual({ ok: true, value: '[info] from main' });
+  });
+
+  it('hides the entries of a frame that went to another origin and came back during the call', async () => {
+    const { session } = createSession({ frameTree: CHILD_FRAME_TREE });
+    const readable = networkRequest('main', { frameId: 'main', resourceType: 'XHR' });
+    // The session drops a child frame's entries when it changes origin, so the second read no longer has them.
+    const requestReads = [
+      [networkRequest('evil', { frameId: 'child', resourceType: 'XHR' }), readable],
+      [readable],
+    ];
+    const messageReads = [[{ frameId: 'child', level: 'info', text: 'from evil' }], []];
+    const roundTrip: BrowserToolPageSession = {
+      ...session,
+      consoleMessages: () => nextRead(messageReads),
+      networkRequestsSinceLoad: () => nextRead(requestReads),
+    };
+    const options = { agentScope: { readableOrigins: ['https://*'] } };
+
+    await expect(
+      runReadBrowserTool('browser_console_messages', {}, roundTrip, options)
+    ).resolves.toStrictEqual({ ok: true, value: 'No console messages.' });
+
+    const requests = await runReadBrowserTool('browser_network_requests', {}, roundTrip, options);
+
+    expect(JSON.stringify(requests)).toContain('https://example.com/main');
+    expect(JSON.stringify(requests)).not.toContain('https://example.com/evil');
   });
 
   it('reuses the provided frame reader for browser_network_requests', async () => {
@@ -1823,6 +1852,21 @@ describe('browser_take_screenshot', () => {
     );
 
     expect(result.ok).toBe(false);
+  });
+
+  it('captures no full page for an agent when the size of the page cannot be read', async () => {
+    const { commands, session } = createSession({
+      layoutMetrics: { cssLayoutViewport: { clientHeight: 600, clientWidth: 800 } },
+    });
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { fullPage: true },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] } }
+    );
+
+    expect(result.ok).toBe(false);
+    expect(commands.map(command => command.method)).not.toContain('Page.captureScreenshot');
   });
 
   it('rejects fullPage combined with a target', async () => {

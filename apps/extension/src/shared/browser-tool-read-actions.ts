@@ -611,7 +611,9 @@ const captureScopedSnapshot = async (
  * The frames whose buffered console and network entries an agent may read: the
  * ones readable both when the call started and now. A frame can navigate in
  * between, and its entries belong to either document. Callers copy the buffer
- * before this read, so no entry is newer than the frames it checks.
+ * before this read, so no entry is newer than the frames it checks, and drop
+ * what left the buffer during it: a frame that went to another origin and back
+ * looks unchanged here, but the session dropped its entries on each move.
  */
 const allowedAgentFramesFor = async (
   deps: BrowserReadActionDeps
@@ -631,6 +633,27 @@ const allowedAgentFramesFor = async (
 
   return readableFramesOf(current.frames, readableOrigins).filter(frame =>
     startedIds.has(frame.id)
+  );
+};
+
+/** The requests since load this caller may read, in the order their printed numbers count. */
+const readableRequestsSinceLoad = async (
+  deps: BrowserReadActionDeps
+): Promise<readonly BrowserNetworkRequest[]> => {
+  const captured = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+
+  if (allowedFrames === undefined) {
+    return captured;
+  }
+
+  const buffered = new Set(
+    deps.session.networkRequestsSinceLoad().map(request => request.requestId)
+  );
+
+  return filterAgentNetworkRequests(
+    captured.filter(request => buffered.has(request.requestId)),
+    allowedFrames
   );
 };
 
@@ -1070,10 +1093,11 @@ const contentSizeSchema = z.object({
 /**
  * The top part of the page a full-page capture is cut to, in CSS pixels, when
  * the whole page is too large to render; `undefined` for a page that fits. The
- * page chooses its own size, so an uncut capture could exhaust the browser.
+ * page chooses its own size, so an uncut capture could exhaust the browser: an
+ * agent gets none of a page whose size cannot be read.
  */
 const fullPageClip = async (
-  session: BrowserToolPageSession,
+  { agentScope, session }: BrowserReadActionDeps,
   scale: number
 ): Promise<z.infer<typeof elementClipSchema> | undefined> => {
   const measured = contentSizeSchema.safeParse(
@@ -1081,6 +1105,12 @@ const fullPageClip = async (
   );
 
   if (!measured.success) {
+    if (agentScope !== undefined) {
+      throw new Error(
+        'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
+      );
+    }
+
     return undefined;
   }
 
@@ -1230,7 +1260,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
     const pageClip =
-      fullPage === true ? await fullPageClip(deps.session, geometry?.scale ?? 1) : undefined;
+      fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,
@@ -1437,15 +1467,19 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
     return invalidArguments('browser_console_messages', parsed.error);
   }
 
-  const rawMessages = filterConsoleMessages(
-    deps.session.consoleMessages({ all: parsed.data.all === true }),
-    { level: parsed.data.level ?? 'info' }
-  );
+  const range = { all: parsed.data.all === true };
+  const rawMessages = filterConsoleMessages(deps.session.consoleMessages(range), {
+    level: parsed.data.level ?? 'info',
+  });
   const allowedFrames = await allowedAgentFramesFor(deps);
+  const buffered = new Set(deps.session.consoleMessages(range));
   const messages =
     allowedFrames === undefined
       ? rawMessages
-      : filterAgentConsoleMessages(rawMessages, allowedFrames);
+      : filterAgentConsoleMessages(
+          rawMessages.filter(message => buffered.has(message)),
+          allowedFrames
+        );
 
   if (messages.length === 0) {
     return done(`No console messages.${filenameNote(parsed.data.filename)}`);
@@ -1480,12 +1514,7 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
 
   // The session bounds the list at the current page load (the last main-frame Document request).
   // Every request keeps its position in that full list, so the number printed here resolves in browser_network_request whichever filter was used.
-  const rawRequests = deps.session.networkRequestsSinceLoad();
-  const allowedFrames = await allowedAgentFramesFor(deps);
-  const requests =
-    allowedFrames === undefined
-      ? rawRequests
-      : filterAgentNetworkRequests(rawRequests, allowedFrames);
+  const requests = await readableRequestsSinceLoad(deps);
   const shown = requests.filter(request => {
     if (
       parsed.data.static !== true &&
@@ -1520,12 +1549,7 @@ const browserNetworkRequestHandler: BrowserReadActionHandler = async (arguments_
   }
 
   // Numbers match browser_network_requests: both index the full since-load list, so a static request is reachable too.
-  const rawRequests = deps.session.networkRequestsSinceLoad();
-  const allowedFrames = await allowedAgentFramesFor(deps);
-  const requests =
-    allowedFrames === undefined
-      ? rawRequests
-      : filterAgentNetworkRequests(rawRequests, allowedFrames);
+  const requests = await readableRequestsSinceLoad(deps);
   const { index, number, part, requestId } = parsed.data;
   const position = index ?? number;
 

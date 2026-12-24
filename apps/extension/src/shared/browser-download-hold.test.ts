@@ -926,6 +926,24 @@ describe('a download announced after its own item', () => {
     expect(downloads.order.filter(call => call === 'cancel')).toHaveLength(2);
   });
 
+  it('owns a repeat whose announcement the first, unannounced file took', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    // The browser never announces this one.
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The repeat hides its referrer, so its announcement was the only other tie to the agent's tab.
+    hold.announce({ guid: 'repeat', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
+
   it('reports a file as possibly saved even when the same name was stopped before', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);
@@ -1474,6 +1492,11 @@ describe('the recorded state', () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expect(secondHold.needOf('session-1')?.kind).not.toBe('armed');
+
+    // The restarted worker still guards the agent's tab: a file it starts is stopped.
+    secondHold.handle({ id: 2, referrer: page, url: attachment }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(secondHold.tracked(2)?.kind).toBe('blocked');
   });
 
   it('keeps the possibly saved report when both sides queued the same file', () => {

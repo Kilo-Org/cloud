@@ -2840,6 +2840,50 @@ describe('page scripts of an agent on the scripting backend', () => {
     expect(clicks).toBe(0);
   });
 
+  /** A tab whose own document has no web origin, and the origins its page scripts were guarded by. */
+  const createOriginlessSession = (url: string) => {
+    const expectedOrigins: (string | undefined)[] = [];
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => {
+        const [kind, expectedOrigin] = details.args;
+        const isProbe = details.func.name === 'runIsolatedAgentProbe';
+
+        expectedOrigins.push(...(isProbe ? [] : [expectedOrigin]));
+
+        return isProbe && kind === 'frame'
+          ? [
+              {
+                frameId: 0,
+                result: JSON.stringify({ origin: 'null', owners: [], parentFrameId: null, url }),
+              },
+            ]
+          : [];
+      },
+    };
+
+    return {
+      expectedOrigins,
+      session: createBrowserToolSession({ scriptingApi, tabId: 7, tabsApi: createTabsApi().api }),
+    };
+  };
+
+  it('guards a script in a local file, and runs none where the document has no origin', async () => {
+    const file = createOriginlessSession('file:///tmp/page.html');
+    const blank = createOriginlessSession('about:blank');
+
+    for (const { session } of [file, blank]) {
+      // eslint-disable-next-line no-await-in-loop -- one tab after the other
+      await session.callTool(
+        'browser_click',
+        { target: 'button' },
+        { readableOrigins: [], scriptOrigins: ['*'] }
+      );
+    }
+
+    expect(file.expectedOrigins).toStrictEqual(['file://']);
+    expect(blank.expectedOrigins).toStrictEqual([]);
+  });
+
   const okResultText = (result: { readonly ok: boolean; readonly value?: unknown }): string =>
     result.ok && typeof result.value === 'string' ? result.value : '';
 

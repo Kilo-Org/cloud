@@ -370,6 +370,33 @@ describe('hidden text outside the light text nodes', () => {
     ).toStrictEqual(new Set(['Shadow secret', 'Hidden host text', 'Slotted text']));
   });
 
+  it('reads the closed shadow roots the debugger handed to its world', () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card>Slotted text</x-card>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML =
+              '<p style="display: none">Closed secret</p><p>Closed shown</p><div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+
+    vi.stubGlobal('__kiloClosedRoots', roots);
+    const { hidden } = page.run(
+      hiddenTextProbeExpression(['Closed secret', 'Closed shown', 'Slotted text'])
+    );
+    vi.unstubAllGlobals();
+
+    expect(hidden).toStrictEqual(new Set(['Closed secret', 'Slotted text']));
+  });
+
   it('finds the names of hidden elements, and keeps a name a visible element shares', () => {
     const page = probePage(
       '<button style="opacity: 0" aria-label="Ghost  label"></button>' +

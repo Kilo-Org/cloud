@@ -1178,6 +1178,8 @@ export const captureAgentAriaSnapshot = async (
   // A frame can navigate between the inventory and its accessibility read: only a frame that still shows a readable document keeps its tree.
   const current = await readAgentFrames(session);
   const stillReadable = readableFrameIds(current.frames, scope.readableOrigins);
+  // A withheld frame is named by the origin it shows now: that is the grant a caller would have to ask for.
+  const currentOrigins = new Map(current.frames.map(frame => [frame.id, frame.origin]));
 
   if (!stillReadable.has(root.id) && root.parentId !== undefined) {
     return {
@@ -1187,7 +1189,7 @@ export const captureAgentAriaSnapshot = async (
       refs: [],
       text: '(no accessibility nodes)',
       truncated: false,
-      withheldFrames: [root.origin],
+      withheldFrames: [currentOrigins.get(root.id) ?? root.origin],
     };
   }
 
@@ -1201,7 +1203,7 @@ export const captureAgentAriaSnapshot = async (
     if (tree === undefined || !stillReadable.has(frame.id)) {
       // A granted frame that cannot be read is withheld, exactly like an ungranted one: the agent must not infer content from its absence.
       unreadableFrameIds.add(frame.id);
-      withheldByFrameId.set(frame.id, frame.origin);
+      withheldByFrameId.set(frame.id, currentOrigins.get(frame.id) ?? frame.origin);
     } else {
       readableTrees.set(frame.id, tree);
     }

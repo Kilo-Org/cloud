@@ -391,6 +391,28 @@ describe('browser-tool-page-actions', () => {
       expect(methods()).not.toContain('Page.navigateToHistoryEntry');
     });
 
+    it('lets an agent go back to the blank start, and nobody to a page the browser does not name', async () => {
+      const { handlers, methods, session } = createFakeSession();
+      const goBackFrom = (entry: { readonly id: number; readonly url?: string }) => {
+        handlers.set('Page.getNavigationHistory', () => ({
+          currentIndex: 1,
+          entries: [entry, { id: 22, url: 'https://b.example.com/' }],
+        }));
+
+        return runPageBrowserTool('browser_navigate_back', {}, session, {
+          agentAccess: { actOrigins: [], navigateOrigins: [], readableOrigins: [] },
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+        });
+      };
+
+      await expect(goBackFrom({ id: 11 })).resolves.toMatchObject({ ok: false });
+      expect(methods()).not.toContain('Page.navigateToHistoryEntry');
+
+      await goBackFrom({ id: 11, url: 'about:blank' });
+      expect(methods()).toContain('Page.navigateToHistoryEntry');
+    });
+
     it('reports no previous page instead of navigating', async () => {
       const tabs = tabsWithOnePage();
       const { handlers, session, methods } = createFakeSession();

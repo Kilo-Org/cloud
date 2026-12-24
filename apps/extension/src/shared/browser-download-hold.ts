@@ -756,6 +756,28 @@ export const createDownloadHold = ({
     return undefined;
   };
 
+  /**
+   * The agent tab that settled this exact url a moment ago. A file settled with no announcement of its own takes the
+   * next one of its url, which can be a repeat's: the repeat's item then has only its url left to name its tab.
+   */
+  const tabBySettledFile = (item: DownloadHoldItem, at: number): number | undefined => {
+    for (const [tabId, files] of settledFiles) {
+      if (
+        tabs.has(tabId) &&
+        files.some(
+          file =>
+            file.guid !== undefined &&
+            file.url === item.url &&
+            at - file.since <= ANNOUNCEMENT_TTL_MS
+        )
+      ) {
+        return tabId;
+      }
+    }
+
+    return undefined;
+  };
+
   const classify = (item: DownloadHoldItem): Attribution => {
     if (item.byExtensionId !== undefined) {
       return { kind: 'foreign' };
@@ -779,10 +801,11 @@ export const createDownloadHold = ({
       // announcement, which Chrome sends a millisecond before the item, is the only tie left —
       // And a navigation this runtime itself sent is the other: the browser reports neither a
       // referrer nor an announcement for it, so the call's own expectation is the only record.
-      const navigating = tabByNavigation(item, now());
+      const at = now();
+      const owner = tabByNavigation(item, at) ?? tabBySettledFile(item, at);
 
-      if (navigating !== undefined) {
-        return { kind: 'owned', tabId: navigating };
+      if (owner !== undefined) {
+        return { kind: 'owned', tabId: owner };
       }
 
       return { kind: 'wait' };

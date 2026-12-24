@@ -39,6 +39,12 @@ describe('search patterns', () => {
     expect(matches(String.raw`^((\d{2}){2}-){2}\d{4}$`, 'u', '1234-5678-9012')).toBe(true);
   });
 
+  it('refuses more unbounded repeats than the work bound allows, however many', () => {
+    for (const count of [4, 170, 240]) {
+      expect(compileSearchPattern(`${'a*'.repeat(count)}b`, 'u')).toStrictEqual(refused);
+    }
+  });
+
   it('runs ordinary patterns and reports an invalid one as such', () => {
     expect(matches(String.raw`Order #\d{4,8}.*total`, 'i', 'order #12345: Total')).toBe(true);
     expect(matches('a.*b.*c', 'u', 'a-b-d')).toBe(false);

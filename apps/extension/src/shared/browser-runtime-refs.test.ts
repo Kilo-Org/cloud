@@ -101,7 +101,9 @@ const createScriptingHarness = () => {
 };
 
 describe('a browser that can neither hold nor pause a download', () => {
-  it('refuses an agent click before the page runs, and still lets the agent read', async () => {
+  const clickNames = ['browser_click', 'kilo_browser_click'];
+
+  it.each(clickNames)('refuses an agent %s, and still lets the agent read', async toolName => {
     const { codes, runtime } = createScriptingHarness();
     const origin = 'https://example.com';
     const caller: BrowserCaller = {
@@ -128,7 +130,7 @@ describe('a browser that can neither hold nor pause a download', () => {
         arguments: { target: 'button.go' },
         caller,
         tabId: TAB_ID,
-        toolName: 'browser_click',
+        toolName,
       })
     ).resolves.toStrictEqual({
       kind: 'result',

@@ -43,31 +43,43 @@ const isBoundedSchema = (inputSchema: unknown): boolean => {
     return false;
   }
 
+  const schema = normalizeInputSchema(inputSchema);
+
+  // No call can run a tool whose schema cannot be read.
+  if (schema === undefined) {
+    return false;
+  }
+
   const stack: { readonly depth: number; readonly value: unknown }[] = [
-    { depth: 0, value: normalizeInputSchema(inputSchema) },
+    { depth: 0, value: schema },
   ];
-  let nodes = 0;
+  let nodes = 1;
   let length = 0;
+  /** Counts a string as the gateway receives it: a control character takes six characters there. */
+  const fitsText = (text: string): boolean => {
+    length += text.length > MAX_WEB_MCP_SCHEMA_LENGTH ? text.length : JSON.stringify(text).length;
+
+    return length <= MAX_WEB_MCP_SCHEMA_LENGTH;
+  };
 
   for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
     const { depth, value } = entry;
 
-    nodes += 1;
-
-    if (nodes > MAX_WEB_MCP_SCHEMA_NODES || depth > MAX_WEB_MCP_SCHEMA_DEPTH) {
+    if (depth > MAX_WEB_MCP_SCHEMA_DEPTH) {
       return false;
     }
 
     if (value instanceof Object) {
       for (const [key, child] of Object.entries(value)) {
-        length += key.length;
+        nodes += 1;
+
+        if (nodes > MAX_WEB_MCP_SCHEMA_NODES || !fitsText(key)) {
+          return false;
+        }
+
         stack.push({ depth: depth + 1, value: child });
       }
-    } else {
-      length += String(value).length;
-    }
-
-    if (length > MAX_WEB_MCP_SCHEMA_LENGTH) {
+    } else if (!fitsText(String(value))) {
       return false;
     }
   }

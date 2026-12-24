@@ -642,6 +642,17 @@ const readProbePayload = <Parsed>(
  */
 export const MAX_HIDDEN_TEXT_NODES = 5000;
 
+/**
+ * Hands one closed shadow root to the probe's isolated world, which page script
+ * cannot reach: script never sees a closed root on its own, only the debugger
+ * can name it. The hidden-text probe reads the roots kept here by their host.
+ */
+const KEEP_CLOSED_ROOT_FUNCTION = `function () {
+  globalThis.__kiloClosedRoots = globalThis.__kiloClosedRoots || new WeakMap();
+  globalThis.__kiloClosedRoots.set(this.host, this);
+}`;
+
+/** `unseen` in its answer says that a candidate was found nowhere the probe can look, so a closed shadow root may show it. */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
   var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
@@ -674,8 +685,24 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     }
     return out;
   };
+  var CLOSED_ROOTS = globalThis.__kiloClosedRoots;
+  var closedRootOf = function (element) { return (CLOSED_ROOTS && element && CLOSED_ROOTS.get(element)) || null; };
+  var closedSlots = new Map();
+  var closedSlotOf = function (node) {
+    var shadow = closedRootOf(node.parentElement);
+    if (shadow === null) { return null; }
+    var assigned = closedSlots.get(shadow);
+    if (assigned === undefined) {
+      assigned = new Map();
+      closedSlots.set(shadow, assigned);
+      shadow.querySelectorAll('slot').forEach(function (slot) {
+        slot.assignedNodes().forEach(function (shown) { assigned.set(shown, slot); });
+      });
+    }
+    return assigned.get(node) || null;
+  };
   var renderedParentOf = function (node) {
-    return node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+    return node.assignedSlot || closedSlotOf(node) || node.parentElement || (node.parentNode && node.parentNode.host) || null;
   };
   var styles = new Map();
   var styleOf = function (element) {
@@ -796,7 +823,8 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var roots = [root];
   var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
   var visitElement = function (element) {
-    if (element.shadowRoot) { roots.push(element.shadowRoot); }
+    var shadow = element.shadowRoot || closedRootOf(element);
+    if (shadow) { roots.push(shadow); }
     for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
       var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
       var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
@@ -863,11 +891,16 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify({ hidden: HIDDEN });
+  var unseen = false;
+  CANDIDATES.forEach(function (candidate) {
+    if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) { unseen = true; }
+  });
+  return JSON.stringify(unseen ? { hidden: HIDDEN, unseen: true } : { hidden: HIDDEN });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
+  readonly unseen: boolean;
 }
 
 const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
@@ -876,12 +909,123 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
   }
 
   const { hidden } = value;
+  const unseen = value['unseen'] === true;
 
   if (hidden === undefined) {
-    return {};
+    return { unseen };
   }
 
-  return isStringArray(hidden) ? { hidden } : undefined;
+  return isStringArray(hidden) ? { hidden, unseen } : undefined;
+};
+
+/** The backend node ids of the closed shadow roots in one frame's own document, from a pierced `DOM.describeNode`. */
+const closedShadowRootsOf = (documentNode: unknown): readonly number[] => {
+  const found: number[] = [];
+  const pending: unknown[] = [documentNode];
+
+  while (pending.length > 0) {
+    const node = pending.pop();
+
+    if (isRecord(node)) {
+      if (node['shadowRootType'] === 'closed' && isNumber(node['backendNodeId'])) {
+        found.push(node['backendNodeId']);
+      }
+
+      // A hosted frame's `contentDocument` is left out: that frame has a probe of its own.
+      for (const list of [node['children'], node['shadowRoots']]) {
+        if (Array.isArray(list)) {
+          for (const child of list as readonly unknown[]) {
+            pending.push(child);
+          }
+        }
+      }
+    }
+  }
+
+  return found;
+};
+
+const remoteObjectIdOf = (response: unknown, key: 'object' | 'result'): string | undefined => {
+  const remote = isRecord(response) ? response[key] : undefined;
+
+  return isRecord(remote) && isString(remote['objectId']) ? remote['objectId'] : undefined;
+};
+
+/**
+ * The hidden-text answer once the frame's closed shadow roots are readable, or
+ * `undefined` when it has none. Asked only for a frame whose first answer left
+ * a printed name unseen, because naming the roots reads the whole document.
+ */
+const readHiddenTextInClosedRoots = async ({
+  candidates,
+  frameId,
+  session,
+  sessionId,
+}: {
+  readonly candidates: readonly string[];
+  readonly frameId: string;
+  readonly session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>;
+  readonly sessionId: string | undefined;
+}): Promise<HiddenTextPayload | undefined> => {
+  const contextId = isolatedWorldCacheOf(session).peek(frameId, sessionId);
+
+  if (contextId === undefined) {
+    return undefined;
+  }
+
+  try {
+    const documentId = remoteObjectIdOf(
+      await session.send('Runtime.evaluate', { contextId, expression: 'document' }, sessionId),
+      'result'
+    );
+
+    if (documentId === undefined) {
+      return undefined;
+    }
+
+    const described: unknown = await session.send(
+      'DOM.describeNode',
+      { depth: -1, objectId: documentId, pierce: true },
+      sessionId
+    );
+    const roots = closedShadowRootsOf(isRecord(described) ? described['node'] : undefined);
+
+    if (roots.length === 0) {
+      return undefined;
+    }
+
+    await Promise.all(
+      roots.map(async backendNodeId => {
+        const objectId = remoteObjectIdOf(
+          await session.send(
+            'DOM.resolveNode',
+            { backendNodeId, executionContextId: contextId },
+            sessionId
+          ),
+          'object'
+        );
+
+        if (objectId !== undefined) {
+          await session.send(
+            'Runtime.callFunctionOn',
+            { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId },
+            sessionId
+          );
+        }
+      })
+    );
+  } catch {
+    // The frame is gone or changed under the read: the first answer stands.
+    return undefined;
+  }
+
+  return readProbePayloadInContext(
+    session,
+    contextId,
+    hiddenTextProbeExpression(candidates),
+    parseHiddenTextPayload,
+    sessionId
+  );
 };
 
 /**
@@ -907,8 +1051,12 @@ export const readFrameHiddenText = async (
       parseHiddenTextPayload,
       sessionId
     );
+    const closed =
+      payload?.unseen === true
+        ? await readHiddenTextInClosedRoots({ candidates, frameId, session, sessionId })
+        : undefined;
 
-    return new Set((payload?.hidden ?? []).filter(text => text !== ''));
+    return new Set(((closed ?? payload)?.hidden ?? []).filter(text => text !== ''));
   } catch {
     return new Set();
   }
@@ -1029,9 +1177,13 @@ export const readFrameAgentProbes = async (
     retryFrameId
   );
   const [hidden, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
+  const closed =
+    hidden?.unseen === true
+      ? await readHiddenTextInClosedRoots({ candidates, frameId, session, sessionId })
+      : undefined;
 
   return {
-    hiddenText: new Set((hidden?.hidden ?? []).filter(text => text !== '')),
+    hiddenText: new Set(((closed ?? hidden)?.hidden ?? []).filter(text => text !== '')),
     sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
   };
 };

@@ -155,9 +155,16 @@ export const readState = async (api: SessionStorageApi | undefined): Promise<Hol
   }
 };
 
+/** The record without its approvals: a restarted worker still guards every tab and owes every report, and arms nothing. */
+const withoutNeeds = (state: HoldState): HoldState =>
+  Object.fromEntries(
+    Object.entries(state).map(([session, { owed, tabs }]) => [session, { owed, tabs }])
+  );
+
 /**
  * Writes the whole record. A write that fails leaves the previous record, which may still arm an approval this
- * worker has spent, so the record is emptied instead: a restarted worker then owns fewer tabs and arms nothing.
+ * worker has spent, so the last attempt drops the approvals. It keeps the tabs: a restarted worker that knew none
+ * would let every download of the agent through.
  */
 export const writeState = async (
   api: SessionStorageApi | undefined,
@@ -167,14 +174,14 @@ export const writeState = async (
     return;
   }
 
-  for (const record of [state, state, {}]) {
+  for (const record of [state, state, withoutNeeds(state)]) {
     try {
       // eslint-disable-next-line no-await-in-loop -- each attempt runs only after the previous one failed
       await api.setItem(DOWNLOAD_HOLD_STATE_KEY, record);
 
       return;
     } catch {
-      // The next attempt writes again, and the last one writes the smallest record there is.
+      // The next attempt writes again, and the last one writes a smaller record.
     }
   }
 };

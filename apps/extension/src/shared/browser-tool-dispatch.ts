@@ -87,7 +87,7 @@ export type BrowserToolHandler = (
 
 const dispatchArgumentsSchema = z.record(z.string(), z.unknown());
 
-const toUpstreamToolName = (name: string): string =>
+export const toUpstreamToolName = (name: string): string =>
   name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 const readToolOptions = (options: BrowserToolDispatchOptions): BrowserReadToolOptions => ({

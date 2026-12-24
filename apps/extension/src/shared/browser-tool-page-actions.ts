@@ -877,18 +877,23 @@ const runNavigateBack = async (
     return fail('There is no previous page in the history.');
   }
 
+  if (previous.url === undefined) {
+    return fail('Going back is blocked: the browser does not name the previous page.');
+  }
+
+  // A tab opened blank can go back to its blank start, which no grant can name; every other destination follows the navigate rules.
+  const isBlankStart = previous.url === 'about:blank';
   const granted =
     options.agentAccess !== undefined &&
     grantsOrigin(options.agentAccess.navigateOrigins, previous.url);
 
-  if (options.agentAccess !== undefined && !granted) {
+  if (options.agentAccess !== undefined && !granted && !isBlankStart) {
     return fail(
       `Going back to ${toBrowserOrigin(previous.url) ?? 'the previous page'} needs a navigate grant for that origin (blocked).`
     );
   }
 
-  // A tab opened blank can go back to its blank start; every other destination follows the navigate rules.
-  if (previous.url !== undefined && previous.url !== 'about:blank') {
+  if (!isBlankStart) {
     const validation = validateNavigationUrl(previous.url, granted);
 
     if (!validation.ok) {

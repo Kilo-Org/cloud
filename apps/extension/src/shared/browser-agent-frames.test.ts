@@ -304,6 +304,7 @@ describe('a page that changes while it is read', () => {
 
     expect(capture.text).toContain('- button "Submit" [ref=e2]');
     expect(capture.text).not.toContain('marker-42');
+    expect(capture.text).toContain('[origin withheld: https://evil.example.com]');
     expect(capture.readableFrameIds).toStrictEqual(['main']);
   });
 

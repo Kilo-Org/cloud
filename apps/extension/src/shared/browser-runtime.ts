@@ -88,7 +88,7 @@ import {
   watchForDialog,
   withModalState,
 } from './browser-tool-dialog';
-import { runKiloBrowserTool } from './browser-tool-dispatch';
+import { runKiloBrowserTool, toUpstreamToolName } from './browser-tool-dispatch';
 import type { BrowserToolDispatchOptions } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
 import type {
@@ -97,6 +97,7 @@ import type {
   BrowserToolSession,
   BrowserToolTabsApi,
 } from './browser-tool-session';
+import { AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
 import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
@@ -1036,6 +1037,8 @@ const createTabResponseInterceptor = (
   let ownerSession: string | undefined = undefined;
   let ownedArmIncarnation = 0;
   let activeStopped: InterceptedStop[] | undefined = undefined;
+  /** How often this interceptor was armed: request ids from before the last arm mean nothing after it. */
+  let arms = 0;
   let disarmed = false;
   let disarmPromise: Promise<void> | undefined = undefined;
   const disarmSignal = Promise.withResolvers<void>();
@@ -1099,23 +1102,27 @@ const createTabResponseInterceptor = (
 
   const answer = async (pause: DownloadResponsePause): Promise<void> => {
     const sniffed = needsBodySniff(pause);
+    // The call this pause belongs to: reading the body can outlast it, and the next call has a ledger of its own.
+    const armedAs = arms;
+    const ledger = activeStopped;
+    const owner = ownerSession;
     // A redirect's headers describe the hop, not the followed response: only a terminal response can be a file.
     const failed = sniffed
       ? await bodyIsDownload(pause)
       : pause.redirect !== true && isDownloadResponse(pause);
 
     // The settle reads this set to know a Document was decided, so a sniffed one joins only once it is.
-    if (sniffed) {
+    if (sniffed && armedAs === arms) {
       rememberIn(answeredIds, pauseIds(pause));
     }
 
     if (failed) {
       const stop = { filename: downloadResponseName(pause), url: pause.url };
 
-      if (activeStopped === undefined) {
-        onLateStopped(ownerSession, stop);
+      if (ledger === undefined || ledger !== activeStopped) {
+        onLateStopped(owner, stop);
       } else {
-        activeStopped.push(stop);
+        ledger.push(stop);
       }
     }
 
@@ -1212,6 +1219,7 @@ const createTabResponseInterceptor = (
         return false;
       }
 
+      arms += 1;
       ownerSession = owner;
       ownedArmIncarnation = incarnation;
       activeStopped = active ? [] : undefined;
@@ -4688,18 +4696,6 @@ export const createBrowserRuntime = ({
     });
   };
 
-  const claimTab = async ({ caller, from, tabId }: BrowserTabClaimInput): Promise<boolean> => {
-    // The handover runs before the acquire, in one message.
-    // An agent's tab is never freed for someone else without a confirmation.
-    if (from?.kind === 'panel') {
-      leases.release(tabId, from);
-    }
-
-    const lease = await leases.acquire(tabId, caller);
-
-    return lease.kind === 'granted';
-  };
-
   const liveSessionOwner = (tabId: number): TabSessionOwner | undefined => {
     const sessionHandle = groups.sessionForTab(tabId);
 
@@ -4716,6 +4712,38 @@ export const createBrowserRuntime = ({
     return { sessionHandle, ...(title === undefined || title === '' ? {} : { title }) };
   };
 
+  const claimTab = async ({ caller, from, tabId }: BrowserTabClaimInput): Promise<boolean> => {
+    // A restarted worker learns which tabs belong to a session from the stored groups.
+    await restoreSessions();
+
+    const owner = liveSessionOwner(tabId);
+
+    if (from?.kind !== 'panel') {
+      const lease = await leases.acquire(tabId, caller, { owner });
+
+      return lease.kind === 'granted';
+    }
+
+    // An agent's tab is never freed for someone else without a confirmation: a panel that hands one over holds it
+    // Already, which is what its own confirmed take-over left behind.
+    if (owner !== undefined) {
+      const held = await leases.acquire(tabId, from, {
+        owner,
+        signal: AbortSignal.timeout(AGENT_TAB_WAIT_MS),
+      });
+
+      if (held.kind !== 'granted') {
+        return false;
+      }
+    }
+
+    // The handover runs before the acquire, in one message.
+    leases.release(tabId, from);
+    const lease = await leases.acquire(tabId, caller);
+
+    return lease.kind === 'granted';
+  };
+
   const runTool = async ({
     agent,
     arguments: toolArguments,
@@ -4726,8 +4754,11 @@ export const createBrowserRuntime = ({
     tabId,
     takeOver,
     title,
-    toolName,
+    toolName: requestedToolName,
   }: BrowserToolRunInput): Promise<BrowserToolRunOutcome> => {
+    // The dispatch accepts the panel's `kilo_` spelling too. Every check below reads one name, so an alias cannot
+    // Skip the gate or a download guard; only the texts a caller reads keep the name it used.
+    const toolName = toUpstreamToolName(requestedToolName);
     const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
     // The incarnation this call observes: its arms and deferred cleanup belong to it alone, across a close or reopen.
     const callerIncarnation = callerSession === undefined ? 0 : sessionIncarnation(callerSession);
@@ -4874,11 +4905,19 @@ export const createBrowserRuntime = ({
     // A call still queued behind another one has no hook a take-over could fire, so the lease itself says whether an
     // Agent's tab went to someone else while the call waited.
     const lostTab = (): boolean => {
-      const holder = caller.kind === 'agent' ? leases.holder(tabId)?.key : undefined;
+      if (taken || sessionClosed()) {
+        return true;
+      }
 
-      return (
-        taken || sessionClosed() || (holder !== undefined && holder !== browserCallerKey(caller))
-      );
+      if (caller.kind !== 'agent') {
+        return false;
+      }
+
+      const holder = leases.holder(tabId)?.key;
+
+      // A panel that took the tab can have released it again, which leaves no holder: this call's lease is gone either
+      // Way. A tab that left the session's group has no holder too, and the caller answers for that itself.
+      return holder === undefined ? accessAllowed(tabId) : holder !== browserCallerKey(caller);
     };
 
     return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
@@ -5003,7 +5042,11 @@ export const createBrowserRuntime = ({
         const dialogRefusal = (dialog: BrowserToolDialog): BrowserToolRunOutcome => ({
           kind: 'result',
           result: {
-            error: dialogRefusalText(dialog, toolName, dialogReading(dialog, agentContext)),
+            error: dialogRefusalText(
+              dialog,
+              requestedToolName,
+              dialogReading(dialog, agentContext)
+            ),
             ok: false,
           },
         });
@@ -5019,7 +5062,8 @@ export const createBrowserRuntime = ({
         // Navigate on the tab it opened), and the token must still bind the call the model has to repeat.
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
-        const stepToolName = stepInput?.toolName ?? toolName;
+        const stepToolName =
+          stepInput === undefined ? toolName : toUpstreamToolName(stepInput.toolName);
         const stepHash = hashStepTokenArguments(stepArgumentsRecord);
         // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
         const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
@@ -5544,7 +5588,7 @@ export const createBrowserRuntime = ({
                 cancelled: () => taken,
               });
         const runIsTranslation = reusedTab !== undefined || openedForStep !== undefined;
-        const runToolName = runIsTranslation ? 'browser_navigate' : toolName;
+        const runToolName = runIsTranslation ? 'browser_navigate' : requestedToolName;
         const runArguments = runIsTranslation ? { url: stepUrl ?? '' } : toolArguments;
         /**
          * The origin this call's navigation was approved for, or `undefined` when the call sent none: a
@@ -6344,7 +6388,7 @@ export const createBrowserRuntime = ({
         if (dialogAfterCall !== undefined) {
           const modalState = modalStateText(
             dialogAfterCall,
-            toolName,
+            requestedToolName,
             dialogReading(dialogAfterCall, agentContext)
           );
 
@@ -6558,7 +6602,7 @@ export const createBrowserRuntime = ({
             result: {
               error: dialogRefusalText(
                 blocking,
-                toolName,
+                requestedToolName,
                 dialogReading(
                   blocking,
                   caller.kind === 'agent' ? (agent ?? { authorized: [] }) : undefined
@@ -6630,7 +6674,11 @@ export const createBrowserRuntime = ({
       await interceptHydration.promise;
     }
 
-    const lease = await leases.acquire(tabId, caller);
+    if (caller.kind !== 'agent') {
+      await restoreSessions();
+    }
+
+    const lease = await leases.acquire(tabId, caller, { owner: liveSessionOwner(tabId) });
 
     if (lease.kind !== 'granted') {
       return { error: TAB_BUSY_ERROR, ok: false };
@@ -6743,6 +6791,11 @@ export const createBrowserRuntime = ({
       return;
     }
 
+    // A session already in memory is read without an await: its popup must be registered before anything else runs.
+    if (groups.sessionForTab(openerTabId) === undefined) {
+      await restoreSessions();
+    }
+
     const openerSession = groups.sessionForTab(openerTabId);
 
     if (openerSession === undefined) {
@@ -6759,11 +6812,22 @@ export const createBrowserRuntime = ({
 
     // Without the hold the opener's response interceptor is the guard, and a popup's first document can already be
     // The file, so the popup gets its own interceptor before anything else happens to it.
-    if (tabInterceptors.get(openerTabId)?.ownedBy(openerSession) === true) {
-      void armTabInterceptor(tabId, openerSession, {
-        active: false,
-        incarnation: sessionIncarnation(openerSession),
-      });
+    const incarnation = sessionIncarnation(openerSession);
+    /** An idle disarm only parks the opener's guard, and a woken worker knows it once the record is read. */
+    const openerGuarded = (): boolean =>
+      tabInterceptors.get(openerTabId)?.ownedBy(openerSession) === true ||
+      dormantInterceptors.get(openerTabId)?.ownerSession === openerSession;
+
+    if (openerGuarded()) {
+      void armTabInterceptor(tabId, openerSession, { active: false, incarnation });
+    } else if (responseInterceptPersistence !== undefined && !interceptStateHydrated) {
+      void (async () => {
+        await interceptHydration.promise;
+
+        if (openerGuarded()) {
+          await armTabInterceptor(tabId, openerSession, { active: false, incarnation });
+        }
+      })();
     }
 
     const groupId = groups

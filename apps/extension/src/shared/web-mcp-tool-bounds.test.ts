@@ -50,4 +50,18 @@ describe('webMCP definition bounds', () => {
       'search_page',
     ]);
   });
+
+  it('counts a schema as the gateway receives it, and lists no tool whose schema it cannot read', () => {
+    const tools = [
+      createTool(),
+      createTool({ inputSchema: { description: '\u0000'.repeat(20_000) }, name: 'escaped' }),
+      createTool({ inputSchema: { enum: Array.from({ length: 6000 }, () => 1) }, name: 'wide' }),
+      createTool({ inputSchema: 'not valid json', name: 'bad_json' }),
+      createTool({ inputSchema: '[1]', name: 'array_schema' }),
+    ];
+
+    expect(readableWebMcpTools(tools, [origin]).map(tool => tool.name)).toStrictEqual([
+      'search_page',
+    ]);
+  });
 });

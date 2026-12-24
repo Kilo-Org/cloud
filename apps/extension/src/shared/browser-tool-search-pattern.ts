@@ -6,6 +6,8 @@
  */
 
 const MAX_PATTERN_LENGTH = 500;
+/** One more unbounded repeat leaves too little text to test at {@link MAX_STEPS_PER_LINE}. */
+const MAX_UNBOUNDED_REPEATS = 3;
 /** Largest finite repeat count: a bigger one only makes the compiled program huge. */
 const MAX_REPEAT = 1000;
 /** Matcher steps one line may cost in the worst case, which is well under a second. */
@@ -145,6 +147,10 @@ const testedLength = (source: string, unicode: boolean): number | undefined => {
     }
   }
 
+  if (unbounded > MAX_UNBOUNDED_REPEATS) {
+    return undefined;
+  }
+
   choices *= groups[0]?.alternatives ?? 1;
 
   // The match start is one more free position, so `n` repeats place `n + 1` ordered positions in the text.
@@ -157,7 +163,7 @@ const testedLength = (source: string, unicode: boolean): number | undefined => {
 
   const length = Math.floor(((orderings * MAX_STEPS_PER_LINE) / choices) ** (1 / positions));
 
-  return length < MIN_TESTED_LENGTH ? undefined : length;
+  return Number.isFinite(length) && length >= MIN_TESTED_LENGTH ? length : undefined;
 };
 
 /**

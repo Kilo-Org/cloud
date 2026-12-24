@@ -611,9 +611,36 @@ export const runIsolatedAgentProbe = (
 
       return out;
     };
+    const closedSlots = new Map<ShadowRoot, Map<Node, Element>>();
+    // `assignedSlot` names no slot inside a closed shadow root; the host's root still says which nodes each one shows.
+    const closedSlotOf = (node: Node): Element | null => {
+      const host = node.parentElement;
+      const shadow = host === null ? null : shadowRootOf(host);
+
+      if (shadow === null) {
+        return null;
+      }
+
+      let assigned = closedSlots.get(shadow);
+
+      if (assigned === undefined) {
+        assigned = new Map<Node, Element>();
+        closedSlots.set(shadow, assigned);
+
+        for (const slot of shadow.querySelectorAll('slot')) {
+          for (const shown of slot.assignedNodes()) {
+            assigned.set(shown, slot);
+          }
+        }
+      }
+
+      return assigned.get(node) ?? null;
+    };
     // The element a node renders in: its slot, its parent, or the host of the shadow root it sits at the top of.
     const renderedParentOf = (node: Node): Element | null => {
-      const slot = (node as Node & { readonly assignedSlot?: Element | null }).assignedSlot ?? null;
+      const slot =
+        (node as Node & { readonly assignedSlot?: Element | null }).assignedSlot ??
+        closedSlotOf(node);
       const parent = node.parentNode as (ParentNode & { readonly host?: Element }) | null;
 
       return slot ?? node.parentElement ?? parent?.host ?? null;

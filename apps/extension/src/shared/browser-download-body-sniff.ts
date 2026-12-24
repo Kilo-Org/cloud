@@ -6,8 +6,15 @@
 /** The bytes Chromium's sniffer reads before it settles on a media type. */
 const SNIFFED_BODY_BYTES = 1445;
 
-/** Text formats Chrome saves although their bytes are printable. */
-const SAVED_SIGNATURES: readonly string[] = ['%!PS-Adobe-', 'MZ'];
+/** Formats Chrome names from their first bytes and saves, although those bytes can all be printable. */
+const SAVED_SIGNATURES: readonly string[] = [
+  '%!PS-Adobe-',
+  'MZ',
+  '.RMF',
+  'II*',
+  'I I',
+  '\u00D7\u00CD\u00C6\u009A',
+];
 
 /**
  * The leading bytes of the binary formats Chrome sniffs and renders for a

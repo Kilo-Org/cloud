@@ -36,7 +36,8 @@ export interface TabSessionOwner {
  *   the tab from, whose in-flight call the runtime ends with `tab_taken`.
  * - `busy`: the wait ran out (`tab_busy`). Non-panel callers (agents and
  *   workflow runs) time out after `AGENT_TAB_WAIT_MS`; a dropped queue slot
- *   for a disposed caller or an aborted wait also lands here.
+ *   for a disposed caller or an aborted wait also lands here, and so does a
+ *   workflow run on a free tab that a live session owns.
  * - `needs_take_over`: a panel asked for a tab an agent holds or a live
  *   session owns. The panel must show its confirmation and ask again with
  *   `takeOver`.
@@ -479,6 +480,11 @@ export const createTabLeaseRegistry = ({
 
         // No call of the session is in flight to end, so its next call is the one that learns the page moved on.
         takenBetweenCalls.set(tabId, owner.sessionHandle);
+      }
+
+      // A workflow run has nobody to ask for the take-over: only a panel that already holds the tab can hand it over.
+      if (caller.kind === 'workflow' && owner !== undefined) {
+        return { kind: 'busy' };
       }
 
       grant(tabId, caller, options?.title);

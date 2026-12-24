@@ -3908,6 +3908,8 @@ export const createBrowserToolSession = ({
    * The origin of the document a granted script is about to run in, read in the
    * content-script world the page cannot forge, or `undefined` when the caller
    * holds no grant for it any more: the page can navigate after the gate read it.
+   * An opaque origin is `undefined` too, even under a pattern that matches it:
+   * two opaque documents look the same, so the script could not check its own.
    */
   const approvedDocumentOrigin = async (
     probe: IsolatedAgentProbe,
@@ -3918,6 +3920,7 @@ export const createBrowserToolSession = ({
     const origin = frames.find(frame => frame.id === String(frameId ?? MAIN_FRAME_ID))?.origin;
 
     return origin !== undefined &&
+      toBrowserOrigin(origin) !== undefined &&
       scriptOrigins.some(pattern => originPatternMatches(pattern, origin))
       ? origin
       : undefined;
@@ -3956,8 +3959,7 @@ export const createBrowserToolSession = ({
     }
 
     return runScriptingPageScript({
-      // The page names its own origin for a web document only: a local file's `location.origin` is `null`.
-      ...(expectedOrigin?.startsWith('http') === true ? { expectedOrigin } : {}),
+      ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
       ...(options.frameId === undefined ? {} : { frameId: options.frameId }),
       script,
       scriptingApi,

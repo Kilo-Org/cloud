@@ -28,6 +28,17 @@ const unresolvedTarget = (): Promise<undefined> =>
   // eslint-disable-next-line unicorn/no-useless-undefined -- the session contract's target resolution result is undefined
   Promise.resolve(undefined);
 
+/** A page whose one secret sits in a closed shadow root: the probe finds it once `keptRoots` were handed over. */
+const answerWithClosedRoot = (expression: unknown, keptRoots: number): Record<string, unknown> => {
+  if (expression === 'document') {
+    return { result: { objectId: 'document-1' } };
+  }
+
+  const answer = keptRoots === 0 ? { hidden: [], unseen: true } : { hidden: ['secret'] };
+
+  return { result: { value: JSON.stringify(answer) } };
+};
+
 const createSession = (
   handlers: Record<
     string,
@@ -1223,6 +1234,45 @@ describe('isolated-world caching', () => {
       ],
       hiddenText: ['secret'],
     });
+  });
+
+  it('asks again with the closed shadow roots only the debugger can name', async () => {
+    const kept: unknown[] = [];
+    const { session } = createSession({
+      'DOM.describeNode': () => ({
+        node: {
+          backendNodeId: 1,
+          children: [
+            {
+              backendNodeId: 2,
+              // A hosted frame is probed on its own.
+              contentDocument: { shadowRoots: [{ backendNodeId: 8, shadowRootType: 'closed' }] },
+              shadowRoots: [
+                {
+                  backendNodeId: 3,
+                  children: [{ shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] }],
+                  shadowRootType: 'open',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      'DOM.resolveNode': params => ({
+        object: { objectId: `node-${String(params?.['backendNodeId'])}` },
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': params => {
+        kept.push(params?.['objectId']);
+
+        return {};
+      },
+      'Runtime.evaluate': params => answerWithClosedRoot(params?.['expression'], kept.length),
+    });
+    const probes = await readFrameAgentProbes(session, 'main', ['secret']);
+
+    expect([...probes.hiddenText]).toStrictEqual(['secret']);
+    expect(kept).toStrictEqual(['node-4']);
   });
 
   it('keeps a surviving snapshot probe result when the other probe fails', async () => {

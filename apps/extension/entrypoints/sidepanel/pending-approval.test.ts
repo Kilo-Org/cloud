@@ -1882,6 +1882,52 @@ describe('pending approval lifecycle', () => {
     expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
   });
 
+  it('waits for a reload-path decision that starts while cleanup awaits an earlier one', async () => {
+    const memoryGate = Promise.withResolvers<void>();
+    const workflowGate = Promise.withResolvers<void>();
+    const memoryStarted = Promise.withResolvers<void>();
+    const workflowStarted = Promise.withResolvers<void>();
+    const storage = createStorage();
+    storage.values.set('local:kiloAgentWorkflows', []);
+    gateSetItemForKey(storage, {
+      gate: memoryGate.promise,
+      gatedKey: 'local:kiloAgentMemories',
+      onStart: () => {
+        memoryStarted.resolve();
+      },
+    });
+    gateSetItemForKey(storage, {
+      gate: workflowGate.promise,
+      gatedKey: 'local:kiloAgentWorkflows',
+      onStart: () => {
+        workflowStarted.resolve();
+      },
+    });
+    const atomStore = getDefaultStore();
+    const first = decidePendingApproval(atomStore, storage, 'memory', memoryDraft(), true);
+    await memoryStarted.promise;
+
+    let cleaned = false;
+    const cleanup = (async () => {
+      await clearPendingApproval(atomStore);
+      cleaned = true;
+    })();
+    const second = decidePendingApproval(atomStore, storage, 'workflow', workflowDraft(), true);
+    await workflowStarted.promise;
+    memoryGate.resolve();
+    await first;
+    for (let turn = 0; turn < 10; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each await yields one microtask turn
+      await Promise.resolve();
+    }
+    expect(cleaned).toBe(false);
+
+    workflowGate.resolve();
+    await expect(second).resolves.toMatchObject({ status: 'approved' });
+    await cleanup;
+    expect(cleaned).toBe(true);
+  });
+
   it('waits for an in-flight auto-approved write before completing account cleanup', async () => {
     const gate = Promise.withResolvers<void>();
     const writeStarted = Promise.withResolvers<void>();

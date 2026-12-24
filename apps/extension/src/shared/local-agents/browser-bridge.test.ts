@@ -864,6 +864,24 @@ describe('local agent browser bridge', () => {
     expect(fake.run).toStrictEqual([]);
   });
 
+  it.each(['kilo_browser_click', 'kilo_browser_evaluate', 'kilo_browser_take_screenshot'])(
+    'runs no %s, a name the contract does not offer',
+    async name => {
+      const fake = createFakeRuntime();
+      const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+      await openAndShare(bridge);
+
+      await expect(
+        bridge.callTool(CONTROLLER, { ...snapshotParams(), name })
+      ).resolves.toStrictEqual({
+        content: [{ text: `Unknown browser tool: ${name}.`, type: 'text' }],
+        isError: true,
+      });
+      expect(fake.run).toStrictEqual([]);
+    }
+  );
+
   it('returns an ordinary tool failure as an error result, not a protocol error', async () => {
     const fake = createFakeRuntime({
       outcome: () => ({ kind: 'result', result: { error: 'No element matches e99.', ok: false } }),

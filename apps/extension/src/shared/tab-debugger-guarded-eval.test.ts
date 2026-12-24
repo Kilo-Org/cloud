@@ -8,11 +8,17 @@ interface PageGlobals {
   readonly locationOrigin: string;
   /** The origin the document runs under. */
   readonly origin: string;
+  readonly protocol?: string;
   readonly topLevel: boolean;
 }
 
 /** Runs the injected guard's own source in a page with these globals. */
-const pageWith = ({ locationOrigin, origin, topLevel }: PageGlobals): BrowserScriptingApi => ({
+const pageWith = ({
+  locationOrigin,
+  origin,
+  protocol = 'https:',
+  topLevel,
+}: PageGlobals): BrowserScriptingApi => ({
   executeScript: async details => {
     const self = {};
     const run = new Function(
@@ -26,7 +32,7 @@ const pageWith = ({ locationOrigin, origin, topLevel }: PageGlobals): BrowserScr
       {
         result: await run(
           { origin, self, top: topLevel ? self : {} },
-          { location: { origin: locationOrigin } },
+          { location: { origin: locationOrigin, protocol } },
           details.args
         ),
       },
@@ -34,10 +40,10 @@ const pageWith = ({ locationOrigin, origin, topLevel }: PageGlobals): BrowserScr
   },
 });
 
-const evalIn = (globals: PageGlobals) =>
+const evalIn = (globals: PageGlobals, expectedOrigin = 'https://a.test') =>
   evalInTabWithScripting({
     code: 'return 7;',
-    expectedOrigin: 'https://a.test',
+    expectedOrigin,
     scriptingApi: pageWith(globals),
     tabId: 1,
   });
@@ -52,6 +58,21 @@ describe('the origin an injected script is guarded by', () => {
   it('refuses a sandboxed child frame, whatever its url spells', async () => {
     await expect(
       evalIn({ locationOrigin: 'https://a.test', origin: 'null', topLevel: false })
+    ).resolves.toMatchObject({ ok: false });
+  });
+
+  it('names a local file by its scheme, and refuses the page that replaced one', async () => {
+    await expect(
+      evalIn(
+        { locationOrigin: 'null', origin: 'null', protocol: 'file:', topLevel: true },
+        'file://'
+      )
+    ).resolves.toStrictEqual({ ok: true, value: 7 });
+    await expect(
+      evalIn(
+        { locationOrigin: 'https://b.test', origin: 'https://b.test', topLevel: true },
+        'file://'
+      )
     ).resolves.toMatchObject({ ok: false });
   });
 

@@ -116,6 +116,11 @@ const screenshotSchema = z.object({
 
 const IMAGE_DATA_URL = /^data:(?<mediaType>image\/(?:jpeg|png|webp));base64,/u;
 
+/** The only names an agent may call: the ones `tools.list` offers. The panel's `kilo_` spelling is not one of them. */
+const CONTRACT_TOOL_NAMES: ReadonlySet<string> = new Set(
+  BROWSER_TOOL_CONTRACT.map(tool => tool.name)
+);
+
 const argumentStringSchema = z.string().min(1);
 
 const NO_TAB_ERROR = 'This session has no tab yet. Navigate to a page first.';
@@ -539,6 +544,10 @@ export const createRuntimeBrowserBridge = ({
 
       await runtime().restoreSessions();
       const session = assertLive(input.sessionHandle);
+
+      if (!CONTRACT_TOOL_NAMES.has(parsed.data.name)) {
+        return { ...textContent(`Unknown browser tool: ${parsed.data.name}.`), isError: true };
+      }
 
       // Nothing can run it here: answered before the gate, so the CLI never asks for a grant it could not use.
       if (parsed.data.name === 'browser_run_code_unsafe') {

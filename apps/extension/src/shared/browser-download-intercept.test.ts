@@ -207,6 +207,10 @@ describe('the response pause', () => {
     ['an icon', '\u0000\u0000\u0001\u0000\u0001'],
     ['a WAVE file', 'RIFF\u0000\u0000\u0000\u0000WAVEfmt '],
     ['a program', 'MZ'],
+    ['a RealMedia file', '.RMF'],
+    ['a TIFF image', 'II*'],
+    ['an old TIFF image', 'I I'],
+    ['a Windows metafile', '\u00D7\u00CD\u00C6\u009A'],
   ])('reads %s as a file, because Chrome saves it when no header names it', (_name, bytes) => {
     expect(isDownloadBody(btoa(bytes), true)).toBe(true);
   });

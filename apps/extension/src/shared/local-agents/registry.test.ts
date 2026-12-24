@@ -651,7 +651,7 @@ describe('controller registry', () => {
     await expect(lookup).resolves.toStrictEqual({ kind: 'stopped' });
   });
 
-  it('keeps only the most recent refusals', async () => {
+  it('keeps every refusal, however many the user made', async () => {
     const { registry } = createRegistry();
     const controllerIds = [
       CONTROLLER_ID,
@@ -664,7 +664,7 @@ describe('controller registry', () => {
 
     await expect(
       registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' })
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
     await expect(
       registry.registerController({ controllerId: SECOND_CONTROLLER_ID, transport: 'native' })
     ).resolves.toBe(false);

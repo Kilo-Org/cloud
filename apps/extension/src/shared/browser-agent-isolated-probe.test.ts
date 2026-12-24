@@ -209,6 +209,16 @@ describe('what a page can hide from the isolated probe', () => {
 
     expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
   });
+
+  it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
+    const page = '<x-card>Slotted text<b>Slotted child</b></x-card><p>Shown text</p>';
+    const answer = runInPage(page, 'hidden-text', {
+      ...closedCard('<div style="opacity: 0"><slot></slot></div>'),
+      selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+  });
 });
 
 describe('isolated agent probe in the page', () => {

@@ -923,13 +923,13 @@ const runGuardedEval = async (
   expectedOrigin: string
 ): Promise<GuardedEvalEnvelope> => {
   try {
-    const locationOrigin =
+    const pageLocation =
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- page-side function probing the page's document global; no narrower module type crosses the serialization boundary.
-      typeof document === 'object' && document !== null && document.location !== undefined
-        ? document.location.origin
-        : undefined;
+      typeof document === 'object' && document !== null ? document.location : undefined;
+    // A local file's `location.origin` is `null`, and its grant names every file at once.
+    const urlOrigin = pageLocation?.protocol === 'file:' ? 'file://' : pageLocation?.origin;
     // A child frame runs under its own origin, whatever its url spells: a srcdoc frame inherits its parent's and a sandboxed one has none. The tab's own document is granted by url.
-    const documentOrigin = globalThis.self === globalThis.top ? locationOrigin : globalThis.origin;
+    const documentOrigin = globalThis.self === globalThis.top ? urlOrigin : globalThis.origin;
     if (documentOrigin !== expectedOrigin) {
       return {
         error: `Origin mismatch: expected ${expectedOrigin}, got ${String(documentOrigin)}.`,

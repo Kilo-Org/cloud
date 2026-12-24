@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the partial native mocks and hover-all harness share one module-mock boundary */
 import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { type Mock, vi } from 'vitest';
@@ -28,9 +29,20 @@ type LiveRowState = {
     | {
         status: string | null;
         status_updated_at: string | null;
+        last_activity_at?: string | null;
+        updated_at?: string | null;
         total_cost_microdollars: number | null;
+        latest_run_status?: string | null;
+        latest_run_terminal_at?: string | null;
       }
     | undefined;
+};
+
+type CapturedQueryOptions = {
+  queryKey: readonly string[];
+  enabled?: boolean;
+  refetchInterval?: number | false | ((query: { state: { data: unknown } }) => number | false);
+  refetchIntervalInBackground?: boolean;
 };
 
 /** Controllable query results plus the spy the native rename prompt uses. */
@@ -38,6 +50,8 @@ const holder = vi.hoisted(
   (): {
     transcript: TranscriptState;
     row: LiveRowState;
+    transcriptOptions: CapturedQueryOptions | undefined;
+    rowOptions: CapturedQueryOptions | undefined;
     platformOS: 'ios' | 'android';
     prompt: ReturnType<typeof vi.fn>;
     announceForA11y: ReturnType<typeof vi.fn>;
@@ -59,6 +73,8 @@ const holder = vi.hoisted(
         refetch: vi.fn<() => void>(),
       },
       row: { data: undefined },
+      transcriptOptions: undefined,
+      rowOptions: undefined,
       platformOS: 'ios',
       prompt: vi.fn(),
       announceForA11y: vi.fn(),
@@ -79,8 +95,14 @@ export const previewState = holder;
 // The panel/overlay reads two queries; the key set by the tRPC mock below is
 // what tells them apart, so one controllable hook state serves both.
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey: readonly string[] }) =>
-    options.queryKey[0] === 'session-row' ? holder.row : holder.transcript,
+  useQuery: (options: CapturedQueryOptions) => {
+    if (options.queryKey[0] === 'session-row') {
+      holder.rowOptions = options;
+      return holder.row;
+    }
+    holder.transcriptOptions = options;
+    return holder.transcript;
+  },
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -352,11 +374,22 @@ export function resetPreviewHolder(): void {
   holder.transcript.error = null;
   holder.transcript.refetch.mockClear();
   holder.row.data = undefined;
+  holder.transcriptOptions = undefined;
+  holder.rowOptions = undefined;
   holder.platformOS = 'ios';
   holder.prompt.mockClear();
   holder.announceForA11y.mockClear();
   holder.requestA11yFocus.mockClear();
   holder.focusMoveHadNode.length = 0;
+}
+
+/** Evaluate the live row's refetch interval against the current controllable row. */
+export function liveRowRefetchInterval(): number | false | undefined {
+  const interval = holder.rowOptions?.refetchInterval;
+  if (typeof interval === 'function') {
+    return interval({ state: { data: holder.row.data } });
+  }
+  return interval;
 }
 
 export function resetPreviewStore(): void {

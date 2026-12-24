@@ -58,9 +58,17 @@ import {
 import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { SESSION_INGEST_WS_URL } from '@/lib/config';
+import {
+  type AuthenticatedOwner,
+  getAuthenticatedOwner,
+  isCurrentOwner,
+  subscribeAuthenticatedOwner,
+} from '@/lib/context-scope';
 import {
   presentedRaiseGate,
   readPresentedRaiseState,
@@ -182,6 +190,24 @@ const DEFAULT_POLL_INTERVAL_MS = 100;
  */
 const DEFAULT_MISSING_RAISE_SETTLE_MS = 1000;
 
+/** Whether the captured auth epoch and owner still describe the active account. */
+function isAuthFenceCurrent(authEpoch: number, owner: AuthenticatedOwner): boolean {
+  return !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(owner);
+}
+
+/**
+ * Whether the active account is consistent with the stored user id the
+ * interaction read. The owner's confirmed id and the current owner id may be
+ * null on a cold headless start; when present they must match the stored id.
+ */
+function ownerMatchesUserId(owner: AuthenticatedOwner, userId: string): boolean {
+  if (owner.userId !== null && owner.userId !== userId) {
+    return false;
+  }
+  const currentUserId = getAuthenticatedOwner().userId;
+  return currentUserId === null || currentUserId === userId;
+}
+
 export async function runNeedsInputInteraction({
   kiloSessionId,
   action,
@@ -189,6 +215,13 @@ export async function runNeedsInputInteraction({
   text,
   deps,
 }: NeedsInputInteractionInput): Promise<NeedsInputActionOutcome> {
+  const authEpoch = currentAuthEpoch();
+  const capturedOwner = getAuthenticatedOwner();
+  let isFenceCurrent = () => isAuthFenceCurrent(authEpoch, capturedOwner);
+  if (!isFenceCurrent()) {
+    return 'retryable';
+  }
+
   const replyText = text ?? '';
   // A reply with no answer text has nothing to send. Nothing is created and
   // the raise is untouched: the notification keeps its actions so the user can
@@ -208,6 +241,12 @@ export async function runNeedsInputInteraction({
   const waitBudgetMs = deps?.waitBudgetMs ?? DEFAULT_WAIT_BUDGET_MS;
   const pollIntervalMs = deps?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const missingRaiseSettleMs = deps?.missingRaiseSettleMs ?? DEFAULT_MISSING_RAISE_SETTLE_MS;
+  const fencedAck = (sessionId: string, status: string, statusUpdatedAt?: string | null): void => {
+    if (!isFenceCurrent()) {
+      return;
+    }
+    ack(sessionId, status, statusUpdatedAt);
+  };
 
   // The raise the notification offered. A card's Approve answers a permission
   // and a Reply answers a question; the status the answer names is the action's
@@ -221,6 +260,9 @@ export async function runNeedsInputInteraction({
   let ackRaiseId: string | null = raiseId ?? null;
   try {
     const session = await getSession(kiloSessionId);
+    if (!isFenceCurrent()) {
+      return 'retryable';
+    }
     organizationId = session.organization_id ?? undefined;
     // A row already reporting a different status has moved on from this raise:
     // its time names the next one, so the ack keeps the status alone.
@@ -229,14 +271,20 @@ export async function runNeedsInputInteraction({
     // The answer is sent only while the row waits on the raise the
     // notification presents; the ack names that raise.
     if (!rowWaitsOnPresentedRaise(session, raiseId)) {
-      ack(kiloSessionId, answeredStatus, ackRaiseId);
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
+      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
       return 'unavailable';
     }
   } catch (error) {
+    if (!isFenceCurrent()) {
+      return 'retryable';
+    }
     // A session the user can no longer see is stale, not retryable; every
     // other read failure (deadline, 5xx, offline) may succeed on a later tap.
     if (readTrpcErrorField(error, 'code') === 'NOT_FOUND') {
-      ack(kiloSessionId, answeredStatus, ackRaiseId);
+      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
       return 'unavailable';
     }
     return 'retryable';
@@ -244,13 +292,21 @@ export async function runNeedsInputInteraction({
 
   try {
     const userId = (await getUserId()) ?? '';
+    isFenceCurrent = () =>
+      isAuthFenceCurrent(authEpoch, capturedOwner) && ownerMatchesUserId(capturedOwner, userId);
+    if (!isFenceCurrent()) {
+      return 'retryable';
+    }
     const manager = createManager({ store, organizationId, userId });
     try {
       // The id arrives from the notification payload as a plain string; the
       // session read above proved it is a real session, which is the invariant
       // the branded type stands for.
       await manager.switchSession(kiloSessionId as KiloSessionId);
-      let requestId = await waitForPendingRequestId({
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
+      const wait = await waitForPendingRequestId({
         store,
         manager,
         action,
@@ -258,7 +314,12 @@ export async function runNeedsInputInteraction({
         sleep,
         waitBudgetMs,
         pollIntervalMs,
+        isCurrent: isFenceCurrent,
       });
+      if (wait.kind === 'aborted') {
+        return 'retryable';
+      }
+      let requestId = wait.kind === 'found' ? wait.requestId : null;
       if (requestId === null) {
         const resolution = await resolveMissingRequestId({
           store,
@@ -270,15 +331,19 @@ export async function runNeedsInputInteraction({
           pollIntervalMs,
           missingRaiseSettleMs,
           getSession,
+          isCurrent: isFenceCurrent,
           // A raise that cannot be answered ends the raise for the user: it
           // was answered elsewhere, or no agent ever asked it (a status-only
           // raise). Ack it so the Agents row and tab badge stop offering a tap
           // that can no longer do anything — the same clear a successful
           // answer performs.
           ackGone: () => {
-            ack(kiloSessionId, answeredStatus, ackRaiseId);
+            fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
           },
         });
+        if (!isFenceCurrent()) {
+          return 'retryable';
+        }
         if (resolution.kind === 'answered') {
           requestId = resolution.requestId;
         } else if (resolution.kind === 'ended') {
@@ -287,14 +352,26 @@ export async function runNeedsInputInteraction({
           return 'retryable';
         }
       }
-      const gate = await presentedRaiseGate({ getSession, kiloSessionId, action, raiseId, ack });
+      const gate = await presentedRaiseGate({
+        getSession,
+        kiloSessionId,
+        action,
+        raiseId,
+        ack: fencedAck,
+      });
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
       if (gate !== 'answer') {
         return gate;
       }
       await (action === 'approve'
         ? manager.respondToPermission(requestId, 'once')
         : manager.answerQuestion(requestId, [[replyText]]));
-      ack(kiloSessionId, answeredStatus, ackRaiseId);
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
+      fencedAck(kiloSessionId, answeredStatus, ackRaiseId);
       return 'ok';
     } finally {
       manager.destroy();
@@ -327,6 +404,11 @@ function readPendingRequestId(
  * (rather than an atom subscription) keeps the whole wait on the injectable
  * clock, so tests settle deterministically.
  */
+type PendingWaitResult =
+  | { kind: 'found'; requestId: string }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' };
+
 async function waitForPendingRequestId(args: {
   store: JotaiStore;
   manager: NeedsInputSessionManager;
@@ -335,19 +417,26 @@ async function waitForPendingRequestId(args: {
   sleep: (ms: number) => Promise<void>;
   waitBudgetMs: number;
   pollIntervalMs: number;
-}): Promise<string | null> {
-  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs } = args;
+  isCurrent: () => boolean;
+}): Promise<PendingWaitResult> {
+  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isCurrent } = args;
   const deadlineMs = now() + waitBudgetMs;
   for (;;) {
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
     const requestId = readPendingRequestId(store, manager, action);
     if (requestId !== null) {
-      return requestId;
+      return { kind: 'found', requestId };
     }
     if (now() >= deadlineMs) {
-      return null;
+      return { kind: 'timeout' };
     }
     // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
     await sleep(pollIntervalMs);
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
   }
 }
 
@@ -422,6 +511,8 @@ async function resolveMissingRequestId(args: {
   missingRaiseSettleMs: number;
   /** Fresh session read that yields the raise's current server-side status. */
   getSession: (kiloSessionId: string) => Promise<SessionRow>;
+  /** Whether the captured auth epoch and owner are still current. */
+  isCurrent: () => boolean;
   /** Clears the raise's attention once it is proven gone. */
   ackGone: () => void;
 }): Promise<
@@ -431,6 +522,7 @@ async function resolveMissingRequestId(args: {
     }
   | { kind: 'ended'; outcome: 'ok' | 'unavailable' }
   | { kind: 'retryable' }
+  | { kind: 'aborted' }
 > {
   const {
     store,
@@ -442,6 +534,7 @@ async function resolveMissingRequestId(args: {
     pollIntervalMs,
     missingRaiseSettleMs,
     getSession,
+    isCurrent,
     ackGone,
   } = args;
   const anyRaisePending = () =>
@@ -450,8 +543,14 @@ async function resolveMissingRequestId(args: {
 
   const polls = pollIntervalMs > 0 ? Math.ceil(missingRaiseSettleMs / pollIntervalMs) : 0;
   for (let poll = 0; poll < polls; poll += 1) {
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
     // eslint-disable-next-line no-await-in-loop -- bounded settle poll cadence
     await sleep(pollIntervalMs);
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
     const requestId = readPendingRequestId(store, manager, action);
     if (requestId !== null) {
       return { kind: 'answered', requestId };
@@ -461,15 +560,24 @@ async function resolveMissingRequestId(args: {
     }
   }
 
+  if (!isCurrent()) {
+    return { kind: 'aborted' };
+  }
   if (!liveSnapshotLanded(store, manager) || anyRaisePending()) {
     return { kind: 'retryable' };
   }
   const raiseState = await readPresentedRaiseState({ getSession, kiloSessionId, raiseId });
+  if (!isCurrent()) {
+    return { kind: 'aborted' };
+  }
   if (raiseState === 'unknown') {
     return { kind: 'retryable' };
   }
   if (raiseState === 'raised') {
     if (action === 'approve') {
+      if (!isCurrent()) {
+        return { kind: 'aborted' };
+      }
       ackGone();
       return { kind: 'ended', outcome: 'ok' };
     }
@@ -477,6 +585,9 @@ async function resolveMissingRequestId(args: {
     // raised and no question in the atoms, the raise may be a permission the
     // Approve control can still answer, so the actions stay.
     return { kind: 'retryable' };
+  }
+  if (!isCurrent()) {
+    return { kind: 'aborted' };
   }
   ackGone();
   return { kind: 'ended', outcome: 'unavailable' };
@@ -512,17 +623,64 @@ async function defaultSleep(ms: number): Promise<void> {
  * the in-app connection uses.
  */
 function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSessionManager {
-  return createMobileAgentSessionManager({
+  const capturedEpoch = currentAuthEpoch();
+  const capturedOwner = getAuthenticatedOwner();
+  const isCurrent = () =>
+    isAuthFenceCurrent(capturedEpoch, capturedOwner) &&
+    ownerMatchesUserId(capturedOwner, options.userId);
+  const connection = createUserWebConnection({
+    websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
+    getAuthToken: async () => {
+      if (!isCurrent()) {
+        throw new Error('Authenticated owner changed');
+      }
+      const result = await trpcClient.activeSessions.createWebTicket.mutate();
+      if (!isCurrent()) {
+        throw new Error('Authenticated owner changed');
+      }
+      return result.token;
+    },
+    lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
+  });
+  const manager = createMobileAgentSessionManager({
     store: options.store,
-    userWebConnection: createUserWebConnection({
-      websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
-      getAuthToken: async () => {
-        const result = await trpcClient.activeSessions.createWebTicket.mutate();
-        return result.token;
-      },
-      lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
-    }),
+    userWebConnection: connection,
     organizationId: options.organizationId,
     userId: options.userId,
   });
+  let tornDown = false;
+  let unsubscribeOwner: (() => void) | undefined = undefined;
+  let unsubscribeSignOut: (() => void) | undefined = undefined;
+  const teardown = () => {
+    if (tornDown) {
+      return;
+    }
+    tornDown = true;
+    unsubscribeOwner?.();
+    unsubscribeSignOut?.();
+    try {
+      manager.destroy();
+    } catch {
+      // Best-effort teardown: nothing downstream can act on a failure.
+    }
+    try {
+      connection.destroy();
+    } catch {
+      // Best-effort teardown: nothing downstream can act on a failure.
+    }
+  };
+  const onAuthChange = () => {
+    if (!isCurrent()) {
+      teardown();
+    }
+  };
+  unsubscribeOwner = subscribeAuthenticatedOwner(onAuthChange);
+  unsubscribeSignOut = subscribeSignOutActive(onAuthChange);
+  if (!isCurrent()) {
+    teardown();
+  }
+  return {
+    ...manager,
+    destroy: teardown,
+  };
 }

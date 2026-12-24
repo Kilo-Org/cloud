@@ -8,6 +8,7 @@ import { UserDeletionStepStatus, type UserDeletionTaskProgress } from '@kilocode
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
+  USER_DELETION_RATE_LIMIT_FALLBACK_MS,
   USER_DELETION_STOP_STARTING_RESERVE_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
@@ -72,7 +73,9 @@ export function classifyResponse(response: Response): DeletionHandlerOutcome {
   if (response.status === 429) {
     return {
       kind: 'rate_limited',
-      retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')) ?? 60_000,
+      retryAfterMs:
+        parseRetryAfterMs(response.headers.get('retry-after')) ??
+        USER_DELETION_RATE_LIMIT_FALLBACK_MS,
     };
   }
   return classifyHttpStatus(response.status);

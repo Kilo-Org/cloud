@@ -1,3 +1,4 @@
+import { USER_DELETION_RATE_LIMIT_FALLBACK_MS } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
 
 export function parseRetryAfterMs(header: string | null, now = Date.now()): number | null {
@@ -13,7 +14,7 @@ export function parseRetryAfterMs(header: string | null, now = Date.now()): numb
 
 export function classifyHttpStatus(status: number): DeletionHandlerOutcome {
   if (status === 429) {
-    return { kind: 'rate_limited', retryAfterMs: 60_000 };
+    return { kind: 'rate_limited', retryAfterMs: USER_DELETION_RATE_LIMIT_FALLBACK_MS };
   }
   if (status === 401 || status === 403) {
     return { kind: 'needs_attention', errorCode: `http_${status}` };

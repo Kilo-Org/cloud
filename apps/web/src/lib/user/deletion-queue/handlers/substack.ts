@@ -106,7 +106,6 @@ function reauthFailureOutcome(
         return { kind: 'manual_action_required', errorCode: 'credential_expired' };
       if (failure.status === 403)
         return { kind: 'manual_action_required', errorCode: 'substack_forbidden' };
-      if (failure.status === 429) return { kind: 'rate_limited', retryAfterMs: 60_000 };
       if (failure.status === 400 || failure.status === 422) {
         return { kind: 'manual_action_required', errorCode: 'substack_reauth_rejected' };
       }

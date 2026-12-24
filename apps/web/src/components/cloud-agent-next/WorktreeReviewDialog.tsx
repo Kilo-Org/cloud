@@ -88,6 +88,20 @@ function OverallSummaryField({
   }, [value]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const commitPending = () => commitRef.current();
+    const commitIfHidden = () => {
+      if (document.visibilityState === 'hidden') commitRef.current();
+    };
+    window.addEventListener('pagehide', commitPending);
+    document.addEventListener('visibilitychange', commitIfHidden);
+    return () => {
+      window.removeEventListener('pagehide', commitPending);
+      document.removeEventListener('visibilitychange', commitIfHidden);
+    };
+  }, []);
+
+  useEffect(() => {
     controls.current = {
       flush: () => commitRef.current(),
       cancel: () => cancelRef.current(),

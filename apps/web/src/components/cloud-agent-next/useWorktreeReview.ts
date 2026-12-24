@@ -235,6 +235,25 @@ export function useWorktreeReview({
       mounted.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const flush = () => {
+      void store.flushPersistence();
+      queueMicrotask(() => {
+        void store.flushPersistence();
+      });
+    };
+    const flushIfHidden = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flushIfHidden);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flushIfHidden);
+      void store.flushPersistence();
+    };
+  }, [store]);
 
   const sessions = useQuery({
     ...trpc.cliSessionsV2.list.queryOptions(

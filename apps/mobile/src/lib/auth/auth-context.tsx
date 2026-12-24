@@ -129,6 +129,57 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
  */
 export const preloadedAuthToken: Promise<string | null> = Promise.resolve(null);
 
+async function clearAccountScopedStores(): Promise<void> {
+  await Promise.allSettled([
+    deleteAccountMetadata(SESSION_FILTERS_KEY),
+    deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
+    deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
+    deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
+    deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
+    clearRecentPrs(),
+    clearViewedFiles(),
+    clearSessionAttentionForSignOut(),
+    (async () => {
+      try {
+        await clearToolSummaryTranslationMemoryForSignOut();
+      } finally {
+        await clearToolSummaryTranslationsForSignOut();
+      }
+    })(),
+  ]);
+}
+
+function clearAccountScopedPreferences(): void {
+  clearAgentModelPreference();
+  clearRunOnDestinationPreference();
+  clearEnvironmentChoices();
+  clearReasoningPreference();
+  clearHideThinkingPreference();
+  clearKeepScreenOnPreference();
+  clearLiveActivityPreference();
+  clearTrackingPromptDismissed();
+  clearPrReviewFooterPreference();
+  clearCondenseToolCallsPreference();
+  clearCollapsedConnectCtasPreference();
+}
+
+async function clearAnalyticsIdentity(): Promise<void> {
+  clearTelemetryDecision();
+  clearPendingConsentOutcome();
+  clearSentryUser();
+  resetAppsFlyerState();
+  try {
+    await discardPostHog();
+  } catch {
+    // Optional analytics teardown is best effort.
+  }
+  try {
+    purgePostHogPersistence();
+  } catch {
+    // Optional telemetry storage purge is best effort.
+  }
+}
+
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [token, setToken] = useState<string | undefined>();
   const [utsUserId, setUtsUserId] = useState<string | undefined>();
@@ -274,10 +325,28 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         };
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
-          await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
-          await clearOrganizationSelection();
-          await deleteAccountMetadata(CHAT_BACKENDS_KEY);
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          // Blank the prior account's glanceable surface and clear its
+          // account-scoped local state before the incoming grant is written.
+          writeSignedOutSnapshotAndEnd();
+          clearAccountBoundPendingDeepLink();
+          setCurrentDeepLinkUserId(null);
+          setActiveSshAccountUserId(null);
+          const previousCachedUserId = readCachedUserId(queryClient);
+          await Promise.allSettled([
+            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+            clearOrganizationSelection(),
+            deleteAccountMetadata(CHAT_BACKENDS_KEY),
+            releaseChatsForAccountSwitch(),
+            clearSshSessions(),
+            clearAccountScopedStores(),
+            previousCachedUserId !== null && previousCachedUserId !== session.subject.userId
+              ? clearCacheScopeForSignOut(previousCachedUserId)
+              : undefined,
+          ]);
+          clearAccountScopedPreferences();
+          forgetRemoteMcp();
+          clearRemoteMcpServers();
+          await clearAnalyticsIdentity();
           // Clear the previous account's session-scoped state and wait for its
           // durable deletes to settle before the new grant is written, so a
           // process killed around the account switch cannot restore the new
@@ -289,9 +358,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setSignOutActive(true);
         bumpAuthEpoch();
         beginAuthenticatedOwner();
-        // Blank the prior account's glanceable surface before any credential
-        // persist, so a direct account switch never shows the previous account.
-        writeSignedOutSnapshotAndEnd();
         setAuthEpoch(currentAuthEpoch());
         setToken(undefined);
         const epoch = currentAuthEpoch();
@@ -397,20 +463,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         reportAuthBranch({ cause });
         captureEvent(LOGOUT_EVENT);
         await flushLastPostHogEvent();
-        clearTelemetryDecision();
-        clearPendingConsentOutcome();
-        clearSentryUser();
-        resetAppsFlyerState();
-        try {
-          await discardPostHog();
-        } catch {
-          // Optional analytics teardown is best effort.
-        }
-        try {
-          purgePostHogPersistence();
-        } catch {
-          // Optional telemetry storage purge is best effort.
-        }
+        await clearAnalyticsIdentity();
       } finally {
         bumpAuthEpoch();
         beginAuthenticatedOwner();
@@ -425,41 +478,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             deleteAccountMetadata(ACTIVE_USER_ID_KEY),
             deleteAccountMetadata(CHAT_BACKENDS_KEY),
             clearOrganizationSelection(),
-            deleteAccountMetadata(SESSION_FILTERS_KEY),
-            deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
-            deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
             deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-            deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
-            deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearChatsForSignOut(readCachedUserId(queryClient)),
             sshTeardown,
-            clearRecentPrs(),
-            clearViewedFiles(),
-            clearSessionAttentionForSignOut(),
-            (async () => {
-              try {
-                await clearToolSummaryTranslationMemoryForSignOut();
-              } finally {
-                await clearToolSummaryTranslationsForSignOut();
-              }
-            })(),
+            clearAccountScopedStores(),
           ]);
-          clearAgentModelPreference();
-          clearRunOnDestinationPreference();
-          clearEnvironmentChoices();
-          clearReasoningPreference();
-          clearHideThinkingPreference();
-          clearKeepScreenOnPreference();
-          clearLiveActivityPreference();
-          clearTrackingPromptDismissed();
+          clearAccountScopedPreferences();
           clearSessionScopedState();
           await waitForSessionScopedStateClears();
           forgetRemoteMcp();
           clearRemoteMcpServers();
-          clearPrReviewFooterPreference();
-          clearCondenseToolCallsPreference();
-          clearCollapsedConnectCtasPreference();
         } finally {
           queryClient.clear();
           setSessionEnded(ended);

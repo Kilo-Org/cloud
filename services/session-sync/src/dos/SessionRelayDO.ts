@@ -99,7 +99,9 @@ export class SessionRelayDO extends DurableObject<Env> {
   private ringBytes = 0;
   private ceiling = 0;
   private purged = false;
-  private alarmAt: number | null = null;
+  private alarmAt: number | null | undefined = undefined;
+  private alarmSerial: Promise<void> = Promise.resolve();
+  private alarmEpoch = 0;
   private watchRefreshAt: number | null = null;
   private watchSerial: Promise<void> = Promise.resolve();
   private watchQueueDepth = 0;
@@ -383,6 +385,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.alarmEpoch++;
     this.alarmAt = null;
     this.sweep(true);
     const now = Date.now();
@@ -1284,7 +1287,16 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.trimRing(now);
   }
 
-  private async schedule(): Promise<void> {
+  private schedule(): Promise<void> {
+    const run = this.alarmSerial.then(() => this.reconcileAlarm());
+    this.alarmSerial = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async reconcileAlarm(): Promise<void> {
     this.hydrateSockets();
     const now = Date.now();
     let next = Number.POSITIVE_INFINITY;
@@ -1300,9 +1312,15 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (rateAt !== null) next = Math.min(next, rateAt);
     const deadline = Number.isFinite(next) ? Math.max(now + 1, next) : null;
     if (deadline === this.alarmAt) return;
-    this.alarmAt = deadline;
-    if (deadline === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(deadline);
+    const epoch = this.alarmEpoch;
+    try {
+      if (deadline === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(deadline);
+    } catch (error) {
+      this.alarmAt = undefined;
+      throw error;
+    }
+    this.alarmAt = this.alarmEpoch === epoch ? deadline : undefined;
   }
 }
 

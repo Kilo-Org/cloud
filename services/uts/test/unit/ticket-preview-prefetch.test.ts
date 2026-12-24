@@ -16,6 +16,8 @@ import {
   tickets,
 } from '../../src/db/schema';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
+import type * as TicketPredicates from '../../src/tickets/predicates';
+import type * as TokenCredentials from '../../src/token/credentials';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const TICKET = 'a'.repeat(43);
@@ -31,6 +33,9 @@ const mocks = vi.hoisted(() => ({
   issuePreviewSession: vi.fn(),
   verifyPreviewSession: vi.fn(),
   redeemTicket: vi.fn(),
+  randomCredential: vi.fn(),
+  sha256: vi.fn(),
+  ticketEligibility: vi.fn(),
 }));
 
 vi.mock('../../src/db/client', async importOriginal => {
@@ -52,6 +57,17 @@ vi.mock('../../src/local-credentials/preview-session-store', () => ({
 vi.mock('../../src/tickets/redeem', () => ({
   redeemTicket: mocks.redeemTicket,
 }));
+vi.mock('../../src/token/credentials', async importOriginal => {
+  const actual = await importOriginal<typeof TokenCredentials>();
+  mocks.randomCredential.mockImplementation(actual.randomCredential);
+  mocks.sha256.mockImplementation(actual.sha256);
+  return { ...actual, randomCredential: mocks.randomCredential, sha256: mocks.sha256 };
+});
+vi.mock('../../src/tickets/predicates', async importOriginal => {
+  const actual = await importOriginal<typeof TicketPredicates>();
+  mocks.ticketEligibility.mockImplementation(actual.ticketEligibility);
+  return { ...actual, ticketEligibility: mocks.ticketEligibility };
+});
 
 import { handlePreviewSessionRequest } from '../../src/local-credentials/preview-sessions';
 import { identityStoreTickets } from '../../src/tickets/store';
@@ -199,6 +215,9 @@ beforeEach(() => {
     parentIssuedAt: 12345,
   });
   mocks.redeemTicket.mockReset().mockResolvedValue({ outcome: 'redeemed' });
+  mocks.randomCredential.mockClear();
+  mocks.sha256.mockClear();
+  mocks.ticketEligibility.mockClear();
 });
 
 describe('ticket and preview-session authority prefetch', () => {
@@ -529,6 +548,8 @@ describe('ticket and preview-session authority prefetch', () => {
     for (const mode of ['inspect', 'issue'] as const) {
       mocks.inspectPreviewEntry.mockClear();
       mocks.issuePreviewSession.mockClear();
+      mocks.randomCredential.mockClear();
+      mocks.sha256.mockClear();
       const queries: QueryRecord[] = [];
       const events: string[] = [];
       const orgsGate = deferred<ReturnType<typeof orgsList>>();
@@ -542,7 +563,18 @@ describe('ticket and preview-session authority prefetch', () => {
         return connectionGate.promise;
       });
       const { store, txCalls } = fakeStore(
-        fakeDb(queries, [{ accountId: 'acc-1', orgId: ORG_ID, connection: 'conn_ticket' }])
+        fakeDb(queries, [
+          {
+            accountId: 'acc-1',
+            orgId: ORG_ID,
+            connection: 'conn_ticket',
+            status: 'issued',
+            unexpired: true,
+            audience: UTS_PREVIEW_TICKET_AUDIENCE,
+            purpose: 'preview',
+            resource: previewTicketResource(TARGET),
+          },
+        ])
       );
       mocks.store = store;
       const body =
@@ -583,10 +615,15 @@ describe('ticket and preview-session authority prefetch', () => {
         const args = mocks.inspectPreviewEntry.mock.calls[0] ?? [];
         expect(args[3]).toMatchObject({ kind: 'member', organization: { id: ORG_ID } });
         expect(args[4]).toMatchObject({ kind: 'ok', workosConnectionId: 'conn_ticket' });
+        expect(args[6]).toEqual({ accountId: 'acc-1', orgId: ORG_ID });
+        expect(mocks.randomCredential).not.toHaveBeenCalled();
+        expect(mocks.sha256).toHaveBeenCalledTimes(1);
       } else {
         const args = mocks.issuePreviewSession.mock.calls[0] ?? [];
         expect(args[5]).toMatchObject({ kind: 'member', organization: { id: ORG_ID } });
         expect(args[6]).toMatchObject({ kind: 'ok', workosConnectionId: 'conn_ticket' });
+        expect(mocks.randomCredential).toHaveBeenCalledTimes(1);
+        expect(mocks.sha256).toHaveBeenCalledTimes(2);
       }
     }
   });
@@ -708,6 +745,8 @@ describe('ticket and preview-session authority prefetch', () => {
       for (const mode of ['inspect', 'issue'] as const) {
         mocks.inspectPreviewEntry.mockClear();
         mocks.issuePreviewSession.mockClear();
+        mocks.randomCredential.mockClear();
+        mocks.sha256.mockClear();
         const queries: QueryRecord[] = [];
         const orgs = vi.fn<OrgsDirectory>();
         const sso = vi.fn<SsoAuthority>();
@@ -737,7 +776,118 @@ describe('ticket and preview-session authority prefetch', () => {
         expect(sso).not.toHaveBeenCalled();
         expect(mocks.inspectPreviewEntry).not.toHaveBeenCalled();
         expect(mocks.issuePreviewSession).not.toHaveBeenCalled();
+        expect(mocks.randomCredential).not.toHaveBeenCalled();
+        expect(mocks.sha256).toHaveBeenCalledTimes(1);
       }
+    }
+  });
+
+  it('delegates preview ticket eligibility to the shared ticket predicate', async () => {
+    const eligible = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      connection: 'conn_ticket',
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+    for (const mode of ['inspect', 'issue'] as const) {
+      mocks.inspectPreviewEntry.mockClear();
+      mocks.issuePreviewSession.mockClear();
+      mocks.ticketEligibility.mockClear();
+      const queries: QueryRecord[] = [];
+      const orgs = vi.fn<OrgsDirectory>();
+      const sso = vi.fn<SsoAuthority>();
+      const { store, txCalls } = fakeStore(fakeDb(queries, [eligible]));
+      mocks.store = store;
+      mocks.ticketEligibility.mockReturnValueOnce({
+        outcome: 'mismatch',
+        detail: 'resource mismatch',
+      });
+      const body =
+        mode === 'inspect'
+          ? { ticket: TICKET, target: TARGET }
+          : {
+              ticket: TICKET,
+              binding: {
+                ...TARGET,
+                host: 'acme.example',
+                provider: 'p',
+                logicalSandboxId: 's',
+                allocationRef: 'a',
+              },
+            };
+
+      const response = await handlePreviewSessionRequest(previewRequest(body), deps(orgs, sso));
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'access_denied' });
+      expect(queries).toHaveLength(1);
+      expect(txCalls()).toBe(0);
+      expect(orgs).not.toHaveBeenCalled();
+      expect(sso).not.toHaveBeenCalled();
+      expect(mocks.inspectPreviewEntry).not.toHaveBeenCalled();
+      expect(mocks.issuePreviewSession).not.toHaveBeenCalled();
+      expect(mocks.ticketEligibility).toHaveBeenCalledWith(eligible, {
+        audience: UTS_PREVIEW_TICKET_AUDIENCE,
+        purpose: 'preview',
+        resource: previewTicketResource(TARGET),
+      });
+    }
+  });
+
+  it('refuses preview requests when the store returns no result', async () => {
+    const eligible = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      connection: 'conn_ticket',
+      status: 'issued',
+      unexpired: true,
+      audience: UTS_PREVIEW_TICKET_AUDIENCE,
+      purpose: 'preview',
+      resource: previewTicketResource(TARGET),
+    };
+    const previewTarget = {
+      accountId: 'acc-1',
+      orgId: ORG_ID,
+      sessionId: '22222222-2222-4222-8222-222222222222',
+      connection: 'conn_session',
+    };
+    for (const mode of ['inspect', 'issue', 'verify'] as const) {
+      if (mode === 'inspect') mocks.inspectPreviewEntry.mockReturnValueOnce(null);
+      if (mode === 'issue') mocks.issuePreviewSession.mockReturnValueOnce(null);
+      if (mode === 'verify') mocks.verifyPreviewSession.mockReturnValueOnce(null);
+      const queries: QueryRecord[] = [];
+      const orgs = vi.fn<OrgsDirectory>(async () => orgsList());
+      const sso = vi.fn<SsoAuthority>(async () => connectionAuthority('conn_ticket'));
+      const row = mode === 'verify' ? previewTarget : eligible;
+      const { store } = fakeStore(fakeDb(queries, [row]));
+      mocks.store = store;
+      const body =
+        mode === 'inspect'
+          ? { ticket: TICKET, target: TARGET }
+          : mode === 'issue'
+            ? {
+                ticket: TICKET,
+                binding: {
+                  ...TARGET,
+                  host: 'acme.example',
+                  provider: 'p',
+                  logicalSandboxId: 's',
+                  allocationRef: 'a',
+                },
+              }
+            : { credential: CREDENTIAL, host: 'acme.example' };
+
+      const response = await handlePreviewSessionRequest(
+        previewRequest(body, mode === 'verify'),
+        deps(orgs, sso)
+      );
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'access_denied' });
     }
   });
 

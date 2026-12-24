@@ -28,6 +28,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { ticketEligibility } from '../tickets/predicates';
 import { randomCredential, sha256 } from '../token/credentials';
 import {
   localCredentialRefused,
@@ -40,25 +41,6 @@ import {
   issuePreviewSession,
   verifyPreviewSession,
 } from './preview-session-store';
-
-function ticketIneligible(
-  target: {
-    status?: string | null;
-    unexpired?: boolean | null;
-    audience?: string | null;
-    purpose?: string | null;
-    resource?: string | null;
-  },
-  resource: string
-) {
-  return (
-    (target.status !== undefined && target.status !== 'issued') ||
-    (target.unexpired !== undefined && !target.unexpired) ||
-    (target.audience !== undefined && target.audience !== UTS_PREVIEW_TICKET_AUDIENCE) ||
-    (target.purpose !== undefined && target.purpose !== 'preview') ||
-    (target.resource !== undefined && target.resource !== resource)
-  );
-}
 
 export async function handlePreviewSessionRequest(request: Request, deps: LocalCredentialDeps) {
   const issue = new URL(request.url).pathname === UTS_PREVIEW_SESSION_PATH;
@@ -118,7 +100,13 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
         const resource = previewTicketResource(parsed.data.target);
         const owner = await withIdentityStore(connectionString, deps.context, async store => {
           const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
-          if (target === null || ticketIneligible(target, resource)) return null;
+          if (target === null) return null;
+          const eligibility = ticketEligibility(target, {
+            audience: UTS_PREVIEW_TICKET_AUDIENCE,
+            purpose: 'preview',
+            resource,
+          });
+          if (eligibility.outcome !== 'eligible') return null;
           const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
           const binding = { accountId: target.accountId, orgId: target.orgId };
           return target.orgId === null
@@ -151,7 +139,13 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       const resource = previewTicketResource(binding);
       const issued = await withIdentityStore(connectionString, deps.context, async store => {
         const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
-        if (target === null || ticketIneligible(target, resource)) return null;
+        if (target === null) return null;
+        const eligibility = ticketEligibility(target, {
+          audience: UTS_PREVIEW_TICKET_AUDIENCE,
+          purpose: 'preview',
+          resource,
+        });
+        if (eligibility.outcome !== 'eligible') return null;
         const credential = UTS_PREVIEW_SESSION_PREFIX + randomCredential();
         const credentialHash = byteaParameter(await sha256(credential));
         const { authority, sessionSso, personal } = await resolveTargetAuthority(target);

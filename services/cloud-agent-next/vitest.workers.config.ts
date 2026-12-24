@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
@@ -6,10 +6,21 @@ import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
 
 const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
-const warmCacheDir =
-  process.env.KWF_WARM_RUNNER === '1' && existsSync(WARM_VITE_CACHE_ROOT)
-    ? `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next`
-    : undefined;
+function resolveWarmCacheDir(): string | undefined {
+  const isWarmSpot =
+    process.env.KWF_WARM_RUNNER === '1' ||
+    (process.env.RUNNER_NAME?.startsWith('kwf-spot-') ?? false);
+  if (!isWarmSpot || !existsSync(WARM_VITE_CACHE_ROOT)) return undefined;
+  try {
+    accessSync(WARM_VITE_CACHE_ROOT, constants.W_OK);
+    const fsStats = statfsSync(WARM_VITE_CACHE_ROOT);
+    if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
+    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next`;
+  } catch {
+    return undefined;
+  }
+}
+const warmCacheDir = resolveWarmCacheDir();
 
 // `test/test-worker.ts` loads the uts-feed Worker's own `FeedReader` source by
 // relative path so the integration suite binds the real feed entrypoint. That

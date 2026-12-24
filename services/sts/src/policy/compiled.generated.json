@@ -1738,12 +1738,10 @@
         ],
         "zones": [],
         "intendedScripts": [],
-        "allowAllScripts": false,
         "intendedRoutes": [],
         "ttlSeconds": 900,
-        "maxActive": 2,
-        "maxPerHour": 12,
-        "maxPerRun": 2
+        "maxActive": 1,
+        "maxPerHour": 6
       }
     ]
   },
@@ -1820,12 +1818,10 @@
           "c37507f74abf24160449831e998a03cc"
         ],
         "intendedScripts": [],
-        "allowAllScripts": false,
         "intendedRoutes": [],
         "ttlSeconds": 900,
-        "maxActive": 2,
-        "maxPerHour": 12,
-        "maxPerRun": 2
+        "maxActive": 1,
+        "maxPerHour": 6
       }
     ]
   },

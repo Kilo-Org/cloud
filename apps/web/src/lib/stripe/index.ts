@@ -1206,19 +1206,22 @@ function getSafeStripeChargeLogContext(charge: Stripe.Charge, paymentIntent: Str
   };
 }
 
-async function handleSuccessfulCharge(
-  event: Stripe.ChargeSucceededEvent
-): Promise<Stripe.PaymentIntent> {
-  const paymentIntentUnion = toNonNullish(event.data.object.payment_intent);
-  const paymentIntent =
+async function handleSuccessfulCharge(event: Stripe.ChargeSucceededEvent): Promise<{
+  paymentIntent: Stripe.PaymentIntent;
+  chargeInvoice: Stripe.Invoice | null;
+}> {
+  const charge = event.data.object;
+  const paymentIntentUnion = toNonNullish(charge.payment_intent);
+  const client = await getStripeClient();
+  const [paymentIntent, chargeInvoice] = await Promise.all([
     typeof paymentIntentUnion === 'string'
-      ? await (
-          await getStripeClient()
-        ).paymentIntents.retrieve(paymentIntentUnion, { expand: ['payment_method'] })
-      : paymentIntentUnion;
+      ? client.paymentIntents.retrieve(paymentIntentUnion, { expand: ['payment_method'] })
+      : Promise.resolve(paymentIntentUnion),
+    getStripeChargeInvoice(client, charge),
+  ]);
 
-  await handleSuccessfulChargeWithPayment(event.data.object, paymentIntent);
-  return paymentIntent;
+  await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+  return { paymentIntent, chargeInvoice };
 }
 
 export async function handleSuccessfulChargeWithPayment(
@@ -1643,12 +1646,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     // charge.succeeded is for one-time payments, like top-ups
     // this also actually gets called when the user first purchases a subscription as well
     case 'charge.succeeded': {
-      const paymentIntent = await handleSuccessfulCharge(event);
       const charge = event.data.object;
       // One payment is reported once: a subscription or auto-top-up invoice is reported by the
       // `invoice.paid` case below, and every other charge (the top-up and auto-top-up setup
       // charges this handler credits) is reported here.
-      const chargeInvoice = await getStripeChargeInvoice(await getStripeClient(), charge);
+      const { paymentIntent, chargeInvoice } = await handleSuccessfulCharge(event);
       if (!chargeInvoice || !isReportedByInvoicePaid(chargeInvoice)) {
         await reportWebhookCreditEvent(
           {

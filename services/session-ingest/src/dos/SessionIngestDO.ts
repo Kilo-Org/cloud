@@ -45,6 +45,12 @@ import {
 } from '../util/db-failure';
 import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
+import {
+  afterIngestOrderCursor,
+  exportMessagePageWhere,
+  ingestOrderCursor,
+  type IngestOrderCursor,
+} from './export-cursor';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
 import type { IngestBatch } from '../types/session-sync';
@@ -590,25 +596,7 @@ type IngestLifecycleEvent =
   | { type: 'session_open' }
   | { type: 'session_close'; reason: TerminationReason };
 
-export type IngestOrderCursor = { ingestedAt: number | null; id: number };
-
-export function afterIngestOrderCursor(cursor: IngestOrderCursor) {
-  if (cursor.ingestedAt === null) {
-    return or(
-      and(isNull(ingestItems.ingested_at), gt(ingestItems.id, cursor.id)),
-      isNotNull(ingestItems.ingested_at)
-    );
-  }
-
-  return sql`(${ingestItems.ingested_at}, ${ingestItems.id}) > (${cursor.ingestedAt}, ${cursor.id})`;
-}
-
-export function ingestOrderCursor(row: {
-  ingested_at: number | null;
-  id: number;
-}): IngestOrderCursor {
-  return { ingestedAt: row.ingested_at, id: row.id };
-}
+export { afterIngestOrderCursor, ingestOrderCursor, type IngestOrderCursor };
 
 export type CloneItemType = 'session' | 'message' | 'part' | 'session_diff';
 
@@ -2520,12 +2508,27 @@ export class SessionIngestDO extends DurableObject<Env> {
         : lt(ingestItems.ingested_at, options.ingestedBeforeMs);
 
     let cancelled = false;
+    const cancelSignal = Promise.withResolvers<void>();
+    const pending: QueuedExportEntry[] = [];
+    const drainPendingR2Bodies = () => {
+      while (pending.length > 0) {
+        const leftover = pending.shift();
+        if (leftover && leftover.kind !== 'message_end' && leftover.r2Promise !== null) {
+          void leftover.r2Promise.then(settled => {
+            if (settled.ok) {
+              return cancelResolvedR2Body(settled.value);
+            }
+          });
+        }
+      }
+    };
     return new ReadableStream<Uint8Array>({
       cancel() {
         cancelled = true;
+        cancelSignal.resolve();
+        drainPendingR2Bodies();
       },
       async start(controller) {
-        const pending: QueuedExportEntry[] = [];
         try {
           controller.enqueue(encoder.encode('{"info":'));
           if (options.shareInfo !== undefined) {
@@ -2560,13 +2563,15 @@ export class SessionIngestDO extends DurableObject<Env> {
           );
           let entriesDone = false;
           let inFlightR2 = 0;
+          let bufferedInlineBytes = 0;
 
           const fillPrefetchWindow = () => {
             while (
               !cancelled &&
               !entriesDone &&
               inFlightR2 < EXPORT_R2_PREFETCH_CONCURRENCY &&
-              pending.length < EXPORT_PREFETCH_BUFFER_LIMIT
+              pending.length < EXPORT_PREFETCH_BUFFER_LIMIT &&
+              (pending.length === 0 || bufferedInlineBytes < EXPORT_PREFETCH_MAX_INLINE_BYTES)
             ) {
               const next = entries.next();
               if (next.done) {
@@ -2583,10 +2588,18 @@ export class SessionIngestDO extends DurableObject<Env> {
                 pending.push({
                   kind: entry.kind,
                   row: entry.row,
+                  inlineBytes: 0,
                   r2Promise: settleExportItemData(entry.row, r2),
                 });
               } else {
-                pending.push({ kind: entry.kind, row: entry.row, r2Promise: null });
+                const inlineBytes = entry.row.item_data.length;
+                bufferedInlineBytes += inlineBytes;
+                pending.push({
+                  kind: entry.kind,
+                  row: entry.row,
+                  inlineBytes,
+                  r2Promise: null,
+                });
               }
             }
           };
@@ -2601,6 +2614,9 @@ export class SessionIngestDO extends DurableObject<Env> {
             const entry = pending.shift();
             if (!entry) break;
             const isR2Entry = entry.kind !== 'message_end' && entry.r2Promise !== null;
+            if (entry.kind !== 'message_end') {
+              bufferedInlineBytes -= entry.inlineBytes;
+            }
             let entryFailed = false;
             try {
               if (entry.kind === 'message_end') {
@@ -2611,10 +2627,37 @@ export class SessionIngestDO extends DurableObject<Env> {
                 continue;
               }
 
-              const resolved =
-                entry.r2Promise === null
-                  ? ({ kind: 'inline', data: entry.row.item_data } as const)
-                  : unwrapSettledExportItem(await entry.r2Promise);
+              // Parts of an omitted message are discarded without unwrapping errors so a
+              // transient R2 failure on an orphaned part never fails the whole export.
+              if (entry.kind === 'part' && omitCurrentMessage) {
+                if (entry.r2Promise !== null) {
+                  void entry.r2Promise.then(settled => {
+                    if (settled.ok) {
+                      return cancelResolvedR2Body(settled.value);
+                    }
+                  });
+                }
+                continue;
+              }
+
+              let resolved: ResolvedExportItem | null;
+              if (entry.r2Promise === null) {
+                resolved = { kind: 'inline', data: entry.row.item_data };
+              } else {
+                const raced = await Promise.race([
+                  entry.r2Promise,
+                  cancelSignal.promise.then(() => null),
+                ]);
+                if (raced === null || cancelled) {
+                  void entry.r2Promise.then(settled => {
+                    if (settled.ok) {
+                      return cancelResolvedR2Body(settled.value);
+                    }
+                  });
+                  return;
+                }
+                resolved = unwrapSettledExportItem(raced);
+              }
 
               if (entry.kind === 'message') {
                 if (resolved === null) {
@@ -2642,11 +2685,6 @@ export class SessionIngestDO extends DurableObject<Env> {
                 continue;
               }
 
-              // entry.kind === 'part'
-              if (omitCurrentMessage) {
-                await cancelResolvedR2Body(resolved);
-                continue;
-              }
               if (resolved === null) {
                 console.error('R2 blob missing during export, omitting part', {
                   r2Key: entry.row.item_data_r2_key,
@@ -2671,7 +2709,7 @@ export class SessionIngestDO extends DurableObject<Env> {
               if (isR2Entry) {
                 inFlightR2 -= 1;
               }
-              if (!entryFailed) {
+              if (!entryFailed && !cancelled) {
                 fillPrefetchWindow();
               }
             }
@@ -2700,16 +2738,11 @@ export class SessionIngestDO extends DurableObject<Env> {
           controller.enqueue(encoder.encode('}'));
           controller.close();
         } catch (err) {
-          controller.error(err);
-        } finally {
-          for (const leftover of pending) {
-            if (leftover.kind !== 'message_end' && leftover.r2Promise !== null) {
-              const settled = await leftover.r2Promise;
-              if (settled.ok) {
-                await cancelResolvedR2Body(settled.value);
-              }
-            }
+          if (!cancelled) {
+            controller.error(err);
           }
+        } finally {
+          drainPendingR2Bodies();
         }
       },
     });
@@ -3962,6 +3995,7 @@ export class SessionIngestDO extends DurableObject<Env> {
 
 const EXPORT_R2_PREFETCH_CONCURRENCY = 6;
 const EXPORT_PREFETCH_BUFFER_LIMIT = 24;
+const EXPORT_PREFETCH_MAX_INLINE_BYTES = 2 * 1024 * 1024;
 
 type ItemDataRef = Pick<typeof ingestItems.$inferSelect, 'item_data' | 'item_data_r2_key'>;
 
@@ -3977,8 +4011,18 @@ type RawExportEntry =
   | { kind: 'message_end' };
 
 type QueuedExportEntry =
-  | { kind: 'message'; row: PartExportRow; r2Promise: Promise<SettledExportItem> | null }
-  | { kind: 'part'; row: PartExportRow; r2Promise: Promise<SettledExportItem> | null }
+  | {
+      kind: 'message';
+      row: PartExportRow;
+      inlineBytes: number;
+      r2Promise: Promise<SettledExportItem> | null;
+    }
+  | {
+      kind: 'part';
+      row: PartExportRow;
+      inlineBytes: number;
+      r2Promise: Promise<SettledExportItem> | null;
+    }
   | { kind: 'message_end' };
 
 function* iterateExportEntries(
@@ -3991,10 +4035,6 @@ function* iterateExportEntries(
   let msgCursor: IngestOrderCursor | undefined;
 
   while (true) {
-    // Unary `+` disqualifies `ingest_items_item_type_item_id_idx` so SQLite scans
-    // `ingest_items_ingested_at_id_idx` directly in `ORDER BY ingested_at, id` order
-    // instead of sorting every message's `item_data` blob into a temporary B-tree on
-    // every page.
     const msgBatch = db
       .select({
         id: ingestItems.id,
@@ -4004,13 +4044,7 @@ function* iterateExportEntries(
         item_data_r2_key: ingestItems.item_data_r2_key,
       })
       .from(ingestItems)
-      .where(
-        and(
-          sql`+${ingestItems.item_type} = 'message'`,
-          ingestedBeforeCondition,
-          msgCursor ? afterIngestOrderCursor(msgCursor) : undefined
-        )
-      )
+      .where(exportMessagePageWhere(ingestedBeforeCondition, msgCursor))
       .orderBy(ingestItems.ingested_at, ingestItems.id)
       .limit(batchSize)
       .all();

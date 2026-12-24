@@ -1028,9 +1028,7 @@ describe('stack proxy link', () => {
     try {
       // Every Worker SCM decision has already returned `forward`, while the buffered GraphQL
       // bodies are still retained by the in-flight upstream uploads.
-      await vi.waitFor(() =>
-        expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX)
-      );
+      await vi.waitFor(() => expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX));
       const refused = await refusedResponse(call);
       expect(refused.status).toBe(503);
       expect(uploads).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);

@@ -357,11 +357,8 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             return;
           }
           let onEarlyChunk: (() => void) | undefined;
-          const responseBody = limitedBody(
-            incoming,
-            maxResponseBytes,
-            hooks.responseTooLarge,
-            () => onEarlyChunk?.()
+          const responseBody = limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge, () =>
+            onEarlyChunk?.()
           );
           if (uploadIncomplete) {
             let uploadDestroyed = false;

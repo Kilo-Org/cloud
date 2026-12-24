@@ -82,6 +82,7 @@ import {
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useUserOrganizationRole } from '../OrganizationContext';
 import { ByokPrivateProviderDialog } from './ByokPrivateProviderDialog';
+import { getByokModelDetailsQueryGate } from './byok-model-details-queries';
 
 export {
   getStructuredCredentialKind,
@@ -394,19 +395,73 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const keysErrorCode = keysError?.data?.code;
   const keysErrorNonRetryable = keysErrorCode === 'UNAUTHORIZED' || keysErrorCode === 'FORBIDDEN';
 
-  const {
-    data: supportedModels,
-    isError: supportedModelsFailed,
-    refetch: refetchSupportedModels,
-  } = useQuery(trpc.byok.listModelDetails.queryOptions({ catalogMode: false }));
+  const editingKey = keys?.find(key => key.id === editingKeyId);
+  const canChooseCatalogMode = !organizationId || canManageOrganization(userRole);
+  const isAddingDirectProvider =
+    !editingKeyId && DIRECT_BYOK_PROVIDERS_LIST.some(provider => provider.id === selectedProvider);
+  const listedModelDetailsKeys = keys?.filter(
+    key =>
+      key.provider_id !== OPENAI_CHATGPT_PROVIDER_ID &&
+      !isByokPrivateProviderId(key.provider_id) &&
+      UserByokProviderIdSchema.safeParse(key.provider_id).success
+  );
+  const listedKeysUseProviderModels =
+    listedModelDetailsKeys?.some(key => !key.serve_catalog_models) ?? false;
+  const listedKeysUseCatalogModels =
+    listedModelDetailsKeys?.some(key => key.serve_catalog_models) ?? false;
+
   const {
     data: catalogModeSupportedModels,
     isError: catalogModeModelsFailed,
     refetch: refetchCatalogModeModels,
-  } = useQuery(trpc.byok.listModelDetails.queryOptions({ catalogMode: true }));
-  const { data: privateProvidersEnabled = false } = useQuery(
-    trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput)
-  );
+  } = useQuery({
+    ...trpc.byok.listModelDetails.queryOptions({ catalogMode: true }),
+    enabled: getByokModelDetailsQueryGate({
+      hasProviderModeListedKey: listedKeysUseProviderModels,
+      hasCatalogModeListedKey: listedKeysUseCatalogModels,
+      hasOrganization: Boolean(organizationId),
+      canChooseCatalogMode,
+      isDialogOpen,
+      editingKeyId,
+      editingKey,
+      selectedProvider,
+      isAddingDirectProvider,
+      catalogModeSupportedModels: undefined,
+      catalogModeChoice,
+    }).catalogModelsEnabled,
+  });
+  const {
+    catalogModeOffered,
+    dialogCatalogMode,
+    catalogModeUnknown,
+    providerModelsEnabled,
+    privateProvidersEnabled: hasPrivateProvidersGate,
+  } = getByokModelDetailsQueryGate({
+    hasProviderModeListedKey: listedKeysUseProviderModels,
+    hasCatalogModeListedKey: listedKeysUseCatalogModels,
+    hasOrganization: Boolean(organizationId),
+    canChooseCatalogMode,
+    isDialogOpen,
+    editingKeyId,
+    editingKey,
+    selectedProvider,
+    isAddingDirectProvider,
+    catalogModeSupportedModels,
+    catalogModeChoice,
+  });
+
+  const {
+    data: supportedModels,
+    isError: supportedModelsFailed,
+    refetch: refetchSupportedModels,
+  } = useQuery({
+    ...trpc.byok.listModelDetails.queryOptions({ catalogMode: false }),
+    enabled: providerModelsEnabled,
+  });
+  const { data: privateProvidersEnabled = false } = useQuery({
+    ...trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput),
+    enabled: hasPrivateProvidersGate,
+  });
   const showsCodingPlanKey =
     !organizationId && (keys?.some(key => key.management_source === 'coding_plan') ?? false);
 
@@ -579,23 +634,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     changeProvider('');
   };
 
-  const editingKey = keys?.find(key => key.id === editingKeyId);
-  const canChooseCatalogMode = !organizationId || canManageOrganization(userRole);
-  const catalogModeOffered = !!catalogModeSupportedModels?.[selectedProvider]?.length;
-  // New keys default to catalog mode, so they work with the models users already select. Updating a
-  // key keeps its mode.
-  const dialogCatalogMode = editingKeyId
-    ? (editingKey?.serve_catalog_models ?? false)
-    : canChooseCatalogMode && catalogModeOffered && (catalogModeChoice ?? true);
-
-  // Without the catalog models, a new key's mode is unknown until the user picks provider model IDs.
-  const catalogModeUnknown =
-    !editingKeyId &&
-    canChooseCatalogMode &&
-    !catalogModeSupportedModels &&
-    catalogModeChoice !== false &&
-    DIRECT_BYOK_PROVIDERS_LIST.some(provider => provider.id === selectedProvider);
-
   // A key in catalog mode serves catalog ids instead of the provider's prefixed ids.
   const getProviderModels = (providerId: string, serveCatalogModels = false): ByokModel[] => {
     const models = serveCatalogModels ? catalogModeSupportedModels : supportedModels;
@@ -611,9 +649,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const dialogModels = selectedProvider
     ? getProviderModels(selectedProvider, dialogCatalogMode)
     : [];
-  const dialogModelsLoading =
-    modelListState(dialogCatalogMode) === 'loading' ||
-    (catalogModeUnknown && !catalogModeModelsFailed);
+  // While the new key's mode is unknown, only the catalog query is enabled. Once it fails the
+  // provider query stays disabled until the user picks provider model IDs, so neither is pending.
+  const dialogModelsLoading = catalogModeUnknown
+    ? !catalogModeModelsFailed
+    : modelListState(dialogCatalogMode) === 'loading';
   const testModel = dialogModelsLoading
     ? undefined
     : selectTestModel(dialogModels, testModelChoice);

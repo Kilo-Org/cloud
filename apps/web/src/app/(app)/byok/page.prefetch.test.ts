@@ -132,7 +132,7 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith();
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
-    expect(mockByokPrivateProvidersEnabledQueryOptions).toHaveBeenCalledWith({});
+    expect(mockByokPrivateProvidersEnabledQueryOptions).not.toHaveBeenCalled();
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
@@ -141,9 +141,7 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(page, ['byok', 'supported-models'])).toBeUndefined();
     expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
-    expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBe(
-      PRIVATE_PROVIDERS_ENABLED_DATA
-    );
+    expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBeUndefined();
     expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
     expect(
       hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])

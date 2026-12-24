@@ -13,6 +13,10 @@ import Foundation
 
     let t0 = Date(timeIntervalSince1970: 1_700_000_000)
     precondition(
+      !KiloSessionCatalogStore.isLocked(defaults: defaults, now: t0),
+      "unlocked foreground app reports not locked"
+    )
+    precondition(
       KiloSessionCatalogStore.entries(defaults: defaults, now: t0) == sample,
       "unlocked foreground app exposes catalog entries"
     )
@@ -25,6 +29,10 @@ import Foundation
     let afterExpiry = t0.addingTimeInterval(301)
     KiloSessionCatalogStore.handleDidBecomeActive(defaults: defaults, now: afterExpiry)
 
+    precondition(
+      KiloSessionCatalogStore.isLocked(defaults: defaults, now: afterExpiry),
+      "expired background lock must report locked on foreground return before JS runs"
+    )
     precondition(
       KiloSessionCatalogStore.entries(defaults: defaults, now: afterExpiry).isEmpty,
       "expired background lock must keep catalog withheld on foreground return before JS runs"
@@ -47,6 +55,10 @@ import Foundation
 
     // Once the user unlocks and JS calls setVisible(true), titles reopen.
     KiloSessionCatalogStore.setVisible(true, defaults: defaults)
+    precondition(
+      !KiloSessionCatalogStore.isLocked(defaults: defaults, now: t0.addingTimeInterval(306)),
+      "unlocking via setVisible(true) reports not locked"
+    )
     precondition(
       KiloSessionCatalogStore.entries(defaults: defaults, now: t0.addingTimeInterval(306)) == sample,
       "unlocking via setVisible(true) restores catalog visibility"
@@ -71,6 +83,10 @@ import Foundation
     KiloSessionCatalogStore.handleDidBecomeActive(
       defaults: defaults,
       now: t2.addingTimeInterval(-5)
+    )
+    precondition(
+      KiloSessionCatalogStore.isLocked(defaults: defaults, now: t2.addingTimeInterval(-5)),
+      "clock rollback across background return must report locked"
     )
     precondition(
       KiloSessionCatalogStore.entries(defaults: defaults, now: t2.addingTimeInterval(-5)).isEmpty,

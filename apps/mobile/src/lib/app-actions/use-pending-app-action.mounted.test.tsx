@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resetAppLockState, setAppLockStatus } from '@/lib/app-lock-state';
 import { i18n } from '@/i18n';
 
 import type * as AppActionDispatchModule from '@/lib/app-actions/app-action-dispatch';
@@ -134,6 +135,8 @@ describe('usePendingAppAction', () => {
     // effects (same setup as use-pending-deep-link-restore.mounted.test.tsx).
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.resetAllMocks();
+    resetAppLockState();
+    setAppLockStatus('unlocked');
     mocks.confirmStart.mockResolvedValue(true);
     mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
       Promise.resolve({
@@ -197,6 +200,26 @@ describe('usePendingAppAction', () => {
     expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('agentChat.session.serviceUnavailable')
     );
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('suppresses the toast for an app-locked StartAgent refusal', async () => {
+    mocks.dispatch.mockResolvedValue({
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'app-locked',
+      message: i18n.t('preferences.biometricUnlock'),
+    });
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mount(SETTLED);
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
+      action: 'StartAgent',
+      prompt: 'fix the build',
+    });
+    expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
     renderer.unmount();
   });

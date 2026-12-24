@@ -198,6 +198,16 @@ describe('the four App Intents', () => {
     }
   });
 
+  it('refuses StartAgent through the catalog lock before dispatching to the bridge', () => {
+    const body = swiftStruct('StartAgentIntent');
+    const guard = body.indexOf('KiloSessionCatalogStore.isLocked()');
+    const dispatch = body.indexOf('KiloAppActionBridge.shared.perform(payload:');
+    expect(guard, 'StartAgentIntent must check the app lock').toBeGreaterThanOrEqual(0);
+    expect(dispatch, 'StartAgentIntent must dispatch through the bridge').toBeGreaterThan(guard);
+    expect(body).toContain('.refused(message: nil, retryable: true)');
+    expect(openAppWhenRun(body)).toBe('true');
+  });
+
   it('lists every action in the AppShortcutsProvider', () => {
     expect(intents).toContain('struct KiloAppShortcuts: AppShortcutsProvider {');
     const provider = swiftStruct('KiloAppShortcuts');
@@ -318,6 +328,7 @@ describe('the session entity catalog', () => {
     // names.
     expect(catalog).toContain('guard defaults.bool(forKey: lockEnabledKey)');
     expect(catalog).toContain('guard visibility.isVisible else');
+    expect(catalog).toContain('public static func isLocked()');
     expect(catalog).toContain('UIApplication.didEnterBackgroundNotification');
     expect(catalog).toContain('UIApplication.didBecomeActiveNotification');
     expect(catalog).toContain('KiloSessionCatalogStore.handleDidBecomeActive()');

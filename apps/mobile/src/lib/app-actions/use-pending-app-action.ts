@@ -103,7 +103,7 @@ export function usePendingAppAction({
     if (request.action === 'StartAgent') {
       void (async () => {
         const result = await dispatchAppActionRequest(request);
-        if (!result.ok && result.code !== 'start-cancelled') {
+        if (!result.ok && result.code !== 'start-cancelled' && result.code !== 'app-locked') {
           // The OS path maps the member sentence because it cannot read a
           // role, so a trial refusal's copy is re-derived at announce time
           // from the same role read that decides the step.

@@ -1,9 +1,19 @@
 /* eslint-disable max-lines -- one harness covers the dispatcher's action branches, the StartAgent confirmation order, and the native replay */
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  handleAppDidBecomeActive,
+  recordAppBackgroundedAt,
+  resetAppLockState,
+  setAppLockEnabled,
+  setAppLockInterval,
+  setAppLockStatus,
+  syncAppLockState,
+} from '@/lib/app-lock-state';
 import { i18n } from '@/i18n';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 import { type AppActionRequest, type AppActionResult } from './app-action-contract';
 import {
@@ -23,6 +33,11 @@ const mocks = vi.hoisted(() => ({
   confirmStart: vi.fn(),
   resolveRepository: vi.fn(),
   startAgent: vi.fn(),
+  readStoredValue: vi.fn(),
+}));
+
+vi.mock('@/lib/auth/secure-store-value', () => ({
+  readStoredValue: mocks.readStoredValue,
 }));
 
 vi.mock('./native-bridge', () => ({
@@ -47,6 +62,8 @@ const CONFIRMED = Promise.resolve(true);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  resetAppLockState();
+  mocks.readStoredValue.mockResolvedValue(null);
   mocks.confirmStart.mockReturnValue(CONFIRMED);
   mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
     Promise.resolve({
@@ -361,6 +378,250 @@ describe('dispatchAppActionRequest', () => {
       message: i18n.t('prReview.linkPasteNotAPullRequest'),
     });
     expect(getPendingAppAction()).toBeNull();
+  });
+});
+
+describe('biometric App Lock', () => {
+  const lockedResult: AppActionResult = {
+    ok: false,
+    action: 'StartAgent',
+    retryable: true,
+    code: 'app-locked',
+    message: i18n.t('preferences.biometricUnlock'),
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('refuses StartAgent while locked before resolving, confirming, or starting', async () => {
+    setAppLockStatus('locked');
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+        { resolveRepository, confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('refuses an expired background lock window immediately', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    setAppLockInterval(300_000);
+    recordAppBackgroundedAt(1_000);
+    now = 301_000;
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the clock moves backwards across the background window', async () => {
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    setAppLockInterval(300_000);
+    recordAppBackgroundedAt(10_000);
+    now = 9_000;
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('allows StartAgent inside the background grace window', async () => {
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    setAppLockInterval(300_000);
+    recordAppBackgroundedAt(10_000);
+    now = 10_000 + 299_999;
+    const startAgent = vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_grace',
+      message: '',
+    });
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart: () => CONFIRMED, startAgent }
+      )
+    ).resolves.toMatchObject({ ok: true, sessionId: 'ses_grace' });
+    expect(startAgent).toHaveBeenCalledOnce();
+  });
+
+  it('allows StartAgent when App Lock is disabled', async () => {
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(false);
+    const startAgent = vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_disabled',
+      message: '',
+    });
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart: () => CONFIRMED, startAgent }
+      )
+    ).resolves.toMatchObject({ ok: true, sessionId: 'ses_disabled' });
+    expect(mocks.readStoredValue).not.toHaveBeenCalled();
+  });
+
+  it('fails closed while loading the preference if the stored switch is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(mocks.readStoredValue).toHaveBeenCalledExactlyOnceWith(APP_UNLOCK_ENABLED_KEY);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('fails closed while loading the preference if the stored switch is unreadable', async () => {
+    mocks.readStoredValue.mockRejectedValueOnce(new Error('keychain unavailable'));
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('refuses before confirmation when the lock engages during repository resolution', async () => {
+    setAppLockStatus('unlocked');
+    const resolveRepository = vi.fn(() => {
+      setAppLockStatus('locked');
+      return Promise.resolve({
+        ok: true as const,
+        repository: { platform: 'github' as const, fullName: 'o/r', isPrivate: false },
+      });
+    });
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { resolveRepository, confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('refuses before starting when the lock engages during confirmation', async () => {
+    setAppLockStatus('unlocked');
+    const confirmStart = vi.fn(() => {
+      setAppLockStatus('locked');
+      return Promise.resolve(true);
+    });
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the background window across repeated unlocked syncs', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('locked');
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    setAppLockInterval(300_000);
+    recordAppBackgroundedAt(1_000);
+    syncAppLockState('unlocked', true);
+    now = 301_000;
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('does not let a stale unlocked write lift the foreground lock', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    setAppLockInterval(300_000);
+    recordAppBackgroundedAt(1_000);
+    now = 301_000;
+    handleAppDidBecomeActive();
+    setAppLockStatus('unlocked');
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the loading-time background timestamp until the lock is known', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    recordAppBackgroundedAt(1_000);
+    setAppLockEnabled(false);
+    now = 301_000;
+    handleAppDidBecomeActive();
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    setAppLockInterval(300_000);
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
   });
 });
 

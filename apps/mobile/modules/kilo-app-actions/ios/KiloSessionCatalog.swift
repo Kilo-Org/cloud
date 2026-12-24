@@ -83,6 +83,21 @@ public enum KiloSessionCatalogStore {
     }
   }
 
+  /// Whether the app lock currently requires authentication before the
+  /// catalog's contents or an app action may be used.
+  ///
+  /// Reads through the catalog's serial queue so a caller outside the queue
+  /// sees one consistent snapshot of the lock terms.
+  public static func isLocked() -> Bool {
+    isLocked(defaults: .standard, now: Date())
+  }
+
+  static func isLocked(defaults: UserDefaults, now: Date = Date()) -> Bool {
+    queue.sync {
+      isWithheld(defaults: defaults, now: now)
+    }
+  }
+
   /// The stored sessions a caller already names, by identifier.
   ///
   /// A saved shortcut stores the identifier of the session it opens, and the

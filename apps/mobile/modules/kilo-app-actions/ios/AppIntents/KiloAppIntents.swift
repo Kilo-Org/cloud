@@ -74,6 +74,9 @@ struct StartAgentIntent: AppIntent {
   var session: String?
 
   func perform() async throws -> some IntentResult & ReturnsValue<String> {
+    guard !KiloSessionCatalogStore.isLocked() else {
+      throw Self.reported(.refused(message: nil, retryable: true))
+    }
     var payload = ["action": "StartAgent", "prompt": prompt]
     if let repository = Self.named(repository) {
       payload["repository"] = repository

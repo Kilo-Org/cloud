@@ -12,6 +12,7 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import * as appLockState from '@/lib/app-lock-state';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
@@ -148,6 +149,9 @@ export function AppUnlockProvider({
     if (mounted.current) {
       // Native events must see the committed value and busy phase before React renders.
       current.current = { ...current.current, ...patch };
+      // Keep the dependency-free lock state in step before React renders, so
+      // readers outside the tree see status and preference changes at once.
+      appLockState.syncAppLockState(current.current.status, current.current.enabled);
       setState(current.current);
     }
   }, []);
@@ -186,6 +190,7 @@ export function AppUnlockProvider({
       // Success covers the current gate and only this interval's pending return.
       // AppState describes status, not whether a prompt caused that status.
       coveredInterval.current = background.current?.generation ?? 0;
+      appLockState.clearAppLockBackgroundWindow();
       publish({ status: 'unlocked' });
       if (nextEnabled !== undefined) {
         publish({ phase: 'saving' });
@@ -288,17 +293,19 @@ export function AppUnlockProvider({
 
   useEffect(() => {
     mounted.current = true;
+    appLockState.resetAppLockState(BACKGROUND_LOCK_MS);
     const onChange = (next: typeof AppState.currentState) => {
       appState.current = next;
       if (next === 'background' && !background.current) {
-        intervalGeneration.current += 1;
-        background.current = { generation: intervalGeneration.current, startedAt: Date.now() };
+        const generation = (intervalGeneration.current += 1);
+        background.current = { generation, startedAt: appLockState.recordAppBackgroundedAt() };
       }
       if (next !== 'active') {
         return;
       }
       const interval = background.current;
       background.current = null;
+      const now = appLockState.handleAppDidBecomeActive();
       if (!current.current.enabled) {
         if (readFailed.current) {
           // An exhausted budget lost the lock: recover it here.
@@ -306,7 +313,7 @@ export function AppUnlockProvider({
         }
         return;
       }
-      const elapsed = interval ? Date.now() - interval.startedAt : null;
+      const elapsed = interval ? now - interval.startedAt : null;
       const requiresLock =
         elapsed !== null &&
         interval?.generation !== coveredInterval.current &&

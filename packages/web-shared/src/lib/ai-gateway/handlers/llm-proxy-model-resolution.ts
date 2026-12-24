@@ -651,7 +651,7 @@ async function resolveAutoModelId(
     {
       model: autoModel,
       modeHeader: ctx.headers.mode,
-      sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
+      sessionId: gatewaySessionId(ctx.request, ctx.headers.sessionId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
       efficientDecision:

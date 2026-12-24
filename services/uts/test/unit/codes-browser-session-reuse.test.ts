@@ -8,7 +8,6 @@ import {
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
 } from '@kilocode/uts-contracts';
-import type * as UtsContracts from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

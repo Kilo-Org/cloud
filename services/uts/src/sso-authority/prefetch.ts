@@ -630,10 +630,12 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
 export async function workSourceChain(db: UtsDb, grantId: string) {
   const [row] = await db
     .select({
+      grantId: workflowGrants.id,
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
       ssoConnectionId: effectiveSsoBinding(workflowGrants).ssoConnectionId,
       primaryEmail: accounts.primaryEmail,
+      parentGrantId: workSources.parentGrantId,
       parentAccountId: parentGrant.accountId,
       parentOrgId: parentGrant.orgId,
       parentSsoConnectionId: sql<
@@ -650,16 +652,18 @@ export async function workSourceChain(db: UtsDb, grantId: string) {
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   if (row === undefined) return [];
   const self = {
+    grantId: row.grantId,
     accountId: row.accountId,
     orgId: row.orgId,
     ssoConnectionId: row.ssoConnectionId,
     primaryEmail: row.primaryEmail,
   };
-  return row.parentAccountId === null
+  return row.parentAccountId === null || row.parentGrantId === null
     ? [self]
     : [
         self,
         {
+          grantId: row.parentGrantId,
           accountId: row.parentAccountId,
           orgId: row.parentOrgId,
           ssoConnectionId: row.parentSsoConnectionId,

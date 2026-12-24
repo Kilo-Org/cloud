@@ -1024,18 +1024,16 @@ test('the required mobile test check passes skips and rejects failures', t => {
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (guards, results, mainReused = 'false') =>
+  const aggregate = (guards, results) =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
-        MAIN_REUSED: mainReused,
         REPO_GUARDS_RESULT: guards,
         RESULTS: results,
       },
     }).status;
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
-  assert.equal(aggregate('skipped', '["skipped"]', 'true'), 0);
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }

@@ -2051,11 +2051,10 @@ jobs:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
-          MAIN_REUSED: ${{ needs.changes.outputs.main_reused }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
         run: |
           echo "$RESULTS"
-          [[ "$REPO_GUARDS_RESULT" == success || ( "$MAIN_REUSED" == true && "$REPO_GUARDS_RESULT" == skipped ) ]] &&
+          [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:

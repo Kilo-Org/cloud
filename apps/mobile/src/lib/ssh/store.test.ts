@@ -10,7 +10,7 @@ import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHo
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
 import { createSnippet, getSnippet, listSnippets } from './snippets';
-import { clearSshStore, sshDatabase } from './store';
+import { classifySshStorageFailure, clearSshStore, sshDatabase } from './store';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -252,10 +252,55 @@ describe('account-boundary clear', () => {
 
     try {
       await clearSshStore();
-      await expect(sshDatabase()).rejects.toThrow('SSH data could not be cleared');
+      const rejection = await sshDatabase().catch((error: unknown) => error);
 
+      expect(rejection).toBeInstanceOf(Error);
+      expect((rejection as Error).message).toContain('SSH data could not be cleared');
+      expect(classifySshStorageFailure(rejection)).toBe('locked');
       expect(listKeys(db).map(row => row.label)).toEqual(['persisted']);
       expect(telemetryMock.captureTelemetry).toHaveBeenCalledTimes(2);
+    } finally {
+      persistMock.encryptedDatabase.mockReset();
+      persistMock.encryptedDatabase.mockImplementation(() => Promise.resolve(persistMock.client));
+      await clearSshStore();
+    }
+  });
+
+  it('exposes a retry when the pending wipe times out on an open transaction', async () => {
+    seedEverySshTable();
+    db.runSync('BEGIN', []);
+    const now = vi.spyOn(Date, 'now');
+    let ticks = 0;
+    now.mockImplementation(() => {
+      ticks += 1;
+      return ticks * 3_000;
+    });
+
+    try {
+      await clearSshStore();
+      const rejection = await sshDatabase().catch((error: unknown) => error);
+
+      expect((rejection as Error).message).toContain('SSH data could not be cleared');
+      expect(classifySshStorageFailure(rejection)).toBe('locked');
+    } finally {
+      now.mockRestore();
+      db.runSync('COMMIT', []);
+      await clearSshStore();
+    }
+  });
+
+  it('keeps a permanent pending wipe failure unavailable', async () => {
+    seedEverySshTable();
+    const failure = new Error('encrypted-kv: the native build has no SQLCipher');
+    failure.name = 'MissingSQLCipherError';
+    persistMock.encryptedDatabase.mockRejectedValue(failure);
+
+    try {
+      await clearSshStore();
+      const rejection = await sshDatabase().catch((error: unknown) => error);
+
+      expect((rejection as Error).message).toContain('SSH data could not be cleared');
+      expect(classifySshStorageFailure(rejection)).toBe('unavailable');
     } finally {
       persistMock.encryptedDatabase.mockReset();
       persistMock.encryptedDatabase.mockImplementation(() => Promise.resolve(persistMock.client));

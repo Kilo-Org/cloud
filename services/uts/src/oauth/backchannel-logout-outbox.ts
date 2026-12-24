@@ -1,4 +1,5 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import { auditClientId, writeAuditEvent } from '../audit/write';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { backchannelLogoutOutbox, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
@@ -71,7 +72,8 @@ export type BackchannelLogoutOutboxStore = {
   settle(
     claimed: ClaimedBackchannelLogout,
     outcome: BackchannelLogoutOutcome,
-    now: Date
+    now: Date,
+    environment?: string
   ): Promise<SettleBackchannelLogoutResult>;
   release?(rows: readonly ClaimedBackchannelLogout[]): Promise<void>;
   prune(batch?: number): Promise<number>;
@@ -325,10 +327,33 @@ export async function settleBackchannelLogout(
   tx: UtsDb,
   claimed: ClaimedBackchannelLogout,
   outcome: BackchannelLogoutOutcome,
-  now: Date
+  now: Date,
+  environment?: string
 ): Promise<SettleBackchannelLogoutResult> {
   const nextAttempts = claimed.attempts + 1;
   const nowIso = now.toISOString();
+  if (outcome.status !== 'refused' && outcome.tokenJti !== undefined && environment !== undefined) {
+    await writeAuditEvent(tx, {
+      environment,
+      type: 'ai.kilo.uts.backchannel_logout.issued',
+      classUid: 3002,
+      activityId: 2,
+      outcome: outcome.status === 'sent' ? 'success' : 'failure',
+      ...(outcome.status === 'sent' ? {} : { outcomeDetail: outcome.reason.slice(0, 128) }),
+      accountId: claimed.subject,
+      actor: { kind: 'system', id: 'uts' },
+      attributes: {
+        clientId: await auditClientId(claimed.clientId),
+        sid: claimed.sid,
+        jti: outcome.tokenJti,
+        attempt: nextAttempts,
+        ...(claimed.signedResponseAlg === undefined ? {} : { alg: claimed.signedResponseAlg }),
+        ...(outcome.status === 'sent'
+          ? { httpStatus: outcome.httpStatus }
+          : { reason: outcome.reason.slice(0, 128) }),
+      },
+    });
+  }
   if (outcome.status === 'sent') {
     const { rows } = await tx.execute<{ status: string }>(sql`
       UPDATE ${backchannelLogoutOutbox}
@@ -441,8 +466,8 @@ export function identityStoreBackchannelLogoutOutbox(
   return {
     claim: (limit, now, options) =>
       store.transaction(tx => claimDueBackchannelLogouts(tx, limit, now, options)),
-    settle: (claimed, outcome, now) =>
-      store.transaction(tx => settleBackchannelLogout(tx, claimed, outcome, now)),
+    settle: (claimed, outcome, now, environment) =>
+      store.transaction(tx => settleBackchannelLogout(tx, claimed, outcome, now, environment)),
     release: rows => store.transaction(tx => releaseBackchannelLogoutClaims(tx, rows)),
     prune: batch => store.transaction(tx => pruneBackchannelLogoutOutbox(tx, batch)),
   };
@@ -570,6 +595,16 @@ export async function sweepBackchannelLogouts(
               {
                 config: deps.config,
                 signLogoutToken: deps.signLogoutToken,
+                auditIssuance: record => {
+                  console.log(
+                    JSON.stringify({
+                      event: 'uts.op_backchannel_logout.token_issued',
+                      environment: record.environment,
+                      jti: record.jti,
+                      ...(record.alg === undefined ? {} : { alg: record.alg }),
+                    })
+                  );
+                },
                 ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
                 nowSeconds: () => Math.floor(nowFn().getTime() / 1000),
               }
@@ -581,7 +616,7 @@ export async function sweepBackchannelLogouts(
       await deps.outbox(async store => {
         for (const { row, outcome } of settled) {
           try {
-            const result = await store.settle(row, outcome, nowFn());
+            const result = await store.settle(row, outcome, nowFn(), deps.config.environment);
             if (result.status === 'sent') summary.sent += 1;
             else if (result.status === 'pending') summary.retried += 1;
             else if (result.status === 'failed') summary.failed += 1;

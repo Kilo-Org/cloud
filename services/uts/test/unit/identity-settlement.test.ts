@@ -67,6 +67,8 @@ function fakeDb(
     settled?: Row | null;
     session?: { id: string; auth_time: Date } | null;
     emailAccounts?: { id: string; email: string | null }[];
+    subjectLockAcquired?: boolean;
+    membershipFenced?: boolean;
   } = {}
 ) {
   const queries: Query[] = [];
@@ -82,6 +84,10 @@ function fakeDb(
       if (/for no key update/i.test(text) && /from\s+(?:"uts"\.)?"accounts"/i.test(text)) {
         const row = options.settled === undefined ? settledRow() : options.settled;
         rows = row === null ? [] : [rowAsArray(row)];
+      } else if (/pg_try_advisory_xact_lock_shared/i.test(text)) {
+        rows = [{ locked: options.subjectLockAcquired ?? true }];
+      } else if (/AS fenced/i.test(text) && /uts\.authority_holds/i.test(text)) {
+        rows = [{ fenced: options.membershipFenced ?? false }];
       } else if (
         /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(text) &&
         /\bselect\b/i.test(text)
@@ -321,6 +327,76 @@ describe('signInWithMethod', () => {
     await expect(settle(db)).resolves.toEqual({ outcome: 'account_missing' });
     expect(queries).toHaveLength(1);
     expect(queries[0].text).toMatch(/for no key update/i);
+  });
+
+  it('fences an imported WorkOS sign-in against concurrent membership removals using authorityVersion', async () => {
+    const workosAuthority = {
+      kind: 'ok' as const,
+      appOrganizationId: '11111111-1111-4111-8111-111111111111',
+      orgName: 'Acme',
+      workosOrganizationId: 'org_workos',
+      workosConnectionIds: ['conn_workos'],
+      workosConnectionId: 'conn_workos',
+      verifiedDomains: ['example.com'],
+      enforcement: 'required' as const,
+    };
+    const importedRow = settledRow({
+      importedAt: '2024-01-01T00:00:00.000Z',
+      workosConnectionId: 'conn_workos',
+    });
+    const runWorkos = (db: ReturnType<typeof fakeDb>['db'], authorityVersion: number) =>
+      signInWithMethod(
+        db,
+        sessionInput,
+        {
+          provider: 'workos',
+          subject: 'workos-sub',
+          email: 'user@example.com',
+          connectionId: 'conn_workos',
+          workosOrganizationId: 'org_workos',
+        },
+        'sso',
+        undefined,
+        {
+          checkedAccountId: ACCOUNT,
+          checkedDomain: 'example.com',
+          required: true,
+          domainAuthority: workosAuthority,
+        },
+        workosAuthority,
+        { kind: 'member', authorityVersion }
+      );
+
+    // A newer subject_operations row fences settlement before any session is inserted.
+    const fenced = fakeDb({ settled: importedRow, membershipFenced: true });
+    await expect(runWorkos(fenced.db, 42)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    const fenceQuery = fenced.queries.find(q => /uts\.subject_operations/i.test(q.text));
+    expect(fenceQuery).toBeDefined();
+    expect(fenceQuery!.values).toContain('42');
+    expect(
+      fenced.queries.some(q => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(q.text))
+    ).toBe(false);
+
+    // Contended subject advisory lock also fails closed with retryable 40001.
+    const contended = fakeDb({ settled: importedRow, subjectLockAcquired: false });
+    await expect(runWorkos(contended.db, 42)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(
+      contended.queries.some(q => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(q.text))
+    ).toBe(false);
+
+    // Unfenced imported WorkOS sign-in checks the version fence and opens the session.
+    const clear = fakeDb({ settled: importedRow, membershipFenced: false });
+    await expect(runWorkos(clear.db, 42)).resolves.toMatchObject({ outcome: 'signed_in' });
+    expect(clear.queries.some(q => /uts\.subject_operations/i.test(q.text))).toBe(true);
+    expect(
+      clear.queries.some(q => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(q.text))
+    ).toBe(true);
   });
 
   it('fences optional->required domain SSO flips via DB authority_holds and subject_operations with zero in-tx HTTP', async () => {

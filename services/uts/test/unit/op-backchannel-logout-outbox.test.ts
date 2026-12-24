@@ -1,12 +1,15 @@
 import { UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { SignJWT, generateKeyPair } from 'jose';
+import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import { createUtsDb } from '../../src/db/client';
 import {
   BACKCHANNEL_LOGOUT_MAX_ATTEMPTS,
   type BackchannelLogoutOutboxAccess,
   type ClaimedBackchannelLogout,
   backchannelLogoutBackoffSeconds,
   isRetryableBackchannelLogoutFailure,
+  settleBackchannelLogout,
   sweepBackchannelLogouts,
 } from '../../src/oauth/backchannel-logout-outbox';
 
@@ -418,5 +421,104 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
     expect(pass2).toEqual({ claimed: 1, sent: 1, retried: 0, failed: 0, pruned: 0 });
     expect(rows[0].status).toBe('sent');
     expect(rows[0].attempts).toBe(2);
+  });
+
+  it('writes an issuance audit event in settleBackchannelLogout only when a Logout Token was signed', async () => {
+    const queries: Array<{ text: string; values: unknown[] }> = [];
+    const client = {
+      query: async (
+        input: string | { text: string; values?: unknown[] },
+        maybeValues?: unknown[]
+      ) => {
+        const text = typeof input === 'string' ? input : input.text;
+        const values = maybeValues ?? (typeof input === 'string' ? [] : [...(input.values ?? [])]);
+        queries.push({ text, values });
+        return {
+          rows: /returning status/i.test(text) ? [{ status: 'sent' }] : [],
+          fields: [],
+          rowCount: 1,
+          command: 'SELECT',
+        };
+      },
+    };
+    const db = createUtsDb(client as unknown as pg.Client);
+    const now = new Date('2026-01-02T03:04:05.000Z');
+    const claimed: ClaimedBackchannelLogout = {
+      id: crypto.randomUUID(),
+      claimId: crypto.randomUUID(),
+      clientId: CLIENT_ID,
+      subject: 'user-audit-1',
+      sid: crypto.randomUUID(),
+      backchannelLogoutUri: LOGOUT_URI,
+      attempts: 0,
+      createdAt: now,
+      signedResponseAlg: 'ES384',
+    };
+
+    // Signed and sent -> writes ai.kilo.uts.backchannel_logout.issued with outcome success.
+    const sentJti = crypto.randomUUID();
+    await settleBackchannelLogout(
+      db,
+      claimed,
+      { clientId: CLIENT_ID, status: 'sent', httpStatus: 204, tokenJti: sentJti },
+      now,
+      'production'
+    );
+    const sentAudit = queries.find(q => /insert into\s+(?:"uts"\.)?"audit_events"/i.test(q.text));
+    expect(sentAudit).toBeDefined();
+    expect(sentAudit!.values).toContain('ai.kilo.uts.backchannel_logout.issued');
+    expect(sentAudit!.values).toContain('user-audit-1');
+    const sentEnvelope = JSON.parse(
+      String(sentAudit!.values.find(v => typeof v === 'string' && v.startsWith('{')))
+    ) as { data: { outcome: string; attributes: Record<string, unknown> } };
+    expect(sentEnvelope.data.outcome).toBe('success');
+    expect(sentEnvelope.data.attributes).toEqual({
+      clientId: CLIENT_ID,
+      sid: claimed.sid,
+      jti: sentJti,
+      attempt: 1,
+      alg: 'ES384',
+      httpStatus: 204,
+    });
+
+    // Signed then HTTP 503 -> still writes issuance audit with outcome failure and reason.
+    queries.length = 0;
+    const failedJti = crypto.randomUUID();
+    await settleBackchannelLogout(
+      db,
+      claimed,
+      { clientId: CLIENT_ID, status: 'failed', reason: 'http_503', tokenJti: failedJti },
+      now,
+      'production'
+    );
+    const failedAudit = queries.find(q => /insert into\s+(?:"uts"\.)?"audit_events"/i.test(q.text));
+    expect(failedAudit).toBeDefined();
+    const failedEnvelope = JSON.parse(
+      String(failedAudit!.values.find(v => typeof v === 'string' && v.startsWith('{')))
+    ) as { data: { outcome: string; outcomeDetail?: string; attributes: Record<string, unknown> } };
+    expect(failedEnvelope.data.outcome).toBe('failure');
+    expect(failedEnvelope.data.outcomeDetail).toBe('http_503');
+    expect(failedEnvelope.data.attributes).toMatchObject({
+      jti: failedJti,
+      reason: 'http_503',
+    });
+
+    // Refused or pre-sign failed (no tokenJti) -> writes no issuance audit row.
+    queries.length = 0;
+    await settleBackchannelLogout(
+      db,
+      claimed,
+      { clientId: CLIENT_ID, status: 'failed', reason: 'unavailable' },
+      now,
+      'production'
+    );
+    await settleBackchannelLogout(
+      db,
+      claimed,
+      { clientId: CLIENT_ID, status: 'refused', reason: 'client_inactive' },
+      now,
+      'production'
+    );
+    expect(queries.some(q => /insert into\s+(?:"uts"\.)?"audit_events"/i.test(q.text))).toBe(false);
   });
 });

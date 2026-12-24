@@ -83,15 +83,16 @@ describe('Home widget states', () => {
   const at = (state: State, size: readonly [number, number]) =>
     render(stateProps(state), size).light;
 
-  it('shows approve progress in the Approve slot and the failure in place of the detail', () => {
+  it('shows no approve control for approval feedback while keeping the failure copy', () => {
     const approving = at(STATES.approving, DESIGN.small);
-    expect(hasKey(approving, 'approving-glyph')).toBe(true);
+    expect(hasKey(approving, 'approving-glyph')).toBe(false);
     expect(hasKey(approving, 'approve-target')).toBe(false);
     expect(hasKey(approving, 'create-target')).toBe(true);
-    expect(texts(at(STATES.approving, DESIGN.medium))).toContain('Approving…');
+    expect(hasKey(at(STATES.approving, DESIGN.medium), 'approve-pill')).toBe(false);
     const failed = at(STATES['could not approve'], DESIGN.small);
     expect(byKey(failed, 'line-0').props.text).toBe('Could not approve');
-    expect(hasKey(failed, 'approve-target')).toBe(true);
+    expect(hasKey(failed, 'approve-target')).toBe(false);
+    expect(hasKey(failed, 'approve-glyph')).toBe(false);
     expect(byKey(at(STATES['could not approve'], DESIGN.medium), 'footer').props.text).toBe(
       "Couldn't approve. Tap Approve to try again."
     );
@@ -100,10 +101,11 @@ describe('Home widget states', () => {
     );
   });
 
-  it('keeps the Approve slot empty without moving `+` when no approval is possible', () => {
+  it('keeps `+` in the same place whether an approval is possible or not', () => {
     for (const size of Object.values(DESIGN)) {
       const withApprove = at(STATES['needs input with Approve'], size);
       const without = at(STATES['needs input without Approve'], size);
+      expect(hasKey(withApprove, 'approve-target')).toBe(false);
       expect(hasKey(without, 'approve-target')).toBe(false);
       expect(rectOf(byKey(without, 'create-target'))).toEqual(
         rectOf(byKey(withApprove, 'create-target'))

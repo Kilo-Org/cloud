@@ -659,7 +659,7 @@ export const UTS_AUTHORITY_REQUEST_SCHEMAS = {
   [UTS_AUTHORITY_KIND_CREDENTIAL_RESET]: CredentialResetRequestSchema,
   [UTS_AUTHORITY_KIND_WORKOS_RELINK]: WorkosRelinkRequestSchema,
   [UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED]: MembershipRemovedRequestSchema,
-} as const satisfies Record<AuthorityKind, z.ZodType>;
+} as const satisfies Record<AuthorityKind, z.ZodObject>;
 
 /** The authority kinds whose effects may leave an account needing credential recovery. */
 export const UTS_CREDENTIAL_AUTHORITY_KINDS = [

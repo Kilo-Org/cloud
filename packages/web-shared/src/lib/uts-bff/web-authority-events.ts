@@ -42,12 +42,12 @@ type WebAuthorityPayloads = {
   [K in AuthorityKind]: z.ZodType<AuthorityBody<K>>;
 };
 
-type EnvelopeStrippable = {
-  omit(mask: typeof common): z.ZodType;
-};
-
-function authorityPayloadSchema(schema: z.ZodType): z.ZodType {
-  return (schema as unknown as EnvelopeStrippable).omit(common);
+/**
+ * Strips the shared envelope from an authority request schema. The contract map constrains every
+ * entry to a `z.ZodObject`, so a non-omittable schema fails at the contract map instead of here.
+ */
+function authorityPayloadSchema(schema: z.ZodObject): z.ZodType {
+  return schema.omit(common);
 }
 
 const webAuthorityPayloads = {
@@ -67,7 +67,7 @@ const webAuthorityPayloads = {
       kind => [kind, authorityPayloadSchema(UTS_AUTHORITY_REQUEST_SCHEMAS[kind])] as const
     )
   ),
-} as unknown as WebAuthorityPayloads;
+} as WebAuthorityPayloads;
 
 export { webAuthorityPayloads };
 

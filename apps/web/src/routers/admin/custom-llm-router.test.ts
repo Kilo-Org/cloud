@@ -111,18 +111,59 @@ describe('adminCustomLlmRouter', () => {
           generated_at: '2026-12-24T00:00:00.000Z',
         },
       });
-      await expect(listProviderSlugs()).resolves.toEqual(['deepinfra']);
+      await expect(listProviderSlugs()).resolves.toEqual({
+        existing: ['deepinfra'],
+        byokOnly: expect.arrayContaining(['synthetic']),
+      });
 
       const openRouterSlugs = Array.from({ length: 10 }, (_, index) => `idle-${index}`);
       await db.insert(ai_gateway_metadata_cache).values({
         url: openRouterProvidersSource.url,
         data: { data: openRouterSlugs.map(provider) },
       });
-      await expect(listProviderSlugs()).resolves.toEqual(['deepinfra', ...openRouterSlugs]);
+      await expect(listProviderSlugs()).resolves.toMatchObject({
+        existing: ['deepinfra', ...openRouterSlugs],
+      });
     });
   });
 
   describe('upsert', () => {
+    it.each<[string, string, CustomLlmDefinition]>([
+      [
+        'public',
+        'acme/model',
+        {
+          ...publicDefinition,
+          public: { inference_providers: ['acme', 'synthetic'], description: 'A public model' },
+        },
+      ],
+      [
+        'partner',
+        'openai/gpt-4o',
+        {
+          ...publicDefinition,
+          public: undefined,
+          partner: { inference_provider: 'synthetic' },
+          pricing: [{ start_context_length: 0, input: 1, output: 2 }],
+        },
+      ],
+    ])(
+      'rejects a %s custom LLM under a BYOK-only provider',
+      async (_kind, public_id, definition) => {
+        const caller = await createSessionCallerForUser(admin.id);
+        await expect(
+          caller.admin.customLlm.upsert({
+            public_id,
+            definition,
+            credentials: { type: 'api_key', api_key: 'sk-test' },
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: expect.stringMatching(/BYOK-only provider.*: synthetic$/),
+        });
+      }
+    );
+
     it('creates a new custom LLM with encrypted API key and clean definition', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-1';

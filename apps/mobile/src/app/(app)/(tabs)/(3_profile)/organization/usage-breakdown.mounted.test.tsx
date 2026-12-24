@@ -26,10 +26,10 @@ const params = vi.hoisted((): { current: Record<string, string | string[] | unde
 }));
 
 const router = vi.hoisted(() => ({
-  push: vi.fn(),
-  dismissTo: vi.fn(),
-  back: vi.fn(),
-  replace: vi.fn(),
+  push: vi.fn<(href: string) => void>(),
+  dismissTo: vi.fn<(href: string) => void>(),
+  back: vi.fn<() => void>(),
+  replace: vi.fn<(href: string) => void>(),
 }));
 
 const pathname = vi.hoisted(() => ({
@@ -50,11 +50,8 @@ const nav = vi.hoisted(() => {
     isFocused: () => state.focused,
     getParent: () => undefined,
     addListener: (event: string, listener: Listener) => {
-      let listenersForEvent = listeners.get(event);
-      if (!listenersForEvent) {
-        listenersForEvent = new Set();
-        listeners.set(event, listenersForEvent);
-      }
+      const listenersForEvent = listeners.get(event) ?? new Set<Listener>();
+      listeners.set(event, listenersForEvent);
       listenersForEvent.add(listener);
       return () => {
         listenersForEvent.delete(listener);
@@ -120,6 +117,14 @@ vi.mock('expo-router', () => ({
   },
 }));
 
+// `route-focus.ts` reads the vendored focus context directly; mocking the
+// concrete module keeps a Node test off the navigation stack's build output
+// and leaves the no-navigator degradation (a focused route).
+vi.mock('expo-router/build/react-navigation/core/NavigationContext', async () => {
+  const { createContext } = await import('react');
+  return { NavigationContext: createContext<unknown>(undefined) };
+});
+
 vi.mock('react-native', () => ({
   AppState: { addEventListener: appState.addEventListener },
 }));
@@ -170,10 +175,9 @@ async function mountRoute(
 }
 
 function screenNodes(renderer: Rendered['renderer']) {
-  return renderer.root.findAll(node => {
-    const type: unknown = node.type;
-    return typeof type === 'string' && type === SCREEN_TYPE;
-  });
+  return renderer.root.findAll(
+    node => typeof node.type === 'string' && (node.type as string) === SCREEN_TYPE
+  );
 }
 
 function screenProps(renderer: Rendered['renderer']): ScreenProps {
@@ -275,10 +279,15 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
       }
     );
 
-    expect(router.push.mock.calls.map(call => call[0])).toEqual([
-      '/(app)/(tabs)/(3_profile)/organization?stackRebuilt=1',
-      `${ORGANIZATION_BREAKDOWN_PATH}?range=7d&dimension=model&filters=%7B%22models%22%3A%5B%22acme%2Fmodel%22%5D%7D&org=org%201%262&stackRebuilt=1`,
-    ]);
+    expect(router.push).toHaveBeenCalledTimes(2);
+    expect(router.push).toHaveBeenNthCalledWith(
+      1,
+      '/(app)/(tabs)/(3_profile)/organization?stackRebuilt=1'
+    );
+    expect(router.push).toHaveBeenNthCalledWith(
+      2,
+      `${ORGANIZATION_BREAKDOWN_PATH}?range=7d&dimension=model&filters=%7B%22models%22%3A%5B%22acme%2Fmodel%22%5D%7D&org=org%201%262&stackRebuilt=1`
+    );
   });
 
   it('omits filters and org when absent from the rebuilt self href', async () => {
@@ -293,10 +302,15 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
       }
     );
 
-    expect(router.push.mock.calls.map(call => call[0])).toEqual([
-      '/(app)/(tabs)/(3_profile)/organization?stackRebuilt=1',
-      `${ORGANIZATION_BREAKDOWN_PATH}?range=90d&dimension=feature&stackRebuilt=1`,
-    ]);
+    expect(router.push).toHaveBeenCalledTimes(2);
+    expect(router.push).toHaveBeenNthCalledWith(
+      1,
+      '/(app)/(tabs)/(3_profile)/organization?stackRebuilt=1'
+    );
+    expect(router.push).toHaveBeenNthCalledWith(
+      2,
+      `${ORGANIZATION_BREAKDOWN_PATH}?range=90d&dimension=feature&stackRebuilt=1`
+    );
   });
 
   it('does not repair when the hub is already beneath the focused screen', async () => {

@@ -87,10 +87,9 @@ async function mountRoute(
 }
 
 function screenNodes(renderer: Rendered['renderer']) {
-  return renderer.root.findAll(node => {
-    const type: unknown = node.type;
-    return typeof type === 'string' && type === SCREEN_TYPE;
-  });
+  return renderer.root.findAll(
+    node => typeof node.type === 'string' && (node.type as string) === SCREEN_TYPE
+  );
 }
 
 function screenProps(renderer: Rendered['renderer']): ScreenProps {

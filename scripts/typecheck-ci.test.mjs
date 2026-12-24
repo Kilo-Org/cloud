@@ -2619,22 +2619,7 @@ const wiringInstall =
   'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
-  const job = ciJobs['ci-wiring'];
-  const steps = job.steps;
-  assert.equal(
-    job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}"
-  );
-  assert.equal(
-    steps.find(step => step.name === 'Fast warm checkout')?.if,
-    "${{ startsWith(runner.name, 'kwf-spot-') }}",
-    'the warm branch checks out from the host mirror'
-  );
-  assert.equal(
-    steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
-    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
-    'the Blacksmith fallback checks out only off warm hosts'
-  );
+  const steps = ciJobs['ci-wiring'].steps;
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),

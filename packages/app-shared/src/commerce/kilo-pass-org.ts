@@ -21,6 +21,19 @@ export const KILO_PASS_ORG_AGREEMENT_STATES = [
   KiloPassOrgAgreementState.Ended,
 ] as const;
 
+/** Organization Kilo Pass agreement states that represent a live agreement. */
+export const KILO_PASS_ORG_LIVE_AGREEMENT_STATES = [
+  KiloPassOrgAgreementState.Active,
+  KiloPassOrgAgreementState.CancelAtPeriodEnd,
+] as const;
+export type KiloPassOrgLiveAgreementState = (typeof KILO_PASS_ORG_LIVE_AGREEMENT_STATES)[number];
+
+export function isKiloPassOrgLiveAgreementState(
+  state: string
+): state is KiloPassOrgLiveAgreementState {
+  return (KILO_PASS_ORG_LIVE_AGREEMENT_STATES as readonly string[]).includes(state);
+}
+
 export const KiloPassOrgProcessingCondition = {
   Ready: 'ready',
   Manual: 'manual',

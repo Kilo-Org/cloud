@@ -181,14 +181,31 @@ export async function consumeInstallState(
   return { status: 'unusable', reason: 'unavailable' };
 }
 
+/** Rows one expired-install-state delete statement removes at most. */
+const GITHUB_INSTALL_STATE_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+const GITHUB_INSTALL_STATE_CLEANUP_MAX_BATCHES = 10;
+
 /**
- * Deletes install state rows whose expires_at has passed.
- * Returns the count of deleted rows.
+ * Deletes install state rows whose expires_at has passed in bounded, indexed
+ * batches. Returns the count of deleted rows.
  */
 export async function cleanupExpiredInstallStates(): Promise<number> {
-  const result = await db
-    .delete(github_install_states)
-    .where(sql`${github_install_states.expires_at} <= NOW()`);
-
-  return result.rowCount ?? 0;
+  let deleted = 0;
+  for (let batch = 0; batch < GITHUB_INSTALL_STATE_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${github_install_states}
+      WHERE token IN (
+        SELECT token FROM ${github_install_states}
+        WHERE expires_at <= NOW()
+        ORDER BY expires_at ASC
+        LIMIT ${GITHUB_INSTALL_STATE_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < GITHUB_INSTALL_STATE_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

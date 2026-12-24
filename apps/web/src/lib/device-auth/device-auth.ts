@@ -5,7 +5,7 @@ import {
   kilocode_users,
   legacy_device_auth_issuance,
 } from '@kilocode/db/schema';
-import { eq, and, gt, inArray, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
+import { eq, and, gt, inArray, isNull, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { createHash, randomInt, randomBytes } from 'node:crypto';
 import {
@@ -1035,15 +1035,32 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
   }
 }
 
+/** Rows one expired-request delete statement removes at most. */
+const DEVICE_AUTH_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+const DEVICE_AUTH_CLEANUP_MAX_BATCHES = 10;
+
 /**
- * Clean up expired device auth requests.
+ * Clean up expired device auth requests in bounded, indexed batches.
  * Should be called periodically (e.g., via cron job).
  */
 export async function cleanupExpiredDeviceAuthRequests(): Promise<number> {
-  const result = await db
-    .delete(device_auth_requests)
-    .where(not(requestIsLiveAt(new Date().toISOString())))
-    .returning({ id: device_auth_requests.id });
-
-  return result.length;
+  const cutoff = new Date().toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < DEVICE_AUTH_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${device_auth_requests}
+      WHERE id IN (
+        SELECT id FROM ${device_auth_requests}
+        WHERE expires_at <= ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${DEVICE_AUTH_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < DEVICE_AUTH_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

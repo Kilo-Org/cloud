@@ -28,6 +28,27 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export const maxDuration = 300;
 
+/** Maximum independent cleanup stages allowed to run at once. */
+const CLEANUP_CONCURRENCY = 4;
+
+/** Bounds how many independent cleanup stages run at once. */
+function createConcurrencyLimiter(concurrency: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return async function limit<T>(task: () => Promise<T>): Promise<T> {
+    if (active >= concurrency) {
+      await new Promise<void>(resolve => waiters.push(resolve));
+    }
+    active += 1;
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      waiters.shift()?.();
+    }
+  };
+}
+
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */
@@ -50,87 +71,130 @@ export async function GET(request: Request) {
   });
 
   try {
-    const deletedCount = await cleanupExpiredDeviceAuthRequests();
-    sentryLogger('cron', 'info')(`Cleaned up ${deletedCount} expired device auth requests`);
+    const limit = createConcurrencyLimiter(CLEANUP_CONCURRENCY);
 
-    const refreshTokensDeleted = await cleanupExpiredDeviceRefreshTokens();
-    sentryLogger('cron', 'info')(`Cleaned up ${refreshTokensDeleted} expired refresh tokens`);
+    let deletedCount = 0;
+    let refreshTokensDeleted = 0;
+    let challengesDeleted = 0;
+    let pendingAuthLinksDeleted = 0;
+    let passkeyRowsDeleted = { challenges: 0, tickets: 0, managementAuthorizations: 0 };
+    let accessCodesDeleted = 0;
+    let installStatesDeleted = 0;
+    let handoffTokensDeleted = 0;
+    let stepUpDeleted = { challenges: 0, proofs: 0 };
+    let revokedSessionsDeleted = 0;
+    let signoutAttemptsDeleted = 0;
 
-    const challengesDeleted = await cleanupExpiredAdmissionChallenges();
-    sentryLogger('cron', 'info')(`Cleaned up ${challengesDeleted} expired admission challenges`);
+    const settled = await Promise.allSettled([
+      limit(async () => {
+        deletedCount = await cleanupExpiredDeviceAuthRequests();
+        sentryLogger('cron', 'info')(`Cleaned up ${deletedCount} expired device auth requests`);
+      }),
+      limit(async () => {
+        refreshTokensDeleted = await cleanupExpiredDeviceRefreshTokens();
+        sentryLogger('cron', 'info')(`Cleaned up ${refreshTokensDeleted} expired refresh tokens`);
+      }),
+      limit(async () => {
+        challengesDeleted = await cleanupExpiredAdmissionChallenges();
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${challengesDeleted} expired admission challenges`);
+      }),
+      limit(async () => {
+        pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
+      }),
+      limit(async () => {
+        await cleanupExpiredBrowserAuthorityRows(new Date());
+      }),
+      limit(async () => {
+        await retireGitHubForgeGrants();
+      }),
+      limit(async () => {
+        await pruneProviderOAuthAttempts();
+      }),
+      limit(async () => {
+        passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${passkeyRowsDeleted.challenges} expired passkey challenges`);
 
-    const pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
-    sentryLogger(
-      'cron',
-      'info'
-    )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${passkeyRowsDeleted.tickets} expired passkey sign-in tickets`);
 
-    await cleanupExpiredBrowserAuthorityRows(new Date());
-    await retireGitHubForgeGrants();
-    await pruneProviderOAuthAttempts();
-    const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
-    sentryLogger(
-      'cron',
-      'info'
-    )(`Cleaned up ${passkeyRowsDeleted.challenges} expired passkey challenges`);
+        sentryLogger(
+          'cron',
+          'info'
+        )(
+          `Cleaned up ${passkeyRowsDeleted.managementAuthorizations} expired passkey management authorizations`
+        );
+      }),
+      limit(async () => {
+        accessCodesDeleted = await cleanupExpiredAccessCodes();
+        sentryLogger('cron', 'info')(`Cleaned up ${accessCodesDeleted} expired access codes`);
+      }),
+      limit(async () => {
+        installStatesDeleted = await cleanupExpiredInstallStates();
+        sentryLogger('cron', 'info')(`Cleaned up ${installStatesDeleted} expired install states`);
+      }),
+      limit(async () => {
+        handoffTokensDeleted = await cleanupExpiredAppShellHandoffTokens();
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${handoffTokensDeleted} expired or consumed app-shell hand-off tokens`);
+      }),
+      limit(async () => {
+        stepUpDeleted = await cleanupExpiredSessionStepUpRows();
+        sentryLogger(
+          'cron',
+          'info'
+        )(
+          `Cleaned up ${stepUpDeleted.challenges} expired step-up challenges and ${stepUpDeleted.proofs} proofs`
+        );
+      }),
+      limit(async () => {
+        revokedSessionsDeleted = await cleanupExpiredWebSessionRevocations();
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
+      }),
+      limit(async () => {
+        signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
+        sentryLogger(
+          'cron',
+          'info'
+        )(`Cleaned up ${signoutAttemptsDeleted} expired web session sign-out attempts`);
+      }),
+      limit(async () => {
+        try {
+          await cleanupExpiredDesktopProvenance();
+        } catch {
+          console.warn(
+            JSON.stringify({
+              event: 'desktop_poll_token_provenance_failed',
+              operation: 'sweep',
+              count: 1,
+            })
+          );
+        }
+      }),
+      limit(async () => {
+        await flushPendingBotGrantRevocations();
+      }),
+    ]);
 
-    sentryLogger(
-      'cron',
-      'info'
-    )(`Cleaned up ${passkeyRowsDeleted.tickets} expired passkey sign-in tickets`);
-
-    sentryLogger(
-      'cron',
-      'info'
-    )(
-      `Cleaned up ${passkeyRowsDeleted.managementAuthorizations} expired passkey management authorizations`
-    );
-
-    const accessCodesDeleted = await cleanupExpiredAccessCodes();
-    sentryLogger('cron', 'info')(`Cleaned up ${accessCodesDeleted} expired access codes`);
-
-    const installStatesDeleted = await cleanupExpiredInstallStates();
-    sentryLogger('cron', 'info')(`Cleaned up ${installStatesDeleted} expired install states`);
-
-    const handoffTokensDeleted = await cleanupExpiredAppShellHandoffTokens();
-    sentryLogger(
-      'cron',
-      'info'
-    )(`Cleaned up ${handoffTokensDeleted} expired or consumed app-shell hand-off tokens`);
-
-    const stepUpDeleted = await cleanupExpiredSessionStepUpRows();
-    sentryLogger(
-      'cron',
-      'info'
-    )(
-      `Cleaned up ${stepUpDeleted.challenges} expired step-up challenges and ${stepUpDeleted.proofs} proofs`
-    );
-
-    const revokedSessionsDeleted = await cleanupExpiredWebSessionRevocations();
-    sentryLogger(
-      'cron',
-      'info'
-    )(`Cleaned up ${revokedSessionsDeleted} expired revoked web sessions`);
-
-    const signoutAttemptsDeleted = await cleanupExpiredWebSessionSignOutAttempts();
-    sentryLogger(
-      'cron',
-      'info'
-    )(`Cleaned up ${signoutAttemptsDeleted} expired web session sign-out attempts`);
-
-    try {
-      await cleanupExpiredDesktopProvenance();
-    } catch {
-      console.warn(
-        JSON.stringify({
-          event: 'desktop_poll_token_provenance_failed',
-          operation: 'sweep',
-          count: 1,
-        })
-      );
+    for (const result of settled) {
+      if (result.status === 'rejected') throw result.reason;
     }
-
-    await flushPendingBotGrantRevocations();
 
     emitScheduledJobEvent(
       buildScheduledJobSuccessEvent(run, {

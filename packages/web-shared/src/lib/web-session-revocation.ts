@@ -7,7 +7,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { and, eq, gt, isNull, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hashWebSessionId, revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -142,17 +142,35 @@ export async function deleteWebSessionRevocationsForUser(
     .where(eq(web_session_revoked_sessions.kilo_user_id, kiloUserId));
 }
 
+/** Rows one revoked-session delete statement removes at most. */
+const WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+const WEB_SESSION_REVOCATION_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Delete revoked-session rows past their expiry. An expired row no longer
  * refuses anything (legacy resolution only honors unexpired rows), so the
  * cron sweep keeps the table bounded. Resolves the number of rows deleted.
  */
 export async function cleanupExpiredWebSessionRevocations(now: Date = new Date()): Promise<number> {
-  const deleted = await db
-    .delete(web_session_revoked_sessions)
-    .where(lt(web_session_revoked_sessions.expires_at, now.toISOString()))
-    .returning({ session_id_hash: web_session_revoked_sessions.session_id_hash });
-  return deleted.length;
+  const cutoff = now.toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < WEB_SESSION_REVOCATION_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${web_session_revoked_sessions}
+      WHERE session_id_hash IN (
+        SELECT session_id_hash FROM ${web_session_revoked_sessions}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }
 
 /**

@@ -41,6 +41,12 @@ jest.mock('@/lib/app-shell/handoff-token', () => ({
 jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   pruneProviderOAuthAttempts: jest.fn(),
 }));
+jest.mock('@/lib/bot-grants', () => ({
+  flushPendingBotGrantRevocations: jest.fn(),
+}));
+jest.mock('@/lib/integrations/platforms/github/forge-grant', () => ({
+  retireGitHubForgeGrants: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
@@ -61,6 +67,8 @@ import {
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { pruneProviderOAuthAttempts } from '@/lib/integrations/provider-oauth-attempts';
+import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
+import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/forge-grant';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
@@ -145,6 +153,68 @@ describe('GET /api/cron/cleanup-device-auth', () => {
       deleted_revoked_web_session_count: 12,
       deleted_web_session_signout_attempt_count: 13,
     });
+  });
+
+  it('runs independent cleanup stages with bounded concurrency', async () => {
+    let active = 0;
+    let maxActive = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const track = async <T>(value: T): Promise<T> => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await gate;
+        return value;
+      } finally {
+        active -= 1;
+      }
+    };
+
+    jest.mocked(cleanupExpiredDeviceAuthRequests).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredDeviceRefreshTokens).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredAdmissionChallenges).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredPendingAuthLinks).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredBrowserAuthorityRows).mockImplementationOnce(() => track(undefined));
+    jest.mocked(retireGitHubForgeGrants).mockImplementationOnce(() => track(undefined));
+    jest.mocked(pruneProviderOAuthAttempts).mockImplementationOnce(() => track(undefined));
+    jest
+      .mocked(cleanupExpiredPasskeyRows)
+      .mockImplementationOnce(() =>
+        track({ challenges: 1, tickets: 1, managementAuthorizations: 1 })
+      );
+    jest.mocked(cleanupExpiredAccessCodes).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredInstallStates).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredAppShellHandoffTokens).mockImplementationOnce(() => track(1));
+    jest
+      .mocked(cleanupExpiredSessionStepUpRows)
+      .mockImplementationOnce(() => track({ challenges: 1, proofs: 1 }));
+    jest.mocked(cleanupExpiredWebSessionRevocations).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredWebSessionSignOutAttempts).mockImplementationOnce(() => track(1));
+    jest.mocked(cleanupExpiredDesktopProvenance).mockImplementationOnce(() => track(undefined));
+    jest.mocked(flushPendingBotGrantRevocations).mockImplementationOnce(() => track(undefined));
+
+    const pending = GET(
+      new Request('https://example.test/api/cron/cleanup-device-auth', {
+        headers: { authorization: 'Bearer cron-secret' },
+      })
+    );
+
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(maxActive).toBe(4);
+    } finally {
+      release();
+    }
+
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(maxActive).toBe(4);
+    expect(cleanupExpiredDeviceAuthRequests).toHaveBeenCalledTimes(1);
+    expect(cleanupExpiredDesktopProvenance).toHaveBeenCalledTimes(1);
+    expect(flushPendingBotGrantRevocations).toHaveBeenCalledTimes(1);
   });
 
   it('emits one failure event then rethrows a cleanup error', async () => {

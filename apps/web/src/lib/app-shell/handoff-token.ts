@@ -58,6 +58,11 @@ export type ConsumedAppShellHandoff = {
   utsSessionId: string;
 };
 
+/** Rows one hand-off-token delete statement removes at most. */
+const HANDOFF_TOKEN_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+const HANDOFF_TOKEN_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Deletes the hand-off rows no request can use again: ones a browser already
  * consumed, and ones whose two-minute window has passed. The mint-then-consume
@@ -66,13 +71,23 @@ export type ConsumedAppShellHandoff = {
  * would only serve an audit the token digest cannot support.
  */
 export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
-  const result = await db
-    .delete(app_shell_handoff_tokens)
-    .where(
-      sql`${app_shell_handoff_tokens.expires_at} <= NOW() OR ${app_shell_handoff_tokens.consumed_at} IS NOT NULL`
-    );
-
-  return result.rowCount ?? 0;
+  let deleted = 0;
+  for (let batch = 0; batch < HANDOFF_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${app_shell_handoff_tokens}
+      WHERE id IN (
+        SELECT id FROM ${app_shell_handoff_tokens}
+        WHERE expires_at <= NOW() OR consumed_at IS NOT NULL
+        ORDER BY expires_at ASC
+        LIMIT ${HANDOFF_TOKEN_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < HANDOFF_TOKEN_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }
 
 function tokenHash(token: string): string {

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { createHash, randomBytes, randomUUID } from 'crypto';
-import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -966,6 +966,11 @@ export async function consumeSignInTicket(
   return fromDb.transaction(redeem);
 }
 
+/** Rows one passkey cleanup delete statement removes at most. */
+const PASSKEY_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one passkey table cleanup run issues at most. */
+const PASSKEY_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Delete passkey rows that can no longer authorize anything, under one cutoff.
  *
@@ -989,23 +994,44 @@ export async function cleanupExpiredPasskeyRows(): Promise<{
 }> {
   const cutoff = new Date().toISOString();
 
-  const challenges = await db
-    .delete(passkey_challenges)
-    .where(lt(passkey_challenges.expires_at, cutoff))
-    .returning({ id: passkey_challenges.id });
+  let challenges = 0;
+  let tickets = 0;
 
-  const tickets = await db
-    .delete(passkey_sign_in_tickets)
-    .where(lt(passkey_sign_in_tickets.expires_at, cutoff))
-    .returning({ id: passkey_sign_in_tickets.id });
+  for (let batch = 0; batch < PASSKEY_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${passkey_challenges}
+      WHERE id IN (
+        SELECT id FROM ${passkey_challenges}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${PASSKEY_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    challenges += batchDeleted;
+    if (batchDeleted < PASSKEY_CLEANUP_BATCH_SIZE) break;
+  }
+
+  for (let batch = 0; batch < PASSKEY_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${passkey_sign_in_tickets}
+      WHERE id IN (
+        SELECT id FROM ${passkey_sign_in_tickets}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${PASSKEY_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    tickets += batchDeleted;
+    if (batchDeleted < PASSKEY_CLEANUP_BATCH_SIZE) break;
+  }
 
   const managementAuthorizations = await deleteExpiredPasskeyManagementAuthorizations(cutoff);
 
-  return {
-    challenges: challenges.length,
-    tickets: tickets.length,
-    managementAuthorizations,
-  };
+  return { challenges, tickets, managementAuthorizations };
 }
 
 /** Passkeys registered by a user, newest first. */

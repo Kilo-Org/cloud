@@ -2,7 +2,7 @@ import 'server-only';
 
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { and, eq, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import {
   device_sessions,
   kilocode_users,
@@ -648,13 +648,30 @@ export async function consumePasskeyManagementAuthorization(
   return consumed.length > 0;
 }
 
+/** Rows one expired-grant delete statement removes at most. */
+const PASSKEY_MANAGEMENT_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+const PASSKEY_MANAGEMENT_CLEANUP_MAX_BATCHES = 10;
+
 /** Grants that can no longer authorize anything, for the passkey cron. */
 export async function deleteExpiredPasskeyManagementAuthorizations(
   cutoff: string
 ): Promise<number> {
-  const deleted = await db
-    .delete(passkey_management_authorizations)
-    .where(lt(passkey_management_authorizations.expires_at, cutoff))
-    .returning({ id: passkey_management_authorizations.id });
-  return deleted.length;
+  let deleted = 0;
+  for (let batch = 0; batch < PASSKEY_MANAGEMENT_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${passkey_management_authorizations}
+      WHERE id IN (
+        SELECT id FROM ${passkey_management_authorizations}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${PASSKEY_MANAGEMENT_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      )
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < PASSKEY_MANAGEMENT_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

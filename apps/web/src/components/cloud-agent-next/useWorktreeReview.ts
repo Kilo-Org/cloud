@@ -272,6 +272,7 @@ export function useWorktreeReview({
     enabled: enabled && Boolean(scope),
     staleTime: WORKTREE_REVIEW_SESSION_STALE_TIME_MS,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
   const authoritativeSessions = sessions.isError ? [] : (sessions.data?.cliSessions ?? []);
@@ -344,10 +345,10 @@ export function useWorktreeReview({
               { requireCapture: false }
             ),
             enabled: true,
-            staleTime: 0,
-            refetchOnMount: 'always' as const,
-            refetchOnWindowFocus: true,
-            refetchOnReconnect: true,
+            staleTime: 5_000,
+            refetchOnMount: true,
+            refetchOnWindowFocus: isOpen,
+            refetchOnReconnect: isOpen,
             retry: false,
           },
         ]
@@ -948,7 +949,12 @@ export function useWorktreeReview({
     visible: Boolean(scope && (draft?.comments.length ?? 0) > 0),
     open: isOpen,
     setOpen(open: boolean) {
-      if (open && key !== null) void sessions.refetch();
+      if (open && key !== null) {
+        void sessions.refetch();
+        for (const query of savedCaptures) {
+          if (query.isStale) void query.refetch();
+        }
+      }
       setOpenKey(open ? key : null);
     },
     setDestination(destination: string) {

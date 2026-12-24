@@ -78,11 +78,17 @@ let mockFetchQuery: (input?: unknown) => Promise<unknown> = async () => ({
   status: 'not_captured',
 });
 type MockSavedQuery = { queryKey?: unknown; enabled?: boolean };
+let mockSavedIsStale = false;
+const mockSavedRefetch = jest.fn(async () => ({
+  data: { snapshot: mockSnapshot },
+  isSuccess: true,
+}));
 const mockUseQueries = jest.fn(({ queries }: { queries: MockSavedQuery[] }) =>
   queries.map(() => ({
     data: { snapshot: mockSnapshot },
     isSuccess: true,
-    refetch: async () => ({ data: { snapshot: mockSnapshot }, isSuccess: true }),
+    isStale: mockSavedIsStale,
+    refetch: mockSavedRefetch,
   }))
 );
 const mockRawTrpcClient = {
@@ -291,6 +297,8 @@ describe('useWorktreeReview hydration', () => {
     mockUseQueries.mockClear();
     mockUseQuery.mockClear();
     mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
+    mockSavedIsStale = false;
     mockSessionRows = [targetSession];
     mockSnapshot = snapshot;
     mockFetchQuery = async () => ({ status: 'not_captured' });
@@ -1351,20 +1359,55 @@ describe('useWorktreeReview hydration', () => {
     await flushAsyncWork();
 
     const options = mockUseQuery.mock.calls[mockUseQuery.mock.calls.length - 1]?.[0] as
-      | { staleTime?: number; refetchOnWindowFocus?: boolean }
+      | { staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean }
       | undefined;
     expect(options?.staleTime).toBe(30_000);
     expect(options?.refetchOnWindowFocus).toBe(false);
+    expect(options?.refetchOnReconnect).toBe(false);
+
+    const savedQuery = lastSavedQueries()[0] as
+      | {
+          staleTime?: number;
+          refetchOnMount?: unknown;
+          refetchOnWindowFocus?: unknown;
+          refetchOnReconnect?: unknown;
+        }
+      | undefined;
+    expect(savedQuery?.staleTime).toBe(5_000);
+    expect(savedQuery?.refetchOnMount).toBe(true);
+    expect(savedQuery?.refetchOnWindowFocus).toBe(false);
+    expect(savedQuery?.refetchOnReconnect).toBe(false);
 
     mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
     act(() => latest?.setOpen(true));
     expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSavedRefetch).not.toHaveBeenCalled();
+
+    const openSavedQuery = lastSavedQueries()[0] as
+      | { refetchOnWindowFocus?: unknown; refetchOnReconnect?: unknown }
+      | undefined;
+    expect(openSavedQuery?.refetchOnWindowFocus).toBe(true);
+    expect(openSavedQuery?.refetchOnReconnect).toBe(true);
+
+    act(() => latest?.setOpen(false));
+    mockSavedIsStale = true;
+    act(() => {
+      root?.render(createElement(Probe, { props: mounted.props }));
+    });
+    mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
+    act(() => latest?.setOpen(true));
+    expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSavedRefetch).toHaveBeenCalledTimes(1);
 
     mockSessionsRefetch.mockClear();
+    mockSavedRefetch.mockClear();
     await act(async () => {
       await latest?.send();
     });
     expect(mockSessionsRefetch).toHaveBeenCalledTimes(1);
+    expect(mockSavedRefetch).toHaveBeenCalledTimes(1);
     expect(prepareReviewSubmission).toHaveBeenCalledTimes(1);
   });
 

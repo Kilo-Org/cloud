@@ -43,8 +43,15 @@ const hoisted = vi.hoisted(() => {
         }
       };
     }),
-    clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
+    clearSshSessions: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     setActiveSshAccountUserId: vi.fn(),
+    getActiveSshAccountUserId: vi.fn<() => string | null>(() => null),
+    claimLegacySshDataForAccount: vi.fn<(accountId: string) => Promise<void>>(() =>
+      Promise.resolve()
+    ),
+    clearSshAccountData: vi.fn<(accountId: string | null) => Promise<void>>(() =>
+      Promise.resolve()
+    ),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
@@ -191,6 +198,11 @@ vi.mock('@/lib/ssh/session/teardown', () => ({
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+  getActiveSshAccountUserId: hoisted.getActiveSshAccountUserId,
+}));
+vi.mock('@/lib/ssh/store', () => ({
+  claimLegacySshDataForAccount: hoisted.claimLegacySshDataForAccount,
+  clearSshAccountData: hoisted.clearSshAccountData,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
@@ -225,6 +237,7 @@ const session = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hoisted.getActiveSshAccountUserId.mockReturnValue(null);
   setSignOutActive(false);
   hoisted.metadata.clear();
   hoisted.protectedData.available = true;
@@ -657,5 +670,74 @@ describe('AuthProvider account boundary', () => {
   it('blanks the glanceable surface again when the app starts signed out', async () => {
     await mount();
     expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('claims legacy SSH rows when an existing session is restored', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    await mount();
+    expect(hoisted.claimLegacySshDataForAccount).toHaveBeenCalledExactlyOnceWith(
+      session.subject.userId
+    );
+  });
+
+  it('does not claim legacy SSH rows on a signed-out launch', async () => {
+    await mount();
+    expect(hoisted.claimLegacySshDataForAccount).not.toHaveBeenCalled();
+  });
+
+  it('deletes the departing account’s SSH rows after sign-out teardown', async () => {
+    const auth = await mount();
+    hoisted.getActiveSshAccountUserId.mockReturnValue('user-departing');
+    const events: string[] = [];
+    hoisted.clearSshSessions.mockImplementationOnce(() => {
+      events.push('teardown');
+      return Promise.resolve();
+    });
+    hoisted.clearSshAccountData.mockImplementationOnce(() => {
+      events.push('clear');
+      return Promise.resolve();
+    });
+
+    await act(async () => {
+      await auth.signOut();
+    });
+
+    expect(events).toEqual(['teardown', 'clear']);
+    expect(hoisted.clearSshAccountData).toHaveBeenCalledWith('user-departing');
+  });
+
+  it('deletes the leaving account’s SSH rows when switching directly to another account', async () => {
+    const auth = await mount();
+    hoisted.getActiveSshAccountUserId.mockReturnValue('user-departing');
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.clearSshAccountData).toHaveBeenCalledWith('user-departing');
+  });
+
+  it('still deletes the departing account’s SSH rows when sign-out teardown rejects', async () => {
+    const auth = await mount();
+    hoisted.getActiveSshAccountUserId.mockReturnValue('user-departing');
+    hoisted.clearSshSessions.mockRejectedValueOnce(new Error('native teardown failed'));
+
+    await act(async () => {
+      await auth.signOut();
+    });
+
+    expect(hoisted.clearSshAccountData).toHaveBeenCalledWith('user-departing');
+  });
+
+  it('still deletes the leaving account’s SSH rows when account-switch teardown rejects', async () => {
+    const auth = await mount();
+    hoisted.getActiveSshAccountUserId.mockReturnValue('user-departing');
+    hoisted.clearSshSessions.mockRejectedValueOnce(new Error('native teardown failed'));
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.clearSshAccountData).toHaveBeenCalledWith('user-departing');
   });
 });

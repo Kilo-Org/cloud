@@ -1,12 +1,37 @@
+/* eslint-disable max-lines -- one suite owns every SSH store table's scoping contract */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type SshDatabase } from './database';
-import { createSshTestDatabase } from './database.test-helpers';
-import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
+import {
+  createSshDatabaseFromClient,
+  createSshTestClient,
+  createSshTestDatabase,
+  scopeSshTestDatabase,
+} from './database.test-helpers';
+import {
+  createForward,
+  deleteForward,
+  getForward,
+  listForwards,
+  type SshForwardInput,
+} from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
-import { createSnippet, getSnippet, listSnippets } from './snippets';
+import { createSnippet, deleteSnippet, getSnippet, listSnippets, updateSnippet } from './snippets';
+import { setActiveSshAccountUserId } from './session/owner';
+import {
+  claimLegacySshDataForAccount,
+  clearSshAccountData,
+  clearSshAccountDataIfSignedOut,
+  sshDatabase,
+} from './store';
+
+const encrypted = vi.hoisted(() => ({ client: null as unknown }));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: () => Promise.resolve(encrypted.client),
+}));
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -280,5 +305,162 @@ describe('forwards', () => {
       } as unknown as SshForwardInput)
     ).toThrow();
     expect(listForwards(db)).toHaveLength(1);
+  });
+});
+
+describe('account scoping', () => {
+  const accountA = '00000000-0000-4000-8000-000000000001';
+  const accountB = '00000000-0000-4000-8000-000000000002';
+
+  it('keeps one account’s keys, hosts, known hosts, snippets and forwards out of another', () => {
+    const shared = createSshTestDatabase(accountA);
+    const other = scopeSshTestDatabase(shared, accountB);
+
+    const secret = createKey(shared, keyInput('laptop', { passphrase: 'private-passphrase' }));
+    const target = createHost(
+      shared,
+      hostInput('prod', { keyId: secret.id, password: 'host-secret' })
+    );
+    const known = trustHostKey(shared, {
+      hostPattern: 'prod.example.com',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:prod',
+    });
+    const snippet = createSnippet(shared, {
+      label: 'deploy',
+      command: 'make deploy',
+      hostId: target.id,
+    });
+    const forward = createForward(shared, {
+      hostId: target.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.com',
+      destinationPort: 5432,
+    });
+
+    expect(listKeys(other)).toEqual([]);
+    expect(getKey(other, secret.id)).toBeNull();
+    expect(updateKey(other, secret.id, { label: 'taken' })).toBeNull();
+    deleteKey(other, secret.id);
+
+    expect(listHosts(other)).toEqual([]);
+    expect(getHost(other, target.id)).toBeNull();
+    expect(updateHost(other, target.id, { label: 'taken' })).toBeNull();
+    deleteHost(other, target.id);
+
+    expect(listKnownHosts(other)).toEqual([]);
+    expect(findKnownHosts(other, 'prod.example.com')).toEqual([]);
+    removeKnownHost(other, known.id);
+
+    expect(listSnippets(other)).toEqual([]);
+    expect(getSnippet(other, snippet.id)).toBeNull();
+    updateSnippet(other, snippet.id, { label: 'taken' });
+    deleteSnippet(other, snippet.id);
+
+    expect(listForwards(other)).toEqual([]);
+    expect(getForward(other, forward.id)).toBeNull();
+    deleteForward(other, forward.id);
+
+    expect(getKey(shared, secret.id)).toMatchObject({
+      label: 'laptop',
+      passphrase: 'private-passphrase',
+    });
+    expect(getHost(shared, target.id)).toMatchObject({
+      label: 'prod',
+      password: 'host-secret',
+      keyId: secret.id,
+    });
+    expect(listKnownHosts(shared)).toHaveLength(1);
+    expect(listSnippets(shared)).toHaveLength(1);
+    expect(listForwards(shared)).toHaveLength(1);
+  });
+
+  it('refuses cross-account references and allows the same host key per account', () => {
+    const shared = createSshTestDatabase(accountA);
+    const other = scopeSshTestDatabase(shared, accountB);
+    const secret = createKey(shared, keyInput('laptop'));
+    const jump = createHost(shared, hostInput('bastion'));
+
+    expect(() => createHost(other, hostInput('stolen', { keyId: secret.id }))).toThrow();
+    expect(() => createHost(other, hostInput('behind', { jumpHostId: jump.id }))).toThrow();
+    expect(() => createSnippet(other, { label: 's', command: 'x', hostId: jump.id })).toThrow();
+    expect(() =>
+      createForward(other, {
+        hostId: jump.id,
+        direction: 'local',
+        bindPort: 9000,
+        destinationHost: 'local.example.com',
+        destinationPort: 80,
+      })
+    ).toThrow();
+
+    const hostKey = {
+      hostPattern: 'shared.example.com',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:shared',
+    };
+    trustHostKey(shared, hostKey);
+    trustHostKey(other, hostKey);
+
+    expect(listKnownHosts(shared)).toHaveLength(1);
+    expect(listKnownHosts(other)).toHaveLength(1);
+  });
+
+  it('fails closed when no account is active', async () => {
+    setActiveSshAccountUserId(null);
+    await expect(sshDatabase()).rejects.toThrow('no active account');
+  });
+
+  it('claims only legacy unscoped rows once and clears the departing account plus legacy rows', async () => {
+    const client = createSshTestClient();
+    encrypted.client = client;
+    const dbA = createSshDatabaseFromClient(client, accountA);
+    const dbB = createSshDatabaseFromClient(client, accountB);
+
+    const legacyKey = createKey(dbA, keyInput('legacy'));
+    client.runSync('update ssh_keys set account_id = null where id = ?', legacyKey.id);
+    const keyA = createKey(dbA, keyInput('owned-a'));
+    const keyB = createKey(dbB, keyInput('owned-b'));
+
+    await claimLegacySshDataForAccount(accountA);
+
+    expect(getKey(dbA, legacyKey.id)).toMatchObject({ label: 'legacy' });
+    expect(getKey(dbB, legacyKey.id)).toBeNull();
+    expect(
+      listKeys(dbA)
+        .map(row => row.label)
+        .sort()
+    ).toEqual(['legacy', 'owned-a']);
+    expect(listKeys(dbB).map(row => row.label)).toEqual(['owned-b']);
+
+    await clearSshAccountData(accountA);
+
+    expect(getKey(dbA, keyA.id)).toBeNull();
+    expect(getKey(dbA, legacyKey.id)).toBeNull();
+    expect(getKey(dbB, keyB.id)).toMatchObject({ label: 'owned-b' });
+
+    await clearSshAccountData(null);
+
+    expect(listKeys(dbB)).toEqual([]);
+    encrypted.client = null;
+  });
+
+  it('wipes every row on a signed-out launch only while no account is active', async () => {
+    const client = createSshTestClient();
+    encrypted.client = client;
+    const dbA = createSshDatabaseFromClient(client, accountA);
+    const keyA = createKey(dbA, keyInput('owned-a'));
+
+    setActiveSshAccountUserId(accountA);
+    await clearSshAccountDataIfSignedOut();
+    expect(getKey(dbA, keyA.id)).toMatchObject({ label: 'owned-a' });
+
+    setActiveSshAccountUserId(null);
+    await clearSshAccountDataIfSignedOut();
+    expect(listKeys(dbA)).toEqual([]);
+    encrypted.client = null;
   });
 });

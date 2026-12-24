@@ -66,6 +66,7 @@ export const SSH_FORWARD_DIRECTIONS = ['local', 'remote'] as const;
  */
 export const sshKeys = sqliteTable('ssh_keys', {
   id: text('id').primaryKey(),
+  accountId: text('account_id'),
   label: text('label').notNull(),
   algorithm: text('algorithm', { enum: SSH_KEY_ALGORITHMS }).notNull(),
   source: text('source', { enum: SSH_KEY_SOURCES }).notNull(),
@@ -81,6 +82,7 @@ export const sshHosts = sqliteTable(
   'ssh_hosts',
   {
     id: text('id').primaryKey(),
+    accountId: text('account_id'),
     label: text('label').notNull(),
     hostname: text('hostname').notNull(),
     port: integer('port').notNull().default(22),
@@ -98,7 +100,7 @@ export const sshHosts = sqliteTable(
     updatedAt: integer('updated_at').notNull(),
     lastConnectedAt: integer('last_connected_at'),
   },
-  table => [index('ssh_hosts_sort_order').on(table.sortOrder, table.label)]
+  table => [index('ssh_hosts_sort_order').on(table.accountId, table.sortOrder, table.label)]
 );
 
 /**
@@ -109,19 +111,27 @@ export const sshKnownHosts = sqliteTable(
   'ssh_known_hosts',
   {
     id: text('id').primaryKey(),
+    accountId: text('account_id'),
     hostPattern: text('host_pattern').notNull(),
     keyAlgorithm: text('key_algorithm').notNull(),
     publicKeyBase64: text('public_key_base64').notNull(),
     fingerprintSha256: text('fingerprint_sha256').notNull(),
     addedAt: integer('added_at').notNull(),
   },
-  table => [uniqueIndex('ssh_known_hosts_host_key').on(table.hostPattern, table.keyAlgorithm)]
+  table => [
+    uniqueIndex('ssh_known_hosts_host_key').on(
+      table.accountId,
+      table.hostPattern,
+      table.keyAlgorithm
+    ),
+  ]
 );
 
 export const sshSnippets = sqliteTable(
   'ssh_snippets',
   {
     id: text('id').primaryKey(),
+    accountId: text('account_id'),
     label: text('label').notNull(),
     command: text('command').notNull(),
     appendNewline: integer('append_newline', { mode: 'boolean' }).notNull().default(true),
@@ -130,13 +140,14 @@ export const sshSnippets = sqliteTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  table => [index('ssh_snippets_sort_order').on(table.hostId, table.sortOrder)]
+  table => [index('ssh_snippets_sort_order').on(table.accountId, table.hostId, table.sortOrder)]
 );
 
 export const sshForwards = sqliteTable(
   'ssh_forwards',
   {
     id: text('id').primaryKey(),
+    accountId: text('account_id'),
     hostId: text('host_id')
       .notNull()
       .references(() => sshHosts.id, { onDelete: 'cascade' }),
@@ -149,10 +160,11 @@ export const sshForwards = sqliteTable(
     label: text('label'),
   },
   table => [
-    index('ssh_forwards_host').on(table.hostId),
+    index('ssh_forwards_host').on(table.accountId, table.hostId),
     // One listener per address on a connection: two forwards on the same bind
     // port would race for it, and the second would fail when the session starts.
     uniqueIndex('ssh_forwards_bind').on(
+      table.accountId,
       table.hostId,
       table.direction,
       table.bindHost,

@@ -13,6 +13,7 @@ import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
 import { clearChatBackends, waitForChatBackendsClear } from '@/lib/chat/backend-store';
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
@@ -49,6 +50,7 @@ import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
+import { clearSshAccountDataIfSignedOut } from '@/lib/ssh/store';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -101,6 +103,7 @@ async function clearSearchIndexBestEffort(): Promise<void> {
  * process.
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
+  const launchEpoch = currentAuthEpoch();
   void runClears([
     // The writers of these two stores wait for the clear, so a late one cannot
     // wipe what the next account published.
@@ -136,6 +139,17 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     // Native SSH connections can outlive a JavaScript runtime on Android via the
     // foreground service; a signed-out launch must disconnect any survivors.
     clearSshSessionsBestEffort,
+    // A process killed during sign-out can leave stored SSH rows behind; wait
+    // for the teardown above, then wipe every row so nothing survives signed out.
+    // A sign-in that raced the teardown must keep its own rows, so skip once the
+    // auth epoch has moved on and let the store re-check the active account.
+    async () => {
+      await waitForSshClear();
+      if (!isCurrentAuthEpoch(launchEpoch)) {
+        return;
+      }
+      await clearSshAccountDataIfSignedOut();
+    },
   ]);
 }
 

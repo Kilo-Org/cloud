@@ -23,6 +23,11 @@ const sessionCatalogMock = vi.hoisted(() => ({
   clearNativeSessionCatalog: vi.fn<() => Promise<boolean>>(),
 }));
 
+const sshStoreMock = vi.hoisted(() => ({
+  clearSshAccountData: vi.fn<(accountId: string | null) => Promise<void>>(),
+  clearSshAccountDataIfSignedOut: vi.fn<() => Promise<void>>(),
+}));
+
 const formDraftMock = vi.hoisted(() => ({
   clearFormDrafts: vi.fn(),
 }));
@@ -85,6 +90,7 @@ vi.mock('@/lib/ssh/native', () => ({
   sshPackage: () => Promise.resolve(sshNativeMock),
   nativeErrorCode: () => null,
 }));
+vi.mock('@/lib/ssh/store', () => sshStoreMock);
 
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
 
@@ -138,7 +144,7 @@ import {
 } from '@/lib/pr-review/discussion/conversation-retention';
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
@@ -160,7 +166,11 @@ import {
 } from '@/lib/ssh/session/biometric-state';
 import { clearIdleNotify, setIdleNotify } from '@/lib/ssh/session/idle-notify';
 import { live, type LiveSession, openingNativeSessionIds } from '@/lib/ssh/session/live';
-import { clearSshSessionOwner, recordSshSessionOwner } from '@/lib/ssh/session/owner';
+import {
+  clearSshSessionOwner,
+  recordSshSessionOwner,
+  setActiveSshAccountUserId,
+} from '@/lib/ssh/session/owner';
 import {
   clearSessions,
   sessionById,
@@ -434,6 +444,8 @@ beforeEach(async () => {
   sshNativeMock.stopForwardById.mockResolvedValue(undefined);
   sshNativeMock.upload.mockResolvedValue(0);
   sshNativeMock.download.mockResolvedValue(0);
+  sshStoreMock.clearSshAccountData.mockResolvedValue(undefined);
+  sshStoreMock.clearSshAccountDataIfSignedOut.mockResolvedValue(undefined);
   live.clear();
   openingNativeSessionIds.clear();
   clearSessions();
@@ -942,6 +954,47 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
     expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+    await vi.waitFor(() => {
+      expect(sshStoreMock.clearSshAccountDataIfSignedOut).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('keeps SSH rows when an account signs in while the signed-out launch clear is waiting', async () => {
+    await recordSshSessionOwner('user-a');
+    sshNativeMock.listSessions.mockResolvedValueOnce([
+      {
+        sessionId: 'surviving-native',
+        appSessionId: 'surviving-app',
+        viaSessionId: null,
+        host: 'web.example.com',
+        port: 22,
+        username: 'alice',
+        shellIds: [],
+        sftpIds: [],
+        forwardIds: [],
+      },
+    ]);
+    const gate = Promise.withResolvers<undefined>();
+    sshNativeMock.disconnect.mockImplementationOnce(() => gate.promise);
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+    await vi.waitFor(() => {
+      expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
+    });
+
+    bumpAuthEpoch();
+    setActiveSshAccountUserId('user-new');
+
+    try {
+      gate.resolve(undefined);
+      await waitForSshClear();
+      await flushMicrotasks(10);
+
+      expect(sshStoreMock.clearSshAccountDataIfSignedOut).not.toHaveBeenCalled();
+      expect(sshStoreMock.clearSshAccountData).not.toHaveBeenCalled();
+    } finally {
+      setActiveSshAccountUserId(null);
+    }
   });
 });
 

@@ -74,8 +74,9 @@ import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summa
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
+import { claimLegacySshDataForAccount, clearSshAccountData } from '@/lib/ssh/store';
 import {
   ACTIVE_USER_ID_KEY,
   ATTEST_KEY_ID_KEY,
@@ -290,6 +291,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       }
       setCurrentDeepLinkUserId(session?.subject.userId ?? null);
       setActiveSshAccountUserId(session?.subject.userId ?? null);
+      if (session) {
+        // Pre-scoping rows belong to the account whose session was restored.
+        // A signed-out launch never reaches here, so it cannot claim them.
+        await claimLegacySshDataForAccount(session.subject.userId).catch(() => undefined);
+      }
       setUtsUserId(session?.subject.userId);
       if (session) {
         // Offline identity: a cold start with no network names the restored account.
@@ -336,6 +342,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // full teardown.
     const utsStore = await import('@/lib/auth/uts-session');
     await chainSave('auth-transition', async () => {
+      const departingSshAccount = getActiveSshAccountUserId();
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
         const epochAtStart = currentAuthEpoch();
@@ -358,7 +365,18 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           bumpAuthEpoch();
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountBoundMetadata();
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          await Promise.allSettled([
+            releaseChatsForAccountSwitch(),
+            (async () => {
+              try {
+                await clearSshSessions();
+              } finally {
+                if (departingSshAccount !== session.subject.userId) {
+                  await clearSshAccountData(departingSshAccount);
+                }
+              }
+            })(),
+          ]);
           // A Quick Action tapped while the app was signed out parks its launch
           // URL natively. The clear below drops that slot, so it is read first.
           // It waits here until a sign-in succeeds, so a failed one does not lose it.
@@ -483,9 +501,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           return;
         }
         let sshTeardown: Promise<void> = Promise.resolve();
+        const departingSshAccount = getActiveSshAccountUserId();
         try {
           setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
+          // Teardown is best-effort; the clear below still runs after it settles.
+          sshTeardown = clearSshSessions().catch(() => undefined);
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();
@@ -519,7 +539,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
               clearCacheScopeForSignOut(readCachedUserId(queryClient)),
               clearChatsForSignOut(readCachedUserId(queryClient)),
-              sshTeardown,
+              sshTeardown.then(() => clearSshAccountData(departingSshAccount)),
               clearSessionAttentionForSignOut(),
               clearToolSummaryTranslations(),
             ]);

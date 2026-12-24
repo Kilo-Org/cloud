@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAuth } from '@/lib/auth/auth-context';
+
 import { importSshConfig, type SshConfigPlan } from './config-import';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, listKeys, type SshKeyInput } from './keys';
@@ -22,6 +24,16 @@ const KNOWN_HOSTS_KEY = [...SSH_KEY, 'known-hosts'] as const;
 const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
 
 /**
+ * The signed-in account whose stored SSH rows these queries may read. Signed
+ * out (or while signing out) there is no account, so the queries stay disabled
+ * and their keys never share a cache entry across accounts.
+ */
+export function useSshAccountId(): string | null {
+  const { utsUserId, isSigningOut } = useAuth();
+  return isSigningOut ? null : (utsUserId ?? null);
+}
+
+/**
  * The stored hosts, in the order the store keeps them.
  *
  * The list is read from the device, so no connection is involved:
@@ -29,18 +41,22 @@ const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
  * app reports itself offline.
  */
 export function useSshHosts() {
+  const accountId = useSshAccountId();
   return useQuery({
-    queryKey: HOSTS_KEY,
+    queryKey: [...HOSTS_KEY, accountId],
     networkMode: 'always',
+    enabled: accountId !== null,
     queryFn: async () => listHosts(await sshDatabase()),
   });
 }
 
 /** The keys a host can authenticate with, for the editor's picker. */
 export function useSshKnownHosts() {
+  const accountId = useSshAccountId();
   return useQuery({
-    queryKey: KNOWN_HOSTS_KEY,
+    queryKey: [...KNOWN_HOSTS_KEY, accountId],
     networkMode: 'always',
+    enabled: accountId !== null,
     queryFn: async () => listKnownHosts(await sshDatabase()),
   });
 }
@@ -50,9 +66,11 @@ export function useSshKnownHosts() {
  * ones plus its host's; the manage screen shows them all.
  */
 export function useSshSnippets() {
+  const accountId = useSshAccountId();
   return useQuery({
-    queryKey: SNIPPETS_KEY,
+    queryKey: [...SNIPPETS_KEY, accountId],
     networkMode: 'always',
+    enabled: accountId !== null,
     queryFn: async () => listSnippets(await sshDatabase()),
   });
 }
@@ -63,9 +81,11 @@ export function useSshSnippets() {
  * key picker can offer.
  */
 export function useSshHostEditor(hostId: string | null) {
+  const accountId = useSshAccountId();
   return useQuery({
-    queryKey: [...SSH_KEY, 'editor', hostId],
+    queryKey: [...SSH_KEY, 'editor', accountId, hostId],
     networkMode: 'always',
+    enabled: accountId !== null,
     queryFn: async () => {
       const db = await sshDatabase();
       return {

@@ -30,7 +30,7 @@ test('invalid base fails closed by enabling every filter and full web tests', ()
   assert.equal(out.web_test_mode, 'full');
   assert.equal(
     out.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 });
 
@@ -46,7 +46,7 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 48 shards', () => {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 24 shards', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
@@ -68,7 +68,7 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_mode, 'full');
   assert.equal(
     push.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 });
 
@@ -105,7 +105,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     assert.equal(out.web_test_mode, 'full', label);
     assert.equal(
       out.web_test_shards,
-      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]',
+      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]',
       label
     );
     assert.deepEqual(JSON.parse(out.web_test_files), [], label);
@@ -119,7 +119,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(invalidBase.web_test_mode, 'full');
   assert.equal(
     invalidBase.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 
   const empty = evaluateFilters({
@@ -232,7 +232,7 @@ test('PR touching both web source and another workspace falls back to full 48-sh
   assert.equal(mixed.web_test_mode, 'full');
   assert.equal(
     mixed.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 
   const withDocs = evaluateFilters({

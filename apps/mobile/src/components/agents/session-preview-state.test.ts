@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearSessionPreviewStore,
   CLOSED_SESSION_PREVIEW,
   closeSessionPreview,
   closeSessionPreviewStore,
@@ -133,5 +134,43 @@ describe('session preview store', () => {
     releaseSessionPreviewStore();
 
     expect(getSessionPreviewSnapshot()).toEqual({ target: targetB, visible: true });
+  });
+
+  it('clears a visible preview immediately and notifies subscribers', () => {
+    openSessionPreviewStore(targetA);
+    const listener = vi.fn(() => undefined);
+    const unsubscribe = subscribeSessionPreview(listener);
+
+    clearSessionPreviewStore();
+
+    expect(getSessionPreviewSnapshot()).toEqual(CLOSED_SESSION_PREVIEW);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('clears a closed but unreleased preview and notifies subscribers', () => {
+    openSessionPreviewStore(targetA);
+    closeSessionPreviewStore();
+    const listener = vi.fn(() => undefined);
+    const unsubscribe = subscribeSessionPreview(listener);
+
+    clearSessionPreviewStore();
+
+    expect(getSessionPreviewSnapshot()).toEqual(CLOSED_SESSION_PREVIEW);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('is a no-op that keeps snapshot identity when already closed', () => {
+    clearSessionPreviewStore();
+    const before = getSessionPreviewSnapshot();
+    const listener = vi.fn(() => undefined);
+    const unsubscribe = subscribeSessionPreview(listener);
+
+    clearSessionPreviewStore();
+
+    expect(getSessionPreviewSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
   });
 });

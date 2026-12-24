@@ -6,6 +6,7 @@ import { resetSelectedBranchOverrides } from '@/components/agents/new-session-re
 import { clearSessionAutoApprove } from '@/components/agents/session-auto-approve';
 import { clearUserSessionTitles } from '@/components/agents/session-detail-rename-state';
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
+import { clearSessionPreviewStore } from '@/components/agents/session-preview-state';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
@@ -250,6 +251,10 @@ export function clearSessionScopedState(): void {
   runClear(clearRepoSelectionSenders);
   runClear(clearUserSessionTitles);
   runClear(clearSessionGoalCollapseState);
+  // The session preview store retains the target's metadata and captured row
+  // callbacks across close until its release runs. Drop both at the boundary
+  // so the next account never mounts a preview for the previous one's session.
+  runClear(clearSessionPreviewStore);
   // The analytics platform and period are a per-organization choice held in
   // memory, so the account boundary drops it with the other session-scoped
   // members: the next account must not open an organization on the previous

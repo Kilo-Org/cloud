@@ -125,6 +125,20 @@ export function releaseSessionPreviewStore(): void {
   setSessionPreviewState(releaseSessionPreview(state));
 }
 
+/**
+ * Reset the store at an account boundary. Unlike `closeSessionPreviewStore`
+ * and `releaseSessionPreviewStore`, this drops a visible or closed-but-retained
+ * target immediately, so the next account never sees the previous account's
+ * target metadata and captured callbacks. A store that is already closed and
+ * target-free keeps its snapshot identity and notifies nobody.
+ */
+export function clearSessionPreviewStore(): void {
+  if (state.target === null && !state.visible) {
+    return;
+  }
+  setSessionPreviewState(CLOSED_SESSION_PREVIEW);
+}
+
 export function useSessionPreview(): SessionPreviewState {
   return useSyncExternalStore(subscribeSessionPreview, getSessionPreviewSnapshot);
 }

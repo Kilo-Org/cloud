@@ -197,6 +197,10 @@ import {
   resetSelectedBranchOverrides,
   setSelectedBranchOverride,
 } from '@/components/agents/new-session-repository-state';
+import {
+  getSessionPreviewSnapshot,
+  openSessionPreviewStore,
+} from '@/components/agents/session-preview-state';
 /* eslint-enable import/first */
 
 /** Shared deleted-URI log and root-existence state for the mocked expo-file-system. */
@@ -966,6 +970,25 @@ describe('clearSessionScopedState', () => {
 
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
+  // The preview store stays real: this asserts the wiring drops a visible or
+  // closed-but-retained target and its captured callbacks across accounts.
+  it('drops a retained session preview target at the account boundary', () => {
+    openSessionPreviewStore({
+      onOpen: () => undefined,
+      sessionId: 'ses-account-a',
+      title: 'Previous account session',
+      initialRenameValue: 'Previous account session',
+      live: false,
+      statusKind: null,
+      needsInput: false,
+      totalCostMicrodollars: null,
+    });
+
+    clearSessionScopedState();
+
+    expect(getSessionPreviewSnapshot()).toEqual({ target: null, visible: false });
   });
 
   // The goal-disclosure store stays real, like the mirror: this asserts the

@@ -1949,8 +1949,8 @@ describe('reportNetworkError', () => {
     const event = reportedEvent();
     expect(event?.tags).toMatchObject({ 'trpc.procedure': 'session.list.[redacted]' });
     expect(errorMessageOf(event)).toBe('POST /api/trpc/session.list.[redacted] -> 500');
-    // The app-set fingerprint is never walked by `scrubEvent`, so the producer
-    // is the only redactor.
+    // Both the producer and `scrubEvent` normalize the app-set fingerprint, so
+    // the long run never reaches the grouping key.
     expect(JSON.stringify(event?.fingerprint)).not.toContain('abcdefghijklmnopqrst');
   });
 

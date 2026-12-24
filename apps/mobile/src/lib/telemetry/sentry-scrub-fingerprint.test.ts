@@ -120,6 +120,37 @@ describe('scrubEvent fingerprint fallback', () => {
     ]);
   });
 
+  it('keeps non-string values in an app-set fingerprint unchanged', () => {
+    const event = {
+      fingerprint: ['agent-message-render', 42],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual(['agent-message-render', 42]);
+  });
+
+  it('normalizes string entries alongside non-string values in an app-set fingerprint', () => {
+    const event = {
+      fingerprint: ['agent-message-render', 42, `request ${'a'.repeat(24)} failed`],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'agent-message-render',
+      42,
+      'request [redacted] failed',
+    ]);
+  });
+
+  it('normalizes a single-entry app-set fingerprint', () => {
+    const event = {
+      fingerprint: [`request ${'a'.repeat(24)} failed`],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual(['request [redacted] failed']);
+  });
+
   it('strips a query string and token-shaped runs from the fallback message', () => {
     const event = unhandledError(
       'GET /v1/latency?input=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 failed'

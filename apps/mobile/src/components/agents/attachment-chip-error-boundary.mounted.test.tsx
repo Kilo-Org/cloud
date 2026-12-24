@@ -33,8 +33,14 @@ function ThrowingChip(): never {
   throw new TypeError('cannot read properties of undefined');
 }
 
-function ThrowingRemoteChip(): never {
-  throw new Error('GET https://example.test:8443/v1/items?token=hidden-value failed');
+function ThrowingRemoteChip({ message }: Readonly<{ message: string }>): never {
+  throw new Error(message);
+}
+
+const NON_ERROR_FAILURE: unknown = 'render failed';
+
+function ThrowingNonError(): never {
+  throw NON_ERROR_FAILURE;
 }
 
 async function mount(
@@ -85,13 +91,32 @@ describe('AttachmentChipErrorBoundary', () => {
   });
 
   it('strips volatile values from the message fingerprint', async () => {
-    await mount(<ThrowingRemoteChip />);
+    await mount(
+      <ThrowingRemoteChip message="GET https://example.test:8443/v1/items?page=2 failed" />
+    );
+    await mount(<ThrowingRemoteChip message="?page=2" />);
+    await mount(<ThrowingRemoteChip message="" />);
 
+    expect(events).toHaveLength(3);
     expect(events[0]?.fingerprint).toEqual([
       'agent-attachments',
       'render_chip',
       'Error',
       'GET <host><path> failed',
+    ]);
+    expect(events[1]?.fingerprint?.[3]).toBe('unknown');
+    expect(events[2]?.fingerprint?.[3]).toBe('unknown');
+  });
+
+  it('reports a non-Error throw under a stable fingerprint', async () => {
+    await mount(<ThrowingNonError />);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.fingerprint).toEqual([
+      'agent-attachments',
+      'render_chip',
+      'unknown',
+      'unknown',
     ]);
   });
 

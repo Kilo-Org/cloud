@@ -136,6 +136,10 @@ function analysisFixture(overrides: Record<string, unknown> = {}): SecurityAnaly
   } as unknown as SecurityAnalysis;
 }
 
+function ThrowingPanel({ message }: Readonly<{ message: string }>): never {
+  throw new Error(message);
+}
+
 function mountBoundary(
   analysis: SecurityAnalysis | undefined,
   props: Partial<ComponentProps<typeof PanelErrorBoundary>> = {}
@@ -219,24 +223,25 @@ describe('PanelErrorBoundary with the real analysis panel', () => {
   });
 
   it('strips volatile values from the message fingerprint', () => {
-    function ThrowingPanel(): never {
-      throw new Error('GET https://example.test:8443/v1/items?token=hidden-value failed');
+    for (const message of ['GET https://example.test:8443/v1/items?page=2 failed', '?page=2', '']) {
+      act(() => {
+        TestRenderer.create(
+          <PanelErrorBoundary onRetry={() => undefined}>
+            <ThrowingPanel message={message} />
+          </PanelErrorBoundary>
+        );
+      });
     }
 
-    act(() => {
-      TestRenderer.create(
-        <PanelErrorBoundary onRetry={() => undefined}>
-          <ThrowingPanel />
-        </PanelErrorBoundary>
-      );
-    });
-
+    expect(events).toHaveLength(3);
     expect(events[0]?.fingerprint).toEqual([
       'security-agent-finding-detail',
       'render_panel',
       'Error',
       'GET <host><path> failed',
     ]);
+    expect(events[1]?.fingerprint?.[3]).toBe('unknown');
+    expect(events[2]?.fingerprint?.[3]).toBe('unknown');
   });
 
   it('keeps a healthy panel rendered without emitting telemetry', () => {

@@ -147,6 +147,56 @@ it('leaves already trusted known host patterns untouched for newly added hosts',
   expect(listKnownHosts(destination)).toEqual(existingTrust);
 });
 
+it('matches host patterns without regard to letter case', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'Target.Test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: '[target.test]:2222',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'ed25519-fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const plan = mergeSshBackup(destination, backup);
+  expect(plan.additions.knownHosts.map(row => row.hostPattern)).toEqual(['[target.test]:2222']);
+  expect(listKnownHosts(destination).map(row => row.hostPattern)).toEqual(['[target.test]:2222']);
+
+  const matched = createSshTestDatabase();
+  trustHostKey(
+    matched,
+    {
+      hostPattern: '[TARGET.TEST]:2222',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'existing-fixture',
+      fingerprintSha256: 'SHA256:existing',
+    },
+    50
+  );
+  const existingTrust = listKnownHosts(matched);
+  const matchedPlan = mergeSshBackup(matched, backup);
+  expect(matchedPlan.additions.knownHosts).toEqual([]);
+  expect(matchedPlan.conflicts).toEqual([
+    { collection: 'knownHosts', label: '[target.test]:2222' },
+  ]);
+  expect(listKnownHosts(matched)).toEqual(existingTrust);
+});
+
 it('keeps hosts that share a label but not a machine apart with their own snippets', () => {
   const destination = createSshTestDatabase();
   const existing = createHost(

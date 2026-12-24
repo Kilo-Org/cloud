@@ -34,6 +34,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/route-registry.ts': 'route composition key',
   'lib/persist/encrypted-kv.ts': 'SQLite pragma comparison',
   'lib/voice-input/voice-input-language.ts': 'language-tag normalization',
+  'lib/ssh/backup-merge.ts': 'case-insensitive OpenSSH host pattern comparison key',
   'lib/ssh/config-import.ts': 'OpenSSH host alias and hostname comparison',
   'lib/ssh/ssh-config-parse.ts': 'case-insensitive OpenSSH directive parsing',
   'lib/ssh/files/paths.ts': 'file-extension comparison',

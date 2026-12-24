@@ -695,6 +695,23 @@ describe('collectSystemSearchDocuments', () => {
     expect(queryFn).not.toHaveBeenCalled();
   });
 
+  it('leaves queries outside the indexed families undecoded', async () => {
+    const client = new QueryClient();
+    const unrelatedData = new Proxy(
+      { id: 'user-1' },
+      {
+        get(_target, property) {
+          throw new Error(`unrelated query decoded (${String(property)})`);
+        },
+      }
+    );
+    client.setQueryData(UNRELATED_KEY, unrelatedData);
+
+    const { documents } = await collectSystemSearchDocuments(client);
+
+    expect(documents).toEqual([]);
+  });
+
   it('reuses a query’s documents while its payload identity is unchanged', async () => {
     const client = new QueryClient();
     seed(client);

@@ -114,14 +114,13 @@ async function settleReplacedAsk(
   aggregateTarget: { sessionId: string; permissionId: string },
   sawMismatch: () => boolean
 ): Promise<WaitingAsk | null> {
-  if (sawMismatch()) {
-    return null;
-  }
   const current = await readWaitingAsk();
   if (current !== null && !askMatchesAggregateTarget(current, aggregateTarget)) {
     return current;
   }
-  recordWaitingAsk(null);
+  if (!sawMismatch()) {
+    recordWaitingAsk(null);
+  }
   return null;
 }
 

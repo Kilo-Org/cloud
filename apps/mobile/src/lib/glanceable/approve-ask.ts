@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the one glanceable approve path keeps its shared transport, failure classification, and post-answer republish together across platforms */
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 

@@ -37,7 +37,13 @@ const mocks = vi.hoisted(() => {
     readWaitingAsk: vi.fn<() => Promise<WaitingAsk | null>>(),
     recordWaitingAsk: vi.fn<(ask: WaitingAsk | null) => void>(),
     restorePersistedGlanceable: vi.fn<() => Promise<void>>(),
-    runGlanceableApprove: vi.fn<() => Promise<GlanceableApproveResult>>(),
+    runGlanceableApprove:
+      vi.fn<
+        (options?: {
+          aggregateTarget?: { kiloSessionId: string; permissionId: string };
+          onAggregateMismatch?: () => void;
+        }) => Promise<GlanceableApproveResult>
+      >(),
     refreshGlanceableSnapshot: vi.fn<() => Promise<void>>(),
     setGlanceableActionNotice: vi.fn<(notice: string | null) => void>(),
     setGlanceableActionApproving: vi.fn<(approving: boolean) => void>(),
@@ -221,7 +227,7 @@ describe('handleApproveTask', () => {
       return { kind: 'locked' };
     });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(approvingDuringAnswer).toBe(true);
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
@@ -454,6 +460,33 @@ describe('handleApproveTask', () => {
       userId: 'u1',
       organizationId: 'org_1',
       answeredKiloSessionId: 'ses_1',
+      askEnded: false,
+    });
+  });
+
+  it('republishes the newer ask the service saw replace the tapped one', async () => {
+    const newer = {
+      ...ASK,
+      kiloSessionId: 'ses_2',
+      boundPermissionId: 'perm_2',
+      organizationId: 'org_2',
+      userId: 'u2',
+    };
+    mocks.readWaitingAsk.mockResolvedValueOnce(ASK).mockResolvedValueOnce(newer);
+    mocks.runGlanceableApprove.mockImplementation(async options => {
+      await Promise.resolve();
+      options?.onAggregateMismatch?.();
+      return { kind: 'gone', replaced: true };
+    });
+
+    await handleApproveTask(AGGREGATE_INPUT);
+
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u2',
+      organizationId: 'org_2',
+      answeredKiloSessionId: 'ses_2',
       askEnded: false,
     });
   });

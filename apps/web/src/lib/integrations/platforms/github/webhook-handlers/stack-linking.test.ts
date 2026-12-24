@@ -68,6 +68,7 @@ type CacheSeed = {
   stackNumber?: number | null;
   stackPosition?: number | null;
   stackSize?: number | null;
+  prObservations?: unknown;
 };
 
 type FetchCall = { url: string; init: RequestInit };
@@ -233,6 +234,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stack_number: seed.stackNumber ?? null,
       stack_position: seed.stackPosition ?? null,
       stack_size: seed.stackSize ?? null,
+      ...(seed.prObservations === undefined ? {} : { pr_observations: seed.prObservations }),
     });
   }
 
@@ -327,6 +329,71 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     expect(parentRow).toMatchObject({ stack_number: 44, stack_position: 1, stack_size: 2 });
     expect(childRow).toMatchObject({ stack_number: 44, stack_position: 2, stack_size: 2 });
     expect(childRow.pr_base_ref).toBe('feature/parent');
+  });
+
+  it('does not overwrite a stack observed after the linking write', async () => {
+    const parentWorktree = unique('wt-parent');
+    const childWorktree = unique('wt-child');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-parent'),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: 1901,
+      branch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique('ses-child'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 1902,
+      branch: 'feature/child',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 1901,
+      branch: 'feature/parent',
+      prObservations: { stackObservedAt: '2999-01-01T00:00:00.000Z' },
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 1902,
+      branch: 'feature/child',
+      baseRef: 'feature/parent',
+    });
+
+    const { fetchImpl } = fetchSequence([
+      stackResponse({
+        status: 201,
+        number: 74,
+        pullRequests: [{ number: 1901 }, { number: 1902 }],
+      }),
+    ]);
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 1902, headRef: 'feature/child', baseRef: 'feature/parent' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    const parentRow = await readCache(1901);
+    const childRow = await readCache(1902);
+    expect(parentRow).toMatchObject({
+      stack_number: null,
+      stack_position: null,
+      stack_size: null,
+      pr_observations: { stackObservedAt: '2999-01-01T00:00:00.000Z' },
+    });
+    expect(childRow).toMatchObject({ stack_number: 74, stack_position: 2, stack_size: 2 });
   });
 
   it('matches the parent by its PR head ref when the cached branch differs', async () => {

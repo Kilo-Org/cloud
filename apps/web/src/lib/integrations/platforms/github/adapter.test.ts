@@ -552,6 +552,27 @@ describe('fetchPullRequestByNumber', () => {
     });
   });
 
+  it('derives stack size and position from pull_requests metadata', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        stack: {
+          number: 5,
+          position: 1,
+          size: 99,
+          pull_requests: [{ number: 4 }, { number: 7 }, { number: 9 }],
+        },
+      }),
+    });
+
+    const result = await fetchPullRequestByNumber(fetchParams);
+
+    expect(result).toMatchObject({
+      stackNumber: 5,
+      stackPosition: 2,
+      stackSize: 3,
+    });
+  });
+
   it('reports an empty head repo when the head repository is gone (deleted fork)', async () => {
     mockPullsGet.mockResolvedValue({
       data: githubPrPayload({

@@ -15,6 +15,10 @@ import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/i
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
+  buildStackCacheConflictSet,
+  normalizeStackMetadata,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
   tenantCachePredicate,
   tenantSessionPredicate,
   tenantWorktreePredicate,
@@ -127,7 +131,9 @@ function parseStackData(data: unknown): {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const record = data as Record<string, unknown>;
   const stackNumber =
-    typeof record.number === 'number' && Number.isInteger(record.number) ? record.number : null;
+    typeof record.number === 'number' && Number.isInteger(record.number) && record.number > 0
+      ? record.number
+      : null;
   // The Stacks API response names the array `pull_requests`. There is no `size`
   // field to trust: the array length is the stack size.
   const raw = record.pull_requests;
@@ -348,13 +354,35 @@ async function persistStackMembership(args: {
   // The array is bottom-to-top and its length is the stack size. Do not read a
   // `size` field from the response.
   const size = args.pullRequests.length;
+  const observedAt = new Date().toISOString();
   for (const [index, pullRequest] of args.pullRequests.entries()) {
+    const stack = normalizeStackMetadata(
+      { number: stackNumber, position: index + 1, size },
+      pullRequest.number
+    );
+    if (stack.number === null) continue;
+    const incomingBaseRef =
+      pullRequest.baseRef === null
+        ? sql`${github_branch_pull_requests.pr_base_ref}`
+        : sql`${pullRequest.baseRef}`;
+    const stackSet = buildStackCacheConflictSet({
+      stack,
+      observedAt,
+      incoming: {
+        number: sql`${stack.number}`,
+        position: sql`${stack.position}`,
+        size: sql`${stack.size}`,
+        baseRef: incomingBaseRef,
+        observations: sql`${github_branch_pull_requests.pr_observations}`,
+      },
+    });
     await db
       .update(github_branch_pull_requests)
       .set({
-        stack_number: stackNumber,
-        stack_position: index + 1,
-        stack_size: size,
+        stack_number: stackSet.stack_number,
+        stack_position: stackSet.stack_position,
+        stack_size: stackSet.stack_size,
+        pr_observations: stackSet.pr_observations,
         ...(pullRequest.baseRef === null ? {} : { pr_base_ref: pullRequest.baseRef }),
         updated_at: sql`now()`,
       })

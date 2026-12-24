@@ -4768,7 +4768,15 @@ describe('cli-sessions-v2-router', () => {
         threadsComplete: true,
       });
       const [persisted] = await readCacheRows();
-      expect(persisted.pr_observations).toEqual(observations);
+      expect(persisted.pr_observations).toEqual({
+        ...observations,
+        stackObservedAt: expect.any(String),
+      });
+      expect(
+        Number.isNaN(
+          Date.parse((persisted.pr_observations as PrObservations).stackObservedAt ?? '')
+        )
+      ).toBe(false);
       expect(persisted.pr_head_sha).toBe(head);
     });
 

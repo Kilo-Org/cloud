@@ -41,6 +41,7 @@ import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
   GitHubCheckRunUpdateError,
 } from './check-run-update-error';
+import { normalizeStackMetadata, type StackMetadataInput } from './pr-stack-cache';
 
 export type { GitHubAppType } from './app-selector';
 
@@ -2073,11 +2074,14 @@ export async function fetchPullRequestByNumber(params: {
       }
     }
 
-    const stack = (
-      pr as typeof pr & {
-        stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
-      }
-    ).stack;
+    const stack = normalizeStackMetadata(
+      (
+        pr as typeof pr & {
+          stack?: StackMetadataInput;
+        }
+      ).stack,
+      pr.number
+    );
     return {
       number: pr.number,
       htmlUrl: pr.html_url,
@@ -2093,9 +2097,9 @@ export async function fetchPullRequestByNumber(params: {
       baseRef: pr.base.ref,
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
-      stackNumber: stack?.number ?? null,
-      stackPosition: stack?.position ?? null,
-      stackSize: stack?.size ?? null,
+      stackNumber: stack.number,
+      stackPosition: stack.position,
+      stackSize: stack.size,
       ...(commitShas ? { commitShas } : {}),
     };
   } catch (error) {

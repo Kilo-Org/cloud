@@ -3,6 +3,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { getAppLockSnapshot, setAppLockSnapshot, setAppLockStatus } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import { type AppActionRequest, type AppActionResult } from './app-action-contract';
@@ -47,6 +48,7 @@ const CONFIRMED = Promise.resolve(true);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: null });
   mocks.confirmStart.mockReturnValue(CONFIRMED);
   mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
     Promise.resolve({
@@ -235,6 +237,145 @@ describe('dispatchAppActionRequest', () => {
     expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
     expect(startAgent).not.toHaveBeenCalled();
     expect(mocks.captureException).toHaveBeenCalledOnce();
+  });
+
+  it('refuses StartAgent while the lock is engaged without touching the repository or alert', async () => {
+    setAppLockSnapshot({ status: 'locked', unlockOutcome: 'cancelled' });
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { resolveRepository, confirmStart, startAgent }
+      )
+    ).resolves.toEqual({
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'app-locked',
+      message: i18n.t('ssh.storage.lockedMessage'),
+    });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('waits through preference loading and proceeds once unlocked', async () => {
+    setAppLockSnapshot({ status: 'preference-loading' });
+    const startAgent = vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_unlocked',
+      message: '',
+    });
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      { confirmStart: () => CONFIRMED, startAgent }
+    );
+    await Promise.resolve();
+    expect(startAgent).not.toHaveBeenCalled();
+    setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: null });
+    await expect(pending).resolves.toMatchObject({ ok: true, sessionId: 'ses_unlocked' });
+    expect(startAgent).toHaveBeenCalledOnce();
+  });
+
+  it('waits through an expired background window for the lock to re-open', async () => {
+    setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: Date.now() - 1 });
+    const startAgent = vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_return',
+      message: '',
+    });
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        resolveRepository: mocks.resolveRepository,
+        confirmStart: () => CONFIRMED,
+        startAgent,
+      }
+    );
+    await Promise.resolve();
+    expect(mocks.resolveRepository).not.toHaveBeenCalled();
+    setAppLockSnapshot({ status: 'locked', unlockOutcome: null });
+    await Promise.resolve();
+    expect(mocks.resolveRepository).not.toHaveBeenCalled();
+    setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: null });
+    await expect(pending).resolves.toMatchObject({ ok: true, sessionId: 'ses_return' });
+    expect(mocks.resolveRepository).toHaveBeenCalledOnce();
+    expect(startAgent).toHaveBeenCalledOnce();
+  });
+
+  it('reports app-locked when the lock engages before confirmation refuses', async () => {
+    const confirmStart = vi.fn(() => {
+      setAppLockSnapshot({ status: 'locked', unlockOutcome: null });
+      return Promise.resolve(false);
+    });
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual({
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'app-locked',
+      message: i18n.t('ssh.storage.lockedMessage'),
+    });
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps snapshot metadata when a status-only publish repeats the status', () => {
+    setAppLockSnapshot({ status: 'locked', unlockOutcome: 'cancelled' });
+    setAppLockStatus('locked');
+    expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: 'cancelled' });
+
+    setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: 123 });
+    setAppLockStatus('unlocked');
+    expect(getAppLockSnapshot()).toEqual({ status: 'unlocked', backgroundLockDeadline: 123 });
+  });
+
+  it('refuses StartAgent when the lock engages before confirmation', async () => {
+    const resolution = Promise.withResolvers<{
+      ok: true;
+      repository: { platform: 'github'; fullName: string; isPrivate: boolean };
+    }>();
+    const resolveRepository = vi.fn(() => resolution.promise);
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      { resolveRepository, confirmStart, startAgent }
+    );
+    await vi.waitFor(() => {
+      expect(resolveRepository).toHaveBeenCalledOnce();
+    });
+    setAppLockSnapshot({ status: 'locked', unlockOutcome: null });
+    resolution.resolve({
+      ok: true,
+      repository: { platform: 'github', fullName: 'owner/repo', isPrivate: true },
+    });
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'app-locked' });
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('refuses StartAgent when the lock engages before the session starts', async () => {
+    const confirmStart = vi.fn(() => {
+      setAppLockSnapshot({ status: 'locked', unlockOutcome: null });
+      return Promise.resolve(true);
+    });
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toMatchObject({ ok: false, code: 'app-locked', retryable: true });
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
   it('reports a StartAgent failure without parking a session', async () => {

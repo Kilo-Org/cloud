@@ -9,6 +9,7 @@
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 
 import { i18n } from '@/i18n';
+import { isAppLockUnlocked, waitForAppUnlock } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
@@ -172,6 +173,9 @@ async function runStartAgent(
   request: Extract<AppActionRequest, { action: 'StartAgent' }>,
   deps: AppActionDispatcherDeps
 ): Promise<AppActionResult> {
+  if (!(await waitForAppUnlock())) {
+    return appLockedResult();
+  }
   const input: StartAgentInput = {
     prompt: request.prompt,
     ...(request.repository === undefined ? {} : { repository: request.repository }),
@@ -202,6 +206,9 @@ async function runStartAgent(
       };
     }
   }
+  if (!isAppLockUnlocked()) {
+    return appLockedResult();
+  }
   let confirmed = false;
   try {
     confirmed = await deps.confirmStart(confirmedInput);
@@ -214,6 +221,11 @@ async function runStartAgent(
       code: 'start-failed',
       message: i18n.t('agentChat.session.serviceUnavailable'),
     };
+  }
+  // A lock that engages during the confirmation wait can make the confirmation
+  // refuse; report the retryable lock refusal rather than a person's cancel.
+  if (!isAppLockUnlocked()) {
+    return appLockedResult();
   }
   if (!confirmed) {
     return startCancelledResult();
@@ -233,6 +245,20 @@ async function runStartAgent(
       message: i18n.t('agentChat.session.serviceUnavailable'),
     };
   }
+}
+
+/**
+ * The refusal for a `StartAgent` requested while the app lock is engaged or
+ * still settling. Retryable: the person can unlock and run the action again.
+ */
+function appLockedResult(): AppActionResult {
+  return {
+    ok: false,
+    action: 'StartAgent',
+    retryable: true,
+    code: 'app-locked',
+    message: i18n.t('ssh.storage.lockedMessage'),
+  };
 }
 
 /**

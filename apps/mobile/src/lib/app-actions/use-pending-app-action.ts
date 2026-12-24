@@ -10,6 +10,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -69,9 +70,10 @@ export function usePendingAppAction({
   // The same predicate `billingAction` resolves, read beside it so the copy a
   // trial refusal announces on this surface matches the step it offers.
   const canManageBilling = useCanManageBilling();
+  const unlockStatus = useAppUnlock().status;
   const pendingAppAction = useSyncExternalStore(subscribePendingAppAction, getPendingAppAction);
   useEffect(() => {
-    if (pendingAppAction === null) {
+    if (pendingAppAction === null || unlockStatus !== 'unlocked') {
       return;
     }
     // Wait for the live list to settle before answering "the one waiting
@@ -103,7 +105,7 @@ export function usePendingAppAction({
     if (request.action === 'StartAgent') {
       void (async () => {
         const result = await dispatchAppActionRequest(request);
-        if (!result.ok && result.code !== 'start-cancelled') {
+        if (!result.ok && result.code !== 'start-cancelled' && result.code !== 'app-locked') {
           // The OS path maps the member sentence because it cannot read a
           // role, so a trial refusal's copy is re-derived at announce time
           // from the same role read that decides the step.
@@ -126,6 +128,7 @@ export function usePendingAppAction({
     }
   }, [
     pendingAppAction,
+    unlockStatus,
     orgLoaded,
     isLoading,
     isError,

@@ -204,6 +204,11 @@ vi.mock('@/lib/auth/auth-context', () => ({
   }),
 }));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => organization }));
+// The tabs consumer reads the privacy lock's status; outside a provider it would
+// throw, and the lock is not the subject of these assertions.
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
 vi.mock('@/lib/hooks/use-organization-queries', async () => {
   // The billing step's role rule is the shared package's, not this harness's;
   // the memberships here carry no role, so every reader resolves to the copy

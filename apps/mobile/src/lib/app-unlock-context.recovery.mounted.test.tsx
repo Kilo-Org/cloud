@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
+import { getAppLockSnapshot, setAppLockStatus, waitForAppUnlock } from '@/lib/app-lock-state';
 // The recovery fixtures share the mounted provider environment (mocks, state
 // hooks, transitions) with app-unlock-context.mounted.test.tsx, which sits at
 // its max-lines budget.
@@ -16,6 +17,8 @@ import {
   SUCCESS,
   transition,
 } from '@/lib/app-unlock-context.test-helpers';
+
+const BACKGROUND_LOCK_MS = 300_000;
 
 it('re-arms an exhausted-budget preference read on foreground recovery', async () => {
   // The keychain rejects every read at mount: the retry budget exhausts, the
@@ -56,6 +59,58 @@ it('re-arms an exhausted-budget preference read on foreground recovery', async (
   expectState(true, 'locked', true);
   await finish(auth, SUCCESS);
   expectState(true, 'unlocked');
+});
+
+it('publishes live lock snapshots and preserves them across status-only updates', async () => {
+  const auth = Promise.withResolvers<unknown>();
+  native.authenticateAsync.mockReturnValueOnce(auth.promise);
+  await mount('enabled');
+  expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: null });
+
+  await finish(auth, { success: false, error: 'user_cancel' });
+  expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: 'cancelled' });
+
+  const retry = Promise.withResolvers<unknown>();
+  native.authenticateAsync.mockReturnValueOnce(retry.promise);
+  await action();
+  expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: null });
+  await finish(retry, SUCCESS);
+  expect(getAppLockSnapshot()).toEqual({ status: 'unlocked', backgroundLockDeadline: null });
+
+  await transition('background');
+  const deadline = Date.now() + BACKGROUND_LOCK_MS;
+  expect(getAppLockSnapshot()).toEqual({
+    status: 'unlocked',
+    backgroundLockDeadline: deadline,
+  });
+  setAppLockStatus('unlocked');
+  expect(getAppLockSnapshot()).toEqual({
+    status: 'unlocked',
+    backgroundLockDeadline: deadline,
+  });
+
+  await transition('active', 1);
+  expect(getAppLockSnapshot()).toEqual({ status: 'unlocked', backgroundLockDeadline: null });
+});
+
+it('waits through a background-expired lock for unlock settlement', async () => {
+  const cold = Promise.withResolvers<unknown>();
+  native.authenticateAsync.mockReturnValueOnce(cold.promise);
+  await mount('enabled');
+  await finish(cold, SUCCESS);
+  await transition('background');
+
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BACKGROUND_LOCK_MS);
+  const auth = Promise.withResolvers<unknown>();
+  native.authenticateAsync.mockReturnValueOnce(auth.promise);
+  const pending = waitForAppUnlock();
+
+  await transition('active');
+  expect(getAppLockSnapshot()).toEqual({ status: 'locked', unlockOutcome: null });
+  expect(await Promise.race([pending, Promise.resolve('pending')])).toBe('pending');
+
+  await finish(auth, SUCCESS);
+  expect(await pending).toBe(true);
 });
 
 it('does not re-read a deterministic invalid value on foreground recovery', async () => {

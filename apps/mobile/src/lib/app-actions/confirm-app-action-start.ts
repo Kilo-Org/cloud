@@ -10,6 +10,7 @@
 import { Alert, AppState, type AppStateStatus } from 'react-native';
 
 import { i18n } from '@/i18n';
+import { isAppLockUnlocked } from '@/lib/app-lock-state';
 
 /** How long a backgrounded request waits for the app to reach an activity. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
@@ -89,6 +90,11 @@ function displayRepository(repository: string | undefined): string {
  */
 export async function confirmAppActionStart(input: StartConfirmationInput): Promise<boolean> {
   if (!(await waitUntilActive())) {
+    return false;
+  }
+  // Re-verify after the foreground wait: returning from the background can
+  // engage the lock, and a native alert would render above the lock surface.
+  if (!isAppLockUnlocked()) {
     return false;
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();

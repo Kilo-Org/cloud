@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setAppLockSnapshot } from '@/lib/app-lock-state';
+
 import { confirmAppActionStart } from './confirm-app-action-start';
 
 const mocks = vi.hoisted(() => ({
@@ -35,6 +37,7 @@ async function openedAlert(): Promise<{ message: string; buttons: AlertButton[] 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.state = 'active';
+  setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: null });
   mocks.addEventListener.mockReturnValue({ remove: vi.fn() });
 });
 
@@ -96,6 +99,23 @@ describe('confirmAppActionStart', () => {
     expect(options?.onDismiss).toBeTypeOf('function');
     options?.onDismiss();
     await expect(answer).resolves.toBe(false);
+  });
+
+  it('refuses without an alert when the app lock is engaged on return', async () => {
+    mocks.state = 'background';
+    const listeners: ((state: string) => void)[] = [];
+    mocks.addEventListener.mockImplementation(
+      (_event: string, listener: (state: string) => void) => {
+        listeners.push(listener);
+        return { remove: vi.fn() };
+      }
+    );
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    await Promise.resolve();
+    setAppLockSnapshot({ status: 'locked', unlockOutcome: null });
+    listeners[0]?.('active');
+    await expect(answer).resolves.toBe(false);
+    expect(mocks.alert).not.toHaveBeenCalled();
   });
 
   it('resolves true when the person continues', async () => {

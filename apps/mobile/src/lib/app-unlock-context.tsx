@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one provider owns the lock state machine and its published snapshot */
 import * as SecureStore from '@/lib/auth/secure-store';
 import {
   createContext,
@@ -12,6 +13,7 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import { setAppLockSnapshot } from '@/lib/app-lock-state';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 
 // Device-local, not account metadata. The only stored values are enabled/disabled.
@@ -146,13 +148,44 @@ export function AppUnlockProvider({
   // budget, so foreground recovery knows to re-read the preference.
   const readFailed = useRef(false);
 
-  const publish = useCallback((patch: Partial<UnlockState>) => {
-    if (mounted.current) {
-      // Native events must see the committed value and busy phase before React renders.
-      current.current = { ...current.current, ...patch };
-      setState(current.current);
+  const publishSnapshot = useCallback(() => {
+    const live = current.current;
+    if (live.status === 'preference-loading') {
+      setAppLockSnapshot({ status: 'preference-loading' });
+      return;
     }
+    if (live.status === 'locked') {
+      const outcome = live.outcome;
+      // Only a settled, unsuccessful attempt behind the lock closes waiting
+      // requests. A re-lock on foreground return can still carry the previous
+      // success outcome before the new prompt publishes its clearing update.
+      let unlockOutcome: 'failed' | 'cancelled' | null = null;
+      if (live.phase === 'idle' && outcome !== null && outcome.status !== 'success') {
+        unlockOutcome = outcome.status === 'cancelled' ? 'cancelled' : 'failed';
+      }
+      setAppLockSnapshot({ status: 'locked', unlockOutcome });
+      return;
+    }
+    setAppLockSnapshot({
+      status: 'unlocked',
+      backgroundLockDeadline:
+        live.enabled && background.current !== null
+          ? background.current.startedAt + BACKGROUND_LOCK_MS
+          : null,
+    });
   }, []);
+
+  const publish = useCallback(
+    (patch: Partial<UnlockState>) => {
+      if (mounted.current) {
+        // Native events must see the committed value and busy phase before React renders.
+        current.current = { ...current.current, ...patch };
+        publishSnapshot();
+        setState(current.current);
+      }
+    },
+    [publishSnapshot]
+  );
 
   const authenticate = useCallback(
     async (nextEnabled?: boolean) => {
@@ -294,6 +327,7 @@ export function AppUnlockProvider({
       if (next === 'background' && !background.current) {
         intervalGeneration.current += 1;
         background.current = { generation: intervalGeneration.current, startedAt: Date.now() };
+        publishSnapshot();
       }
       if (next !== 'active') {
         return;
@@ -301,6 +335,7 @@ export function AppUnlockProvider({
       const interval = background.current;
       background.current = null;
       if (!current.current.enabled) {
+        publishSnapshot();
         if (readFailed.current) {
           // An exhausted budget lost the lock: recover it here.
           void reReadAfterFailure();
@@ -313,6 +348,8 @@ export function AppUnlockProvider({
         Date.now() - interval.startedAt >= BACKGROUND_LOCK_MS;
       if (requiresLock) {
         publish({ status: 'locked' });
+      } else {
+        publishSnapshot();
       }
       const alreadyAttempted = interval?.generation === attemptedInterval.current;
       if (coldStartPending.current || (requiresLock && !alreadyAttempted)) {
@@ -327,7 +364,7 @@ export function AppUnlockProvider({
       mounted.current = false;
       subscription.remove();
     };
-  }, [authenticate, publish, reReadAfterFailure, restore]);
+  }, [authenticate, publish, publishSnapshot, reReadAfterFailure, restore]);
 
   const retry = useCallback(() => {
     if (current.current.status === 'locked') {

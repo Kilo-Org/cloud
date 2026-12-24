@@ -83,6 +83,7 @@ export type AppActionResult =
         | 'not-a-pull-request'
         | 'unknown-session'
         | 'start-cancelled'
+        | 'app-locked'
         | 'start-failed';
       message: string;
     };

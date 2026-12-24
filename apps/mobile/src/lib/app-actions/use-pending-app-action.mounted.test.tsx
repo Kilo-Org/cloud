@@ -4,6 +4,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { setAppLockSnapshot } from '@/lib/app-lock-state';
 
 import type * as AppActionDispatchModule from '@/lib/app-actions/app-action-dispatch';
 import {
@@ -20,6 +21,14 @@ import { usePendingAppAction } from '@/lib/app-actions/use-pending-app-action';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 
 type DispatchAppAction = typeof AppActionDispatchModule.dispatchAppActionRequest;
+
+const unlock = vi.hoisted(() => ({
+  status: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+}));
+
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: unlock.status }),
+}));
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -134,6 +143,8 @@ describe('usePendingAppAction', () => {
     // effects (same setup as use-pending-deep-link-restore.mounted.test.tsx).
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.resetAllMocks();
+    unlock.status = 'unlocked';
+    setAppLockSnapshot({ status: 'unlocked', backgroundLockDeadline: null });
     mocks.confirmStart.mockResolvedValue(true);
     mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
       Promise.resolve({
@@ -176,6 +187,45 @@ describe('usePendingAppAction', () => {
     // A later re-render cannot re-fire the consumed refusal.
     await update(renderer, SETTLED);
     expect(mocks.toastError).toHaveBeenCalledOnce();
+    renderer.unmount();
+  });
+
+  it('holds a parked StartAgent until the app is unlocked', async () => {
+    unlock.status = 'locked';
+    mocks.dispatch.mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_7',
+      message: '',
+    });
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mount(SETTLED);
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
+    unlock.status = 'unlocked';
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
+      action: 'StartAgent',
+      prompt: 'fix the build',
+    });
+    expect(getPendingAppAction()).toBeNull();
+    renderer.unmount();
+  });
+
+  it('shows no error toast for a StartAgent refused by the app lock', async () => {
+    mocks.dispatch.mockResolvedValue({
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'app-locked',
+      message: i18n.t('ssh.storage.lockedMessage'),
+    });
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mount(SETTLED);
+    await update(renderer, SETTLED);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
     renderer.unmount();
   });
 

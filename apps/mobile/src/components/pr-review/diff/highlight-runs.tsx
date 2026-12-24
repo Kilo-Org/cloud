@@ -28,6 +28,7 @@ import { type ReactNode } from 'react';
 // diff renderers import it the same way.
 import { Text as RNText } from 'react-native';
 
+import { escapeBidiControls } from '@/lib/bidi';
 import { type HighlightToken } from '@/lib/pr-review/diff/highlight';
 import { tokenColorForScheme, type TokenScheme } from '@/lib/pr-review/diff/syntax-colors';
 
@@ -41,14 +42,15 @@ export function highlightRunChildren(
   tokens: readonly HighlightToken[],
   scheme: TokenScheme
 ): ReactNode[] {
-  return tokens.map((token, index) =>
-    token.className === null ? (
-      token.text
+  return tokens.map((token, index) => {
+    const text = escapeBidiControls(token.text);
+    return token.className === null ? (
+      text
     ) : (
       // eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- per-token syntax color
       <RNText key={`tok-${index}`} style={{ color: tokenColorForScheme(token.className, scheme) }}>
-        {token.text}
+        {text}
       </RNText>
-    )
-  );
+    );
+  });
 }

@@ -35,6 +35,8 @@ export type GitLabCredentialParent = {
   forgeGrant?: GitLabForgeGrantBinding | null;
   /** Whether the integration metadata carries the grant key in any form: live, null or malformed. */
   hasForgeGrantKey?: boolean;
+  /** The shape of the grant key value when the integration carries it. */
+  forgeGrantState?: 'absent' | 'tombstone' | 'live' | 'invalid';
   /** Whether the enabled config allows the requested project; set for project-exact reads. */
   projectSelected?: boolean;
 };
@@ -55,6 +57,20 @@ export type GitLabCredentialFence = {
     projectId: string;
     ownerUserId: string | null;
     ownerOrgId: string | null;
+  };
+  /**
+   * Set on an enrollment read from an older Web release: the final last-use update must still
+   * see the selected project, the same live binding or retired binding state, and the same
+   * active owner. An enrollment, deselection or binding change that lands after the initial
+   * read updates zero rows, so no credential is released against a stale eligibility check.
+   */
+  enrollmentRead?: {
+    projectId: string;
+    ownerUserId: string | null;
+    ownerOrgId: string | null;
+    providerAccountId: string | null;
+    /** The live binding the read observed, or null for the retired binding tombstone. */
+    binding: GitLabForgeGrantBinding | null;
   };
 };
 
@@ -104,6 +120,13 @@ export type GitLabOAuthCredentialRefresher = {
 
 const OAUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
+/**
+ * The last instant an older Web release may call the canonical non-UTS project-exact route for an
+ * enrollment read while a Worker rollout completes. Newer Web releases reuse a provider-checked
+ * live binding or rotate with the connection credential, so this lane closes on its own.
+ */
+export const GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS = Date.parse('2026-12-31T23:59:59.999Z');
+
 function needsOAuthRefresh(expiresAt: string | null): boolean {
   return !expiresAt || new Date(expiresAt).getTime() - Date.now() <= OAUTH_REFRESH_BUFFER_MS;
 }
@@ -134,7 +157,8 @@ export class GitLabCredentialService {
   constructor(
     private store: GitLabCredentialStore,
     private crypto: Pick<GitLabCredentialCrypto, 'decrypt'>,
-    private oauthRefresher?: GitLabOAuthCredentialRefresher
+    private oauthRefresher?: GitLabOAuthCredentialRefresher,
+    private now: () => number = Date.now
   ) {}
 
   hasProjectCredentialCandidates(
@@ -180,7 +204,7 @@ export class GitLabCredentialService {
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options: { unenrolledFallback?: boolean } = {}
+    options: { unenrolledFallback?: boolean; enrollmentRead?: boolean } = {}
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
@@ -203,8 +227,33 @@ export class GitLabCredentialService {
       return { status: 'reconnect_required' };
     }
     const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
+    const forgeGrantState =
+      parent.forgeGrantState ??
+      (parent.hasForgeGrantKey === true
+        ? parent.forgeGrant
+          ? 'live'
+          : 'tombstone'
+        : parent.hasForgeGrantKey === false
+          ? 'absent'
+          : parent.forgeGrant
+            ? 'live'
+            : 'absent');
+    const enrollmentRead =
+      workflowGrantId === undefined &&
+      selector.credential === 'project-exact' &&
+      options.enrollmentRead === true &&
+      parent.hasForgeGrantKey === true &&
+      (forgeGrantState === 'live' || forgeGrantState === 'tombstone') &&
+      this.now() <= GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS;
+    const unenrolledFallback =
+      (options.unenrolledFallback === true || options.enrollmentRead === true) && !enrollmentRead;
     if (workflowGrantId === undefined && selector.credential === 'project-exact') {
-      if (options.unenrolledFallback === true) {
+      if (enrollmentRead) {
+        // An older Web release's enrollment read releases a project credential only for a project
+        // the enabled reviewer allows and only while its short rollout window is open. Its binding
+        // state and account are checked with the credential below.
+        if (parent.projectSelected !== true) return { status: 'reconnect_required' };
+      } else if (unenrolledFallback) {
         // The pre-enrolment fallback releases a project credential only for a project the enabled
         // reviewer still allows; a deselected project is final even before the credential is read.
         if (parent.projectSelected !== true) return { status: 'reconnect_required' };
@@ -254,13 +303,25 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
       if (
-        options.unenrolledFallback === true &&
+        (unenrolledFallback || enrollmentRead) &&
         credential.provider_metadata.expiresOn <= new Date().toISOString().slice(0, 10)
       ) {
-        // Direct fallback reads must never release an already-expired credential.
+        // Fallback and enrollment reads must never release an already-expired credential.
         return { status: 'reconnect_required' };
       }
-      const source = grant?.projects[selector.projectId];
+      if (enrollmentRead) {
+        const binding = parent.forgeGrant ?? null;
+        if (
+          binding !== null &&
+          (binding.organization_id !== (actor.orgId ?? null) ||
+            binding.provider_account_id !== parent.providerSubjectId)
+        ) {
+          return { status: 'reconnect_required' };
+        }
+      }
+      // An older Web release's enrollment read repairs stale or unbound binding entries; the
+      // live workflow and fallback reads keep matching the source entry below.
+      const source = enrollmentRead ? undefined : grant?.projects[selector.projectId];
       if (
         source &&
         (source.credential_id !== credential.id ||
@@ -297,12 +358,23 @@ export class GitLabCredentialService {
         credentialVersion: credential.credential_version,
         actor,
         ...(grant && { workflow: { binding: grant, ciphertext: credential.token_encrypted } }),
-        ...(workflowGrantId === undefined && options.unenrolledFallback === true
+        ...(workflowGrantId === undefined && unenrolledFallback
           ? {
               unenrolledFallback: {
                 projectId: selector.projectId,
                 ownerUserId: parent.ownedByUserId,
                 ownerOrgId: parent.ownedByOrganizationId,
+              },
+            }
+          : {}),
+        ...(enrollmentRead
+          ? {
+              enrollmentRead: {
+                projectId: selector.projectId,
+                ownerUserId: parent.ownedByUserId,
+                ownerOrgId: parent.ownedByOrganizationId,
+                providerAccountId: parent.providerSubjectId ?? null,
+                binding: parent.forgeGrant ?? null,
               },
             }
           : {}),

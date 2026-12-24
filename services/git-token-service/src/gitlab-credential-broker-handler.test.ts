@@ -56,7 +56,7 @@ describe('handleGitLabCredentialBrokerRequest unenrolled fallback enforcement', 
   } as const;
 
   it.each([undefined, false])(
-    'forces unenrolledFallback for a non-UTS project-exact request with options %s',
+    'marks a canonical non-UTS project-exact request as an enrollment read with options %s',
     async unenrolledFallback => {
       resolveCredential.mockResolvedValue({ status: 'reconnect_required' });
 
@@ -72,9 +72,22 @@ describe('handleGitLabCredentialBrokerRequest unenrolled fallback enforcement', 
       ).resolves.toEqual({ status: 'reconnect_required' });
       expect(resolveCredential).toHaveBeenCalledWith(actor, projectSelector, undefined, {
         unenrolledFallback: true,
+        enrollmentRead: true,
       });
     }
   );
+
+  it('keeps a claimed unenrolled fallback on its strict mode', async () => {
+    resolveCredential.mockResolvedValue({ status: 'reconnect_required' });
+
+    await handleGitLabCredentialBrokerRequest(env, actor, projectSelector, undefined, undefined, {
+      unenrolledFallback: true,
+    });
+
+    expect(resolveCredential).toHaveBeenCalledWith(actor, projectSelector, undefined, {
+      unenrolledFallback: true,
+    });
+  });
 
   it('keeps integration reads and UTS workflow grant reads on their existing modes', async () => {
     resolveCredential.mockResolvedValue({ status: 'reconnect_required' });

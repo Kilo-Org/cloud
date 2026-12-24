@@ -43,16 +43,18 @@ export async function handleGitLabCredentialBrokerRequest(
   options: { includeIdentity?: boolean; unenrolledFallback?: boolean } = {}
 ) {
   const { includeIdentity = false, unenrolledFallback = false } = options;
+  const nonUtsProjectExact =
+    workflowGrantId === undefined && selector.credential === 'project-exact';
   const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
     actor,
     selector,
     workflowGrantId,
     {
-      // A non-UTS project-exact read is always the pre-enrolment fallback, regardless of the
-      // route or flag the caller used, so the service enforces the fallback guards and fence.
-      unenrolledFallback:
-        unenrolledFallback ||
-        (workflowGrantId === undefined && selector.credential === 'project-exact'),
+      // A non-UTS project-exact read stays inside the pre-enrollment fallback, or the short
+      // rollout enrollment lane for an older Web release; the service applies the matching
+      // release fence either way.
+      unenrolledFallback: unenrolledFallback || nonUtsProjectExact,
+      ...(nonUtsProjectExact && !unenrolledFallback ? { enrollmentRead: true } : {}),
     }
   );
   if (result.status !== 'available') return result;

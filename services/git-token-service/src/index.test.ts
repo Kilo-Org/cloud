@@ -110,7 +110,11 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
       selector: { credential: 'integration' | 'project-exact'; integrationId: string },
       _ctx?: unknown,
       _workflowGrantId?: string,
-      options?: { includeIdentity?: boolean; unenrolledFallback?: boolean }
+      options?: {
+        includeIdentity?: boolean;
+        unenrolledFallback?: boolean;
+        enrollmentRead?: boolean;
+      }
     ) => {
       serviceMocks.gitLabBrokerOptions(options);
       const result = await serviceMocks.resolveGitLabCredential(actor, selector);
@@ -634,7 +638,7 @@ describe('GitLab credential broker HTTP authorization', () => {
     expect(serviceMocks.findGitLabIntegration).not.toHaveBeenCalled();
   });
 
-  it('forces unenrolled fallback for a non-UTS project-exact request on the canonical route', async () => {
+  it('passes a canonical non-UTS project-exact request to the broker handler', async () => {
     const { token } = await signKiloToken({
       userId: 'user-1',
       pepper: null,
@@ -663,7 +667,7 @@ describe('GitLab credential broker HTTP authorization', () => {
     await expect(response.json()).resolves.toEqual({ status: 'reconnect_required' });
     expect(serviceMocks.gitLabBrokerOptions).toHaveBeenCalledWith({
       includeIdentity: false,
-      unenrolledFallback: true,
+      unenrolledFallback: false,
     });
   });
 

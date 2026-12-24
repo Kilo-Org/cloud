@@ -4,7 +4,12 @@ import { isCloudDataExportUIEnabled } from '@/lib/user-data-export-ui';
 jest.mock('@/lib/user-data-export-ui', () => ({
   isCloudDataExportUIEnabled: jest.fn(async () => false),
 }));
+jest.mock('@vercel/functions', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@vercel/functions');
+  return { ...actual, waitUntil: jest.fn() };
+});
 import { eq, sql } from 'drizzle-orm';
+import { waitUntil } from '@vercel/functions';
 import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -65,6 +70,8 @@ const mockRateLimited = jest.mocked(isDataExportDownloadCodeRateLimited);
 const mockSendCode = jest.mocked(sendDataExportDownloadCodeEmail);
 const mockWorkerDownload = jest.mocked(requestUserDataExportDownload);
 const mockWorkerDispatch = jest.mocked(dispatchUserDataExport);
+type WorkerDispatchResult = Awaited<ReturnType<typeof dispatchUserDataExport>>;
+const mockWaitUntil = jest.mocked(waitUntil);
 const mockResolveSsoPolicies = jest.mocked(resolveEffectiveOrganizationSsoPolicies);
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
@@ -84,6 +91,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockRateLimited.mockResolvedValue(false);
   mockSendCode.mockResolvedValue({ sent: true });
+  mockWorkerDispatch.mockResolvedValue({ kind: 'accepted' });
   mockWorkerDownload.mockResolvedValue({
     kind: 'available',
     downloadUrl: 'https://r2.example.com/signed-export',
@@ -885,6 +893,70 @@ describe('user exports router guards and serialization', () => {
       });
     }
   );
+
+  it.each(['user', 'organization'] as const)(
+    'returns a queued %s export before best-effort worker dispatch settles',
+    async subject => {
+      let resolveDispatch!: (result: WorkerDispatchResult) => void;
+      mockWorkerDispatch.mockImplementationOnce(
+        () =>
+          new Promise<WorkerDispatchResult>(resolve => {
+            resolveDispatch = resolve;
+          })
+      );
+      const caller = await createCallerForUser(owner.id);
+      const requested =
+        subject === 'user'
+          ? await caller.userExports.request()
+          : await caller.userExports.requestOrganization({
+              organizationId: (
+                await createTestOrganization('Export Nonblocking Dispatch', owner.id, 0)
+              ).id,
+            });
+
+      expect(requested.status).toBe('queued');
+      expect(mockWorkerDispatch).toHaveBeenCalledWith({
+        exportId: requested.id,
+        generation: expect.any(Number),
+        kiloUserId: owner.id,
+      });
+      expect(mockWaitUntil).toHaveBeenCalledTimes(1);
+      const background = mockWaitUntil.mock.calls[0]?.[0];
+      expect(background).toBeInstanceOf(Promise);
+      resolveDispatch({ kind: 'accepted' });
+      await expect(background).resolves.toEqual({ kind: 'accepted' });
+    }
+  );
+
+  it('absorbs a background export dispatch rejection without failing the mutation', async () => {
+    mockWorkerDispatch.mockRejectedValueOnce(new Error('worker unavailable'));
+    const caller = await createCallerForUser(owner.id);
+
+    const requested = await caller.userExports.request();
+
+    expect(requested.status).toBe('queued');
+    expect(mockWaitUntil).toHaveBeenCalledTimes(1);
+    await expect(mockWaitUntil.mock.calls[0]?.[0]).resolves.toBeUndefined();
+  });
+
+  it('does not dispatch or call waitUntil for an existing non-queued active export', async () => {
+    const [processing] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: owner.id,
+        snapshot_at: new Date().toISOString(),
+        status: 'processing',
+      })
+      .returning({ id: user_data_exports.id });
+    const caller = await createCallerForUser(owner.id);
+
+    const requested = await caller.userExports.request();
+
+    expect(requested.id).toBe(processing.id);
+    expect(requested.status).toBe('processing');
+    expect(mockWorkerDispatch).not.toHaveBeenCalled();
+    expect(mockWaitUntil).not.toHaveBeenCalled();
+  });
 
   it.each([
     'personal scoped session',

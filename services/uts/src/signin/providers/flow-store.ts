@@ -1,3 +1,4 @@
+import { UTS_SIGN_IN_FLOW_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
@@ -326,7 +327,7 @@ export async function startFlow(
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind === 'sign_in' ? 'sign_in' : 'link'},
       ${sessionId}, ${gatePassId}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
-      ${null}, ${input.returnTo}, now() + interval '10 minutes')
+      ${null}, ${input.returnTo}, now() + make_interval(secs => ${UTS_SIGN_IN_FLOW_LIFETIME_SECONDS}))
   `);
   return { outcome: 'started', workosConnectionId: connection?.workosConnectionId ?? null };
 }

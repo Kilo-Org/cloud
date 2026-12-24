@@ -27,6 +27,7 @@ import { isMarkdownImageLoadAllowed, requestMarkdownImageTrust } from './markdow
 import { confirmAndOpenMarkdownLink } from './markdown-link-confirm';
 import { clearMarkdownParseCachesForTests } from './markdown-parse-cache';
 import { extendsPreviousRaw, MarkdownText, publishConversion } from './markdown-text';
+import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
 const EMPTY_SNAPSHOT: MarkdownHtmlSnapshot = {
   value: '',
@@ -982,6 +983,34 @@ function lexedCharacterCount(): number {
   return lexer.mock.calls.reduce((total, [source]) => total + source.length, 0);
 }
 
+const nativeIncludes = Reflect.get(String.prototype, 'includes') as (
+  this: string,
+  search: string,
+  position?: number
+) => boolean;
+
+/** Characters scanned by whole-string `<` or `\r` `includes` checks. */
+function countedIncludeScans(run: () => void): number {
+  let scannedCharacters = 0;
+  const includesSpy = vi.spyOn(String.prototype, 'includes');
+  includesSpy.mockImplementation(function countIncludeScan(
+    this: string,
+    search: string,
+    position?: number
+  ): boolean {
+    if (search === '<' || search === '\r') {
+      scannedCharacters += this.length - (position ?? 0);
+    }
+    return nativeIncludes.call(this, search, position);
+  } as never);
+  try {
+    run();
+  } finally {
+    includesSpy.mockRestore();
+  }
+  return scannedCharacters;
+}
+
 /** The first prefix of `value` whose incremental split differs from the whole-value split. */
 function firstDivergence(value: string): string {
   let snapshot: MarkdownHtmlSnapshot | undefined = undefined;
@@ -1184,11 +1213,176 @@ describe('splitMarkdownHtmlIncremental', () => {
     });
 
     expect(Object.keys(snapshot).toSorted()).toEqual([
+      'hasCarriageReturn',
       'hasDefinition',
+      'hasLessThan',
       'headSegments',
       'tailStart',
       'value',
     ]);
+  });
+
+  it('verifies and scans only the appended suffix of a frozen head', () => {
+    const head = '<b>head</b> paragraph text with words.\n\n'.repeat(800);
+    const initial = splitMarkdownHtmlIncremental({ value: head, snapshot: EMPTY_SNAPSHOT });
+    expect(initial.snapshot.hasLessThan).toBe(true);
+    expect(initial.snapshot.hasCarriageReturn).toBe(false);
+    const appended = '<i>tail</i> text with more words.\n\n';
+    const value = `${head}${appended}`;
+    const previous: MarkdownHtmlIncrementalConverted = {
+      tail: initial.snapshot,
+      convert: (suffix, prior) => `${prior}${suffix}`,
+    };
+    let result = initial;
+    let copiedUnits = -1;
+    const scannedIncludes = countedIncludeScans(() => {
+      copiedUnits = countMarkdownWork(() => {
+        result = splitMarkdownHtmlIncremental({ value, previous, appended });
+      }).copiedUnits;
+    });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(value));
+    expect(result.snapshot.hasLessThan).toBe(true);
+    expect(result.snapshot.hasCarriageReturn).toBe(false);
+    expect(copiedUnits).toBeLessThan(head.length);
+    expect(scannedIncludes).toBeLessThan(head.length / 2);
+  });
+
+  it('verifies and scans only the suffix of a direct snapshot extension', () => {
+    const head = '<b>head</b> paragraph text with words.\n\n'.repeat(800);
+    const initial = splitMarkdownHtmlIncremental({ value: head, snapshot: EMPTY_SNAPSHOT });
+    const appended = '<i>tail</i> text with more words.\n\n';
+    const value = `${head}${appended}`;
+    let result = initial;
+    let copiedUnits = -1;
+    const scannedIncludes = countedIncludeScans(() => {
+      copiedUnits = countMarkdownWork(() => {
+        result = splitMarkdownHtmlIncremental({ value, snapshot: initial.snapshot });
+      }).copiedUnits;
+    });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(value));
+    expect(result.snapshot.hasLessThan).toBe(true);
+    expect(result.snapshot.hasCarriageReturn).toBe(false);
+    expect(copiedUnits).toBeLessThan(head.length);
+    expect(scannedIncludes).toBeLessThan(head.length / 2);
+  });
+
+  it('scans only the appended suffix of a `<`-free stream before it gains HTML', () => {
+    const head = 'plain paragraph text with words.\n\n'.repeat(800);
+    const first = splitMarkdownHtmlIncremental({ value: head, snapshot: EMPTY_SNAPSHOT });
+    expect(first.snapshot.hasLessThan).toBe(false);
+    const appended = 'another plain paragraph.\n\n';
+    const value = `${head}${appended}`;
+    const previous: MarkdownHtmlIncrementalConverted = {
+      tail: first.snapshot,
+      convert: (suffix, prior) => `${prior}${suffix}`,
+    };
+    let result = first;
+    const scannedIncludes = countedIncludeScans(() => {
+      result = splitMarkdownHtmlIncremental({ value, previous, appended });
+    });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(value));
+    expect(result.snapshot.hasLessThan).toBe(false);
+    expect(result.snapshot.hasCarriageReturn).toBe(false);
+    expect(scannedIncludes).toBeLessThan(head.length / 2);
+
+    const appendedHtml = '<b>bold</b> paragraph\n\n';
+    const htmlValue = `${value}${appendedHtml}`;
+    const transition = splitMarkdownHtmlIncremental({
+      value: htmlValue,
+      previous: { tail: result.snapshot, convert: (suffix, prior) => `${prior}${suffix}` },
+      appended: appendedHtml,
+    });
+    expect(transition.segments).toEqual(splitMarkdownHtml(htmlValue));
+    expect(transition.snapshot.hasLessThan).toBe(true);
+    expect(transition.snapshot.hasCarriageReturn).toBe(false);
+
+    const followUpValue = `${htmlValue}more text\n\n`;
+    const followUp = splitMarkdownHtmlIncremental({
+      value: followUpValue,
+      previous: { tail: transition.snapshot, convert: (suffix, prior) => `${prior}${suffix}` },
+      appended: 'more text\n\n',
+    });
+    expect(followUp.segments).toEqual(splitMarkdownHtml(followUpValue));
+    expect(followUp.snapshot.hasLessThan).toBe(true);
+  });
+
+  it('records an appended carriage return and does not reuse a head across it', () => {
+    const head = '<b>head</b> paragraph text.\n\n';
+    const first = splitMarkdownHtmlIncremental({ value: head, snapshot: EMPTY_SNAPSHOT });
+    const appended = 'next line\r\n\r\n';
+    const value = `${head}${appended}`;
+    const previous: MarkdownHtmlIncrementalConverted = {
+      tail: first.snapshot,
+      convert: (suffix, prior) => `${prior}${suffix}`,
+    };
+    const result = splitMarkdownHtmlIncremental({ value, previous, appended });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(value));
+    expect(result.snapshot.hasCarriageReturn).toBe(true);
+    expect(result.snapshot.tailStart).toBe(value.length);
+
+    const nextValue = `${value}after\r\n`;
+    const next = splitMarkdownHtmlIncremental({
+      value: nextValue,
+      previous: { tail: result.snapshot, convert: (suffix, prior) => `${prior}${suffix}` },
+      appended: 'after\r\n',
+    });
+    expect(next.segments).toEqual(splitMarkdownHtml(nextValue));
+    expect(next.snapshot.hasCarriageReturn).toBe(true);
+  });
+
+  it('does not reuse a frozen head when the head itself changes', () => {
+    const first = splitMarkdownHtmlIncremental({
+      value: '<b>first</b> stable\n\nbody\n\n',
+      snapshot: EMPTY_SNAPSHOT,
+    });
+    const changed = '<i>other</i> stable\n\nbody\n\n';
+    const result = splitMarkdownHtmlIncremental({ value: changed, snapshot: first.snapshot });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(changed));
+    expect(result.snapshot.hasLessThan).toBe(true);
+    expect(result.snapshot.hasCarriageReturn).toBe(false);
+  });
+
+  it('reuses the head when only the tail is rewritten in place', () => {
+    const first = splitMarkdownHtmlIncremental({
+      value: '<b>head</b>\n\n**wor**',
+      snapshot: EMPTY_SNAPSHOT,
+    });
+    expect(first.snapshot.tailStart).toBeGreaterThan(0);
+    expect(first.snapshot.tailStart).toBeLessThan(first.snapshot.value.length);
+    const rewritten = '<b>head</b>\n\n**word**';
+    const result = splitMarkdownHtmlIncremental({ value: rewritten, snapshot: first.snapshot });
+
+    expect(result.segments).toEqual(splitMarkdownHtml(rewritten));
+    expect(result.snapshot.hasLessThan).toBe(true);
+    expect(result.snapshot.hasCarriageReturn).toBe(false);
+  });
+
+  it('falls back to whole-value scans for snapshots without optional metadata', () => {
+    const first = splitMarkdownHtmlIncremental({
+      value: '<b>head</b> paragraph\n\n',
+      snapshot: EMPTY_SNAPSHOT,
+    });
+    const { value, tailStart, headSegments, hasDefinition } = first.snapshot;
+    const legacy: MarkdownHtmlSnapshot = { value, tailStart, headSegments, hasDefinition };
+    expect(legacy.hasCarriageReturn).toBeUndefined();
+    expect(legacy.hasLessThan).toBeUndefined();
+
+    const plain = `${value}tail\n\n`;
+    const plainResult = splitMarkdownHtmlIncremental({ value: plain, snapshot: legacy });
+    expect(plainResult.segments).toEqual(splitMarkdownHtml(plain));
+    expect(plainResult.snapshot.hasCarriageReturn).toBe(false);
+    expect(plainResult.snapshot.hasLessThan).toBe(true);
+
+    const crValue = `${value}tail\r\n`;
+    const crResult = splitMarkdownHtmlIncremental({ value: crValue, snapshot: legacy });
+    expect(crResult.segments).toEqual(splitMarkdownHtml(crValue));
+    expect(crResult.snapshot.hasCarriageReturn).toBe(true);
+    expect(crResult.snapshot.hasLessThan).toBe(true);
   });
 
   it('keeps a streamed loose list with an inline-HTML first item in one html segment', () => {

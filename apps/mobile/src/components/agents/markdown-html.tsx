@@ -80,13 +80,17 @@ export type MarkdownHtmlSegment = {
  * can still absorb it out of the frozen head. `hasDefinition` records that the
  * value contains a top-level link reference definition, whose duplicate-raw
  * handling stops marked's tokens from tiling the source; such a value disables
- * head reuse entirely.
+ * head reuse entirely. `hasCarriageReturn` and `hasLessThan` record whether the
+ * value contains `\r` and `<`; snapshots built without them fall back to
+ * scanning the whole value.
  */
 export type MarkdownHtmlSnapshot = {
   value: string;
   tailStart: number;
   headSegments: readonly MarkdownHtmlSegment[];
   hasDefinition: boolean;
+  hasCarriageReturn?: boolean;
+  hasLessThan?: boolean;
 };
 
 function pushSegment(segments: MarkdownHtmlSegment[], segment: MarkdownHtmlSegment) {
@@ -268,6 +272,7 @@ function hasDefinitionToken(tokens: readonly Token[]): boolean {
 type MarkdownHtmlAppend = {
   segments: MarkdownHtmlSegment[];
   tailStart: number;
+  headSegments: readonly MarkdownHtmlSegment[];
 };
 
 /** A segmentation of a value together with the snapshot the next call reuses. */
@@ -430,14 +435,16 @@ function tailBoundaryIndex(tokens: readonly Token[], groupStarts: readonly numbe
  * push is copy-on-write), the boundary token and everything after it stay in the
  * returned tail for the next publish to re-lex. `segments` starts as a copy of
  * the head and shares its element objects, which is safe only because nothing is
- * mutated in place.
+ * mutated in place. The head array is copied only when a token joins the head,
+ * so a publish that keeps every new token in the tail reuses it unchanged.
  */
 function appendTokens(
   tokens: readonly Token[],
-  headSegments: MarkdownHtmlSegment[],
+  previousHeadSegments: readonly MarkdownHtmlSegment[],
   tailStart: number
 ): MarkdownHtmlAppend {
-  const segments = [...headSegments];
+  const segments = [...previousHeadSegments];
+  let headSegments: MarkdownHtmlSegment[] | undefined = undefined;
   const tailSegments: MarkdownHtmlSegment[] = [];
   let nextTailStart = tailStart;
   const groupStarts = detailsGroupStarts(tokens);
@@ -445,7 +452,8 @@ function appendTokens(
   for (const [index, token] of tokens.entries()) {
     const segment = tokenSegment(token, (groupStarts[index] ?? -1) !== -1);
     if (index < boundary) {
-      pushSegmentCopyOnWrite(headSegments, segment);
+      const ownedHead = headSegments ?? (headSegments = [...previousHeadSegments]);
+      pushSegmentCopyOnWrite(ownedHead, segment);
       pushSegmentCopyOnWrite(segments, segment);
       nextTailStart += token.raw.length;
     } else {
@@ -455,7 +463,11 @@ function appendTokens(
   for (const segment of tailSegments) {
     pushSegmentCopyOnWrite(segments, segment);
   }
-  return { segments, tailStart: nextTailStart };
+  return {
+    segments,
+    tailStart: nextTailStart,
+    headSegments: headSegments ?? previousHeadSegments,
+  };
 }
 
 /**
@@ -490,19 +502,113 @@ export function splitMarkdownHtmlIncremental(
     // converted source joined with the appended region's conversion; a
     // declined publish passes the whole converted value, which replaces the
     // previous source entirely.
-    const effective = input.wholeConverted ?? previous.convert(input.appended, previous.tail.value);
-    return splitFromSnapshot(effective, previous.tail);
+    if (input.wholeConverted !== undefined) {
+      return splitFromSnapshot(input.wholeConverted, previous.tail);
+    }
+    const effective = previous.convert(input.appended, previous.tail.value);
+    // The closure contract appends the converted region after `previous.tail.value`,
+    // so the previous value is a verified prefix and only the text after it
+    // needs to be checked for `<` and `\r`.
+    return splitFromSnapshot(effective, previous.tail, previous.tail.value.length);
   }
   return splitFromSnapshot(input.value, input.snapshot);
 }
 
-/** The snapshot-path body of `splitMarkdownHtmlIncremental`, over one string. */
-function splitFromSnapshot(value: string, previous?: MarkdownHtmlSnapshot): MarkdownHtmlSplit {
+/** Whether the suffix starting at `from` contains `search` without reading the prefix. */
+function containsFrom(value: string, search: '<' | '\r', from: number): boolean {
+  return value.includes(search, from);
+}
+
+type FrozenHeadMatch = {
+  kind: 'none' | 'full' | 'head';
+  hasCarriageReturn: boolean;
+  hasLessThan: boolean;
+};
+
+/**
+ * Whether `value` keeps `previous`'s frozen head. `full` means the whole
+ * previous value is a prefix; `head` means only the frozen head matches after
+ * the tail was rewritten in place, compared by code point so no head substring
+ * is allocated, with the flags recording what that compared head holds.
+ */
+function matchFrozenHead(value: string, previous: MarkdownHtmlSnapshot): FrozenHeadMatch {
+  if (value.startsWith(previous.value)) {
+    return { kind: 'full', hasCarriageReturn: false, hasLessThan: false };
+  }
+  if (value.length <= previous.tailStart || previous.tailStart === previous.value.length) {
+    return { kind: 'none', hasCarriageReturn: false, hasLessThan: false };
+  }
+  let hasCarriageReturn = false;
+  let hasLessThan = false;
+  for (let index = 0; index < previous.tailStart; index += 1) {
+    const code = value.codePointAt(index);
+    if (code !== previous.value.codePointAt(index)) {
+      return { kind: 'none', hasCarriageReturn: false, hasLessThan: false };
+    }
+    if (code === 13) {
+      hasCarriageReturn = true;
+    } else if (code === 60) {
+      hasLessThan = true;
+    }
+  }
+  return { kind: 'head', hasCarriageReturn, hasLessThan };
+}
+
+/**
+ * The snapshot-path body of `splitMarkdownHtmlIncremental`, over one string.
+ * `extendedFrom` is set when the caller built `value` by appending to
+ * `previous.value`: the previous value is then a verified prefix, so no head
+ * comparison or head scan runs.
+ */
+function splitFromSnapshot(
+  value: string,
+  previous?: MarkdownHtmlSnapshot,
+  extendedFrom?: number
+): MarkdownHtmlSplit {
+  let hasLessThan = false;
+  let hasCarriageReturn = false;
+  let headMatches = false;
+
+  if (extendedFrom !== undefined && previous !== undefined) {
+    hasCarriageReturn =
+      previous.hasCarriageReturn === undefined
+        ? value.includes('\r')
+        : previous.hasCarriageReturn || containsFrom(value, '\r', extendedFrom);
+    hasLessThan =
+      previous.hasLessThan === undefined
+        ? value.includes('<')
+        : previous.hasLessThan || containsFrom(value, '<', extendedFrom);
+    headMatches = true;
+  } else if (previous === undefined) {
+    hasCarriageReturn = value.includes('\r');
+    hasLessThan = value.includes('<');
+  } else {
+    const match = matchFrozenHead(value, previous);
+    if (match.kind === 'none') {
+      hasCarriageReturn = value.includes('\r');
+      hasLessThan = value.includes('<');
+    } else {
+      const from = match.kind === 'full' ? previous.value.length : previous.tailStart;
+      const headHasCarriageReturn =
+        match.kind === 'full' ? previous.hasCarriageReturn : match.hasCarriageReturn;
+      const headHasLessThan = match.kind === 'full' ? previous.hasLessThan : match.hasLessThan;
+      hasCarriageReturn =
+        headHasCarriageReturn === undefined
+          ? value.includes('\r')
+          : headHasCarriageReturn || containsFrom(value, '\r', from);
+      hasLessThan =
+        headHasLessThan === undefined
+          ? value.includes('<')
+          : headHasLessThan || containsFrom(value, '<', from);
+      headMatches = true;
+    }
+  }
+
   // Fast path: `hasDirectHtml` and `routesNestedHtml` both need a `<` in the
   // raw token text, so a `<`-free value can never produce an html segment and
   // needs no lex at all. Keeping the whole value as the head means the next
   // publish lexes only the appended suffix.
-  if (!value.includes('<')) {
+  if (!hasLessThan) {
     const segment: MarkdownHtmlSegment = { type: 'markdown', raw: value };
     return {
       segments: [segment],
@@ -511,6 +617,8 @@ function splitFromSnapshot(value: string, previous?: MarkdownHtmlSnapshot): Mark
         tailStart: value.length,
         headSegments: [segment],
         hasDefinition: false,
+        hasCarriageReturn,
+        hasLessThan: false,
       },
     };
   }
@@ -532,34 +640,35 @@ function splitFromSnapshot(value: string, previous?: MarkdownHtmlSnapshot): Mark
   // turning `**wor**` into `**word**`) still reuses the head.
   if (
     previous !== undefined &&
+    headMatches &&
     value.length > previous.tailStart &&
     previous.tailStart !== previous.value.length &&
-    value.slice(0, previous.tailStart) === previous.value.slice(0, previous.tailStart) &&
     !previous.hasDefinition &&
-    !value.includes('\r')
+    !hasCarriageReturn
   ) {
-    const headSegments = [...previous.headSegments];
     const suffix = value.slice(previous.tailStart);
     const tokens = lexMarkdown(suffix);
     // A definition in the appended suffix can duplicate one already in the
     // head: the suffix lex emits it, the whole-value lex drops it, so the two
     // no longer agree. Fall through and re-lex the whole value in that case.
     if (!hasDefinitionToken(tokens)) {
-      const appended = appendTokens(tokens, headSegments, previous.tailStart);
+      const appended = appendTokens(tokens, previous.headSegments, previous.tailStart);
       if (tokens.length === 0 && suffix.length > 0) {
         // The lexer dropped a whitespace-only suffix; keep it on the markdown
         // path and re-lex it together with the next append.
         pushSegmentCopyOnWrite(appended.segments, { type: 'markdown', raw: suffix });
       }
-      const headHasHtml = headSegments.some(segment => segment.type === 'html');
+      const headHasHtml = appended.headSegments.some(segment => segment.type === 'html');
       const hasHtml = headHasHtml || appended.segments.some(segment => segment.type === 'html');
       return {
         segments: hasHtml ? appended.segments : [{ type: 'markdown', raw: value }],
         snapshot: {
           value,
           tailStart: appended.tailStart,
-          headSegments,
+          headSegments: appended.headSegments,
           hasDefinition: false,
+          hasCarriageReturn,
+          hasLessThan,
         },
       };
     }
@@ -568,8 +677,7 @@ function splitFromSnapshot(value: string, previous?: MarkdownHtmlSnapshot): Mark
   // No reusable prefix: lex the whole value once and keep every token before
   // the boundary as the head, so the next publish starts from a token boundary.
   const tokens = lexMarkdown(value);
-  const headSegments: MarkdownHtmlSegment[] = [];
-  const { segments, tailStart } = appendTokens(tokens, headSegments, 0);
+  const { segments, tailStart, headSegments } = appendTokens(tokens, [], 0);
   return {
     segments: segments.some(segment => segment.type === 'html')
       ? segments
@@ -580,9 +688,11 @@ function splitFromSnapshot(value: string, previous?: MarkdownHtmlSnapshot): Mark
       // offset is not a source offset once the value holds a carriage return.
       // A head that ends at `value.length` is never reused, so the next publish
       // re-lexes the whole value instead of slicing at the wrong offset.
-      tailStart: value.includes('\r') ? value.length : tailStart,
+      tailStart: hasCarriageReturn ? value.length : tailStart,
       headSegments,
       hasDefinition: hasDefinitionToken(tokens),
+      hasCarriageReturn,
+      hasLessThan,
     },
   };
 }

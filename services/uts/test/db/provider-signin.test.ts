@@ -2099,7 +2099,10 @@ describe('WorkOS SSO', () => {
     const restoreStore = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso, {
       freshSso: authorityFixture.sso,
       orgs: authorityFixture.orgs,
-      signInOrgAdmission: async () => ({ kind: admission }),
+      signInOrgAdmission: async () => {
+        if (admission === 'unavailable') return { kind: 'unavailable' };
+        return { kind: admission };
+      },
     });
     const runAttempt = async () => {
       const state = token();

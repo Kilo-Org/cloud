@@ -3056,6 +3056,7 @@ async function validateUserAuthorization({
     if (!user.is_bot) {
       return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3065,6 +3066,7 @@ async function validateUserAuthorization({
     if (targetOrganizationId === undefined) {
       return authError(403, 'Access denied (service_account_org_required)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3073,6 +3075,7 @@ async function validateUserAuthorization({
     const uuidResult = uuid.safeParse(targetOrganizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3086,6 +3089,7 @@ async function validateUserAuthorization({
     if (saAccess.membershipId === null) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3094,6 +3098,7 @@ async function validateUserAuthorization({
     if (saAccess.status !== 'active') {
       return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3103,6 +3108,7 @@ async function validateUserAuthorization({
     const uuidResult = uuid.safeParse(organizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -3121,6 +3127,7 @@ async function validateUserAuthorization({
     if (!hasAccess) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,

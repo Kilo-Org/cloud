@@ -532,5 +532,38 @@ describe('POST /api/auth/native/exchange', () => {
         ]);
       }
     );
+
+    it('stores the refusal audit subject when refusedAccount is returned without refusalReason', async () => {
+      const email = `refused-noreason-${crypto.randomUUID()}@example.com`;
+      const userId = `exchange-refused-noreason-${crypto.randomUUID()}`;
+      mockGetUserFromBearer.mockResolvedValue({
+        user: null,
+        authFailedResponse: NextResponse.json(failureResult('Device session inactive'), {
+          status: 401,
+        }),
+        refusedAccount: { id: userId, email },
+      });
+
+      expect((await POST(createRequest(bearerHeaders))).status).toBe(401);
+
+      expect(
+        await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId))
+      ).toEqual([
+        expect.objectContaining({
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'human_bearer',
+          user_id: userId,
+          subject_email_hash: await authAuditEmailHash(email),
+        }),
+      ]);
+      expect(events).toEqual([
+        expect.objectContaining({
+          userId,
+          stored: true,
+          persisted: true,
+        }),
+      ]);
+    });
   });
 });

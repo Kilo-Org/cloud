@@ -595,6 +595,18 @@ export async function sweepBackchannelLogouts(
               {
                 config: deps.config,
                 signLogoutToken: deps.signLogoutToken,
+                auditIssuance: record => {
+                  console.log(
+                    JSON.stringify({
+                      event: 'uts.op_backchannel_logout.token_issued',
+                      environment: record.environment,
+                      clientId: record.clientId,
+                      sid: record.sid,
+                      jti: record.jti,
+                      ...(record.alg === undefined ? {} : { alg: record.alg }),
+                    })
+                  );
+                },
                 ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
                 nowSeconds: () => Math.floor(nowFn().getTime() / 1000),
               }

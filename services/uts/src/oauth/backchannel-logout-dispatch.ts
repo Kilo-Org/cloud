@@ -75,14 +75,25 @@ export async function sendBackchannelLogout(
   }
   if (alg === 'ES384') logLegacyAlgUsed('logout_token', target.clientId);
   if (deps.auditIssuance !== undefined) {
-    await deps.auditIssuance({
-      environment: deps.config.environment,
-      clientId: target.clientId,
-      subject: target.subject,
-      sid: target.sid,
-      jti: claims.jti,
-      ...(alg === undefined ? {} : { alg }),
-    });
+    try {
+      await deps.auditIssuance({
+        environment: deps.config.environment,
+        clientId: target.clientId,
+        subject: target.subject,
+        sid: target.sid,
+        jti: claims.jti,
+        ...(alg === undefined ? {} : { alg }),
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.op_backchannel_logout.audit_issuance_failed',
+          clientId: target.clientId,
+          jti: claims.jti,
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+    }
   }
   const fetcher = deps.fetchImpl ?? fetch;
   try {

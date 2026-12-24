@@ -171,6 +171,37 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+/** A base64url SHA-256 digest (43 characters, unpadded), as list and shard hashes are. */
+export const FeedListHashSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+/**
+ * The canonical field shape of the payload UTS signs: when the feed object signed it, as a JWT
+ * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers. `shards` names
+ * the same list per shard (exactly `FEED_SHARD_COUNT` shard list hashes, in shard order) beside
+ * `list_hash`, which stays required so a verifier that knows only the whole list keeps working.
+ */
+export const FeedHeadPayloadShape = {
+  iat: z.number().int().nonnegative(),
+  list_hash: FeedListHashSchema,
+  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  shards: z.array(FeedListHashSchema).length(FEED_SHARD_COUNT).optional(),
+};
+
+/**
+ * The canonical field shape of the revocation list as UTS serves it: UTF-8 JSON. Times are JWT
+ * NumericDates in seconds; a token issued at or before its subject's `revoked_before` is revoked.
+ */
+export const RevocationListWireShape = {
+  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
+  /** Revoked grant, third-party family, device session and sandbox grant ids (`sid`). */
+  revoked_sids: z.array(z.string().min(1)),
+  /** Signing key ids removed in an emergency rotation. */
+  revoked_kids: z.array(z.string().min(1)),
+  /** Revoked PAT and org bot key ids. */
+  revoked_pat_ids: z.array(z.string().min(1)),
+  blocked_accounts: z.array(z.string().min(1)),
+};
+
 /**
  * The two ages of a UTS key set in whole seconds, measured when it was answered: `newest` since
  * its newest signer keys were read, `oldest` since its oldest ones were read, `0 <= newest <=

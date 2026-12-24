@@ -25,6 +25,7 @@ import {
   FEED_INLINE_LIST_MAX_BYTES,
   createRevocationFeed,
   FeedHeadPayloadSchema,
+  RevocationListWireSchema,
 } from '../src/revocation';
 import {
   SCOPE,
@@ -1228,6 +1229,25 @@ describe('canonical revocation feed wire constants', () => {
     expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
     expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
     expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
+  });
+
+  it('reads canonical shapes loosely while keeping every canonical constraint', () => {
+    const hash = 'A'.repeat(43);
+    expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: hash, future: true }).success).toBe(
+      true
+    );
+    expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: 'A'.repeat(42) }).success).toBe(
+      false
+    );
+    const list = {
+      revoked_before: { 'user-a': 1_800_000_000 },
+      revoked_sids: ['grant-1'],
+      revoked_kids: [],
+      revoked_pat_ids: [],
+      blocked_accounts: [],
+    };
+    expect(RevocationListWireSchema.safeParse({ ...list, future: true }).success).toBe(true);
+    expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
   });
 });
 

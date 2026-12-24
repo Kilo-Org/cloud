@@ -163,6 +163,7 @@ import {
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
   FeedListHashesSchema,
+  FeedListHashSchema,
   FeedReaderHeadSchema,
   FeedReaderListsSchema,
   FeedReadsHeadSchema,
@@ -963,6 +964,15 @@ describe('revocation feed shapes', () => {
         shards: [...shards.slice(1), 'x'],
       }).success
     ).toBe(false);
+  });
+
+  it('refuses unknown keys on producer schemas and weakened canonical constraints', () => {
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, extra: true }).success
+    ).toBe(false);
+    expect(RevocationListWireSchema.safeParse({ ...list, extra: true }).success).toBe(false);
+    expect(FeedListHashSchema.safeParse('A'.repeat(42)).success).toBe(false);
+    expect(FeedListHashSchema.safeParse('A'.repeat(43)).success).toBe(true);
   });
 
   it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {

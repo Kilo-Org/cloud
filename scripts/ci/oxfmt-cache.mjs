@@ -12,12 +12,14 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 
 const EXACT_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/;
+const STALE_TMP_AGE_MS = 60 * 60 * 1000;
 
 function parseArgs(argv) {
   const options = {};
@@ -158,10 +160,18 @@ function save({ 'cache-root': cacheRoot, workspace = process.cwd(), key }) {
     } catch {
       return { saved: false, reason: 'raced' };
     }
+    const nowMs = Date.now();
     for (const entry of readdirSync(cacheRoot)) {
-      if (entry !== key && !entry.startsWith('.tmp-')) {
-        rmSync(join(cacheRoot, entry), { recursive: true, force: true });
+      if (entry === key) continue;
+      const entryPath = join(cacheRoot, entry);
+      if (entry.startsWith('.tmp-')) {
+        try {
+          if (nowMs - statSync(entryPath).mtimeMs <= STALE_TMP_AGE_MS) continue;
+        } catch {
+          continue;
+        }
       }
+      rmSync(entryPath, { recursive: true, force: true });
     }
     return { saved: true, reason: 'populated' };
   } finally {

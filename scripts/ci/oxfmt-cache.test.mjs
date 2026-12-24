@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -98,7 +99,14 @@ test('oxfmt-cache probe/save, lockfile invalidation, pruning, and corrupt-binary
     const repaired = runScript(['probe', '--cache-root', cacheRoot, '--workspace', ws]);
     assert.equal(repaired.hit, 'true');
 
-    // Lockfile change invalidates key and save prunes stale sibling cache entry
+    // Lockfile change invalidates key and save prunes stale siblings and >1h-old .tmp-* dirs
+    const oldTmp = join(cacheRoot, '.tmp-abandoned-old');
+    const freshTmp = join(cacheRoot, '.tmp-inflight-fresh');
+    mkdirSync(oldTmp, { recursive: true });
+    mkdirSync(freshTmp, { recursive: true });
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(oldTmp, twoHoursAgo, twoHoursAgo);
+
     writeFileSync(join(ws, 'pnpm-lock.yaml'), 'lock-v2\n');
     const afterLock = runScript(['probe', '--cache-root', cacheRoot, '--workspace', ws]);
     assert.equal(afterLock.hit, 'false');
@@ -106,7 +114,8 @@ test('oxfmt-cache probe/save, lockfile invalidation, pruning, and corrupt-binary
     runScript(['save', '--cache-root', cacheRoot, '--workspace', ws, '--key', afterLock.key]);
     const afterSave = runScript(['probe', '--cache-root', cacheRoot, '--workspace', ws]);
     assert.equal(afterSave.hit, 'true');
-    assert.deepEqual(readdirSync(cacheRoot), [afterLock.key]);
+    assert.deepEqual(readdirSync(cacheRoot).sort(), ['.tmp-inflight-fresh', afterLock.key].sort());
+    rmSync(freshTmp, { recursive: true, force: true });
 
     // Mismatched save key does not write
     runScript(['save', '--cache-root', cacheRoot, '--workspace', ws, '--key', cold.key]);

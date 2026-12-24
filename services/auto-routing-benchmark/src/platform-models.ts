@@ -238,7 +238,7 @@ export function catalogCandidatePrices(
 /**
  * What a reply's tokens cost at the catalog's prices, for a reply that arrives without the
  * gateway's billed cost. Cached input is a subset of the reported input; usage the catalog
- * cannot price returns null instead of a made-up zero.
+ * cannot price, and counts no reply can have, return null instead of a made-up cost.
  */
 export function catalogUsageCostUsd(
   model: CatalogModel,
@@ -252,12 +252,17 @@ export function catalogUsageCostUsd(
   if (pricing?.prompt == null || pricing.completion == null) return null;
   if (usage.inputTokens == null && usage.outputTokens == null) return null;
   const input = usage.inputTokens ?? 0;
-  const cached = Math.min(usage.cachedInputTokens ?? 0, input);
-  return (
+  const cachedInput = usage.cachedInputTokens ?? 0;
+  const output = usage.outputTokens ?? 0;
+  if ([input, cachedInput, output].some(count => !Number.isSafeInteger(count) || count < 0)) {
+    return null;
+  }
+  const cached = Math.min(cachedInput, input);
+  const costUsd =
     (input - cached) * pricing.prompt +
     cached * (pricing.input_cache_read ?? pricing.prompt) +
-    (usage.outputTokens ?? 0) * pricing.completion
-  );
+    output * pricing.completion;
+  return Number.isFinite(costUsd) && costUsd >= 0 ? costUsd : null;
 }
 
 type CatalogCacheEntry = {

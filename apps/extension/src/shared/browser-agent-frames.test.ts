@@ -1,9 +1,11 @@
 /* eslint-disable max-lines, require-await -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
 import { describe, expect, it } from 'vitest';
 import {
+  UNCHECKED_TEXT_NOTE,
   buildScopedSnapshot,
   captureAgentAriaSnapshot,
   captureAgentSnapshotView,
+  enableAgentFrameAutoAttach,
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
@@ -206,11 +208,66 @@ const snapshotHandlers = (childTree: Record<string, unknown>): Record<string, Cd
   'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
 });
 
+/** The probes of a page past the node bound: its document is not handed out, and no name is proven visible. */
+const evaluateInTooLargePage: CdpHandler = params => ({
+  result:
+    params?.['objectGroup'] === undefined
+      ? { value: JSON.stringify({ hidden: [], unproven: true, values: [] }) }
+      : { subtype: 'null', type: 'object', value: null },
+});
+
 describe('frame tree reading', () => {
   it('flattens parent and child frames with their origins', async () => {
     const session = createFakeSession({ 'Page.getFrameTree': () => frameTreePayload(FRAMES) });
 
     await expect(readAgentFrameTree(session)).resolves.toStrictEqual(FRAMES);
+  });
+
+  it('gives a sandboxed child frame an opaque origin, whatever its url says', async () => {
+    const session = createFakeSession({
+      'Page.getFrameTree': () => ({
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'ad',
+                parentId: 'main',
+                securityOrigin: 'null',
+                url: 'https://app.example.com/ad',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      }),
+    });
+
+    const frames = await readAgentFrameTree(session);
+
+    expect(withheldFramesOf(frames, ['https://app.example.com'])).toStrictEqual([
+      { frameId: 'ad', origin: 'opaque:null' },
+    ]);
+  });
+
+  it('is incomplete until the browser agrees to report out-of-process iframes', async () => {
+    let attach: () => Record<string, unknown> = () => {
+      throw new Error('Not allowed');
+    };
+    const session = createFakeSession({
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+      'Target.setAutoAttach': () => attach(),
+    });
+
+    await expect(enableAgentFrameAutoAttach(session)).resolves.toBe(false);
+    await expect(readAgentFrames(session)).resolves.toMatchObject({ complete: false });
+
+    attach = () => ({});
+    await expect(enableAgentFrameAutoAttach(session)).resolves.toBe(true);
+    await expect(readAgentFrames(session)).resolves.toMatchObject({ complete: true });
   });
 });
 
@@ -222,6 +279,73 @@ describe('withheld frame detection', () => {
     expect(
       withheldFramesOf(FRAMES, ['https://app.example.com', 'https://pay.example.com'])
     ).toStrictEqual([]);
+  });
+});
+
+describe('a page that changes while it is read', () => {
+  const grants = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
+  /** Frames that show `after` once the first accessibility tree was read. */
+  const navigatingSession = (after: readonly BrowserAgentFrame[]) => {
+    let read = false;
+
+    return createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': params => {
+        read = true;
+
+        return params?.['frameId'] === 'main' ? MAIN_TREE : CHILD_TREE;
+      },
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(read ? after : FRAMES),
+    });
+  };
+
+  it('withholds a granted frame that navigated to an ungranted origin', async () => {
+    const evil = {
+      id: 'f1',
+      origin: 'https://evil.example.com',
+      parentId: 'main',
+      url: 'https://evil.example.com/',
+    };
+    const afterFrames = [...FRAMES.slice(0, 1), evil];
+    const session = navigatingSession(afterFrames);
+    const capture = await captureAgentAriaSnapshot(session, grants);
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).not.toContain('marker-42');
+    expect(capture.text).toContain('[origin withheld: https://evil.example.com]');
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+  });
+
+  const quotedMainTree = (params?: Record<string, unknown>): Record<string, unknown> =>
+    params?.['frameId'] === 'main'
+      ? {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 2,
+              name: { value: 'Your code is SYN"VALUE' },
+              nodeId: '2',
+              role: { value: 'button' },
+            },
+          ],
+        }
+      : CHILD_TREE;
+
+  it('masks a sensitive value the printed name spells without its quotes', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': quotedMainTree,
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: ['SYN"VALUE', 'SYNVALUE'] }) },
+      }),
+    });
+    const view = await captureAgentSnapshotView(session, grants);
+
+    expect(view.text).toContain('- button "Your code is [masked]" [ref=e2]');
+    // `browser_find` prints these lines itself, so they carry the mask too.
+    expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
 });
 
@@ -413,6 +537,21 @@ describe('scoped snapshot', () => {
     expect(view.text).not.toContain('hunter2');
     expect(view.text).toContain('- text: [masked]');
     expect(session.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
+  });
+
+  it('leaves out the text of a page too large to check, and says so', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': evaluateInTooLargePage,
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(view.text).not.toContain('card marker-42');
+    expect(view.text).toContain(UNCHECKED_TEXT_NOTE);
   });
 
   it('asks the hidden-text probe about the names the snapshot prints and nothing else', async () => {
@@ -1678,6 +1817,12 @@ describe('console and network filtering', () => {
       url: 'https://cdn.example.com/lib.js',
     },
     { level: 'log', text: 'from page', url: 'https://app.example.com/app.js' },
+    {
+      frameUnknown: true,
+      level: 'error',
+      text: 'from page or a frame that is gone',
+      url: 'https://app.example.com/app.js',
+    },
     { level: 'log', text: 'no source' },
   ];
 

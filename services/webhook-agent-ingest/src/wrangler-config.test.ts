@@ -8,6 +8,25 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 const STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 
+describe('webhook-agent-ingest wrangler.jsonc ingress', () => {
+  it.each([undefined, 'dev'])('publishes no workers.dev or preview hostname (env %s)', env => {
+    const resolved = unstable_readConfig({ config, env });
+    expect(resolved.workers_dev).toBe(false);
+    expect(resolved.preview_urls).toBe(false);
+  });
+
+  it('serves production from its own domain and limits public ingress', () => {
+    const production = unstable_readConfig({ config });
+    expect(production.routes).toEqual([
+      { pattern: 'hooks.kilosessions.ai', zone_name: 'kilosessions.ai', custom_domain: true },
+    ]);
+    expect(production.ratelimits?.map(limit => limit.name)).toEqual([
+      'INBOUND_SENDER_RATE_LIMITER',
+      'INBOUND_TRIGGER_RATE_LIMITER',
+    ]);
+  });
+});
+
 describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
   it('runs production with STS and no Secrets Store bindings', () => {
     const production = unstable_readConfig({ config });

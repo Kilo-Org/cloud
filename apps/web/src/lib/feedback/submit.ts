@@ -71,6 +71,27 @@ function assertFeedbackWithinLimits(input: SubmitUserFeedbackInput): void {
 }
 
 /**
+ * Largest submission stored, as serialized UTF-8 bytes. The user data export reads feedback in
+ * pages sized from this cap (`services/user-data-export/src/source-adapters.ts`).
+ */
+export const MAX_FEEDBACK_BYTES = 128 * 1024;
+
+export const FEEDBACK_TOO_LARGE_MESSAGE =
+  'Feedback is too large. Shorten the text or the context to less than 128 KB and try again.';
+
+/** Callers map this to their transport error (tRPC `PAYLOAD_TOO_LARGE`, HTTP 413). */
+export class FeedbackTooLargeError extends Error {
+  constructor() {
+    super(FEEDBACK_TOO_LARGE_MESSAGE);
+    this.name = 'FeedbackTooLargeError';
+  }
+}
+
+export function isFeedbackTooLargeError(error: unknown): error is FeedbackTooLargeError {
+  return error instanceof FeedbackTooLargeError;
+}
+
+/**
  * Advisory-lock namespace for this surface. `cloudAgentNextFeedback.create`
  * uses its own, so the two feedback surfaces keep independent windows.
  */
@@ -117,12 +138,16 @@ async function notifySlack(input: SubmitUserFeedbackInput): Promise<void> {
  * cannot slip between the read and the write.
  *
  * Throws {@link FeedbackRateLimitError} when the user submitted feedback within
- * the last {@link FEEDBACK_RATE_LIMIT_WINDOW_MS}, and a `PAYLOAD_TOO_LARGE`
- * `TRPCError` when a field passes its size limit.
+ * the last {@link FEEDBACK_RATE_LIMIT_WINDOW_MS}, {@link FeedbackTooLargeError} above
+ * {@link MAX_FEEDBACK_BYTES}, and a `PAYLOAD_TOO_LARGE` `TRPCError` when a field passes its
+ * per-field size limit.
  */
 export async function submitUserFeedback(
   input: SubmitUserFeedbackInput
 ): Promise<SubmitUserFeedbackResult> {
+  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > MAX_FEEDBACK_BYTES) {
+    throw new FeedbackTooLargeError();
+  }
   assertFeedbackWithinLimits(input);
   const inserted = await db.transaction(async (tx: DrizzleTransaction) => {
     await enforceFeedbackRateLimit(tx, {

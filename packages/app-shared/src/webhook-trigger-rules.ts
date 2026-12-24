@@ -1,6 +1,6 @@
 /**
  * Runtime-neutral rules for webhook trigger names, agent modes, and
- * creator-run webhook secrets. Web, mobile, and the ingest worker all read
+ * webhook secrets. Web, mobile, and the ingest worker all read
  * these constants and checks instead of restating them.
  */
 
@@ -27,9 +27,9 @@ export type ReservedTriggerId = (typeof RESERVED_TRIGGER_IDS)[number];
 export const AGENT_MODE_MAX_LENGTH = 50;
 export const AGENT_MODE_PATTERN = /^(?!custom$)[a-z][a-z0-9-]*$/;
 
-// Creator-run webhooks act as a person and the inbound URL is not secret, so the
-// shared secret is the only barrier against impersonation.
-export const MIN_CREATOR_WEBHOOK_SECRET_LENGTH = 16;
+// The inbound URL is not secret, so the shared secret is the only barrier
+// against a forged delivery.
+export const MIN_WEBHOOK_SECRET_LENGTH = 16;
 
 export function isReservedTriggerId(id: string): boolean {
   return (RESERVED_TRIGGER_IDS as readonly string[]).includes(id);
@@ -84,11 +84,11 @@ export function isValidWebhookTriggerMode(mode: string): boolean {
 }
 
 /**
- * Whether an optional creator-run secret satisfies the minimum length. A
+ * Whether an optional webhook secret satisfies the minimum length. A
  * missing or non-string secret is left to the caller's existing requirement
  * checks, so this only refuses a supplied string that is too short once
  * trimmed.
  */
-export function meetsCreatorWebhookSecretStrength(secret: string | null | undefined): boolean {
-  return typeof secret !== 'string' || secret.trim().length >= MIN_CREATOR_WEBHOOK_SECRET_LENGTH;
+export function meetsWebhookSecretStrength(secret: string | null | undefined): boolean {
+  return typeof secret !== 'string' || secret.trim().length >= MIN_WEBHOOK_SECRET_LENGTH;
 }

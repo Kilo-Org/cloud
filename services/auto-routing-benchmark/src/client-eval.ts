@@ -24,7 +24,6 @@ import {
   toUsageRecordWireBody,
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
-import { formatError } from '@kilocode/worker-utils';
 import type { LlmUsageWriteOutcome } from '@kilocode/worker-utils/usage-writer-client';
 import type { Hono } from 'hono';
 import type * as z from 'zod';
@@ -53,6 +52,7 @@ import {
   type CatalogSource,
 } from './custom-routers';
 import { DECIDER_JUDGE_MAX_OUTPUT_LENGTH, createDeciderJudge } from './decider-judge';
+import { formatError } from './error-log';
 import { buildGraderUsage, writeGraderUsage } from './grader-usage';
 import { gradeDeciderOutput, type DeciderJudge } from './grading';
 import type { HonoEnv } from './hono-env';

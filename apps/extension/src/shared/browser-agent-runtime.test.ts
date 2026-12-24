@@ -692,6 +692,32 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Accessibility.getFullAXTree');
   });
 
+  it.each(['browser_evaluate', 'kilo_browser_evaluate'])(
+    'asks before %s runs page code next to a protected field',
+    async toolName => {
+      const { cdp, runtime } = await createHarness();
+
+      cdp.setHandlers({
+        'Runtime.evaluate': () => ({
+          result: { value: JSON.stringify({ closed: false, present: true }) },
+        }),
+      });
+
+      await expect(
+        runtime.runTool({
+          agent: { authorized: [readGrant, actGrant] },
+          arguments: { function: '() => 1' },
+          caller: agent(),
+          tabId: TAB_ID,
+          toolName,
+        })
+      ).resolves.toMatchObject({
+        items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.script }],
+        kind: 'needs_permission',
+      });
+    }
+  );
+
   it('reads the tab frame tree fresh before dispatching an agent act call', async () => {
     const { cdp, runtime } = await createHarness();
 
@@ -769,7 +795,7 @@ describe('agent browser calls', () => {
     ]);
   });
 
-  it('keeps the preflight withheldFrames when the post-call frame tree read fails', async () => {
+  it('returns no snapshot when nothing can show that the page stayed the same while it was read', async () => {
     const { cdp, runtime } = await createHarness();
     let frameTreeReads = 0;
 
@@ -778,6 +804,34 @@ describe('agent browser calls', () => {
         frameTreeReads += 1;
 
         if (frameTreeReads === 1) {
+          return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+        }
+
+        throw new Error('Page.getFrameTree failed');
+      },
+    });
+
+    await expect(
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toMatchObject({ kind: 'result', result: { ok: false } });
+  });
+
+  it('keeps the preflight withheldFrames when the post-call frame tree read fails', async () => {
+    const { cdp, runtime } = await createHarness();
+    let frameTreeReads = 0;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': () => {
+        frameTreeReads += 1;
+
+        // The preflight and the snapshot's own check of the frames it read; the post-call report comes third.
+        if (frameTreeReads <= 2) {
           return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
         }
 
@@ -4026,6 +4080,304 @@ describe('agent browser calls', () => {
     // Honest, not a claim that nothing was written: the file may exist under the name the page gave it.
     expect(message).toContain('blob.txt');
     expect(message).toContain('may have been saved');
+  });
+
+  it('stops a file whose response only its bytes give away, and shows a text page', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const bodies = new Map([
+      ['archive', btoa('PK\u0003\u0004\u0000\u0000')],
+      ['page', btoa('<!doctype html><title>Report</title>')],
+    ]);
+
+    cdp.setHandlers({
+      'Fetch.getResponseBody': params => ({
+        base64Encoded: true,
+        body: bodies.get(String(params?.['requestId'])) ?? '',
+      }),
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          for (const requestId of bodies.keys()) {
+            cdp.emit('Fetch.requestPaused', {
+              documentURL: `${MAIN_ORIGIN}/${requestId}`,
+              requestId,
+              responseHeaders: [],
+              responseStatusCode: 200,
+            });
+          }
+        }
+
+        return {};
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    const answers = cdp
+      .sent()
+      .filter(({ method }) => ['Fetch.continueResponse', 'Fetch.failRequest'].includes(method))
+      .map(({ method, params }) => `${method} ${String(params?.['requestId'])}`);
+
+    expect(answers.toSorted()).toStrictEqual([
+      'Fetch.continueResponse page',
+      'Fetch.failRequest archive',
+    ]);
+    expect(JSON.stringify(outcome)).toContain('archive');
+  });
+
+  it('reports a stop that outlasted its call under the file’s origin, not as the running call’s own', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const fileOrigin = 'https://files.example.com';
+    const body = Promise.withResolvers<Record<string, unknown>>();
+    const failed = Promise.withResolvers<void>();
+    const click = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    cdp.setHandlers({
+      'Fetch.failRequest': () => {
+        failed.resolve();
+
+        return {};
+      },
+      'Fetch.getResponseBody': () => body.promise,
+    });
+    await click();
+    // The first call left its interceptor armed; its download pauses here and its body is still on the way.
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': () => {
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${fileOrigin}/archive`,
+          requestId: 'archive',
+          responseHeaders: [],
+          responseStatusCode: 200,
+        });
+
+        return {};
+      },
+    });
+    await expect(click()).resolves.toMatchObject({ kind: 'result' });
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': async () => {
+        body.resolve({ base64Encoded: true, body: btoa('PK\u0003\u0004\u0000\u0000') });
+        await failed.promise;
+
+        return {};
+      },
+    });
+
+    // The running call carries the session's late report. As its own stop, the file would be named under the tab's origin.
+    const carried = await click();
+
+    expect(carried).toMatchObject({
+      items: [{ class: 'sensitive', origin: fileOrigin, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(JSON.stringify(carried)).toContain('archive');
+  });
+
+  it('guards a popup whose opener went idle before it opened', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    vi.useFakeTimers();
+
+    try {
+      const clicked = runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      await clicked;
+      await vi.advanceTimersByTimeAsync(INTERCEPT_IDLE_DISARM_MS * 2);
+      expect(cdp.commands()).toContain('Fetch.disable');
+
+      await runtime.noteTabCreated(8, TAB_ID);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        cdp.sent().filter(({ method, tabId }) => method === 'Fetch.enable' && tabId === 8)
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops the file a popup opens with, before the popup has run any call', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => ({ id: tabId, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` }),
+      query: async () => [{ id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` }],
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, tabsApi });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    await runtime.noteTabCreated(8, TAB_ID);
+    await vi.waitFor(() => {
+      expect(cdp.sent().some(({ method, tabId }) => method === 'Fetch.enable' && tabId === 8)).toBe(
+        true
+      );
+    });
+
+    cdp.emitOn(8, 'Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/invoice.pdf`,
+      requestId: 'popup-1',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="invoice.pdf"' },
+      ],
+      responseStatusCode: 200,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        cdp
+          .sent()
+          .some(
+            ({ method, params }) =>
+              method === 'Fetch.failRequest' && params?.['requestId'] === 'popup-1'
+          )
+      ).toBe(true);
+    });
+  });
+
+  /** An interceptor record the worker has not read until `read` is called; it names no tab. */
+  const createUnreadInterceptRecord = () => {
+    const gate = Promise.withResolvers<void>();
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => {
+        await gate.promise;
+
+        return { armed: [], late: {} };
+      },
+      write: async () => {},
+    };
+
+    return {
+      persistence,
+      read: () => {
+        gate.resolve();
+      },
+    };
+  };
+  const fetchCommandsOf = (cdp: FakeCdp, tabId: number): readonly string[] =>
+    cdp
+      .sent()
+      .filter(entry => entry.tabId === tabId && entry.method.startsWith('Fetch.'))
+      .map(entry => entry.method);
+
+  it('guards a popup before the stored interceptor record is read, until the record clears its opener', async () => {
+    const record = createUnreadInterceptRecord();
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: record.persistence,
+    });
+
+    await runtime.noteTabCreated(8, TAB_ID);
+    await vi.waitFor(() => {
+      expect(fetchCommandsOf(cdp, 8)).toStrictEqual(['Fetch.enable']);
+    });
+
+    record.read();
+    await vi.waitFor(() => {
+      expect(fetchCommandsOf(cdp, 8)).toContain('Fetch.disable');
+    });
+  });
+
+  it.each([
+    ['already read', true],
+    ['still being read', false],
+  ])('drops a guarded popup whose opener is gone, groups %s', async (_name, readFirst) => {
+    const record = createUnreadInterceptRecord();
+    const checked = Promise.withResolvers<void>();
+    const sessionsRead = Promise.withResolvers<PersistedTabGroupSession[]>();
+    const readSessions = () => {
+      sessionsRead.resolve([
+        { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+      ]);
+    };
+    const tabGroups = createBrowserTabGroupController({
+      api: {},
+      persistence: { read: () => sessionsRead.promise, write: async () => {} },
+    });
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: record.persistence,
+      share: false,
+      tabGroups,
+      tabsApi: {
+        get: async tabId => {
+          if (tabId === TAB_ID) {
+            await checked.promise;
+            throw new Error(`No tab with id: ${String(tabId)}.`);
+          }
+
+          return { id: tabId, title: 'Popup', url: `${MAIN_ORIGIN}/invoice` };
+        },
+        query: async () => [],
+      },
+    });
+
+    if (readFirst) {
+      readSessions();
+      await tabGroups.restore();
+    }
+
+    const noted = runtime.noteTabCreated(8, TAB_ID);
+
+    readSessions();
+    // The guard is on before the stored tabs are checked.
+    await vi.waitFor(() => {
+      expect(fetchCommandsOf(cdp, 8)).toStrictEqual(['Fetch.enable']);
+    });
+
+    checked.resolve();
+    await noted;
+
+    expect(cdp.attachedTabs()).not.toContain(8);
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([]);
+  });
+
+  it('sets up nothing for a popup that closed before its session was known', async () => {
+    const record = createUnreadInterceptRecord();
+    const sessionsRead = Promise.withResolvers<PersistedTabGroupSession[]>();
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: record.persistence,
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: () => sessionsRead.promise, write: async () => {} },
+      }),
+    });
+    const noted = runtime.noteTabCreated(8, TAB_ID);
+
+    await runtime.disposeTab(8);
+    sessionsRead.resolve([
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ]);
+    await noted;
+    record.read();
+    await runtime.suspend();
+
+    expect(cdp.sent().filter(entry => entry.tabId === 8)).toStrictEqual([]);
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([TAB_ID]);
   });
 
   it('leaves no tab listener behind when the optional permission is missing', async () => {
@@ -9092,6 +9444,69 @@ describe('agent browser calls', () => {
     ]);
   });
 
+  it('asks a panel to confirm the take-over of a tab only the stored groups name', async () => {
+    const stored: PersistedTabGroupSession[] = [
+      { ended: false, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ];
+    const { cdp, runtime } = await createHarness({
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+    });
+
+    // The restarted worker's first call is the panel's: nothing has read the stored sessions yet.
+    await expect(
+      runtime.runTool({
+        arguments: { target: '#pay' },
+        caller: panel(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      })
+    ).resolves.toStrictEqual({
+      kind: 'needs_take_over',
+      owner: { sessionHandle: 'session-1', title: 'Work' },
+    });
+    expect(cdp.commands()).not.toContain('Input.dispatchMouseEvent');
+  });
+
+  it('hands a workflow run a stored session’s tab only from the panel that took it over', async () => {
+    const stored: PersistedTabGroupSession[] = [
+      { ended: false, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ];
+    const { leases, runtime } = await createHarness({
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+    });
+    const run: BrowserCaller = { kind: 'workflow', runId: 'run-1' };
+
+    // The restarted worker's first message is the run's: nothing has read the stored sessions yet.
+    await expect(
+      runtime.evalInTab({
+        caller: run,
+        code: 'return 1;',
+        expectedOrigin: MAIN_ORIGIN,
+        tabId: TAB_ID,
+      })
+    ).resolves.toStrictEqual({ error: TAB_BUSY_ERROR, ok: false });
+    await expect(runtime.claimTab({ caller: run, tabId: TAB_ID })).resolves.toBe(false);
+    await expect(runtime.claimTab({ caller: run, from: panel(), tabId: TAB_ID })).resolves.toBe(
+      false
+    );
+
+    await leases.acquire(TAB_ID, panel(), {
+      owner: { sessionHandle: 'session-1' },
+      takeOver: true,
+    });
+    await expect(runtime.claimTab({ caller: run, from: panel(), tabId: TAB_ID })).resolves.toBe(
+      true
+    );
+  });
+
   it('restores a session without the tab that closed while no worker ran', async () => {
     const stored: PersistedTabGroupSession[] = [
       { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID, 99], title: 'Work' },
@@ -9292,6 +9707,46 @@ describe('agent browser calls', () => {
     await expect(second).resolves.toStrictEqual({
       kind: 'result',
       result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+  });
+
+  it('rejects a queued call whose tab a panel took and already released', async () => {
+    const { cdp, leases, runtime } = await createHarness();
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const snapshot = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      });
+
+    cdp.setHandlers({
+      'Accessibility.getFullAXTree': async () => {
+        reached.resolve();
+        await release.promise;
+
+        return { nodes: MAIN_TREE.nodes };
+      },
+    });
+
+    const first = snapshot();
+
+    await reached.promise;
+    const second = snapshot();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    await leases.acquire(TAB_ID, panel(), { takeOver: true });
+    leases.release(TAB_ID, panel());
+    release.resolve();
+    await first;
+
+    await expect(second).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
     });
   });
 
@@ -10457,6 +10912,15 @@ describe('the download hold on a real call', () => {
       'Input.dispatchMouseEvent': params => {
         if (params?.['type'] === 'mousePressed' && !repeat) {
           hold.handle({ filename: 'report.txt', id: 51, referrer: dashboard, url }, () => {});
+          hold.handle(
+            {
+              filename: 'second.txt',
+              id: 52,
+              referrer: dashboard,
+              url: `${MAIN_ORIGIN}/second.txt`,
+            },
+            () => {}
+          );
         }
 
         return {};
@@ -10489,9 +10953,16 @@ describe('the download hold on a real call', () => {
       kind: 'needs_permission',
       result: { error: DOWNLOAD_BLOCKED_BY_BROWSER_ERROR, ok: false },
     });
-    expect(hold.needOf('session-1')?.kind).toBe('armed');
-    expectStepToken(approved);
-    expect(downloads.cancelled).toStrictEqual([51]);
+    const armed = hold.needOf('session-1');
+
+    expect(armed?.kind).toBe('armed');
+    expect(downloads.cancelled).toStrictEqual([51, 52]);
+
+    // No request named the step's own file among the two, so the approval is for the one url the human was shown.
+    // The re-issued approval still buys exactly that, not any file of the page.
+    expect(armed?.target).toStrictEqual({ kind: 'exact', url });
+    await click([expectStepToken(approved)]);
+    expect(hold.needOf('session-1')?.target).toStrictEqual({ kind: 'exact', url });
   });
 
   /**

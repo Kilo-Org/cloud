@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   isBuiltinGatewayToolName,
   isKiloBrowserToolCallName,
@@ -14,6 +13,12 @@ import type {
   WebMcpDiscoveryResult,
   WebMcpToolDescriptor,
 } from './tab-debugger';
+import {
+  isBoundedWebMcpTool,
+  MAX_WEB_MCP_NAME_LENGTH,
+  normalizeInputSchema,
+  normalizeString,
+} from './web-mcp-tool-bounds';
 
 /**
  * The two WebMCP hooks the page-family handlers take for
@@ -59,7 +64,7 @@ export const webMcpDispatchHooks = (
  * The WebMCP tools `browser_webmcp_list` shows. A descriptor that names no
  * origin is withheld from every caller — panel or agent — because
  * `browser_webmcp_call` refuses one, so listing it would offer a tool that call
- * cannot run. An agent caller additionally sees only the descriptors whose
+ * cannot run, and so is one too large to call. An agent caller additionally sees only the descriptors whose
  * origin it holds `read` for: the list is page text, shown under the origin the
  * page claims and withheld when that origin cannot be read. Both browser-tool
  * list paths filter here, so a withheld tool is never reported with its count.
@@ -73,6 +78,7 @@ export const readableWebMcpTools = (
   tools.filter(
     tool =>
       tool.origin !== '' &&
+      isBoundedWebMcpTool(tool) &&
       (readableOrigins === undefined ||
         readableOrigins.some(pattern => originPatternMatches(pattern, tool.origin)))
   );
@@ -92,30 +98,6 @@ export interface WebMcpToolBuildResult {
 
 const MAX_WEB_MCP_TOOLS = 128;
 const pageNamePattern = /^[A-Za-z0-9_-]+$/;
-
-const stringSchema = z.string();
-const jsonRecordSchema = z.record(z.string(), z.unknown());
-
-const normalizeString = (value: unknown): string => {
-  const result = stringSchema.safeParse(value);
-  return result.success ? result.data : '';
-};
-
-const normalizeInputSchema = (inputSchema: unknown): Record<string, unknown> | undefined => {
-  let schema: unknown = inputSchema;
-
-  const asString = stringSchema.safeParse(schema);
-  if (asString.success) {
-    try {
-      schema = JSON.parse(asString.data) as unknown;
-    } catch {
-      return undefined;
-    }
-  }
-
-  const asRecord = jsonRecordSchema.safeParse(schema);
-  return asRecord.success ? asRecord.data : undefined;
-};
 
 // A page must never offer a name owned by a built-in, remote MCP, or browser tool: it would collide in the gateway request and shadow the real effect.
 const isReservedName = (name: string): boolean =>
@@ -213,7 +195,9 @@ export const buildWebMcpToolDefinitions = ({
 
   for (const tool of tools) {
     const name = normalizeString(tool.name);
-    const normalizedSchema = normalizeInputSchema(tool.inputSchema);
+    const normalizedSchema = isBoundedWebMcpTool(tool)
+      ? normalizeInputSchema(tool.inputSchema)
+      : undefined;
     const origin = normalizeString(tool.origin);
 
     const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
@@ -249,7 +233,15 @@ export const buildWebMcpToolDefinitions = ({
     routes,
     tools: gatewayTools,
     ...(omittedNames.length > 0
-      ? { warning: `Omitted ${omittedNames.length} WebMCP tool(s): ${omittedNames.join(', ')}.` }
+      ? {
+          warning: `Omitted ${omittedNames.length} WebMCP tool(s): ${omittedNames
+            .map(name =>
+              name.length > MAX_WEB_MCP_NAME_LENGTH
+                ? `${name.slice(0, MAX_WEB_MCP_NAME_LENGTH)}…`
+                : name
+            )
+            .join(', ')}.`,
+        }
       : {}),
   };
 };

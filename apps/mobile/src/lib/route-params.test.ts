@@ -30,6 +30,7 @@ describe('parseParam', () => {
 
 describe('parsePositiveIntParam', () => {
   it('accepts a plain positive integer', () => {
+    expect(parsePositiveIntParam('1')).toBe(1);
     expect(parsePositiveIntParam('42')).toBe(42);
   });
 
@@ -72,5 +73,18 @@ describe('encodeRouteSegment', () => {
     expect(encoded).toBe('..%2F..%2Fagent-chat%2Fnew%3Fprompt%3Dhi%23frag');
     expect(encodeRouteSegment('a%2Fb')).toBe('a%252Fb');
     expect(encodeRouteSegment("a'b")).toBe('a%27b');
+    expect(encodeRouteSegment('!()*')).toBe('%21%28%29%2A');
+    expect(encodeRouteSegment("!!''(())**")).toBe('%21%21%27%27%28%28%29%29%2A%2A');
+  });
+
+  it('leaves dots that are not a dot-segment untouched', () => {
+    expect(encodeRouteSegment('a.b')).toBe('a.b');
+    expect(encodeRouteSegment('...')).toBe('...');
+  });
+
+  it('replaces unpaired surrogates with U+FFFD while preserving valid pairs', () => {
+    expect(encodeRouteSegment('a\uD800b')).toBe('a%EF%BF%BDb');
+    expect(encodeRouteSegment('\uDC00')).toBe('%EF%BF%BD');
+    expect(encodeRouteSegment('\uD83D\uDE00')).toBe('%F0%9F%98%80');
   });
 });

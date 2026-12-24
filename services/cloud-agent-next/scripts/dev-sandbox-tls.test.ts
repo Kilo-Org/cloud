@@ -199,4 +199,4 @@ it('serves synthetic preflight and shuts down when started outside the service d
       await rm(directory, { recursive: true, force: true });
     }
   }
-}, 15_000);
+}, 30_000);

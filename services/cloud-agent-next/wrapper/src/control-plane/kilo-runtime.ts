@@ -36,6 +36,7 @@ import {
   type KiloFeedEvent,
 } from './kilo-event-feed.js';
 import { logToFile, withTimeoutAndAbort } from '../utils.js';
+import { redactSecrets } from '../redact-output.js';
 import {
   createKiloMemoryHold,
   workloadMemorySampler,
@@ -404,11 +405,11 @@ export async function defaultSpawnKiloProcess(
     preparedEnv.cleanup();
     throw error;
   }
-  proc.stderr.resume();
   const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
+      let stderr = '';
       const onAbort = (): void => fail(new Error('Kilo server startup aborted'));
       const onData = (chunk: Buffer): void => {
         output = (output + chunk.toString()).slice(-KILO_STARTUP_OUTPUT_LIMIT);
@@ -418,9 +419,35 @@ export async function defaultSpawnKiloProcess(
           resolve(match[1]);
         }
       };
-      const onExit = (): void => fail(new Error('Kilo server exited before startup'));
+      const onStderr = (chunk: Buffer): void => {
+        stderr = (stderr + chunk.toString()).slice(-KILO_STARTUP_OUTPUT_LIMIT);
+      };
+      const withStderrTail = (message: string): string => {
+        const tail = redactSecrets(stderr).trim();
+        return tail.length === 0 ? message : `${message}\nKilo server stderr:\n${tail}`;
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+        fail(
+          new Error(
+            withStderrTail(
+              `Kilo server exited before startup (code=${code ?? 'null'}, signal=${signal ?? 'null'})`
+            )
+          )
+        );
+      };
+      const onError = (error: Error): void => {
+        const errorCode = (error as NodeJS.ErrnoException).code;
+        const base = error.message.length > 0 ? error.message : 'Kilo server failed to start';
+        const detail =
+          typeof errorCode === 'string' && errorCode.length > 0 && !base.includes(errorCode)
+            ? `${base} (${errorCode})`
+            : base;
+        fail(new Error(withStderrTail(`Kilo server failed to start: ${detail}`), { cause: error }));
+      };
       const cleanup = (): void => {
         proc.stdout.removeListener('data', onData);
+        proc.stderr.removeListener('data', onStderr);
+        proc.stderr.resume();
         proc.removeListener('exit', onExit);
         input.signal?.removeEventListener('abort', onAbort);
       };
@@ -429,8 +456,9 @@ export async function defaultSpawnKiloProcess(
         reject(error);
       };
       proc.stdout.on('data', onData);
+      proc.stderr.on('data', onStderr);
       proc.once('exit', onExit);
-      proc.on('error', () => fail(new Error('Kilo server failed to start')));
+      proc.on('error', onError);
       input.signal?.addEventListener('abort', onAbort, { once: true });
       if (input.signal?.aborted) onAbort();
     });

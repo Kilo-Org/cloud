@@ -48,6 +48,10 @@ import {
 } from '@/lib/organizations/workos-organization-link';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  invalidateAllOrganizationSsoStatusCache,
+  readOrganizationSsoStatus,
+} from '@/lib/organizations/sso-status';
 
 const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   mockWorkOSInstance: {
@@ -72,6 +76,10 @@ const listConnections = mockWorkOSInstance.sso.listConnections;
 const generateAdminPortalLink = mockWorkOSInstance.adminPortal.generateLink;
 
 describe('organization SSO router', () => {
+  beforeEach(() => {
+    invalidateAllOrganizationSsoStatusCache();
+  });
+
   let admin: User;
   let sameDomainUser: User;
   let organization: Organization;
@@ -390,6 +398,21 @@ describe('organization SSO router', () => {
       }
     });
 
+    test('asks WorkOS for at most one connection and reuses the cached status', async () => {
+      const caller = await createCallerWithRole('owner');
+
+      const first = await caller.organizations.sso.getConfig({ organizationId: organization.id });
+      const second = await caller.organizations.sso.getConfig({ organizationId: organization.id });
+
+      expect(second).toEqual(first);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_read',
+        limit: 1,
+      });
+    });
+
     test('names the verified domain in the summary when several are configured', async () => {
       const caller = await createCallerWithRole('member');
       const verifiedDomain = {
@@ -488,6 +511,28 @@ describe('organization SSO router', () => {
   });
 
   describe('linkWorkOsOrganization', () => {
+    test('invalidates the cached SSO status after linking', async () => {
+      const target = await createSsoOrganization('Cache Linked Organization', null);
+      getOrganizationByExternalId.mockReset();
+      listConnections.mockReset();
+      listConnections.mockResolvedValue({ data: [] });
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos-org-cache',
+        externalId: target.id,
+        domains: [],
+      });
+
+      await readOrganizationSsoStatus(target.id);
+      await readOrganizationSsoStatus(target.id);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+      await linkWorkOsOrganization(target.id, 'workos-org-cache');
+      await readOrganizationSsoStatus(target.id);
+
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
+      expect(listConnections).toHaveBeenCalledTimes(2);
+    });
+
     test('refuses to replace a different WorkOS organization link', async () => {
       const target = await createSsoOrganization('Linked Elsewhere Organization', null);
       await db
@@ -533,6 +578,31 @@ describe('organization SSO router', () => {
         organization: 'workos_org_dsync',
         intent: 'dsync',
       });
+    });
+
+    test('invalidates the cached SSO status after generating an admin portal link', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      listConnections.mockReset();
+      listConnections.mockResolvedValue({ data: [] });
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_dsync',
+        externalId: organization.id,
+        domains: [],
+      });
+      generateAdminPortalLink.mockResolvedValue({ link: 'https://admin.workos.test/dsync' });
+
+      await readOrganizationSsoStatus(organization.id);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+      await caller.organizations.sso.generateAdminPortalLink({
+        organizationId: organization.id,
+        linkType: 'dsync',
+      });
+      await readOrganizationSsoStatus(organization.id);
+
+      // One authoritative read inside the mutation plus a fresh post-mutation read.
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(3);
+      expect(listConnections).toHaveBeenCalledTimes(2);
     });
   });
 

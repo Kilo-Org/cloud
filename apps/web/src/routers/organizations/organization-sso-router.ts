@@ -42,6 +42,7 @@ import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizati
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
 import {
   getWorkOsOrganizationByExternalId,
+  invalidateOrganizationSsoStatusCache,
   readOrganizationSsoStatus,
 } from '@/lib/organizations/sso-status';
 import {
@@ -222,6 +223,7 @@ export const organizationSsoRouter = createTRPCRouter({
         return created;
       };
       const createdOrg = await createProvider();
+      invalidateOrganizationSsoStatusCache(organizationId);
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller
@@ -295,6 +297,7 @@ export const organizationSsoRouter = createTRPCRouter({
         if (!workOSOrg) return;
         const workos = await getWorkOsClient();
         await workos.organizations.deleteOrganization(workOSOrg.id);
+        invalidateOrganizationSsoStatusCache(organizationId);
         // The external deletion cannot be undone, so it is recorded before anything else can
         // fail; a later failure row says the WorkOS organization is already gone.
         await recordAdminAction(opts.ctx, {
@@ -357,6 +360,7 @@ export const organizationSsoRouter = createTRPCRouter({
 
       if (!workOSOrg) await recordLocalDeletion();
       invalidateAllSsoDiscoveryWorkosFallback();
+      invalidateOrganizationSsoStatusCache(organizationId);
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -389,6 +393,7 @@ export const organizationSsoRouter = createTRPCRouter({
         organization: workOSOrg.id,
         intent,
       });
+      invalidateOrganizationSsoStatusCache(organizationId);
       // The link grants WorkOS admin-portal access; record that one was issued,
       // never the link itself.
       await recordAdminAction(opts.ctx, {
@@ -557,6 +562,7 @@ export const organizationSsoRouter = createTRPCRouter({
 
       await withWebAuthorityWriter(apply);
       invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+      invalidateOrganizationSsoStatusCache(organizationId);
 
       return successResult({ message: 'SSO domain added successfully' });
     }),
@@ -626,6 +632,7 @@ export const organizationSsoRouter = createTRPCRouter({
 
       await withWebAuthorityWriter(apply);
       invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+      invalidateOrganizationSsoStatusCache(organizationId);
 
       return successResult({ message: 'SSO domain removed successfully' });
     }),

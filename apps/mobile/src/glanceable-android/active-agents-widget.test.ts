@@ -47,22 +47,11 @@ afterEach(() => {
   setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
 });
 
-const GLYPH_GAP = 4;
-
 /** Placement is in tenths of a dp; a mirrored read-back adds float noise below that. */
 const tenths = (box: Rect) =>
   Object.fromEntries(Object.entries(box).map(([key, value]) => [key, Math.round(value * 10)]));
 
-/** The Approve control (circle or pill) and `+`, both in LTR design coordinates. */
-function controls(root: Element, frame: { width: number; rtl: boolean }) {
-  const approveKey = ['approve-glyph', 'approving-glyph', 'approve-pill'].find(key =>
-    hasKey(root, key)
-  );
-  return {
-    approve: approveKey === undefined ? null : ltr(rectOf(byKey(root, approveKey)), frame),
-    plus: hasKey(root, 'create-glyph') ? ltr(rectOf(byKey(root, 'create-glyph')), frame) : null,
-  };
-}
+const APPROVE_KEYS = /^(?:approve|approving)-/u;
 
 describe('Home widget geometry per cell and state', () => {
   it.each(CELLS)('keeps every element inside the 14dp band of the %dx%d cell', (width, height) => {
@@ -100,14 +89,7 @@ describe('Home widget geometry per cell and state', () => {
         }
         const drawn = targets(light);
         expect(drawn.length, label).toBe(
-          (['content', 'empty'].includes(props.home?.status ?? '') && props.home?.canCreate
-            ? 1
-            : 0) +
-            (props.home?.status === 'content' &&
-            props.home.canApprove &&
-            state.feedback !== 'approving'
-              ? 1
-              : 0)
+          ['content', 'empty'].includes(props.home?.status ?? '') && props.home?.canCreate ? 1 : 0
         );
         for (const control of drawn) {
           const rect = ltr(rectOf(control), { width, rtl });
@@ -130,52 +112,46 @@ describe('Home widget geometry per cell and state', () => {
   });
 
   it.each(CELLS)(
-    'gives `+` and Approve a 48dp target each without moving `+` at %dx%d',
+    'gives `+` a 48dp trailing target and keeps its position at %dx%d',
     (width, height) => {
       const pad = padFor(width, height);
       for (const state of [STATES['needs input with Approve'], STATES.approving]) {
         for (const rtl of [false, true]) {
           const root = render(stateProps(state), [width, height], rtl).light;
           const frame = { width, rtl };
-          const { approve, plus } = controls(root, frame);
-          if (approve === null || plus === null) {
-            throw new Error('both actions draw');
-          }
+          const plus = ltr(rectOf(byKey(root, 'create-glyph')), frame);
           // `+` never moves: its glyph still ends on the padding line.
           close(plus.x + plus.width, width - pad);
-          const gap = plus.x - (approve.x + approve.width);
-          expect(gap).toBeGreaterThanOrEqual(GLYPH_GAP - 1e-6);
-          // Approve moves left only as far as the two 48dp targets need, and no more
-          // than the 6dp the narrowest cell with both actions asks for.
-          const atFourDp = plus.x - GLYPH_GAP - approve.width;
-          expect(approve.x).toBeLessThanOrEqual(atFourDp + 1e-6);
-          expect(atFourDp - approve.x).toBeLessThanOrEqual(6 + 1e-6);
           const plusTarget = ltr(rectOf(byKey(root, 'create-target')), frame);
           // `+` owns the trailing edge: its target runs to the widget's right edge.
           expect(plusTarget.x + plusTarget.width).toBeCloseTo(width, 5);
           expect(plusTarget.width).toBeGreaterThanOrEqual(48);
-          if (state === STATES.approving) {
-            expect(hasKey(root, 'approve-target')).toBe(false);
-          } else {
-            const approveTarget = ltr(rectOf(byKey(root, 'approve-target')), frame);
-            // The two targets meet at the split: disjoint, and each keeps 48dp.
-            expect(approveTarget.x + approveTarget.width).toBeCloseTo(plusTarget.x, 5);
-            expect(approveTarget.width).toBeGreaterThanOrEqual(48);
-            expect(approveTarget.x).toBeGreaterThanOrEqual(-0.05);
-            // Each target covers its whole control.
-            expect(approveTarget.x).toBeLessThanOrEqual(approve.x + 0.05);
-            for (const [control, hit] of [
-              [approve, approveTarget],
-              [plus, plusTarget],
-            ] as const) {
-              expect(hit.y).toBeLessThanOrEqual(control.y + 0.05);
-              expect(hit.y + hit.height).toBeGreaterThanOrEqual(control.y + control.height - 0.05);
-            }
-          }
+          expect(plusTarget.x).toBeLessThanOrEqual(plus.x + 0.05);
+          expect(plusTarget.y).toBeLessThanOrEqual(plus.y + 0.05);
+          expect(plusTarget.y + plusTarget.height).toBeGreaterThanOrEqual(
+            plus.y + plus.height - 0.05
+          );
         }
       }
     }
   );
+
+  it.each(CELLS)('never offers a one-tap approve control at %dx%d', (width, height) => {
+    for (const [name, state] of Object.entries(STATES) as [string, State][]) {
+      for (const rtl of [false, true]) {
+        const root = render(stateProps(state), [width, height], rtl).light;
+        const label = `${name} ${rtl ? 'rtl' : 'ltr'}`;
+        expect(
+          placed(root).filter(node => APPROVE_KEYS.test(node.key ?? '')),
+          label
+        ).toEqual([]);
+        expect(
+          nodes(root).filter(node => node.props.clickAction === 'approve'),
+          label
+        ).toEqual([]);
+      }
+    }
+  });
 
   it('maps every cell to one size class', () => {
     expect(
@@ -221,22 +197,19 @@ describe('Home widget design coordinates at the design frames', () => {
     const root = at(DESIGN.small);
     expect(rect(root, 'logo')).toEqual({ x: 16, y: 16, width: 24, height: 24 });
     expect(rect(root, 'create-glyph')).toEqual({ x: 130, y: 16, width: 24, height: 24 });
-    expect(rect(root, 'approve-glyph')).toEqual({ x: 98, y: 16, width: 24, height: 24 });
-    // `+` owns the trailing 48dp; Approve's glyph moves the 4dp that split needs.
     expect(rect(root, 'create-target')).toMatchObject({ x: 122, width: 48 });
-    expect(rect(root, 'approve-target')).toMatchObject({ x: 74, width: 48 });
+    expect(hasKey(root, 'approve-target')).toBe(false);
     expect(rect(root, 'count').x).toBe(16);
     const footer = rect(root, 'footer');
     close(footer.y + footer.height, 170 - 16);
     expect(byKey(root, 'line-0').props.text).toBe('Review the release');
   });
 
-  it('draws Medium with the Approve pill before `+` and two rows', () => {
+  it('draws Medium with `+` at the trailing edge and two rows', () => {
     const root = at(DESIGN.medium);
-    expect(rect(root, 'approve-pill')).toEqual({ x: 230, y: 16, width: 86, height: 24 });
     expect(rect(root, 'create-glyph')).toEqual({ x: 324, y: 16, width: 24, height: 24 });
     expect(rect(root, 'create-target')).toMatchObject({ x: 316, width: 48 });
-    expect(rect(root, 'approve-target')).toMatchObject({ x: 230, width: 86 });
+    expect(hasKey(root, 'approve-pill')).toBe(false);
     expect(rect(root, 'logo')).toEqual({ x: 16, y: 16, width: 24, height: 24 });
     expect(hasKey(root, 'row-1-title')).toBe(true);
     expect(hasKey(root, 'row-2-title')).toBe(false);
@@ -254,16 +227,13 @@ describe('Home widget design coordinates at the design frames', () => {
   it('compresses Row, Narrow and Landscape glyphs into the band', () => {
     const rowRoot = at(DESIGN.row);
     expect(rect(rowRoot, 'create-glyph')).toEqual({ x: 310, y: 34.5, width: 36, height: 36 });
-    expect(rect(rowRoot, 'approve-glyph')).toEqual({ x: 270, y: 34.5, width: 36, height: 36 });
     expect(rect(rowRoot, 'logo')).toEqual({ x: 14, y: 16, width: 14, height: 14 });
     expect(byKey(rowRoot, 'footer').props.text).toBe('Checked 8:00 PM');
     const narrowRoot = at(DESIGN.narrow);
     expect(rect(narrowRoot, 'create-glyph')).toEqual({ x: 134, y: 14, width: 24, height: 24 });
-    expect(rect(narrowRoot, 'approve-glyph')).toEqual({ x: 100, y: 14, width: 24, height: 24 });
     expect(rect(narrowRoot, 'logo')).toEqual({ x: 14, y: 18, width: 16, height: 16 });
     const land = at(DESIGN.landscape);
     expect(rect(land, 'create-glyph')).toEqual({ x: 581, y: 15, width: 32, height: 32 });
-    expect(rect(land, 'approve-glyph')).toEqual({ x: 545, y: 15, width: 32, height: 32 });
     expect(texts(land)).toContain('Review the release');
     expect(texts(at([307, 62]))).not.toContain('Review the release');
   });

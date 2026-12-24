@@ -1,4 +1,7 @@
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+} from '@kilocode/app-shared/auth';
 
 /** App errors with specific guidance; `true` marks the ones a fresh attempt can clear. */
 const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
@@ -20,7 +23,7 @@ const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
   ADMISSION_REQUIRED: false,
   SSO_ERROR: false,
   'EMAIL-REQUIRED': false,
-  'SIGN-IN-METHOD-SSO-REQUIRED': false,
+  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: false,
 };
 
 /** Provider and UTS refusals that carry no specific guidance but cannot clear on a retry. */

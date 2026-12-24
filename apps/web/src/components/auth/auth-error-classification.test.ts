@@ -62,6 +62,18 @@ describe('classifyAuthError', () => {
     }
   );
 
+  test.each(['SIGN-IN-METHOD-SSO-REQUIRED', 'sign-in-method-sso-required'])(
+    'gives %s the non-retryable SSO-required guidance',
+    code => {
+      expect(canonicalAuthErrorCode(code)).toBe('SIGN-IN-METHOD-SSO-REQUIRED');
+      expect(classifyAuthError(code)).toEqual({
+        kind: 'failed',
+        specificGuidance: true,
+        retryable: false,
+      });
+    }
+  );
+
   test('an unknown code stays generic and retryable', () => {
     expect(classifyAuthError('something-else')).toEqual({
       kind: 'failed',

@@ -1,7 +1,10 @@
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+} from '@kilocode/app-shared/auth';
 import {
   clearAccountLinkingSession,
   isLinkingWebSession,
@@ -223,11 +226,16 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   if (policyRefusal) {
     await auditConnectFailure(
       request,
-      'SIGN-IN-METHOD-SSO-REQUIRED',
+      SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
       session.existingUserId,
       linkTarget.google_user_email
     );
-    return redirectWithClearedCookie(request, returnPath, secure, 'SIGN-IN-METHOD-SSO-REQUIRED');
+    return redirectWithClearedCookie(
+      request,
+      returnPath,
+      secure,
+      SIGN_IN_METHOD_SSO_REQUIRED_ERROR
+    );
   }
 
   const sessionRead =

@@ -1,4 +1,7 @@
+import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/web-shared/lib/auth/constants';
 import { EMAIL_CODE_POLICY_DEFAULTS } from '@kilocode/web-shared/lib/auth/email-code-policy';
+
+export { SIGN_IN_METHOD_SSO_REQUIRED_ERROR };
 
 /** The number of digits in the code emailed before a sign-in method change. */
 export const SIGN_IN_METHOD_CHANGE_CODE_LENGTH = 6;
@@ -60,8 +63,6 @@ export const SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR =
   'SIGN-IN-METHOD-BROWSER-SESSION-REQUIRED';
 /** The page error code for a browser session that must sign in again first. */
 export const SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR = 'SIGN-IN-METHOD-REAUTH-REQUIRED';
-/** The page error code for a link that the account's SSO policy refuses. */
-export const SIGN_IN_METHOD_SSO_REQUIRED_ERROR = 'SIGN-IN-METHOD-SSO-REQUIRED';
 /** The page error code for a wrong or expired code. The person can try again. */
 export const SIGN_IN_METHOD_CODE_INVALID_ERROR = 'SIGN-IN-METHOD-CODE-INVALID';
 /** The page error code for too many wrong codes. The person must wait. */

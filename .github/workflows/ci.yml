@@ -614,25 +614,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -907,25 +904,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1071,25 +1065,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1205,7 +1196,7 @@ jobs:
     if: >-
       needs.changes.outputs.main_reused != 'true' &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1237,7 +1228,7 @@ jobs:
   drizzle-check:
     needs: changes
     if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1356,25 +1347,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1662,25 +1650,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -1812,25 +1797,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2037,25 +2019,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2579,25 +2558,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2737,25 +2713,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"
@@ -2899,25 +2872,22 @@ jobs:
               git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
             fi
           fi
-          if ! git -C "$CACHE" cat-file -e "${SHA}^{commit}" 2>/dev/null; then
+          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
             export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null; then
-              if ! git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null; then
-                find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-                git init --bare -q "$CACHE"
-                if [ -d "$MIRROR/objects" ]; then
-                  mkdir -p "$CACHE/objects/info"
-                  printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-                fi
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                  git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-              fi
+            git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
+            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
             fi
             unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git -C "$CACHE" cat-file -e "${SHA}^{commit}"
+          git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
           git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           git init -q "$GITHUB_WORKSPACE"

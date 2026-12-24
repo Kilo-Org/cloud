@@ -20,21 +20,23 @@ const session = (sessionId: string, viaSessionId: string | null = null): Session
 function fakeSsh() {
   const order: string[] = [];
   const registry = new Map<string, SessionInfo>();
+  const ssh = {
+    closeShell: () => undefined,
+    closeSftp: () => Promise.resolve(),
+    stopForwardById: () => Promise.resolve(),
+    listForwards: () => Promise.resolve([]),
+    disconnect: (sessionId: string) => {
+      order.push(sessionId);
+      registry.delete(sessionId);
+      return Promise.resolve();
+    },
+    listSessions: () => Promise.resolve([...registry.values()]),
+  };
   return {
     order,
     registry,
-    ssh: {
-      closeShell: () => undefined,
-      closeSftp: () => Promise.resolve(),
-      stopForwardById: () => Promise.resolve(),
-      listForwards: () => Promise.resolve([]),
-      disconnect: (sessionId: string) => {
-        order.push(sessionId);
-        registry.delete(sessionId);
-        return Promise.resolve();
-      },
-      listSessions: () => Promise.resolve([...registry.values()]),
-    } as unknown as Parameters<typeof disconnectNativeSessions>[2],
+    // SAFETY: the test double implements the methods disconnectNativeSessions calls.
+    ssh: ssh as unknown as Parameters<typeof disconnectNativeSessions>[2],
   };
 }
 
@@ -58,8 +60,7 @@ describe('disconnectNativeSessions ordering', () => {
 
     for (const { result, order } of results) {
       expect(result).toBe(true);
-      expect(order).toHaveLength(3);
-      expect(new Set(order)).toEqual(new Set(['target-a', 'target-b', 'hop']));
+      expect([...order].sort()).toEqual(['hop', 'target-a', 'target-b']);
       expect(order.indexOf('target-a')).toBeLessThan(order.indexOf('hop'));
       expect(order.indexOf('target-b')).toBeLessThan(order.indexOf('hop'));
     }
@@ -106,7 +107,6 @@ describe('disconnectNativeSessions ordering', () => {
     const result = await disconnectNativeSessions(sessions, [], ssh);
 
     expect(result).toBe(true);
-    expect(order).toHaveLength(4);
-    expect(new Set(order)).toEqual(new Set(['a', 'b', 'c', 'self']));
+    expect([...order].sort()).toEqual(['a', 'b', 'c', 'self']);
   });
 });

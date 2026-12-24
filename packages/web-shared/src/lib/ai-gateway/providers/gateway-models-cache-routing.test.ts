@@ -32,7 +32,7 @@ import {
   storeOpenRouterModels,
   storeVercelModels,
   textModel,
-} from './gateway-models-cache.test-helpers';
+} from '../../../tests/helpers/gateway-models-cache.test-helpers';
 
 // The caches under test live at module scope, so each test starts a new cache window by moving
 // the clock past the TTL instead of reloading the module.

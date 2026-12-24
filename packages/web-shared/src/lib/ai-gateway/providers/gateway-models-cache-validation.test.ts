@@ -21,7 +21,7 @@ import {
   loadColdGatewayModelsCache,
   storeOpenRouterModels,
   textModel,
-} from './gateway-models-cache.test-helpers';
+} from '../../../tests/helpers/gateway-models-cache.test-helpers';
 
 function noMetadataWarningCount() {
   return mockWarnExceptInTest.mock.calls.filter(([message]) => message === NO_METADATA_WARNING)

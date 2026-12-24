@@ -252,6 +252,21 @@ async function open(): Promise<SQLiteDatabase> {
   return sqlite;
 }
 
+/**
+ * Whether a chat belongs to a place, so an operation asked from another account
+ * or organization cannot read, change or move it.
+ *
+ * A live chat's place is the one it was opened in; a stored one's is the row
+ * the store keeps, and an id the store never recorded belongs to no place.
+ */
+async function belongsToPlace(place: ChatPlace, sessionId: string): Promise<boolean> {
+  const held = chats.get(sessionId);
+  if (held !== undefined) {
+    return held.chatScope === place.chatScope;
+  }
+  return scopeOfChat(await open(), sessionId) === place.chatScope;
+}
+
 async function runtimeFor(place: ChatPlace): Promise<ChatRuntime> {
   await waitForChatBackends();
   const held = runtimes.get(place.chatScope);
@@ -1541,6 +1556,9 @@ type Onto = {
  * holds now rather than reporting the send as failed.
  */
 async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<string> {
+  if (!(await belongsToPlace(place, sessionId))) {
+    throw new Error('the chat does not belong to this place');
+  }
   const chat = chats.get(sessionId);
   const held = snapshotOf(sessionId);
   const model = move.model === undefined || move.model === '' ? held.model : move.model;
@@ -1933,6 +1951,12 @@ export async function setChatFlag(options: {
     /* Resolved inside the turn rather than at the call: a chat that moved while
        this waited is the one the choice belongs to. */
     const id = resolveSessionId(sessionId);
+    if (place !== null && !(await belongsToPlace(place, id))) {
+      return;
+    }
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
     writeFlagOf(flag, id, flagPicked(readFlagOf(flag, id), next));
     try {
       await Effect.runPromise(
@@ -1993,6 +2017,12 @@ export async function retryChatFlag(options: {
     }
     const id = resolveSessionId(sessionId);
     if (place === null || !chatFlagBehind(readFlagOf(flag, id))) {
+      return;
+    }
+    if (!(await belongsToPlace(place, id))) {
+      return;
+    }
+    if (!isFlagAccountActive(signal)) {
       return;
     }
     writeFlagOf(flag, id, flagApplication(readFlagOf(flag, id), 'moving'));

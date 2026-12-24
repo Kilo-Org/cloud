@@ -215,13 +215,30 @@ function quantLabel(path: string): string {
   return quantOf(path) ?? name.slice(0, -'.gguf'.length);
 }
 
+/** Non-files, non-GGUF files, and split shards cannot be runnable quantizations. */
+function isRunnableGguf(entry: unknown): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; this cheap guard skips Zod work for non-file entries
+  if (typeof entry !== 'object' || entry === null) {
+    return false;
+  }
+  if (!('type' in entry) || entry.type !== 'file' || !('path' in entry)) {
+    return false;
+  }
+  return (
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; a non-string path cannot name a runnable GGUF file
+    typeof entry.path === 'string' && /\.gguf$/i.test(entry.path) && !SPLIT_FILE.test(entry.path)
+  );
+}
+
 /** Smallest first. */
 function ggufFiles(tree: unknown): readonly HfFile[] {
   const files: HfFile[] = [];
   for (const entry of entries.parse(tree)) {
-    const file = treeEntry.safeParse(entry);
-    if (file.success && /\.gguf$/i.test(file.data.path) && !SPLIT_FILE.test(file.data.path)) {
-      files.push({ path: file.data.path, sizeBytes: file.data.size, sha256: file.data.lfs.oid });
+    if (isRunnableGguf(entry)) {
+      const file = treeEntry.safeParse(entry);
+      if (file.success) {
+        files.push({ path: file.data.path, sizeBytes: file.data.size, sha256: file.data.lfs.oid });
+      }
     }
   }
   // eslint-disable-next-line unicorn/no-array-sort -- Hermes ships no Array.prototype.toSorted; the list is local

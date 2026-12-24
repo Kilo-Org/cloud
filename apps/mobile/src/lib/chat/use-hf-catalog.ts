@@ -4,9 +4,15 @@ import { Paths } from 'expo-file-system';
 import { useEffect, useState } from 'react';
 
 import { hfGet, retryHfQuery } from './hf-request';
+import {
+  loadSmallestDownloads,
+  seedSmallestDownloadCache,
+  smallestDownloadKey,
+} from './hf-smallest-batch';
 import { type DeviceBudget, maxParametersFor } from './device-fit';
 import { useGgufModels } from './gguf-models';
 import {
+  type HfListedModel,
   hfListUrl,
   type HfModelDetail,
   type HfModelPage,
@@ -15,7 +21,6 @@ import {
   hfTreeUrl,
   readModelDetail,
   readModelPage,
-  smallestDownloadBytes,
 } from './hf-catalog';
 
 /** Free storage is read again when a model lands, goes, or a download starts or ends. */
@@ -59,7 +64,10 @@ export function useHfModelDetail(id: string) {
       const repo = await hfGet(hfRepoUrl(id), signal);
       const info = hfRepoInfo.parse(repo.body);
       const tree = await hfGet(hfTreeUrl(info.id, info.sha), signal);
-      return readModelDetail(info, tree.body);
+      const detail = readModelDetail(info, tree.body);
+      seedSmallestDownloadCache(info.id, tree.body, info.gguf?.total);
+      seedSmallestDownloadCache(info.id, tree.body, undefined);
+      return detail;
     },
     retry: retryHfQuery,
   });
@@ -69,16 +77,46 @@ export function useHfModelDetail(id: string) {
  * A list entry states only a parameter count, which can describe a draft model
  * the repository also holds, so the list judges fit by the smallest real file:
  * files too small for the stated parameters, and auxiliary weights, do not
- * count. Rows mount again as the list scrolls; the sizes stay cached meanwhile.
+ * count. A screen loads the whole visible list in one bounded batch; rows read
+ * their settled size from the returned map, and `scope` cancels a stale batch
+ * when the search or tab changes.
  */
-export function useHfSmallestDownload(id: string, parameters: number | undefined) {
-  return useQuery({
-    queryKey: ['hf-catalog', 'smallest', id, parameters],
-    queryFn: async ({ signal }): Promise<number | null> => {
-      const tree = await hfGet(hfTreeUrl(id, 'main'), signal);
-      return smallestDownloadBytes(tree.body, parameters) ?? null;
-    },
-    staleTime: 30 * 60 * 1000,
-    retry: retryHfQuery,
-  });
+export function useHfSmallestDownloads(
+  models: readonly HfListedModel[],
+  options: { readonly enabled?: boolean; readonly scope?: string } = {}
+): ReadonlyMap<string, number | undefined> {
+  const enabled = options.enabled ?? true;
+  const { scope } = options;
+  const [sizes, setSizes] = useState<Map<string, number | undefined>>(() => new Map());
+
+  useEffect(() => {
+    if (!enabled || models.length === 0) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+    const run = async () => {
+      const results = await loadSmallestDownloads(models, { signal: controller.signal });
+      if (!active) {
+        return;
+      }
+      setSizes(previous => {
+        const current = new Set(
+          models.map(model => smallestDownloadKey(model.id, model.parameters))
+        );
+        const next = new Map([...previous].filter(([key]) => current.has(key)));
+        for (const [key, value] of results) {
+          next.set(key, value);
+        }
+        return next;
+      });
+    };
+    void run();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [enabled, models, scope]);
+
+  return sizes;
 }

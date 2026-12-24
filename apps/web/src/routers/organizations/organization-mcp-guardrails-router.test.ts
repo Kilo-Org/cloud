@@ -1639,14 +1639,14 @@ describe('organization guardrails router', () => {
       const query = captured.find(
         candidate =>
           candidate.text.includes('organization_mcp_connect_events') &&
-          candidate.text.includes('max(')
+          candidate.text.includes('paged_connections')
       );
       if (!query) throw new Error('listConnections query was not captured');
       expect(query.text).toMatch(/INNER JOIN LATERAL/i);
       expect(query.text).not.toMatch(
         /array_agg\s*\([^)]*\b(?:target|server_name)\b[^)]*order\s+by/i
       );
-      expect(query.text).toMatch(/created_at"?\s*(?:<=|<)\s*paged_connections\.last_seen_at/);
+      expect(query.text).toMatch(/WITH RECURSIVE/i);
 
       type PlanNode = {
         'Node Type'?: string;
@@ -1687,10 +1687,135 @@ describe('organization guardrails router', () => {
         nodes.some(
           node =>
             node['Relation Name'] === 'organization_mcp_connect_events' &&
-            node['Index Name'] === 'IDX_org_mcp_connect_events_org_identity' &&
             /^Index (Only )?Scan$/.test(node['Node Type'] ?? '')
         )
       ).toBe(true);
+      expect(
+        nodes.some(
+          node =>
+            node['Relation Name'] === 'organization_mcp_connect_events' &&
+            node['Index Name'] === 'IDX_org_mcp_connect_events_org_identity_decision_client_created'
+        )
+      ).toBe(true);
+    });
+
+    it('bounds connection list work by distinct groups instead of historical events', async () => {
+      const groupCount = 60;
+      const eventsPerGroup = 100;
+      const totalEvents = groupCount * eventsPerGroup;
+      const baseTime = Date.UTC(2026, 9, 1);
+      const values: NewOrganizationMcpConnectEvent[] = [];
+      for (let i = 0; i < groupCount; i++) {
+        const suffix = String(i).padStart(2, '0');
+        for (let j = 0; j < eventsPerGroup; j++) {
+          values.push(
+            event({
+              decision: 'denied',
+              identity_key: `npm:bulk-${suffix}`,
+              target: { kind: 'package', ecosystem: 'npm', identifier: `bulk-${suffix}` },
+              server_name: `server-${suffix}`,
+              client: 'cli',
+              created_at: new Date(baseTime + i * 60_000 - j * 1_000).toISOString(),
+            })
+          );
+        }
+      }
+      await db.insert(organization_mcp_connect_events).values(values);
+      await pool.query('ANALYZE organization_mcp_connect_events');
+
+      type CapturedQuery = { text: string; params: unknown[] };
+      type PlanNode = {
+        'Node Type'?: string;
+        'Relation Name'?: string;
+        'Actual Rows'?: number;
+        'Actual Loops'?: number;
+        Plans?: PlanNode[];
+      };
+      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
+        if (Array.isArray(value)) {
+          for (const item of value) collectPlanNodes(item, nodes);
+          return nodes;
+        }
+        if (value === null || typeof value !== 'object') return nodes;
+        const record = value as Record<string, unknown>;
+        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'Node Type') collectPlanNodes(child, nodes);
+        }
+        return nodes;
+      };
+
+      const caller = await createCallerForUser(owner.id);
+      for (const filters of [{}, { decision: 'denied' as const }, { client: 'cli' }]) {
+        const originalQuery = pool.query.bind(pool);
+        const captured: CapturedQuery[] = [];
+        const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+          const [config, queryValues] = args;
+          let text = '';
+          let params: unknown[] = [];
+          if (typeof config === 'string') {
+            text = config;
+            if (Array.isArray(queryValues)) params = queryValues;
+          } else if (config && typeof config === 'object') {
+            const queryConfig = config as { text?: string; values?: unknown[] };
+            text = queryConfig.text ?? '';
+            params = Array.isArray(queryValues) ? queryValues : (queryConfig.values ?? []);
+          }
+          captured.push({ text, params });
+          return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+        }) as unknown as typeof pool.query);
+
+        let result: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>>;
+        try {
+          result = await caller.organizations.mcpGuardrails.listConnections({
+            organizationId,
+            ...filters,
+          });
+        } finally {
+          querySpy.mockRestore();
+        }
+
+        expect(result.connections).toHaveLength(50);
+        expect(result.nextCursor).toBe(50);
+        expect(
+          result.connections.every(
+            connection =>
+              connection.clients.join(',') === 'cli' &&
+              connection.allowedUsers === 0 &&
+              connection.deniedUsers === 1
+          )
+        ).toBe(true);
+
+        const query = captured.find(
+          candidate =>
+            candidate.text.includes('organization_mcp_connect_events') &&
+            candidate.text.includes('paged_connections')
+        );
+        if (!query) throw new Error('listConnections query was not captured');
+
+        const explainClient = await pool.connect();
+        let explain: { rows: Record<string, unknown>[] };
+        try {
+          await explainClient.query('BEGIN');
+          await explainClient.query('SET LOCAL enable_seqscan = off');
+          explain = await explainClient.query({
+            text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+            values: query.params,
+          });
+          await explainClient.query('ROLLBACK');
+        } finally {
+          explainClient.release();
+        }
+        const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        const workCount = collectPlanNodes(parsed)
+          .filter(node => node['Relation Name'] === 'organization_mcp_connect_events')
+          .reduce(
+            (total, node) => total + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1),
+            0
+          );
+        expect(workCount).toBeLessThan(totalEvents / 2);
+      }
     });
 
     it('lists the users behind a server with their names', async () => {

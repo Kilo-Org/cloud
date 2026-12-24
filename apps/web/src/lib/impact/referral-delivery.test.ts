@@ -1177,10 +1177,10 @@ describe('queued outbox dispatch locking and batching', () => {
     expect(executedQueries[0]).toContain('RETURNING report.id');
   });
 
-  test('dispatches claimed conversion reports without per-report findFirst point reads', async () => {
+  test('dispatches claimed conversion reports with one batched completion update', async () => {
     const { sendImpactConversionPayload } = jest.requireMock('@/lib/impact');
     const dialect = new PgDialect();
-    const executedQueries: string[] = [];
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
     const payload = {
       CampaignId: 'campaign-1',
       ActionTrackerId: 42,
@@ -1188,7 +1188,9 @@ describe('queued outbox dispatch locking and batching', () => {
       OrderId: 'order-1',
     };
     mockExecute.mockImplementation(async (query: unknown) => {
-      executedQueries.push(dialect.sqlToQuery(query as SQL).sql);
+      const { sql: querySql, params } = dialect.sqlToQuery(query as SQL);
+      executed.push({ sql: querySql, params });
+      if (executed.length > 1) return { rows: [] };
       return {
         rows: [
           {
@@ -1210,8 +1212,14 @@ describe('queued outbox dispatch locking and batching', () => {
             request_payload: payload,
           },
           {
-            id: 'report-invalid',
+            id: 'report-skipped',
             conversion_id: 'conv-4',
+            attempt_count: 0,
+            request_payload: payload,
+          },
+          {
+            id: 'report-invalid',
+            conversion_id: 'conv-5',
             attempt_count: 0,
             request_payload: null,
           },
@@ -1234,40 +1242,174 @@ describe('queued outbox dispatch locking and batching', () => {
         statusCode: 400,
         responseBody: 'bad request',
         error: 'bad request',
-      });
+      })
+      .mockResolvedValueOnce({ ok: true, skipped: 'unconfigured' });
 
     const summary = await dispatchQueuedImpactConversionReports({ limit: 10 });
 
-    expect(summary).toEqual({ claimed: 4, delivered: 1, retried: 1, failed: 2 });
-    expect(executedQueries[0]).toContain(
+    expect(summary).toEqual({ claimed: 5, delivered: 2, retried: 1, failed: 2 });
+    expect(executed).toHaveLength(2);
+    expect(executed[0]?.sql).toContain(
       'RETURNING report.id, report.conversion_id, report.request_payload, report.attempt_count'
     );
+    expect(executed[1]?.sql).toContain('UPDATE');
+    expect(executed[1]?.sql).toContain('FROM (');
+    expect(executed[1]?.sql).toContain('VALUES');
+    expect(executed[1]?.sql).toContain(
+      'WHEN v.set_attempt_count THEN v.attempt_count ELSE report.attempt_count'
+    );
+    expect(executed[1]?.sql).toContain(
+      'WHEN v.set_next_retry_at THEN v.next_retry_at ELSE report.next_retry_at'
+    );
+    expect(executed[1]?.sql).toContain(
+      'WHEN v.set_delivered_at THEN v.delivered_at ELSE report.delivered_at'
+    );
+    expect(executed[1]?.sql).toContain(
+      'WHEN v.set_response_status_code THEN v.response_status_code ELSE report.response_status_code'
+    );
+    expect(executed[1]?.sql).toContain('updated_at = now()');
     expect(mockFindFirst).not.toHaveBeenCalled();
-    expect(sendImpactConversionPayload).toHaveBeenCalledTimes(3);
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        state: ImpactConversionReportState.Delivered,
-        attempt_count: 2,
-      })
+    expect(sendImpactConversionPayload).toHaveBeenCalledTimes(4);
+    expect(mockUpdateSet).not.toHaveBeenCalled();
+
+    const params = executed[1]?.params ?? [];
+    const row = (index: number) => params.slice(index * 11, (index + 1) * 11);
+
+    const delivered = row(0);
+    expect(delivered[1]).toBe(ImpactConversionReportState.Delivered);
+    expect(delivered.slice(2, 4)).toEqual([true, 2]);
+    expect(delivered.slice(4, 6)).toEqual([true, null]);
+    expect(delivered[6]).toBe(true);
+    expect(typeof delivered[7]).toBe('string');
+    expect(delivered.slice(8, 10)).toEqual([true, null]);
+
+    const retried = row(1);
+    expect(retried[1]).toBe(ImpactConversionReportState.Retrying);
+    expect(retried.slice(2, 4)).toEqual([true, 3]);
+    expect(retried[6]).toBe(false);
+    expect(retried[8]).toBe(true);
+    expect(retried[9]).toBe(503);
+
+    const failed = row(2);
+    expect(failed[1]).toBe(ImpactConversionReportState.Failed);
+    expect(failed.slice(2, 4)).toEqual([true, 1]);
+    expect(failed.slice(4, 6)).toEqual([true, null]);
+    expect(failed[6]).toBe(false);
+    expect(failed[8]).toBe(true);
+    expect(failed[9]).toBe(400);
+
+    const skipped = row(3);
+    expect(skipped[1]).toBe(ImpactConversionReportState.Failed);
+    expect(skipped.slice(2, 4)).toEqual([true, 1]);
+    expect(skipped.slice(4, 6)).toEqual([true, null]);
+    expect(skipped[6]).toBe(true);
+    expect(skipped[7]).toBeNull();
+    expect(skipped[8]).toBe(true);
+    expect(skipped[9]).toBeNull();
+
+    const invalid = row(4);
+    expect(invalid[1]).toBe(ImpactConversionReportState.Failed);
+    expect(invalid[2]).toBe(false);
+    expect(invalid[4]).toBe(false);
+    expect(invalid[6]).toBe(false);
+    expect(invalid[8]).toBe(false);
+    expect(JSON.parse(String(invalid[10]))).toEqual({ error: 'missing_request_payload' });
+  });
+
+  test('dispatches claimed conversion reports concurrently capped at 10', async () => {
+    const { sendImpactConversionPayload } = jest.requireMock('@/lib/impact');
+    const payload = {
+      CampaignId: 'campaign-1',
+      ActionTrackerId: 42,
+      EventDate: '2026-01-01T00:00:00.000Z',
+      OrderId: 'order-1',
+    };
+    const rows = Array.from({ length: 12 }, (_, index) => ({
+      id: `report-${index}`,
+      conversion_id: `conv-${index}`,
+      attempt_count: 0,
+      request_payload: payload,
+    }));
+    let executeCount = 0;
+    mockExecute.mockImplementation(async () => {
+      executeCount++;
+      return executeCount === 1 ? { rows } : { rows: [] };
+    });
+    let resolveGate: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      resolveGate = resolve;
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    sendImpactConversionPayload.mockReset();
+    sendImpactConversionPayload.mockImplementation(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await gate;
+      inFlight--;
+      return { ok: true, delivery: 'accepted', responseBody: 'accepted' };
+    });
+
+    const dispatchPromise = dispatchQueuedImpactConversionReports({ limit: 12 });
+    for (let attempt = 0; attempt < 50 && inFlight < 10; attempt++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+
+    expect(inFlight).toBe(10);
+    resolveGate();
+    await expect(dispatchPromise).resolves.toEqual({
+      claimed: 12,
+      delivered: 12,
+      retried: 0,
+      failed: 0,
+    });
+    expect(maxInFlight).toBe(10);
+    expect(sendImpactConversionPayload).toHaveBeenCalledTimes(12);
+    expect(mockUpdateSet).not.toHaveBeenCalled();
+    expect(executeCount).toBe(2);
+  });
+
+  test('persists conversion completions before rethrowing unexpected rejections', async () => {
+    const { sendImpactConversionPayload } = jest.requireMock('@/lib/impact');
+    const dialect = new PgDialect();
+    const executed: Array<{ sql: string; params: unknown[] }> = [];
+    const payload = {
+      CampaignId: 'campaign-1',
+      ActionTrackerId: 42,
+      EventDate: '2026-01-01T00:00:00.000Z',
+      OrderId: 'order-1',
+    };
+    mockExecute.mockImplementation(async (query: unknown) => {
+      executed.push(dialect.sqlToQuery(query as SQL));
+      if (executed.length > 1) return { rows: [] };
+      return {
+        rows: [
+          {
+            id: 'report-invalid',
+            conversion_id: 'conv-1',
+            attempt_count: 0,
+            request_payload: null,
+          },
+          {
+            id: 'report-throws',
+            conversion_id: 'conv-2',
+            attempt_count: 0,
+            request_payload: payload,
+          },
+        ],
+      };
+    });
+    sendImpactConversionPayload.mockReset();
+    sendImpactConversionPayload.mockRejectedValueOnce(new Error('unexpected dispatch failure'));
+
+    await expect(dispatchQueuedImpactConversionReports({ limit: 10 })).rejects.toThrow(
+      'unexpected dispatch failure'
     );
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        state: ImpactConversionReportState.Retrying,
-        attempt_count: 3,
-      })
-    );
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        state: ImpactConversionReportState.Failed,
-        attempt_count: 1,
-      })
-    );
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        state: ImpactConversionReportState.Failed,
-        response_payload: { error: 'missing_request_payload' },
-      })
-    );
+    expect(executed).toHaveLength(2);
+    expect(executed[1]?.sql).toContain('UPDATE');
+    expect(executed[1]?.params[1]).toBe(ImpactConversionReportState.Failed);
+    expect(executed[1]?.params[0]).toBe('report-invalid');
+    expect(mockUpdateSet).not.toHaveBeenCalled();
   });
 });
 

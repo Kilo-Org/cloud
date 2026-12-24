@@ -73,6 +73,7 @@ import { clearCacheScopeForSignOut, readCachedUserId } from '@/lib/persist/read-
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
+import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
 import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
@@ -130,6 +131,7 @@ function clearAccountPreferences(): void {
   clearCondenseToolCallsPreference();
   clearCollapsedConnectCtasPreference();
   clearToolSummaryTranslationPreference();
+  clearGatewayTranscriptionPreference();
 }
 
 /**

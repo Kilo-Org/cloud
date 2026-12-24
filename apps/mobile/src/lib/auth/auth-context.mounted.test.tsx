@@ -48,6 +48,7 @@ const hoisted = vi.hoisted(() => {
     writeSignedOutSnapshotAndEnd: vi.fn<() => void>(),
     clearSessionScopedState: vi.fn<() => Promise<void>>(),
     clearToolSummaryTranslationPreference: vi.fn<() => void>(),
+    clearGatewayTranscriptionPreference: vi.fn<() => void>(),
     setMobileGrantRefusedHandler: vi.fn((handler: (epoch: number) => Promise<void>) => {
       state.refusedHandler = handler;
       return () => {
@@ -194,6 +195,9 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () =>
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', () => ({
   clearToolSummaryTranslationPreference: hoisted.clearToolSummaryTranslationPreference,
+}));
+vi.mock('@/lib/voice-input/gateway/gateway-transcription-preference', () => ({
+  clearGatewayTranscriptionPreference: hoisted.clearGatewayTranscriptionPreference,
 }));
 vi.mock('@/lib/session-attention', () => ({
   clearSessionAttentionForSignOut: vi.fn(() => Promise.resolve(undefined)),
@@ -450,6 +454,7 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
     expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
     expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
+    expect(hoisted.clearGatewayTranscriptionPreference).toHaveBeenCalledTimes(1);
   });
 
   it('starts SSH session teardown before awaiting optional analytics flush on sign-out', async () => {
@@ -541,6 +546,7 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.metadata.has(SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.metadata.has(LIVE_SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearGatewayTranscriptionPreference).toHaveBeenCalledTimes(1);
   });
 
   it('drops the previous account’s translated tool text before the new grant is stored', async () => {

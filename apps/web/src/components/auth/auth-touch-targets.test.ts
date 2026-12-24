@@ -17,6 +17,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DeviceAuthClient as DeviceAuthClientType } from '@/app/device-auth/DeviceAuthClient';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
 import type { ProdNonSSOAuthProviders as ProdNonSSOAuthProvidersType } from '@/lib/auth/provider-metadata';
 import type { AuthErrorNotification as AuthErrorNotificationType } from './AuthErrorNotification';
 import type { MagicLinkSentConfirmation as MagicLinkSentConfirmationType } from './MagicLinkSentConfirmation';
@@ -321,9 +322,7 @@ describe('sign-in touch targets', () => {
       'SIGNUP-RATE-LIMITED',
       'SIGNUP-STEP-UP',
       'EMAIL-ALREADY-USED',
-      'EMAIL-INVALID-FORMAT',
-      'EMAIL-MUST-BE-LOWERCASE',
-      'EMAIL-CANNOT-CONTAIN-PLUS',
+      ...Object.values(MAGIC_LINK_EMAIL_ERRORS),
       'EMAIL-REQUIRED',
       'untrusted-query-error',
     ];

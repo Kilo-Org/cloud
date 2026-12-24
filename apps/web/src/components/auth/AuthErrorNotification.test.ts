@@ -1,7 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AuthErrorNotification } from './AuthErrorNotification';
+import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
+import { AuthErrorNotification, MAGIC_LINK_EMAIL_ERROR_COPY } from './AuthErrorNotification';
 
 // The component's JSX compiles to `React.createElement`, and Next supplies the
 // binding its own build; here it comes from the test.
@@ -62,6 +63,22 @@ describe('AuthErrorNotification', () => {
     expect(html).toContain('Sign in again to change your sign-in methods.');
     expect(html).not.toContain('>Sign in again</button>');
   });
+
+  test('keys magic-link email error copy by every canonical code', () => {
+    expect(Object.keys(MAGIC_LINK_EMAIL_ERROR_COPY).sort()).toEqual(
+      Object.values(MAGIC_LINK_EMAIL_ERRORS).sort()
+    );
+  });
+
+  test.each(Object.values(MAGIC_LINK_EMAIL_ERRORS))(
+    'renders the invalid-email notice for %s',
+    error => {
+      const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
+
+      expect(html).toContain('Invalid Email');
+      expect(html).not.toContain('Oops! Something went wrong trying to log in.');
+    }
+  );
 
   test.each([
     ['SIGN-OUT-REQUIRED', 'Error'],

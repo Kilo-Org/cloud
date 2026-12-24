@@ -56,6 +56,38 @@ function callerAbortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
 }
 
+function cancelUnreadBody(body: ReadableStream<Uint8Array> | null, bodyUsed: boolean): void {
+  if (!body || bodyUsed || body.locked) return;
+  void body.cancel().catch(() => {});
+}
+
+function cancelUnreadRequestBody(request: Request): void {
+  cancelUnreadBody(request.body, request.bodyUsed);
+}
+
+async function cleanRejectedResponse(
+  response: Response,
+  forwardedRequest: Request,
+  uploadController: AbortController
+): Promise<Response> {
+  const body = forwardedRequest.body;
+  if (body?.locked) {
+    if (response.status >= 400 && response.body) {
+      const buffered = await response.arrayBuffer();
+      uploadController.abort();
+      return new Response(buffered, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+    uploadController.abort();
+    return response;
+  }
+  cancelUnreadBody(body, forwardedRequest.bodyUsed);
+  return response;
+}
+
 async function forwardWithTimeout(
   request: Request,
   timeoutMs: number,
@@ -65,8 +97,13 @@ async function forwardWithTimeout(
   callerSignal.throwIfAborted();
 
   const timeoutController = new AbortController();
+  const uploadController = new AbortController();
   const timeoutError = new DOMException('Isolated outbound timed out', 'TimeoutError');
-  const combinedSignal = AbortSignal.any([callerSignal, timeoutController.signal]);
+  const combinedSignal = AbortSignal.any([
+    callerSignal,
+    timeoutController.signal,
+    uploadController.signal,
+  ]);
   const forwardedRequest = new Request(request, { signal: combinedSignal });
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,6 +127,7 @@ async function forwardWithTimeout(
   } catch (error) {
     clearTimeout(timer);
     if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
     throw error;
   }
   // A blackholed backend can still settle after we stop waiting for headers.
@@ -99,6 +137,8 @@ async function forwardWithTimeout(
     const response = await Promise.race([operation, timeout, aborted]);
     clearTimeout(timer);
     if (onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+    if (response.status >= 300)
+      return await cleanRejectedResponse(response, forwardedRequest, uploadController);
     return response;
   } catch (error) {
     clearTimeout(timer);
@@ -108,9 +148,14 @@ async function forwardWithTimeout(
       () => {}
     );
     if (callerSignal.aborted) {
+      cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
       throw error === timeoutError ? callerAbortReason(callerSignal) : error;
     }
-    if (timedOut || error === timeoutError) return outboundTimeout();
+    if (timedOut || error === timeoutError) {
+      cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
+      return outboundTimeout();
+    }
+    cancelUnreadBody(forwardedRequest.body, forwardedRequest.bodyUsed);
     throw error;
   }
 }
@@ -164,8 +209,10 @@ export async function isolatedRepositoryOutbound(input: {
     url.port ||
     url.href !== `${url.origin}${url.pathname}${url.search}` ||
     (host !== null && host !== url.host)
-  )
+  ) {
+    cancelUnreadRequestBody(request);
     return destinationDenied();
+  }
 
   const path = url.pathname;
   const authorization = request.headers.get('Authorization');
@@ -189,14 +236,17 @@ export async function isolatedRepositoryOutbound(input: {
           request.headers.get('Content-Type') === 'application/x-git-upload-pack-request')
       )
     ) {
+      cancelUnreadRequestBody(request);
       return destinationDenied();
     }
     // Smart HTTP asks the credential helper only after a challenge; never probe GitHub anonymously.
-    if (authorization === null)
+    if (authorization === null) {
+      cancelUnreadRequestBody(request);
       return new Response('Managed GitHub credentials required', {
         status: 401,
         headers: { 'WWW-Authenticate': 'Basic realm="GitHub"', 'Cache-Control': 'no-store' },
       });
+    }
     const headers = requiredHeaders(request.headers, [
       'Authorization',
       'Content-Type',
@@ -204,16 +254,14 @@ export async function isolatedRepositoryOutbound(input: {
       'Git-Protocol',
       'User-Agent',
     ]);
-    response = await handleManagedScmOutbound(
-      new Request(request, { headers, redirect: 'manual' }),
-      env,
-      {
-        containerId,
-        credentialTarget: 'sandbox',
-        executionCtx: ctx,
-        requireReadOnlyGitHub: true,
-      }
-    );
+    const managedRequest = new Request(request, { headers, redirect: 'manual' });
+    response = await handleManagedScmOutbound(managedRequest, env, {
+      containerId,
+      credentialTarget: 'sandbox',
+      executionCtx: ctx,
+      requireReadOnlyGitHub: true,
+    });
+    if (response.status >= 300) cancelUnreadRequestBody(managedRequest);
   } else {
     const workerOrigin = isolatedRepositoryWorkerOrigin(env.WORKER_URL);
     const controlPath = `/sandbox-control/${encodeURIComponent(sandboxId)}`;
@@ -222,8 +270,10 @@ export async function isolatedRepositoryOutbound(input: {
       path === controlPath &&
       method === 'GET' &&
       isWebSocketUpgrade(request);
-    if (url.search !== '' || authorization === null || (upgrade && !control))
+    if (url.search !== '' || authorization === null || (upgrade && !control)) {
+      cancelUnreadRequestBody(request);
       return destinationDenied();
+    }
 
     const sessionSync =
       url.origin === CLOUD_AGENT_SESSION_SYNC_ORIGIN &&
@@ -241,10 +291,20 @@ export async function isolatedRepositoryOutbound(input: {
       (inference ||
         (method === 'GET' && (modelCatalogPath.test(path) || runtimeBackendRead.test(path))) ||
         (method === 'POST' && sessionIngestWrite.test(path)));
-    if (!control && !startup && !runtime && !sessionSync) return destinationDenied();
-    const handle = /^Bearer ([A-Za-z0-9._-]+)$/.exec(authorization)?.[1];
-    if ((runtime || sessionSync) && (!handle || !isUtsRuntimeHandle(handle)))
+    if (!control && !startup && !runtime && !sessionSync) {
+      cancelUnreadRequestBody(request);
       return destinationDenied();
+    }
+    const handle = /^Bearer ([A-Za-z0-9._-]+)$/.exec(authorization)?.[1];
+    if ((runtime || sessionSync) && (!handle || !isUtsRuntimeHandle(handle))) {
+      cancelUnreadRequestBody(request);
+      return destinationDenied();
+    }
+    const sessionSyncBinding = env.SESSION_SYNC;
+    if (sessionSync && !sessionSyncBinding) {
+      cancelUnreadRequestBody(request);
+      return new Response('Session Sync unavailable', { status: 503 });
+    }
 
     const headers = requiredHeaders(request.headers, [
       'Authorization',
@@ -279,7 +339,10 @@ export async function isolatedRepositoryOutbound(input: {
     let forwarded: Request;
     if (inference) {
       const body = await isolatedInferenceBody(request);
-      if (body === null) return destinationDenied();
+      if (body === null) {
+        cancelUnreadRequestBody(request);
+        return destinationDenied();
+      }
       const target = new URL(`${ISOLATED_REPOSITORY_INFERENCE_PREFIX}/${inference}`, url.origin);
       forwarded = new Request(target, {
         method,
@@ -293,10 +356,8 @@ export async function isolatedRepositoryOutbound(input: {
     }
     if (runtime || sessionSync)
       forwarded = await withRuntimeProxyOrigin(forwarded, env, containerId, ctx);
-    const sessionSyncBinding = env.SESSION_SYNC;
     let dispatch: (candidate: Request) => Promise<Response>;
-    if (sessionSync) {
-      if (!sessionSyncBinding) return new Response('Session Sync unavailable', { status: 503 });
+    if (sessionSync && sessionSyncBinding) {
       dispatch = candidate => sessionSyncBinding.fetch(candidate);
     } else {
       dispatch = candidate => fetch(candidate);

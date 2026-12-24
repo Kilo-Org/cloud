@@ -788,6 +788,166 @@ describe('isolated repository egress boundary', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  const streamingRequest = (
+    url: string,
+    init: RequestInit & { headers?: HeadersInit } = {},
+    withAuthorization = true
+  ): { request: Request; canceled: ReturnType<typeof vi.fn> } => {
+    const canceled = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      cancel: canceled,
+    });
+    const request = new Request(url, {
+      method: 'POST',
+      ...init,
+      body,
+      duplex: 'half',
+      headers: {
+        ...(withAuthorization ? { Authorization: runtimeAuthorization } : {}),
+        'Content-Type': 'application/json',
+        ...init.headers,
+      },
+    } as RequestInit);
+    return { request, canceled };
+  };
+
+  const expectRequestCanceled = async (canceled: ReturnType<typeof vi.fn>) => {
+    // Reconstructing a Request wraps its body stream, so cancellation can propagate on a later tick.
+    for (let attempt = 0; attempt < 20 && canceled.mock.calls.length === 0; attempt++) {
+      await new Promise<void>(resolve => process.nextTick(resolve));
+    }
+    expect(canceled).toHaveBeenCalledTimes(1);
+  };
+
+  it('cancels unread request bodies on early policy, credential and binding rejections', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+
+    const denied = streamingRequest('https://github.com/owner/other.git/git-upload-pack');
+    expect((await worker.fetch(denied.request)).status).toBe(403);
+    const challenge = streamingRequest(
+      'https://github.com/owner/repo.git/git-upload-pack',
+      { headers: { 'Content-Type': 'application/x-git-upload-pack-request' } },
+      false
+    );
+    expect((await worker.fetch(challenge.request)).status).toBe(401);
+    const missingBinding = streamingRequest(
+      'https://session-sync.kiloapps.io/v1/sessions/ses_synthetic',
+      { method: 'PUT' }
+    );
+    expect((await worker.fetch(missingBinding.request)).status).toBe(503);
+    const inferenceType = streamingRequest(`${workerUrl}/api/openrouter/chat/completions`, {
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    expect((await worker.fetch(inferenceType.request)).status).toBe(403);
+    const inferenceEncoding = streamingRequest(`${workerUrl}/api/openrouter/chat/completions`, {
+      headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+    });
+    expect((await worker.fetch(inferenceEncoding.request)).status).toBe(403);
+
+    await expectRequestCanceled(denied.canceled);
+    await expectRequestCanceled(challenge.canceled);
+    await expectRequestCanceled(missingBinding.canceled);
+    await expectRequestCanceled(inferenceType.canceled);
+    await expectRequestCanceled(inferenceEncoding.canceled);
+    expect(upstream).not.toHaveBeenCalled();
+
+    vi.mocked(handleManagedScmOutbound).mockResolvedValueOnce(
+      new Response('managed rejection', { status: 403 })
+    );
+    const managed = streamingRequest('https://github.com/owner/repo.git/git-upload-pack', {
+      headers: { 'Content-Type': 'application/x-git-upload-pack-request' },
+    });
+    expect((await worker.fetch(managed.request)).status).toBe(403);
+    await expectRequestCanceled(managed.canceled);
+  });
+
+  it('cancels unread request bodies on disallowed redirects, timeouts and upstream rejections', async () => {
+    const redirect = vi.fn(
+      async (_request: Request) =>
+        new Response(null, { status: 302, headers: { Location: 'https://unapproved.test/' } })
+    );
+    vi.stubGlobal('fetch', redirect);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const rejectedRedirect = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    expect((await worker.fetch(rejectedRedirect.request)).status).toBe(403);
+    await expectRequestCanceled(rejectedRedirect.canceled);
+
+    vi.useFakeTimers();
+    const pending = vi.fn((_request: Request) => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', pending);
+    const timedOut = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const timedOutResponse = worker.fetch(timedOut.request);
+    await vi.advanceTimersByTimeAsync(ISOLATED_OUTBOUND_TIMEOUT_MS + 1);
+    expect((await timedOutResponse).status).toBe(504);
+    vi.useRealTimers();
+    await expectRequestCanceled(timedOut.canceled);
+
+    const rejecting = vi.fn(
+      async (_request: Request) => new Response('upstream rejected', { status: 422 })
+    );
+    vi.stubGlobal('fetch', rejecting);
+    const rejected = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const rejectedResponse = await worker.fetch(rejected.request);
+    expect(rejectedResponse.status).toBe(422);
+    expect(await rejectedResponse.text()).toBe('upstream rejected');
+    await expectRequestCanceled(rejected.canceled);
+  });
+
+  it('aborts an active upload on upstream rejection after buffering the error response', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      // Lock the streaming request body as an active upload pump would.
+      request.body?.getReader();
+      return new Response('quota exceeded', {
+        status: 429,
+        headers: { 'Retry-After': '30', 'X-Error-Code': 'quota' },
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(response.headers.get('X-Error-Code')).toBe('quota');
+    expect(await response.text()).toBe('quota exceeded');
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
+
+  it('aborts an active upload on a disallowed redirect', async () => {
+    let forwarded: Request | undefined;
+    const upstream = vi.fn(async (request: Request) => {
+      forwarded = request;
+      request.body?.getReader();
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'https://unapproved.test/' },
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const { request, canceled } = streamingRequest(`${workerUrl}/api/session`, {
+      headers: { Authorization: `Bearer ${runtimeHandle}` },
+    });
+    const response = await worker.fetch(request);
+    expect(response.status).toBe(403);
+    expect(response.headers.has('Location')).toBe(false);
+    expect(forwarded?.signal.aborted).toBe(true);
+    expect(canceled).not.toHaveBeenCalled();
+  });
 });
 
 function auditFixture() {

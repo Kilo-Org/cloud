@@ -83,6 +83,9 @@ public final class TerminalEmulator {
     /** Maximum numeric value accepted for a single CSI parameter to avoid overflow and unbounded loops. */
     private static final int MAX_ESCAPE_PARAMETER_VALUE = 65535;
 
+    /** Maximum cumulative characters emitted by CSI REP within a single append() call. */
+    private static final int MAX_REP_EMISSIONS_PER_APPEND = 65536;
+
     /** Needs to be large enough to contain reasonable OSC 52 pastes. */
     private static final int MAX_OSC_STRING_LENGTH = 8192;
 
@@ -251,6 +254,7 @@ public final class TerminalEmulator {
     private byte mUtf8ToFollow, mUtf8Index;
     private final byte[] mUtf8InputBuffer = new byte[4];
     private int mLastEmittedCodePoint = -1;
+    private int mRepEmittedThisAppend;
 
     public final TerminalColors mColors = new TerminalColors();
 
@@ -476,6 +480,7 @@ public final class TerminalEmulator {
      * @param length the number of bytes in the array to process
      */
     public void append(byte[] buffer, int length) {
+        mRepEmittedThisAppend = 0;
         for (int i = 0; i < length; i++)
             processByte(buffer[i]);
     }
@@ -1607,7 +1612,11 @@ public final class TerminalEmulator {
                 break;
             case 'b': // Repeat the preceding graphic character Ps times (REP).
                 if (mLastEmittedCodePoint == -1) break;
-                final int numRepeat = Math.min(getArg0(1), Math.max(0, mColumns * mRows));
+                final int screenCells = Math.max(0, mColumns * mRows);
+                final int perAppendBudget = Math.min(MAX_REP_EMISSIONS_PER_APPEND, screenCells * 2);
+                final int remainingBudget = Math.max(0, perAppendBudget - mRepEmittedThisAppend);
+                final int numRepeat = Math.min(getArg0(1), Math.min(screenCells, remainingBudget));
+                mRepEmittedThisAppend += numRepeat;
                 for (int i = 0; i < numRepeat; i++) emitCodePoint(mLastEmittedCodePoint);
                 break;
             case 'c': // Primary Device Attributes (http://www.vt100.net/docs/vt510-rm/DA1) if argument is missing or zero.

@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use russh_sftp::client::SftpSession;
+use async_trait::async_trait;
+use russh_sftp::client::RawSftpSession;
+use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::error::{SshError, local_io, sftp_error, sftp_io};
+use crate::error::{SshError, local_io, sftp_error};
 use crate::sftp::{CancelToken, TransferProgress};
 
 /// Bytes moved per read and per write request.
@@ -20,18 +22,52 @@ const STAGING_SUFFIX: &str = ".part";
 /// Hard ceiling on bytes written by a single SFTP download into the app sandbox.
 const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TransferLimits {
+    pub(crate) read_len: u32,
+    pub(crate) write_len: u32,
+}
+
+#[async_trait]
+trait DownloadSource {
+    async fn read_chunk(&mut self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError>;
+}
+
+struct RawSftpDownloadSource<'a> {
+    session: &'a RawSftpSession,
+    handle: &'a str,
+    remote: &'a str,
+}
+
+#[async_trait]
+impl DownloadSource for RawSftpDownloadSource<'_> {
+    async fn read_chunk(&mut self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
+        match self.session.read(self.handle, offset, max_len).await {
+            Ok(data) => Ok(data.data),
+            Err(russh_sftp::client::error::Error::Status(status))
+                if status.status_code == StatusCode::Eof =>
+            {
+                Ok(Vec::new())
+            }
+            Err(error) => Err(sftp_error(self.remote, error)),
+        }
+    }
+}
+
 /// Copies a remote file into the app sandbox.
 pub(crate) async fn download(
-    session: &SftpSession,
+    session: &RawSftpSession,
+    limits: TransferLimits,
     remote: &str,
     local: &Path,
     progress: Option<Arc<dyn TransferProgress>>,
     cancel: &CancelToken,
 ) -> Result<u64, SshError> {
     let attributes = session
-        .metadata(remote.to_string())
+        .stat(remote.to_string())
         .await
-        .map_err(|error| sftp_error(remote, error))?;
+        .map_err(|error| sftp_error(remote, error))?
+        .attrs;
     if let Some(expected) = attributes.size
         && expected > MAX_DOWNLOAD_BYTES
     {
@@ -47,22 +83,44 @@ pub(crate) async fn download(
         .map_err(|error| local_io(&staged, error))?;
 
     let result = async {
-        let mut source = session
-            .open(remote.to_string())
+        let handle = session
+            .open(remote.to_string(), OpenFlags::READ, FileAttributes::empty())
             .await
-            .map_err(|error| sftp_error(remote, error))?;
+            .map_err(|error| sftp_error(remote, error))?
+            .handle;
+        let chunk_len = limits.read_len.min(CHUNK_BYTES as u32).max(1);
+        let mut source = RawSftpDownloadSource {
+            session,
+            handle: &handle,
+            remote,
+        };
         let mut reporter = Reporter::new(progress, attributes.size);
-        copy_download_bounded(
+        let copy_result = copy_download_bounded(
             &mut source,
             &mut target,
             &staged,
             remote,
             attributes.size,
             MAX_DOWNLOAD_BYTES,
+            chunk_len,
             &mut reporter,
             cancel,
         )
-        .await
+        .await;
+        let close_result = session
+            .close(handle)
+            .await
+            .map_err(|error| sftp_error(remote, error));
+        match copy_result {
+            Ok(transferred) => {
+                close_result?;
+                Ok(transferred)
+            }
+            Err(error) => {
+                let _ = close_result;
+                Err(error)
+            }
+        }
     }
     .await;
 
@@ -70,18 +128,19 @@ pub(crate) async fn download(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn copy_download_bounded<R, W>(
-    source: &mut R,
+async fn copy_download_bounded<S, W>(
+    source: &mut S,
     target: &mut W,
     staged: &Path,
     remote: &str,
     expected: Option<u64>,
     max_bytes: u64,
+    chunk_len: u32,
     reporter: &mut Reporter,
     cancel: &CancelToken,
 ) -> Result<u64, SshError>
 where
-    R: AsyncRead + Unpin,
+    S: DownloadSource,
     W: AsyncWrite + Unpin,
 {
     if let Some(expected) = expected
@@ -89,26 +148,22 @@ where
     {
         return Err(download_size_limit_error(remote, expected, max_bytes));
     }
-    let mut buffer = vec![0u8; CHUNK_BYTES];
     let mut transferred = 0u64;
 
     loop {
         if cancel.is_cancelled() {
             return Err(SshError::Cancelled);
         }
-        let read = source
-            .read(&mut buffer)
-            .await
-            .map_err(|error| sftp_io(remote, error))?;
-        if read == 0 {
+        let chunk = source.read_chunk(transferred, chunk_len).await?;
+        if chunk.is_empty() {
             break;
         }
-        let next = transferred.saturating_add(read as u64);
+        let next = transferred.saturating_add(chunk.len() as u64);
         if next > max_bytes {
             return Err(download_size_limit_error(remote, next, max_bytes));
         }
         target
-            .write_all(&buffer[..read])
+            .write_all(&chunk)
             .await
             .map_err(|error| local_io(staged, error))?;
         transferred = next;
@@ -171,7 +226,8 @@ async fn finish_download(
 
 /// Copies a file from the app sandbox to the server.
 pub(crate) async fn upload(
-    session: &SftpSession,
+    session: &RawSftpSession,
+    limits: TransferLimits,
     local: &Path,
     remote: &str,
     progress: Option<Arc<dyn TransferProgress>>,
@@ -186,14 +242,20 @@ pub(crate) async fn upload(
         .map_err(|error| local_io(local, error))?
         .len();
     let staged = format!("{remote}{STAGING_SUFFIX}");
-    let mut target = session
-        .create(staged.clone())
+    let handle = session
+        .open(
+            staged.clone(),
+            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+            FileAttributes::empty(),
+        )
         .await
-        .map_err(|error| sftp_error(remote, error))?;
+        .map_err(|error| sftp_error(remote, error))?
+        .handle;
 
-    let result = async {
+    let write_result = async {
         let mut reporter = Reporter::new(progress, Some(total));
-        let mut buffer = vec![0u8; CHUNK_BYTES];
+        let chunk_len = (limits.write_len as usize).clamp(1, CHUNK_BYTES);
+        let mut buffer = vec![0u8; chunk_len];
         let mut transferred = 0u64;
 
         loop {
@@ -207,30 +269,41 @@ pub(crate) async fn upload(
             if read == 0 {
                 break;
             }
-            target
-                .write_all(&buffer[..read])
+            session
+                .write(handle.as_str(), transferred, buffer[..read].to_vec())
                 .await
-                .map_err(|error| sftp_io(&staged, error))?;
+                .map_err(|error| sftp_error(&staged, error))?;
             transferred += read as u64;
             reporter.advance(transferred);
         }
 
-        target
-            .shutdown()
-            .await
-            .map_err(|error| sftp_io(&staged, error))?;
-        session
-            .rename(staged.clone(), remote.to_string())
-            .await
-            .map_err(|error| sftp_error(remote, error))?;
         reporter.finish(transferred);
-
         Ok(transferred)
     }
     .await;
 
+    let close_result = session
+        .close(handle)
+        .await
+        .map_err(|error| sftp_error(&staged, error));
+
+    let result = match write_result {
+        Ok(transferred) => {
+            close_result?;
+            session
+                .rename(staged.clone(), remote.to_string())
+                .await
+                .map_err(|error| sftp_error(remote, error))?;
+            Ok(transferred)
+        }
+        Err(error) => {
+            let _ = close_result;
+            Err(error)
+        }
+    };
+
     if result.is_err() {
-        let _ = session.remove_file(staged).await;
+        let _ = session.remove(staged).await;
     }
 
     result
@@ -370,9 +443,23 @@ mod tests {
         let staged = staging_path(&local);
         tokio::fs::write(&local, b"original").await.unwrap();
 
+        struct SliceSource(Vec<u8>);
+
+        #[async_trait]
+        impl DownloadSource for SliceSource {
+            async fn read_chunk(&mut self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
+                let start = offset as usize;
+                if start >= self.0.len() {
+                    return Ok(Vec::new());
+                }
+                let end = (start + max_len as usize).min(self.0.len());
+                Ok(self.0[start..end].to_vec())
+            }
+        }
+
         // Malicious server reports a small size (or None) but streams past max_bytes.
         let mut target = File::create(&staged).await.unwrap();
-        let mut oversized = std::io::Cursor::new(vec![b'z'; 2048]);
+        let mut oversized = SliceSource(vec![b'z'; 2048]);
         let mut reporter = Reporter::new(None, Some(100));
         let cancel = CancelToken::new();
 
@@ -383,6 +470,7 @@ mod tests {
             "/remote/huge.bin",
             Some(100),
             1024,
+            512,
             &mut reporter,
             &cancel,
         )
@@ -399,7 +487,7 @@ mod tests {
 
         // Exact-limit stream succeeds and replaces destination.
         let mut target = File::create(&staged).await.unwrap();
-        let mut exact = std::io::Cursor::new(vec![b'a'; 1024]);
+        let mut exact = SliceSource(vec![b'a'; 1024]);
         let mut reporter = Reporter::new(None, Some(1024));
         let result = copy_download_bounded(
             &mut exact,
@@ -408,6 +496,7 @@ mod tests {
             "/remote/exact.bin",
             Some(1024),
             1024,
+            512,
             &mut reporter,
             &cancel,
         )

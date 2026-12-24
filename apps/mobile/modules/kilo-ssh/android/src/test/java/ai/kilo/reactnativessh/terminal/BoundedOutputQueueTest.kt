@@ -132,4 +132,36 @@ class BoundedOutputQueueTest {
     assertFalse(closedCalled)
     assertEquals(0, queue.currentPendingBytes())
   }
+
+  @Test
+  fun largeBurstFollowedByCloseFinishesDrainingWhenSourceUnregistersWithoutReset() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+    val closeEvents = mutableListOf<Pair<Int?, String?>>()
+
+    val queue = BoundedOutputQueue(
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { exitStatus, error -> closeEvents.add(exitStatus to error) },
+    )
+
+    // Exceed default 64 KiB drain slice (160 KiB = 3 slices), then close as a
+    // finished shell does right before unregistering (`next == null`).
+    val payload = ByteArray(160 * 1024) { (it and 0xFF).toByte() }
+    queue.enqueue(payload)
+    queue.enqueueClose(0, null)
+
+    var drains = 0
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+      drains++
+      if (drains < 3) {
+        assertTrue("close must not fire before final tail slice drains", closeEvents.isEmpty())
+      }
+    }
+
+    assertEquals(3, drains)
+    assertArrayEquals(payload, delivered.toByteArray())
+    assertEquals(listOf(0 to null), closeEvents)
+  }
 }

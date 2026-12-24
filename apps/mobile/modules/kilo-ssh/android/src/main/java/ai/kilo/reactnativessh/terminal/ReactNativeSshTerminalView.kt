@@ -120,7 +120,6 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     TerminalSourceRegistry.removeListener(sourceListener)
     source?.setSink(null)
     source = null
-    outputQueue.reset()
     updateFocus()
     super.onDetachedFromWindow()
   }
@@ -277,9 +276,14 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     if (next === source) return
 
     source?.setSink(null)
-    outputQueue.reset()
     source = next
-    next?.setSink(sink)
+    // Only reset queued output when binding a replacement source. When a
+    // finished shell unregisters (`next == null`), its remaining tail output
+    // and queued `onClosed` must finish draining to the terminal session.
+    if (next != null) {
+      outputQueue.reset()
+      next.setSink(sink)
+    }
 
     if (next != null && transportClosed) {
       transportClosed = false

@@ -1,8 +1,9 @@
 package com.termux.terminal;
 
-import org.junit.Assert.assertEquals;
-import org.junit.Assert.assertNotEquals;
-import org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -91,6 +92,27 @@ public class TerminalEmulatorSecurityTest {
         // Repeating a combining mark must also remain bounded and never crash.
         feed(emulator, "e\u0301\u001b[2147483647b");
         assertTrue(emulator.getScreen().getActiveTranscriptRows() <= 12);
+    }
+
+    @Test
+    public void csiRepCapsCumulativeEmissionsWithinSingleAppend() {
+        StubOutput output = new StubOutput();
+        TerminalEmulator emulator = new TerminalEmulator(output, 20, 5, 500, new StubClient());
+
+        // Pack 500 back-to-back huge REP sequences into a single append() chunk.
+        StringBuilder burst = new StringBuilder();
+        for (int i = 0; i < 500; i++) {
+            burst.append("A\u001b[65535b");
+        }
+        feed(emulator, burst.toString());
+
+        // On 20x5, per-append REP budget is 200 chars (10 rows) plus 500 literal 'A's (25 rows) = <= 40 rows,
+        // instead of 500 * 100 = 50,000 emitted chars (2,500 rows).
+        assertTrue(
+            "expected transcript rows bounded by per-append REP budget, got "
+                + emulator.getScreen().getActiveTranscriptRows(),
+            emulator.getScreen().getActiveTranscriptRows() <= 45
+        );
     }
 
     @Test

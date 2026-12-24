@@ -3,12 +3,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileAttributes, FileType};
+use async_trait::async_trait;
+use russh_sftp::client::rawsession::Limits;
+use russh_sftp::client::{Config, RawSftpSession};
+use russh_sftp::extensions;
+use russh_sftp::protocol::{FileAttributes, FileType, StatusCode};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::error::{SshError, sftp_error};
 use crate::runtime;
-use crate::transfer;
+use crate::transfer::{self, TransferLimits};
 
 /// Hard ceiling on entries returned by a single SFTP directory listing.
 const MAX_LIST_ENTRIES: usize = 25_000;
@@ -16,6 +20,10 @@ const MAX_LIST_ENTRIES: usize = 25_000;
 const MAX_ENTRY_NAME_BYTES: usize = 4 * 1024;
 /// Hard ceiling on cumulative entry name bytes across one directory listing.
 const MAX_LIST_NAME_BYTES: usize = 4 * 1024 * 1024;
+/// Hard ceiling on `readdir` round-trips per directory listing (guards against empty-batch loops).
+const MAX_READDIR_BATCHES: usize = 10_000;
+/// Framing headroom subtracted from `max_packet_len` when computing raw read/write chunk sizes.
+const SFTP_PACKET_OVERHEAD: u64 = 64;
 
 /// What a directory entry points at, taken from the server's `lstat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -74,15 +82,62 @@ impl CancelToken {
 /// A remote file system on one channel of a session.
 #[derive(uniffi::Object)]
 pub struct SftpClient {
-    session: Arc<SftpSession>,
+    session: Arc<RawSftpSession>,
+    limits: TransferLimits,
 }
 
-impl SftpClient {
-    pub(crate) fn new(session: SftpSession) -> Self {
-        Self {
-            session: Arc::new(session),
+/// Initializes a raw SFTP session and negotiates `limits@openssh.com` if advertised.
+pub(crate) async fn open_session<S>(stream: S) -> Result<SftpClient, SshError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let cfg = Config::default();
+    let default_read = cfg
+        .max_packet_len
+        .saturating_sub(SFTP_PACKET_OVERHEAD as u32)
+        .max(1);
+    let default_write = cfg.max_write_packet_len.max(1);
+    let mut session = RawSftpSession::new_with_config(stream, cfg);
+    let version = session.init().await.map_err(SshError::from)?;
+    let mut limits = TransferLimits {
+        read_len: default_read,
+        write_len: default_write,
+    };
+
+    if version
+        .extensions
+        .get(extensions::LIMITS)
+        .is_some_and(|v| v == "1")
+    {
+        let negotiated = Limits::from(session.limits().await.map_err(SshError::from)?);
+        session.set_limits(negotiated);
+        if let Some(read_len) = negotiated.read_len {
+            let clamped = read_len.min(u32::MAX as u64) as u32;
+            if clamped > 0 {
+                limits.read_len = limits.read_len.min(clamped);
+            }
+        }
+        if let Some(write_len) = negotiated.write_len {
+            let clamped = write_len.min(u32::MAX as u64) as u32;
+            if clamped > 0 {
+                limits.write_len = limits.write_len.min(clamped);
+            }
+        }
+        if let Some(packet_len) = negotiated.packet_len {
+            let safe_payload = packet_len
+                .saturating_sub(SFTP_PACKET_OVERHEAD)
+                .min(u32::MAX as u64) as u32;
+            if safe_payload > 0 {
+                limits.read_len = limits.read_len.min(safe_payload);
+                limits.write_len = limits.write_len.min(safe_payload);
+            }
         }
     }
+
+    Ok(SftpClient {
+        session: Arc::new(session),
+        limits,
+    })
 }
 
 #[uniffi::export]
@@ -91,19 +146,15 @@ impl SftpClient {
     pub async fn list(&self, path: String) -> Result<Vec<Entry>, SshError> {
         let session = Arc::clone(&self.session);
         runtime::run(async move {
-            let entries = session
-                .read_dir(path.clone())
-                .await
-                .map_err(|error| sftp_error(&path, error))?;
-
-            collect_entries_bounded(
-                entries,
+            list_dir_bounded(
+                session.as_ref(),
                 &path,
                 MAX_LIST_ENTRIES,
                 MAX_ENTRY_NAME_BYTES,
                 MAX_LIST_NAME_BYTES,
-                |entry| entry_from(&entry.file_name(), &entry.metadata()),
+                MAX_READDIR_BATCHES,
             )
+            .await
         })
         .await
     }
@@ -113,9 +164,10 @@ impl SftpClient {
         let session = Arc::clone(&self.session);
         runtime::run(async move {
             let attributes = session
-                .symlink_metadata(path.clone())
+                .lstat(path.clone())
                 .await
-                .map_err(|error| sftp_error(&path, error))?;
+                .map_err(|error| sftp_error(&path, error))?
+                .attrs;
 
             Ok(entry_from(&file_name(&path), &attributes))
         })
@@ -126,10 +178,17 @@ impl SftpClient {
     pub async fn realpath(&self, path: String) -> Result<String, SshError> {
         let session = Arc::clone(&self.session);
         runtime::run(async move {
-            session
-                .canonicalize(path.clone())
+            let name = session
+                .realpath(path.clone())
                 .await
-                .map_err(|error| sftp_error(&path, error))
+                .map_err(|error| sftp_error(&path, error))?;
+            name.files
+                .into_iter()
+                .next()
+                .map(|file| file.filename)
+                .ok_or_else(|| SshError::Protocol {
+                    message: format!("server returned no canonical path for {path}"),
+                })
         })
         .await
     }
@@ -138,9 +197,10 @@ impl SftpClient {
         let session = Arc::clone(&self.session);
         runtime::run(async move {
             session
-                .create_dir(path.clone())
+                .mkdir(path.clone(), FileAttributes::empty())
                 .await
-                .map_err(|error| sftp_error(&path, error))
+                .map_err(|error| sftp_error(&path, error))?;
+            Ok(())
         })
         .await
     }
@@ -151,7 +211,8 @@ impl SftpClient {
             session
                 .rename(from.clone(), to)
                 .await
-                .map_err(|error| sftp_error(&from, error))
+                .map_err(|error| sftp_error(&from, error))?;
+            Ok(())
         })
         .await
     }
@@ -160,9 +221,10 @@ impl SftpClient {
         let session = Arc::clone(&self.session);
         runtime::run(async move {
             session
-                .remove_file(path.clone())
+                .remove(path.clone())
                 .await
-                .map_err(|error| sftp_error(&path, error))
+                .map_err(|error| sftp_error(&path, error))?;
+            Ok(())
         })
         .await
     }
@@ -171,9 +233,10 @@ impl SftpClient {
         let session = Arc::clone(&self.session);
         runtime::run(async move {
             session
-                .remove_dir(path.clone())
+                .rmdir(path.clone())
                 .await
-                .map_err(|error| sftp_error(&path, error))
+                .map_err(|error| sftp_error(&path, error))?;
+            Ok(())
         })
         .await
     }
@@ -192,9 +255,10 @@ impl SftpClient {
         cancel: Arc<CancelToken>,
     ) -> Result<u64, SshError> {
         let session = Arc::clone(&self.session);
+        let limits = self.limits;
         runtime::run(async move {
             let local = transfer::local_path(&local_path)?;
-            transfer::download(&session, &remote_path, &local, progress, &cancel).await
+            transfer::download(&session, limits, &remote_path, &local, progress, &cancel).await
         })
         .await
     }
@@ -213,9 +277,10 @@ impl SftpClient {
         cancel: Arc<CancelToken>,
     ) -> Result<u64, SshError> {
         let session = Arc::clone(&self.session);
+        let limits = self.limits;
         runtime::run(async move {
             let local = transfer::local_path(&local_path)?;
-            transfer::upload(&session, &local, &remote_path, progress, &cancel).await
+            transfer::upload(&session, limits, &local, &remote_path, progress, &cancel).await
         })
         .await
     }
@@ -225,51 +290,138 @@ impl SftpClient {
     /// that uniffi generates for every exported object.
     pub async fn shutdown(&self) -> Result<(), SshError> {
         let session = Arc::clone(&self.session);
-        runtime::run(async move { session.close().await.map_err(SshError::from) }).await
+        runtime::run(async move { session.close_session().map_err(SshError::from) }).await
     }
 }
 
-fn collect_entries_bounded<T, F>(
-    entries: impl IntoIterator<Item = T>,
+enum ReaddirError {
+    Eof,
+    Other(SshError),
+}
+
+#[async_trait]
+trait DirReader: Sync {
+    async fn opendir(&self, path: &str) -> Result<String, SshError>;
+    async fn readdir(
+        &self,
+        path: &str,
+        handle: &str,
+    ) -> Result<Vec<(String, FileAttributes)>, ReaddirError>;
+    async fn close(&self, path: &str, handle: &str) -> Result<(), SshError>;
+}
+
+#[async_trait]
+impl DirReader for RawSftpSession {
+    async fn opendir(&self, path: &str) -> Result<String, SshError> {
+        self.opendir(path.to_string())
+            .await
+            .map(|handle| handle.handle)
+            .map_err(|error| sftp_error(path, error))
+    }
+
+    async fn readdir(
+        &self,
+        path: &str,
+        handle: &str,
+    ) -> Result<Vec<(String, FileAttributes)>, ReaddirError> {
+        match self.readdir(handle).await {
+            Ok(name) => Ok(name
+                .files
+                .into_iter()
+                .map(|file| (file.filename, file.attrs))
+                .collect()),
+            Err(russh_sftp::client::error::Error::Status(status))
+                if status.status_code == StatusCode::Eof =>
+            {
+                Err(ReaddirError::Eof)
+            }
+            Err(error) => Err(ReaddirError::Other(sftp_error(path, error))),
+        }
+    }
+
+    async fn close(&self, path: &str, handle: &str) -> Result<(), SshError> {
+        self.close(handle)
+            .await
+            .map(|_| ())
+            .map_err(|error| sftp_error(path, error))
+    }
+}
+
+async fn list_dir_bounded<D: DirReader>(
+    reader: &D,
     path: &str,
     max_entries: usize,
     max_entry_name_bytes: usize,
     max_total_name_bytes: usize,
-    mut to_entry: F,
-) -> Result<Vec<Entry>, SshError>
-where
-    F: FnMut(T) -> Entry,
-{
-    let mut collected = Vec::new();
-    let mut total_name_bytes = 0usize;
+    max_batches: usize,
+) -> Result<Vec<Entry>, SshError> {
+    let handle = reader.opendir(path).await?;
+    let result = async {
+        let mut collected = Vec::new();
+        let mut total_name_bytes = 0usize;
+        let mut batches = 0usize;
 
-    for item in entries {
-        if collected.len() >= max_entries {
-            return Err(SshError::OutputLimit {
-                message: format!("directory listing for {path} exceeded {max_entries} entries"),
-            });
+        loop {
+            batches += 1;
+            if batches > max_batches {
+                return Err(SshError::OutputLimit {
+                    message: format!(
+                        "directory listing for {path} exceeded {max_batches} readdir batches"
+                    ),
+                });
+            }
+            match reader.readdir(path, &handle).await {
+                Ok(files) => {
+                    for (name, attrs) in files {
+                        if name == "." || name == ".." {
+                            continue;
+                        }
+                        if collected.len() >= max_entries {
+                            return Err(SshError::OutputLimit {
+                                message: format!(
+                                    "directory listing for {path} exceeded {max_entries} entries"
+                                ),
+                            });
+                        }
+                        let name_len = name.len();
+                        if name_len > max_entry_name_bytes {
+                            return Err(SshError::OutputLimit {
+                                message: format!(
+                                    "directory entry name in {path} exceeded {max_entry_name_bytes} bytes"
+                                ),
+                            });
+                        }
+                        total_name_bytes = total_name_bytes.saturating_add(name_len);
+                        if total_name_bytes > max_total_name_bytes {
+                            return Err(SshError::OutputLimit {
+                                message: format!(
+                                    "directory listing names for {path} exceeded {max_total_name_bytes} bytes"
+                                ),
+                            });
+                        }
+                        collected.push(entry_from(&name, &attrs));
+                    }
+                }
+                Err(ReaddirError::Eof) => break,
+                Err(ReaddirError::Other(error)) => return Err(error),
+            }
         }
-        let entry = to_entry(item);
-        let name_len = entry.name.len();
-        if name_len > max_entry_name_bytes {
-            return Err(SshError::OutputLimit {
-                message: format!(
-                    "directory entry name in {path} exceeded {max_entry_name_bytes} bytes"
-                ),
-            });
-        }
-        total_name_bytes = total_name_bytes.saturating_add(name_len);
-        if total_name_bytes > max_total_name_bytes {
-            return Err(SshError::OutputLimit {
-                message: format!(
-                    "directory listing names for {path} exceeded {max_total_name_bytes} bytes"
-                ),
-            });
-        }
-        collected.push(entry);
+
+        Ok(collected)
     }
+    .await;
 
-    Ok(collected)
+    let close_result = reader.close(path, &handle).await;
+    match result {
+        Ok(entries) => {
+            close_result?;
+            Ok(entries)
+        }
+        Err(error) => {
+            let _ = close_result;
+            Err(error)
+        }
+    }
 }
 
 fn entry_from(name: &str, attributes: &FileAttributes) -> Entry {
@@ -330,40 +482,127 @@ mod tests {
         assert!(token.is_cancelled());
     }
 
-    #[test]
-    fn directory_listing_enforces_entry_count_and_name_byte_caps() {
-        let make = |name: String| Entry {
-            name,
-            kind: EntryKind::File,
-            size: 0,
-            modified_unix: None,
-            permissions: None,
-        };
+    enum FakeMode {
+        Finite(Vec<Vec<String>>),
+        InfiniteBatches(usize),
+        InfiniteEmptyBatches,
+    }
 
-        let within = collect_entries_bounded(["a", "bb", "ccc"], "/dir", 3, 10, 6, |name| {
-            make(name.to_string())
-        })
-        .unwrap();
-        assert_eq!(within.len(), 3);
+    struct FakeDirReader {
+        mode: FakeMode,
+        readdir_calls: std::sync::atomic::AtomicUsize,
+        closed_handles: std::sync::Mutex<Vec<String>>,
+    }
 
-        let too_many = collect_entries_bounded(["a", "b", "c", "d"], "/dir", 3, 10, 100, |name| {
-            make(name.to_string())
-        })
-        .unwrap_err();
-        assert_eq!(too_many.category(), "OutputLimit");
+    impl FakeDirReader {
+        fn new(mode: FakeMode) -> Self {
+            Self {
+                mode,
+                readdir_calls: std::sync::atomic::AtomicUsize::new(0),
+                closed_handles: std::sync::Mutex::new(Vec::new()),
+            }
+        }
 
-        let oversized_name =
-            collect_entries_bounded(["01234567890"], "/dir", 10, 10, 100, |name| {
-                make(name.to_string())
-            })
+        fn calls(&self) -> usize {
+            self.readdir_calls.load(Ordering::SeqCst)
+        }
+
+        fn closed(&self) -> Vec<String> {
+            self.closed_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    #[async_trait]
+    impl DirReader for FakeDirReader {
+        async fn opendir(&self, _path: &str) -> Result<String, SshError> {
+            Ok("dir-handle-1".to_string())
+        }
+
+        async fn readdir(
+            &self,
+            _path: &str,
+            _handle: &str,
+        ) -> Result<Vec<(String, FileAttributes)>, ReaddirError> {
+            let call = self.readdir_calls.fetch_add(1, Ordering::SeqCst);
+            match &self.mode {
+                FakeMode::Finite(batches) => match batches.get(call) {
+                    Some(names) => Ok(names
+                        .iter()
+                        .map(|name| (name.clone(), FileAttributes::empty()))
+                        .collect()),
+                    None => Err(ReaddirError::Eof),
+                },
+                FakeMode::InfiniteBatches(per_batch) => Ok((0..*per_batch)
+                    .map(|index| (format!("f-{call}-{index}"), FileAttributes::empty()))
+                    .collect()),
+                FakeMode::InfiniteEmptyBatches => Ok(Vec::new()),
+            }
+        }
+
+        async fn close(&self, _path: &str, handle: &str) -> Result<(), SshError> {
+            self.closed_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(handle.to_string());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_readdir_stops_immediately_without_eof_and_closes_handle() {
+        let infinite = FakeDirReader::new(FakeMode::InfiniteBatches(2));
+        let error = list_dir_bounded(&infinite, "/dir", 3, 64, 1024, 100)
+            .await
             .unwrap_err();
-        assert_eq!(oversized_name.category(), "OutputLimit");
+        assert_eq!(error.category(), "OutputLimit");
+        assert_eq!(infinite.calls(), 2);
+        assert_eq!(infinite.closed(), vec!["dir-handle-1"]);
+    }
 
-        let oversized_total =
-            collect_entries_bounded(["aaaa", "bbbb", "cccc"], "/dir", 10, 10, 10, |name| {
-                make(name.to_string())
-            })
+    #[tokio::test]
+    async fn bounded_readdir_aborts_infinite_empty_batches_and_closes_handle() {
+        let empty = FakeDirReader::new(FakeMode::InfiniteEmptyBatches);
+        let error = list_dir_bounded(&empty, "/dir", 100, 64, 1024, 5)
+            .await
             .unwrap_err();
-        assert_eq!(oversized_total.category(), "OutputLimit");
+        assert_eq!(error.category(), "OutputLimit");
+        assert_eq!(empty.calls(), 5);
+        assert_eq!(empty.closed(), vec!["dir-handle-1"]);
+    }
+
+    #[tokio::test]
+    async fn bounded_readdir_skips_dots_and_enforces_name_caps() {
+        let finite = FakeDirReader::new(FakeMode::Finite(vec![
+            vec![".".into(), "..".into(), "a".into()],
+            vec!["bb".into(), "ccc".into()],
+        ]));
+        let entries = list_dir_bounded(&finite, "/dir", 3, 10, 6, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["a", "bb", "ccc"]
+        );
+        assert_eq!(finite.closed(), vec!["dir-handle-1"]);
+
+        let oversized_name = FakeDirReader::new(FakeMode::Finite(vec![vec!["01234567890".into()]]));
+        let error = list_dir_bounded(&oversized_name, "/dir", 10, 10, 100, 10)
+            .await
+            .unwrap_err();
+        assert_eq!(error.category(), "OutputLimit");
+        assert_eq!(oversized_name.closed(), vec!["dir-handle-1"]);
+
+        let oversized_total = FakeDirReader::new(FakeMode::Finite(vec![
+            vec!["aaaa".into(), "bbbb".into()],
+            vec!["cccc".into()],
+        ]));
+        let error = list_dir_bounded(&oversized_total, "/dir", 10, 10, 10, 10)
+            .await
+            .unwrap_err();
+        assert_eq!(error.category(), "OutputLimit");
+        assert_eq!(oversized_total.closed(), vec!["dir-handle-1"]);
     }
 }

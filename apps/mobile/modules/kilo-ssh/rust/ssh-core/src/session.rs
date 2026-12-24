@@ -18,7 +18,7 @@ use crate::error::SshError;
 use crate::forward::{self, ForwardConfig, ForwardHandle, ForwardSink, RemoteForwards};
 use crate::key::load_private_key;
 use crate::runtime;
-use crate::sftp::SftpClient;
+use crate::sftp::{self, SftpClient};
 use crate::shell::{ByteSink, ShellChannel};
 
 /// The keepalives a session may miss before russh gives up on the server.
@@ -249,11 +249,9 @@ impl SshSession {
             channel.request_subsystem(true, "sftp").await?;
             await_success(&mut channel).await?;
 
-            let session = russh_sftp::client::SftpSession::new(channel.into_stream())
-                .await
-                .map_err(SshError::from)?;
+            let client = sftp::open_session(channel.into_stream()).await?;
 
-            Ok(Arc::new(SftpClient::new(session)))
+            Ok(Arc::new(client))
         })
         .await
     }

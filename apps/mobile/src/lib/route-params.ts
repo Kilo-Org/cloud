@@ -45,3 +45,24 @@ export function parsePositiveIntParam(value: string | string[] | undefined): num
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
+
+/**
+ * Percent-encodes one dynamic Expo Router path segment so a value that reached
+ * the app through a deep link cannot add path separators, query parameters, or
+ * fragments to an interpolated `Href`. Dot-segments are encoded too because
+ * URL normalization resolves a literal `.` or `..` segment as a relative directory reference.
+ * Values that are already valid route segments (scope names, UUIDs, platform
+ * names, review ids) are returned byte-identical.
+ */
+export function encodeRouteSegment(value: string): string {
+  if (value === '.') {
+    return '%2E';
+  }
+  if (value === '..') {
+    return '%2E%2E';
+  }
+  return encodeURIComponent(value).replaceAll(
+    /[!'()*]/g,
+    char => `%${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}`
+  );
+}

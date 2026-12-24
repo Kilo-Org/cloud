@@ -77,6 +77,23 @@ describe('CodeReviewerReviewListRoute invalid scope', () => {
       renderer.unmount();
     });
   });
+
+  it.each(['../../agent-chat/new?prompt=hi', '..%2F..%2Fagent-chat%2Fnew%3Fprompt%3Dhi', 'org-1'])(
+    'renders InvalidRouteState for invalid scope %o',
+    scope => {
+      useLocalSearchParamsMock.mockReturnValue({ scope });
+      const renderer = mountRoute();
+
+      const invalid = findByType(renderer.root, 'InvalidRouteState');
+      expect(invalid).toHaveLength(1);
+      expect(propOf(invalid[0], 'backTo')).toBe('/(app)/code-reviewer');
+      expect(findByType(renderer.root, 'ReviewListScreen')).toHaveLength(0);
+
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  );
 });
 
 describe('CodeReviewerReviewListRoute valid scope', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseParam, parsePositiveIntParam } from './route-params';
+import { encodeRouteSegment, parseParam, parsePositiveIntParam } from './route-params';
 
 describe('parseParam', () => {
   it('returns null for a missing value', () => {
@@ -47,5 +47,30 @@ describe('parsePositiveIntParam', () => {
   it('rejects a missing or repeated segment', () => {
     expect(parsePositiveIntParam(undefined)).toBeNull();
     expect(parsePositiveIntParam(['1', '2'])).toBeNull();
+  });
+});
+
+describe('encodeRouteSegment', () => {
+  it('keeps valid scopes and standard route identifiers byte-identical', () => {
+    const scopeId = '00000000-0000-4000-8000-000000000001';
+    expect(encodeRouteSegment('personal')).toBe('personal');
+    expect(encodeRouteSegment(scopeId)).toBe(scopeId);
+    expect(encodeRouteSegment('github')).toBe('github');
+    expect(encodeRouteSegment('review-1')).toBe('review-1');
+  });
+
+  it('encodes dot-segments as required by URL path normalization', () => {
+    expect(encodeRouteSegment('.')).toBe('%2E');
+    expect(encodeRouteSegment('..')).toBe('%2E%2E');
+  });
+
+  it('encodes path separators, query parameters, fragments, and reserved characters', () => {
+    const encoded = encodeRouteSegment('../../agent-chat/new?prompt=hi#frag');
+    expect(encoded).not.toContain('/');
+    expect(encoded).not.toContain('?');
+    expect(encoded).not.toContain('#');
+    expect(encoded).toBe('..%2F..%2Fagent-chat%2Fnew%3Fprompt%3Dhi%23frag');
+    expect(encodeRouteSegment('a%2Fb')).toBe('a%252Fb');
+    expect(encodeRouteSegment("a'b")).toBe('a%27b');
   });
 });

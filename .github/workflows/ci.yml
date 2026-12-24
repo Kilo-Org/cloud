@@ -63,6 +63,7 @@ jobs:
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
+      cloud_agent_next_targeted_files: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
     steps:
       # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
       # HEAD^2 for pull_request merge commits without paying a 24s+10s promisor
@@ -291,6 +292,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          CLOUD_AGENT_NEXT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
           TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
           KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
@@ -334,9 +336,10 @@ jobs:
               lint_groups_non_trpc='[]'
             fi
           fi
-          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
+          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
             ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"] as $all |
-            if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
+            if ($targeted | length) > 0 then $targeted
+            elif $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
             ] | unique end' <<< "$affected")
@@ -2533,7 +2536,19 @@ jobs:
         if: startsWith(matrix.part, 'unit-')
         env:
           PART: ${{ matrix.part }}
+          TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
         run: |
+          if [ "$PART" = "unit-targeted" ]; then
+            mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
+            existing=()
+            for f in "${files[@]}"; do
+              if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); fi
+            done
+            if [ "${#existing[@]}" -gt 0 ]; then
+              pnpm --filter cloud-agent-next test "${existing[@]}"
+            fi
+            exit 0
+          fi
           SHARD="${PART#unit-}"
           pnpm --filter cloud-agent-next test --shard="$SHARD/4"
 
@@ -2545,7 +2560,19 @@ jobs:
         if: startsWith(matrix.part, 'workers-')
         env:
           PART: ${{ matrix.part }}
+          TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
         run: |
+          if [ "$PART" = "workers-targeted" ]; then
+            mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/test/integration/[^/]+\\.test\\.ts$")) | sub("^services/cloud-agent-next/"; "")' <<< "$TARGETED_FILES")
+            existing=()
+            for f in "${files[@]}"; do
+              if [ -f "services/cloud-agent-next/$f" ]; then existing+=("$f"); fi
+            done
+            if [ "${#existing[@]}" -gt 0 ]; then
+              pnpm --filter cloud-agent-next run test:integration "${existing[@]}"
+            fi
+            exit 0
+          fi
           SHARD="${PART#workers-}"
           pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/24"
 
@@ -2579,6 +2606,22 @@ jobs:
       - name: Check cloud-agent-next duplication
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next check:duplication
+
+      - name: Run targeted wrapper tests
+        if: matrix.part == 'wrapper-targeted'
+        working-directory: services/cloud-agent-next/wrapper
+        env:
+          TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(jq -r '.[] | select(test("^services/cloud-agent-next/wrapper/src/.+\\.test\\.ts$")) | sub("^services/cloud-agent-next/wrapper/"; "./")' <<< "$TARGETED_FILES")
+          existing=()
+          for f in "${files[@]}"; do
+            if [ -f "$f" ]; then existing+=("$f"); fi
+          done
+          if [ "${#existing[@]}" -gt 0 ]; then
+            bun test "${existing[@]}"
+          fi
 
       - name: Run the wrapper process tests
         if: matrix.part == 'wrapper-process'

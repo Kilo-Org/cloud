@@ -256,6 +256,81 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
+test('test-only cloud-agent-next PR and merge_group edits target only matching suites while push fails closed', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const workers = evaluateFilters({
+      changedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(workers.cloud_agent_next_targeted_parts, '["workers-targeted"]', eventName);
+    assert.deepEqual(JSON.parse(workers.cloud_agent_next_targeted_files), [
+      'services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts',
+    ]);
+
+    const wrapper = evaluateFilters({
+      changedFiles: ['services/cloud-agent-next/wrapper/src/control-plane/connection.test.ts'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(wrapper.cloud_agent_next_targeted_parts, '["wrapper-targeted"]', eventName);
+
+    const mixedTests = evaluateFilters({
+      changedFiles: [
+        'services/cloud-agent-next/src/foo.test.ts',
+        'services/cloud-agent-next/test/postgres/admission.test.ts',
+      ],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(mixedTests.cloud_agent_next_targeted_parts, '["unit-targeted","other-pg"]');
+
+    const withSource = evaluateFilters({
+      changedFiles: [
+        'services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts',
+        'services/cloud-agent-next/src/index.ts',
+      ],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(withSource.cloud_agent_next_targeted_parts, '[]', eventName);
+
+    const withHelper = evaluateFilters({
+      changedFiles: ['services/cloud-agent-next/test/integration/helpers/fake-runtime-env.ts'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(withHelper.cloud_agent_next_targeted_parts, '[]', eventName);
+
+    const withWorkflow = evaluateFilters({
+      changedFiles: [
+        'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+        '.github/workflows/ci.yml',
+      ],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(withWorkflow.cloud_agent_next_targeted_parts, '[]', eventName);
+
+    const withDeployWorkflow = evaluateFilters({
+      changedFiles: [
+        'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+        '.github/workflows/deploy-workers.yml',
+      ],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(withDeployWorkflow.cloud_agent_next_targeted_parts, '[]', eventName);
+  }
+
+  const push = evaluateFilters({
+    changedFiles: ['services/cloud-agent-next/test/integration/sandbox-control-v2.test.ts'],
+    baseValid: true,
+    eventName: 'push',
+  });
+  assert.equal(push.cloud_agent_next_targeted_parts, '[]');
+});
+
 test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under web, web-shared, and ai-gateway', () => {
   const out = execFileSync(
     'git',

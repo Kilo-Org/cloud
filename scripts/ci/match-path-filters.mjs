@@ -73,6 +73,17 @@ export const WEB_SOURCE_GUARD_TESTS = [
 const MAX_RELATED_FILES = 30;
 const FULL_WEB_SHARDS = Array.from({ length: 24 }, (_, index) => index + 1);
 
+const CAN_UNIT_TEST_RE = /^services\/cloud-agent-next\/(?:src|scripts|test\/unit)\/.+\.test\.ts$/;
+const CAN_WORKERS_TEST_RE = /^services\/cloud-agent-next\/test\/integration\/[^/]+\.test\.ts$/;
+const CAN_WRAPPER_TEST_RE = /^services\/cloud-agent-next\/wrapper\/src\/.+\.test\.ts$/;
+const CAN_POSTGRES_TEST_RE = /^services\/cloud-agent-next\/test\/postgres\/.+\.test\.ts$/;
+const CAN_TARGETED_TEST_PATTERNS = [
+  CAN_UNIT_TEST_RE,
+  CAN_WORKERS_TEST_RE,
+  CAN_WRAPPER_TEST_RE,
+  CAN_POSTGRES_TEST_RE,
+];
+
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.
 const undot = value => value.replace(/(^|\/)\./g, '$1\uE000');
@@ -104,6 +115,8 @@ export function evaluateFilters({
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
     outputs.web_test_files = '[]';
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
     return outputs;
   }
 
@@ -113,6 +126,8 @@ export function evaluateFilters({
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
     outputs.web_test_files = '[]';
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
     return outputs;
   }
 
@@ -163,6 +178,31 @@ export function evaluateFilters({
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
     outputs.web_test_files = '[]';
+  }
+
+  // On PRs and merge-queue entries where every changed file is a leaf
+  // cloud-agent-next test file, run only those exact test files instead of
+  // fanning out all 39 shards. push: main and any other file (including
+  // workflow/dev/script files that suites read) fail closed to all 39 shards.
+  const canTestFiles = changedFiles.filter(file =>
+    CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file))
+  );
+  const onlyCanTestFiles =
+    canRunRelated &&
+    changedFiles.length > 0 &&
+    changedFiles.length <= MAX_RELATED_FILES &&
+    canTestFiles.length === changedFiles.length;
+  if (onlyCanTestFiles) {
+    const parts = [];
+    if (canTestFiles.some(file => CAN_UNIT_TEST_RE.test(file))) parts.push('unit-targeted');
+    if (canTestFiles.some(file => CAN_WORKERS_TEST_RE.test(file))) parts.push('workers-targeted');
+    if (canTestFiles.some(file => CAN_WRAPPER_TEST_RE.test(file))) parts.push('wrapper-targeted');
+    if (canTestFiles.some(file => CAN_POSTGRES_TEST_RE.test(file))) parts.push('other-pg');
+    outputs.cloud_agent_next_targeted_parts = JSON.stringify(parts);
+    outputs.cloud_agent_next_targeted_files = JSON.stringify(canTestFiles);
+  } else {
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
   }
   return outputs;
 }

@@ -4,3 +4,27 @@ export const SERVICE_FEE_ACTIVATION_UNIX_SECONDS = 4_070_908_800; // 2099-01-01T
 export const SERVICE_FEE_DESCRIPTION = 'Service fee (5%)';
 export const SERVICE_FEE_METADATA_TYPE = 'kilo-service-fee';
 export const SERVICE_FEE_VERSION = '2026-11-01-v1';
+
+export const SERVICE_FEE_ASSESSMENT_METADATA_KEYS = {
+  RATE_DEVIATION: 'service_fee_rate_deviation',
+  REFUND_ALLOCATION_UNRESOLVED: 'refund_allocation_unresolved',
+} as const;
+
+export type ServiceFeeAssessmentMetadataKey =
+  (typeof SERVICE_FEE_ASSESSMENT_METADATA_KEYS)[keyof typeof SERVICE_FEE_ASSESSMENT_METADATA_KEYS];
+
+export const SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST = Object.values(
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS
+) as readonly ServiceFeeAssessmentMetadataKey[];
+
+export type ServiceFeeAssessmentMetadata = Partial<Record<ServiceFeeAssessmentMetadataKey, true>>;
+
+export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
+export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =
+  'activation_boundary_replace_failed' as const;
+export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
+export const SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED = 'principal_untrusted' as const;
+export const SERVICE_FEE_FAILURE_RATE_DEVIATION = 'service_fee_rate_deviation' as const;
+export const SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT = 'invoice_not_draft' as const;
+export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED =
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED;

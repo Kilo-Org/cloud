@@ -1,9 +1,13 @@
 import 'server-only';
 
+import type { StripeServiceFeeOutcome } from '@kilocode/db/schema';
 import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST,
   SERVICE_FEE_VERSION,
+  type ServiceFeeAssessmentMetadata,
 } from '@kilocode/web-shared/lib/service-fees/constants';
 import type { OrganizationServiceFeeExemptionRecord } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
@@ -20,12 +24,14 @@ import {
   toIsoTimestamp,
 } from '@kilocode/web-shared/lib/service-fees/values';
 
+export type { ServiceFeeAssessmentMetadata };
+
 export const SERVICE_FEE_TERMINAL_OMITTED_OUTCOMES = [
   'exempt',
   'pre_activation',
   'zero_rounded',
   'unsupported_currency',
-] as const satisfies readonly ServiceFeeOutcome[];
+] as const satisfies readonly StripeServiceFeeOutcome[];
 
 export type ServiceFeeTerminalOmittedOutcome =
   (typeof SERVICE_FEE_TERMINAL_OMITTED_OUTCOMES)[number];
@@ -59,16 +65,6 @@ export class ServiceFeeAssessmentConflictError extends Error {
     super(message ?? `service fee assessment ${assessmentKey} conflict on ${field} (${reason})`);
   }
 }
-
-export type ServiceFeeAssessmentMetadata = {
-  service_fee_rate_deviation?: true;
-  refund_allocation_unresolved?: true;
-};
-
-const ALLOWED_METADATA_KEYS = new Set<keyof ServiceFeeAssessmentMetadata>([
-  'service_fee_rate_deviation',
-  'refund_allocation_unresolved',
-]);
 
 export type ServiceFeeStripeIds = {
   stripeCustomerId?: string | null;
@@ -184,7 +180,7 @@ export function sanitizeServiceFeeAssessmentMetadata(
   }
 
   const sanitized: ServiceFeeAssessmentMetadata = {};
-  for (const key of ALLOWED_METADATA_KEYS) {
+  for (const key of SERVICE_FEE_ASSESSMENT_METADATA_KEY_LIST) {
     if (metadata[key] === true) {
       sanitized[key] = true;
     }
@@ -963,10 +959,14 @@ export async function observeServiceFeeAssessmentRefunds(params: {
         ? undefined
         : sanitizeServiceFeeAssessmentMetadata(
             params.unresolved
-              ? { ...existing.metadata, refund_allocation_unresolved: true }
+              ? {
+                  ...existing.metadata,
+                  [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED]: true,
+                }
               : Object.fromEntries(
                   Object.entries(existing.metadata).filter(
-                    ([key]) => key !== 'refund_allocation_unresolved'
+                    ([key]) =>
+                      key !== SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED
                   )
                 )
           );

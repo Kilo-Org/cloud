@@ -17,12 +17,14 @@ import {
   calculateServiceFeeMinor,
   getNetPretaxLineAmountMinor,
 } from '@kilocode/web-shared/lib/service-fees/calculation';
-import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
-  createInvoiceServiceFeeAssessmentKey,
+  SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
   SERVICE_FEE_FAILURE_APPLICATION,
   SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
-} from '@kilocode/web-shared/lib/service-fees/checkout';
+  SERVICE_FEE_FAILURE_RATE_DEVIATION,
+} from '@kilocode/web-shared/lib/service-fees/constants';
+import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { applyDeferredServiceFeeRefunds } from '@/lib/service-fees/refunds';
 import {
   getInvoiceLineInvoiceItemId,
@@ -40,8 +42,11 @@ import {
 } from '@/lib/service-fees/stripe-helpers';
 
 export const SERVICE_FEE_RATE_DEVIATION_THRESHOLD_MINOR = 1;
-export const SERVICE_FEE_FAILURE_RATE_DEVIATION = 'service_fee_rate_deviation' as const;
-export { SERVICE_FEE_FAILURE_APPLICATION, SERVICE_FEE_FAILURE_MISSING_ASSESSMENT };
+export {
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_RATE_DEVIATION,
+};
 
 export type ServiceFeeSettlementStore = ServiceFeeAssessmentStore & {
   findByStripeInvoiceId?(stripeInvoiceId: string): Promise<ServiceFeeAssessmentRecord | null>;
@@ -282,7 +287,7 @@ async function recordEffectiveRateDeviation(params: {
 
   const metadata = sanitizeServiceFeeAssessmentMetadata({
     ...params.assessment.metadata,
-    service_fee_rate_deviation: true,
+    [SERVICE_FEE_ASSESSMENT_METADATA_KEYS.RATE_DEVIATION]: true,
   });
   const updated = metadata.service_fee_rate_deviation
     ? await params.store.update(params.assessment.assessmentKey, { metadata })

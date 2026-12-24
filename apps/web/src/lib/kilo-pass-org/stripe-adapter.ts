@@ -35,6 +35,7 @@ import {
   type KiloPassInvoiceCreatedStripe,
 } from '@/lib/service-fees/invoice-created';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
+import { SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT } from '@kilocode/web-shared/lib/service-fees/constants';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
   reportChargeAttempted,
@@ -298,8 +299,6 @@ export async function attachOrganizationKiloPassServiceFeeToDraftInvoice(
     },
   });
 }
-
-const SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT = 'invoice_not_draft' as const;
 
 export type OrganizationKiloPassSeatCapacityStripe = InvoiceLineItemListClient & {
   invoices: InvoiceLineItemListClient['invoices'] & {

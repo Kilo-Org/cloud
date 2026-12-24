@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   live: new Map<string, ConnectingSession>(),
   answerPrompts: vi.fn(),
   setPhase: vi.fn(),
+  canProceed: true,
 }));
 
 vi.mock('../native', () => ({
@@ -37,7 +38,7 @@ vi.mock('./live', () => ({
   live: state.live,
   setPhase: state.setPhase,
   stillOpen: () => true,
-  canProceedWithSessionWork: () => true,
+  canProceedWithSessionWork: () => state.canProceed,
 }));
 
 function connect(attemptId: string): ConnectingSession {
@@ -69,6 +70,7 @@ const request = (
 beforeEach(() => {
   vi.clearAllMocks();
   state.live.clear();
+  state.canProceed = true;
 });
 
 describe('keyboard-interactive rounds', () => {
@@ -95,6 +97,32 @@ describe('keyboard-interactive rounds', () => {
 
     await vi.waitFor(() => {
       expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', []);
+    });
+    expect(entry.prompts).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
+
+  it('cancels a prompt round when session work cannot proceed', async () => {
+    const entry = connect('attempt-1');
+    state.canProceed = false;
+
+    handlePrompts(request([{ text: 'Password', echo: false }]));
+
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
+    });
+    expect(entry.prompts).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
+
+  it('cancels an empty PAM round when session work cannot proceed', async () => {
+    const entry = connect('attempt-1');
+    state.canProceed = false;
+
+    handlePrompts(request([]));
+
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
     });
     expect(entry.prompts).toBeNull();
     expect(state.setPhase).not.toHaveBeenCalled();

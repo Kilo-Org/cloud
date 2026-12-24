@@ -297,7 +297,7 @@ export async function applyProviderSpecificLogic({
   if (isFree || payer === 'user_byok') {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
-  applyTrackingIds(requestToMutate, provider, userId, taskId);
+  applyTrackingIds(requestToMutate, provider, userId, sessionId ?? taskId);
 
   sanitizeBinaryToolResults(requestToMutate);
 

@@ -76,18 +76,26 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
   const [isLoading, setIsLoading] = useState(true);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tableState, setTableState] = useState(() => {
+    const requestedPage = Number(searchParams.get('page') ?? '');
+    const page =
+      Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= MAX_PAGE_NUMBER
+        ? requestedPage
+        : 1;
+    const pageSize =
+      PAGE_SIZE_OPTIONS.find(option => option === Number(searchParams.get('limit') ?? '')) ??
+      DEFAULT_PAGE_SIZE;
+    const search = searchParams.get('search') || '';
+    const sortBy = (searchParams.get('sortBy') || 'created_at') as SortableField;
+    const sortOrder = searchParams.get('sortOrder') || 'desc';
+    return { page, pageSize, search, sortBy, sortOrder };
+  });
 
-  const requestedPage = Number(searchParams.get('page') ?? '');
-  const currentPage =
-    Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= MAX_PAGE_NUMBER
-      ? requestedPage
-      : 1;
-  const currentPageSize: PageSize =
-    PAGE_SIZE_OPTIONS.find(option => option === Number(searchParams.get('limit') ?? '')) ??
-    DEFAULT_PAGE_SIZE;
-  const currentSearch = searchParams.get('search') || '';
-  const currentSortBy = (searchParams.get('sortBy') || 'created_at') as SortableField;
-  const currentSortOrder = searchParams.get('sortOrder') || 'desc';
+  const currentPage = tableState.page;
+  const currentPageSize: PageSize = tableState.pageSize;
+  const currentSearch = tableState.search;
+  const currentSortBy = tableState.sortBy;
+  const currentSortOrder = tableState.sortOrder;
 
   const sortConfig: SortConfig = useMemo(
     () => ({
@@ -99,7 +107,7 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
 
   const updateUrl = useCallback(
     (params: Record<string, string>) => {
-      const newSearchParams = new URLSearchParams(searchParams.toString());
+      const newSearchParams = new URLSearchParams(window.location.search);
 
       Object.entries(params).forEach(([key, value]) => {
         if (value) {
@@ -109,11 +117,16 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
         }
       });
 
-      router.push(
-        `/admin/credit-categories/${encodeURIComponent(creditCategoryKey)}?${newSearchParams.toString()}`
-      );
+      const queryString = newSearchParams.toString();
+      const nextUrl = `/admin/credit-categories/${encodeURIComponent(creditCategoryKey)}${queryString ? `?${queryString}` : ''}${window.location.hash}`;
+
+      try {
+        window.history.replaceState(window.history.state, '', nextUrl);
+      } catch {
+        // Restricted environments can reject history updates; table state still updates.
+      }
     },
-    [router, searchParams, creditCategoryKey]
+    [creditCategoryKey]
   );
 
   const fetchData = useCallback(
@@ -165,6 +178,11 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
       };
 
       updateUrl(params);
+      setTableState(prev => ({
+        ...prev,
+        search: searchTerm,
+        page: 1,
+      }));
       await fetchData(params, false); // Not initial load, so use search loading
     },
     [currentPageSize, currentSortBy, currentSortOrder, updateUrl, fetchData]
@@ -184,6 +202,12 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
       };
 
       updateUrl(params);
+      setTableState(prev => ({
+        ...prev,
+        page: 1,
+        sortBy: field,
+        sortOrder: newDirection,
+      }));
       await fetchData(params, false); // Not initial load, so use search loading
     },
     [sortConfig, currentPageSize, currentSearch, updateUrl, fetchData]
@@ -207,6 +231,10 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
       };
 
       updateUrl(params);
+      setTableState(prev => ({
+        ...prev,
+        page,
+      }));
       await fetchData(params, false);
     },
     [currentPageSize, currentSearch, currentSortBy, currentSortOrder, updateUrl, fetchData]
@@ -223,6 +251,11 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
       };
 
       updateUrl(params);
+      setTableState(prev => ({
+        ...prev,
+        page: 1,
+        pageSize,
+      }));
       await fetchData(params, false);
     },
     [currentSearch, currentSortBy, currentSortOrder, updateUrl, fetchData]

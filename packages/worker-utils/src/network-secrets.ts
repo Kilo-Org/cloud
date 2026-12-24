@@ -67,15 +67,16 @@ const rsaNetworkSecretEnvelopeSchema = z.object({
   version: z.literal(1),
 });
 
-export const networkSecretKeySchema = z
+export const networkSecretKeyNameSchema = z
   .string()
   .min(1)
   .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-  .refine(
-    key => !scmEnvironmentKeys.has(key),
-    'This variable belongs to managed SCM. Use another name, such as NPM_TOKEN.'
-  );
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+
+export const networkSecretKeySchema = networkSecretKeyNameSchema.refine(
+  key => !scmEnvironmentKeys.has(key),
+  'This variable belongs to managed SCM. Use another name, such as NPM_TOKEN.'
+);
 
 /**
  * The envelope of a `{ network: <envelope> }` row and of a `put_secret` request: a legacy RSA
@@ -122,13 +123,7 @@ const storedNetworkSecretSchema = z.union([
 export type StoredNetworkSecret = z.infer<typeof storedNetworkSecretSchema>;
 
 export const networkSecretsSchema = z
-  .record(
-    z
-      .string()
-      .max(128)
-      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-    storedNetworkSecretSchema
-  )
+  .record(networkSecretKeyNameSchema, storedNetworkSecretSchema)
   .refine(
     secrets => Object.keys(secrets).length <= NETWORK_SECRET_LIMITS.MAX_SECRETS,
     `Maximum ${NETWORK_SECRET_LIMITS.MAX_SECRETS} network secrets allowed`

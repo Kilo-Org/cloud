@@ -247,6 +247,18 @@ type KiloPassBonusKind =
   | KiloPassIssuanceItemKind.ReferralBonus
   | KiloPassIssuanceItemKind.PromoFirstMonth50Pct;
 
+const ScheduledChangeStatusSchema = z.enum(KiloPassScheduledChangeStatus);
+
+const KiloPassScheduledChangeSchema = z.object({
+  id: z.string(),
+  fromTier: KiloPassTierSchema,
+  fromCadence: KiloPassCadenceSchema,
+  toTier: KiloPassTierSchema,
+  toCadence: KiloPassCadenceSchema,
+  effectiveAt: z.string(),
+  status: ScheduledChangeStatusSchema,
+});
+
 const KiloPassSubscriptionStateBaseSchema = z.object({
   subscriptionId: z.string(),
   stripeSubscriptionId: z.string().nullable(),
@@ -291,6 +303,7 @@ const KiloPassSubscriptionStateSchema = KiloPassSubscriptionStateBaseSchema.exte
   isBonusUnlocked: z.boolean(),
   isBonusAvailableToUnlock: z.boolean(),
   refillAt: z.string().nullable(),
+  scheduledChange: KiloPassScheduledChangeSchema.nullable(),
 });
 
 const GetStateOutputSchema = z.object({
@@ -916,6 +929,106 @@ async function getCurrentPeriodSpendUsd(params: {
   };
 }
 
+async function resolveKiloPassScheduledChangeForStripeSubscription(params: {
+  stripeSubscriptionId: string;
+}): Promise<z.infer<typeof KiloPassScheduledChangeSchema> | null> {
+  let scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
+    columns: {
+      id: true,
+      from_tier: true,
+      from_cadence: true,
+      to_tier: true,
+      to_cadence: true,
+      stripe_schedule_id: true,
+      effective_at: true,
+      status: true,
+    },
+    where: and(
+      eq(kilo_pass_scheduled_changes.stripe_subscription_id, params.stripeSubscriptionId),
+      isNull(kilo_pass_scheduled_changes.deleted_at)
+    ),
+  });
+
+  if (!scheduledChange) {
+    return null;
+  }
+
+  const isPending =
+    scheduledChange.status === KiloPassScheduledChangeStatus.NotStarted ||
+    scheduledChange.status === KiloPassScheduledChangeStatus.Active;
+  if (isPending && !dayjs(scheduledChange.effective_at).isAfter(dayjs())) {
+    const stripe = await getStripeClient();
+    try {
+      const stripeSchedule = await stripe.subscriptionSchedules.retrieve(
+        scheduledChange.stripe_schedule_id
+      );
+      const providerStatus = maybeMapStripeScheduleStatusToDb(stripeSchedule.status);
+
+      if (providerStatus && isTerminalKiloPassScheduleStatus(providerStatus)) {
+        const reconciled = await reconcileKiloPassScheduledChangeTerminalStatus({
+          dbOrTx: db,
+          scheduledChangeId: scheduledChange.id,
+          status: providerStatus,
+        });
+        if (reconciled) return null;
+
+        const currentScheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
+          columns: {
+            id: true,
+            from_tier: true,
+            from_cadence: true,
+            to_tier: true,
+            to_cadence: true,
+            stripe_schedule_id: true,
+            effective_at: true,
+            status: true,
+          },
+          where: and(
+            eq(kilo_pass_scheduled_changes.stripe_subscription_id, params.stripeSubscriptionId),
+            isNull(kilo_pass_scheduled_changes.deleted_at)
+          ),
+        });
+        if (!currentScheduledChange) return null;
+        scheduledChange = currentScheduledChange;
+      }
+
+      logScheduledChangeWarning('Overdue Kilo Pass provider schedule remains pending', {
+        scheduledChangeId: scheduledChange.id,
+        scheduleId: scheduledChange.stripe_schedule_id,
+        stripeSubscriptionId: params.stripeSubscriptionId,
+        effectiveAt: scheduledChange.effective_at,
+        localStatus: scheduledChange.status,
+        providerStatus: stripeSchedule.status,
+      });
+    } catch (error) {
+      captureException(error, {
+        tags: {
+          source: 'kilo_pass_scheduled_change',
+          stage: 'overdue_read_reconciliation',
+        },
+        extra: {
+          scheduledChangeId: scheduledChange.id,
+          scheduleId: scheduledChange.stripe_schedule_id,
+          stripeSubscriptionId: params.stripeSubscriptionId,
+          effectiveAt: scheduledChange.effective_at,
+          localStatus: scheduledChange.status,
+        },
+      });
+    }
+  }
+
+  return {
+    id: scheduledChange.id,
+    fromTier: scheduledChange.from_tier,
+    fromCadence: scheduledChange.from_cadence,
+    toTier: scheduledChange.to_tier,
+    toCadence: scheduledChange.to_cadence,
+    effectiveAt:
+      normalizeTimestampToIso(scheduledChange.effective_at) ?? scheduledChange.effective_at,
+    status: scheduledChange.status,
+  };
+}
+
 async function buildActiveKiloPassSubscriptionState(params: {
   kiloUserId: string;
   subscription: KiloPassSubscriptionState;
@@ -923,6 +1036,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
   spendEndExclusiveIso: string;
   nextBillingAt: string | null;
   nowUtc: ReturnType<typeof dayjs>;
+  stripeSubscriptionIdForScheduledChange: string | null;
 }): Promise<KiloPassSubscriptionStateResponse> {
   const baseAmountUsd = getMonthlyPriceUsd(params.subscription.tier);
   const currentPeriodUsageStartIso = getUsageStartInclusiveIso({
@@ -931,20 +1045,30 @@ async function buildActiveKiloPassSubscriptionState(params: {
     periodStartIso: params.periodStartIso,
     nowUtc: params.nowUtc,
   });
-  const [welcomePromoAccountContext, latestBonusLikeItem, hasKiloPassThreshold, latestBaseCredits] =
-    await Promise.all([
-      getMonthlyWelcomePromoAccountContext(db, {
-        kiloUserId: params.kiloUserId,
-        subscriptionId: params.subscription.subscriptionId,
-        paymentProvider: params.subscription.paymentProvider,
-      }),
-      getLatestBonusLikeItemForSubscriptionId({
-        subscriptionId: params.subscription.subscriptionId,
-        periodStartIso: currentPeriodUsageStartIso,
-      }),
-      getHasKiloPassThreshold(params.kiloUserId),
-      getLatestBaseCreditsForSubscription(params.subscription.subscriptionId),
-    ]);
+  const [
+    welcomePromoAccountContext,
+    latestBonusLikeItem,
+    hasKiloPassThreshold,
+    latestBaseCredits,
+    scheduledChange,
+  ] = await Promise.all([
+    getMonthlyWelcomePromoAccountContext(db, {
+      kiloUserId: params.kiloUserId,
+      subscriptionId: params.subscription.subscriptionId,
+      paymentProvider: params.subscription.paymentProvider,
+    }),
+    getLatestBonusLikeItemForSubscriptionId({
+      subscriptionId: params.subscription.subscriptionId,
+      periodStartIso: currentPeriodUsageStartIso,
+    }),
+    getHasKiloPassThreshold(params.kiloUserId),
+    getLatestBaseCreditsForSubscription(params.subscription.subscriptionId),
+    params.stripeSubscriptionIdForScheduledChange
+      ? resolveKiloPassScheduledChangeForStripeSubscription({
+          stripeSubscriptionId: params.stripeSubscriptionIdForScheduledChange,
+        })
+      : Promise.resolve(null),
+  ]);
   const currentPeriodBaseCredits =
     latestBaseCredits !== null &&
     isAtOrAfterIso(latestBaseCredits.issuedAtIso, currentPeriodUsageStartIso)
@@ -1004,6 +1128,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
       params.subscription.cadence === KiloPassCadence.Yearly
         ? (params.subscription.nextYearlyIssueAt ?? params.nextBillingAt)
         : params.nextBillingAt,
+    scheduledChange,
   };
 }
 
@@ -1044,6 +1169,7 @@ async function buildEndedKiloPassSubscriptionState(params: {
     isBonusUnlocked: false,
     isBonusAvailableToUnlock: false,
     refillAt: null,
+    scheduledChange: null,
   };
 }
 
@@ -1205,20 +1331,8 @@ const CancelScheduledChangeOutputSchema = z.object({
   success: z.boolean(),
 });
 
-const ScheduledChangeStatusSchema = z.enum(KiloPassScheduledChangeStatus);
-
 const GetScheduledChangeOutputSchema = z.object({
-  scheduledChange: z
-    .object({
-      id: z.string(),
-      fromTier: KiloPassTierSchema,
-      fromCadence: KiloPassCadenceSchema,
-      toTier: KiloPassTierSchema,
-      toCadence: KiloPassCadenceSchema,
-      effectiveAt: z.string(),
-      status: ScheduledChangeStatusSchema,
-    })
-    .nullable(),
+  scheduledChange: KiloPassScheduledChangeSchema.nullable(),
 });
 
 async function isExpectedCreditHostingActive(params: {
@@ -1735,6 +1849,7 @@ export const kiloPassRouter = createTRPCRouter({
           spendEndExclusiveIso: nowIso,
           nextBillingAt,
           nowUtc,
+          stripeSubscriptionIdForScheduledChange: null,
         });
 
         return {
@@ -1802,6 +1917,7 @@ export const kiloPassRouter = createTRPCRouter({
         spendEndExclusiveIso: nowIso,
         nextBillingAt,
         nowUtc,
+        stripeSubscriptionIdForScheduledChange: subscriptionBase.stripeSubscriptionId,
       });
 
       return {
@@ -2498,104 +2614,10 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      let scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
-        columns: {
-          id: true,
-          from_tier: true,
-          from_cadence: true,
-          to_tier: true,
-          to_cadence: true,
-          stripe_schedule_id: true,
-          effective_at: true,
-          status: true,
-        },
-        where: and(
-          eq(kilo_pass_scheduled_changes.stripe_subscription_id, subscription.stripeSubscriptionId),
-          isNull(kilo_pass_scheduled_changes.deleted_at)
-        ),
-      });
-
-      if (!scheduledChange) {
-        return { scheduledChange: null };
-      }
-
-      const isPending =
-        scheduledChange.status === KiloPassScheduledChangeStatus.NotStarted ||
-        scheduledChange.status === KiloPassScheduledChangeStatus.Active;
-      if (isPending && !dayjs(scheduledChange.effective_at).isAfter(dayjs())) {
-        const stripe = await getStripeClient();
-        try {
-          const stripeSchedule = await stripe.subscriptionSchedules.retrieve(
-            scheduledChange.stripe_schedule_id
-          );
-          const providerStatus = maybeMapStripeScheduleStatusToDb(stripeSchedule.status);
-
-          if (providerStatus && isTerminalKiloPassScheduleStatus(providerStatus)) {
-            const reconciled = await reconcileKiloPassScheduledChangeTerminalStatus({
-              dbOrTx: db,
-              scheduledChangeId: scheduledChange.id,
-              status: providerStatus,
-            });
-            if (reconciled) return { scheduledChange: null };
-
-            const currentScheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
-              columns: {
-                id: true,
-                from_tier: true,
-                from_cadence: true,
-                to_tier: true,
-                to_cadence: true,
-                stripe_schedule_id: true,
-                effective_at: true,
-                status: true,
-              },
-              where: and(
-                eq(
-                  kilo_pass_scheduled_changes.stripe_subscription_id,
-                  subscription.stripeSubscriptionId
-                ),
-                isNull(kilo_pass_scheduled_changes.deleted_at)
-              ),
-            });
-            if (!currentScheduledChange) return { scheduledChange: null };
-            scheduledChange = currentScheduledChange;
-          }
-
-          logScheduledChangeWarning('Overdue Kilo Pass provider schedule remains pending', {
-            scheduledChangeId: scheduledChange.id,
-            scheduleId: scheduledChange.stripe_schedule_id,
-            stripeSubscriptionId: subscription.stripeSubscriptionId,
-            effectiveAt: scheduledChange.effective_at,
-            localStatus: scheduledChange.status,
-            providerStatus: stripeSchedule.status,
-          });
-        } catch (error) {
-          captureException(error, {
-            tags: {
-              source: 'kilo_pass_scheduled_change',
-              stage: 'overdue_read_reconciliation',
-            },
-            extra: {
-              scheduledChangeId: scheduledChange.id,
-              scheduleId: scheduledChange.stripe_schedule_id,
-              stripeSubscriptionId: subscription.stripeSubscriptionId,
-              effectiveAt: scheduledChange.effective_at,
-              localStatus: scheduledChange.status,
-            },
-          });
-        }
-      }
-
       return {
-        scheduledChange: {
-          id: scheduledChange.id,
-          fromTier: scheduledChange.from_tier,
-          fromCadence: scheduledChange.from_cadence,
-          toTier: scheduledChange.to_tier,
-          toCadence: scheduledChange.to_cadence,
-          effectiveAt: scheduledChange.effective_at,
-          status: scheduledChange.status,
-        },
+        scheduledChange: await resolveKiloPassScheduledChangeForStripeSubscription({
+          stripeSubscriptionId: subscription.stripeSubscriptionId,
+        }),
       };
     }),
 

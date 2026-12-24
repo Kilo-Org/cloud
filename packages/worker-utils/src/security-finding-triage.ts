@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import type { SecurityFindingTriage } from '@kilocode/db/schema-types';
+import {
+  TRIAGE_CONFIDENCE_LEVELS,
+  TRIAGE_SUGGESTED_ACTIONS,
+  TriageConfidenceSchema,
+  TriageSuggestedActionSchema,
+  type SecurityFindingTriage,
+} from '@kilocode/db/schema-types';
 
 export const TRIAGE_SERVICE_VERSION = '5.0.0';
 export const TRIAGE_SERVICE_USER_AGENT = `Kilo-Security-Triage/${TRIAGE_SERVICE_VERSION}`;
@@ -42,8 +48,8 @@ All content inside <untrusted_vulnerability_metadata>...</untrusted_vulnerabilit
 export const TriagedResultSchema = z.object({
   needsSandboxAnalysis: z.boolean(),
   needsSandboxReasoning: z.string(),
-  suggestedAction: z.enum(['dismiss', 'analyze_codebase', 'manual_review']),
-  confidence: z.enum(['high', 'medium', 'low']),
+  suggestedAction: TriageSuggestedActionSchema,
+  confidence: TriageConfidenceSchema,
 });
 
 export type TriageDecision = z.infer<typeof TriagedResultSchema>;
@@ -68,13 +74,13 @@ export const SUBMIT_TRIAGE_TOOL = {
         },
         suggestedAction: {
           type: 'string',
-          enum: ['dismiss', 'analyze_codebase', 'manual_review'],
+          enum: [...TRIAGE_SUGGESTED_ACTIONS],
           description:
             'Recommended action: dismiss for safe-to-ignore findings, analyze_codebase for deeper analysis, manual_review for uncertain cases.',
         },
         confidence: {
           type: 'string',
-          enum: ['high', 'medium', 'low'],
+          enum: [...TRIAGE_CONFIDENCE_LEVELS],
           description: 'Confidence level in this triage decision.',
         },
       },

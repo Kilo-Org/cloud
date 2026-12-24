@@ -1,13 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import { isNetworkSecretAllowedTarget, networkSecretPolicySchema } from './network-secrets';
+import {
+  isNetworkSecretAllowedTarget,
+  NETWORK_SECRET_LIMITS,
+  networkSecretKeyNameSchema,
+  networkSecretPolicySchema,
+} from './network-secrets';
 import { CAPABILITY_FAMILY_PATTERN_SOURCE } from './scm-capability-contract';
 
-const keySchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const keySchema = networkSecretKeyNameSchema;
 
 export const resolvedNetworkSecretSchema = networkSecretPolicySchema.extend({
   type: z.literal('network'),
@@ -151,7 +152,7 @@ export async function substituteNetworkSecrets(
     ],
   });
   if (
-    presented.length > 20 ||
+    presented.length > NETWORK_SECRET_LIMITS.MAX_SECRETS ||
     carriesManagedCredential(locations) ||
     networkSecretAliases(unsupported).length > 0
   )

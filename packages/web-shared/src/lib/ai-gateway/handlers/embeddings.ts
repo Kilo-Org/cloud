@@ -168,8 +168,9 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       return { rejection: inferenceProvidersNotAllowedResponse(gatewayOptions.providers) };
     }
     // Vercel ignores `dimensions` for Voyage models and returns their default size.
-    const voyageDimensions = body.model.startsWith('voyage/') ? upstreamBody.dimensions : null;
-    if (voyageDimensions != null) delete upstreamBody.dimensions;
+    const isVoyage = body.model.startsWith('voyage/');
+    const voyageDimensions = isVoyage ? upstreamBody.dimensions : null;
+    if (isVoyage) delete upstreamBody.dimensions;
     upstreamBody.providerOptions = {
       gateway: gatewayOptions.gateway,
       ...(voyageDimensions != null && { voyage: { outputDimension: voyageDimensions } }),

@@ -1382,7 +1382,8 @@ requires `USAGE_WRITER_RELAY` fails before queue preparation or upload.
 
 Local workerd/Queue/loopback HTTP tests cover direct publishing and consumption,
 writer credentials and stable identity, ACK after writer completion, duplicate
-ACK, Exa's matching rejected ACK, and retry on transport/response failures. No hosted
+ACK, and retry on transport/response failures; Exa's matching rejected ACK is
+covered by mocked-fetch unit tests. No hosted
 latency or placement
 improvement is claimed. EU routing rollback remains a separate operation in the
 [EU setup](eu-queues.md).

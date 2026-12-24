@@ -95,18 +95,19 @@ function requestAtAddress(
     upstream.once('response', incoming => {
       clearTimeout(headerDeadline);
       try {
-        const uploadIncomplete = requestBody !== undefined && !upstream.writableFinished;
-        if (uploadIncomplete) stopRequestBody();
+        const status = incoming.statusCode ?? 502;
+        const abortIncompleteUpload =
+          status >= 400 && requestBody !== undefined && !upstream.writableFinished;
+        if (abortIncompleteUpload) stopRequestBody();
         const responseHeaders = new Headers();
         for (let i = 0; i < incoming.rawHeaders.length; i += 2)
           responseHeaders.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
-        const status = incoming.statusCode ?? 502;
         const body =
           request.method === 'HEAD' || [204, 205, 304].includes(status)
             ? null
             : (Readable.toWeb(incoming) as ReadableStream<Uint8Array>);
         if (body === null) incoming.resume();
-        if (uploadIncomplete) {
+        if (abortIncompleteUpload) {
           const destroyUpstream = () => {
             incoming.removeListener('end', destroyUpstream);
             incoming.removeListener('close', destroyUpstream);

@@ -821,7 +821,7 @@ describe('Cloud Agent session scope v2 routes', () => {
       FROM "organization_memberships" AS "active_member_membership"
       INNER JOIN "organizations" AS "active_member_organization"
         ON ("active_member_organization"."id" = "active_member_membership"."organization_id" and "active_member_organization"."deleted_at" is null)
-      WHERE ("active_member_membership"."organization_id" = "cli_sessions_v2"."organization_id" and "active_member_membership"."kilo_user_id" = $3)
+      WHERE ("active_member_membership"."organization_id" = "cli_sessions_v2"."organization_id" and "active_member_membership"."kilo_user_id" = $3 and not exists (select 1 from "organization_service_accounts" where "organization_service_accounts"."kilo_user_id" = "active_member_membership"."kilo_user_id" and ("organization_service_accounts"."status" <> 'active' or "organization_service_accounts"."deleted_at" is not null)))
     )
     OR EXISTS (
       SELECT 1
@@ -829,7 +829,7 @@ describe('Cloud Agent session scope v2 routes', () => {
       INNER JOIN "organizations" AS "active_parent_organization"
         ON ("active_parent_organization"."id" = "active_target_organization"."parent_organization_id" and "active_parent_organization"."deleted_at" is null)
       INNER JOIN "organization_memberships" AS "active_parent_membership"
-        ON ("active_parent_membership"."organization_id" = "active_target_organization"."parent_organization_id" and "active_parent_membership"."kilo_user_id" = $4 and "active_parent_membership"."role" in ($5, $6, $7))
+        ON ("active_parent_membership"."organization_id" = "active_target_organization"."parent_organization_id" and "active_parent_membership"."kilo_user_id" = $4 and "active_parent_membership"."role" in ($5, $6, $7) and not exists (select 1 from "organization_service_accounts" where "organization_service_accounts"."kilo_user_id" = "active_parent_membership"."kilo_user_id" and ("organization_service_accounts"."status" <> 'active' or "organization_service_accounts"."deleted_at" is not null)))
       WHERE ("active_target_organization"."id" = "cli_sessions_v2"."organization_id" and "active_target_organization"."deleted_at" is null)
     )
   )`;

@@ -127,6 +127,86 @@ test('stops growing streamed tool input at its limit', () => {
       frame('session.tool.input.delta', { ...ids, delta }, seq)
     );
   expect(messages[0]?.message.content?.[0]?.state?.input).toHaveLength(2 * 1024 * 1024);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.ended', { ...ids, text: 'y'.repeat(3 * 1024 * 1024) }, 7)
+  );
+  expect(messages[0]?.message.content?.[0]?.state?.input).toHaveLength(2 * 1024 * 1024);
+});
+
+test('caps tool-called input and native data at the part limit', () => {
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  let messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.called', { ...ids, input: { command: huge }, executed: true }, 3)
+  );
+  const called = messages[0]?.message.content?.[0];
+  const input = called?.state?.input as Record<string, unknown> | undefined;
+  expect(typeof input?.['command']).toBe('string');
+  expect((input?.['command'] as string).length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect((input?.['command'] as string).length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+
+  messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame('session.tool.input.started', { ...ids, name: 'write' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.called',
+      { ...ids, input: { command: 'pwd' }, executed: true, native: { call: huge } },
+      3
+    )
+  );
+  const withNative = messages[0]?.message.content?.[0];
+  const native = withNative?.['native'] as Record<string, unknown> | undefined;
+  expect(withNative?.state?.input).toEqual({ command: 'pwd' });
+  expect(typeof native?.['call']).toBe('string');
+  expect((native?.['call'] as string).length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect((native?.['call'] as string).length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+});
+
+test('ignores content updates past the part limit and trims the transcript budget', () => {
+  const messages = startAnswer([], 1);
+  const tooMany = Array.from({ length: 4097 }, () => ({ type: 'text' as const, text: 'x' }));
+  const rejected = projectNativeEvent(
+    messages,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content: tooMany }, 2)
+  );
+  expect(rejected.messages).toBe(messages);
+  expect(rejected.changed).toEqual([]);
+
+  const full = tooMany.slice(0, 4096);
+  const accepted = applyNativeEvent(
+    messages,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content: full }, 3)
+  );
+  expect(accepted[0]?.message.content).toHaveLength(4096);
+
+  const large = 'x'.repeat(20 * 1024 * 1024);
+  let held: NativeSnapshotMessage[] = [];
+  for (let seq = 1; seq <= 3; seq += 1)
+    held = applyNativeEvent(held, frame('session.synthetic', { text: large }, seq));
+  const withAnswer = startAnswer(held, 4);
+  const trimmed = projectNativeEvent(
+    withAnswer,
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: [{ type: 'text', text: 'y'.repeat(10 * 1024 * 1024) }],
+      },
+      5
+    )
+  );
+  expect(trimmed.messages.map(item => item.seq)).toEqual([2, 3, 4]);
+  expect(trimmed.messages.at(-1)?.message.content?.[0]?.text).toHaveLength(10 * 1024 * 1024);
+  expect(trimmed.changed).toBeUndefined();
 });
 
 test('drops content parts past the limit without reporting a gap', () => {

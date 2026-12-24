@@ -301,6 +301,43 @@ describe('projectPrivateWorktreePaths', () => {
     ).toEqual({ text: `Read ${publicDirectory}/a.ts` });
   });
 
+  it.each(['%FF', '%C3%28', '%C0%AF', '%ED%A0%80', '%E2%82', '%F0%9F%98'])(
+    'keeps malformed percent run %s verbatim beside a projected directory',
+    run => {
+      const encodedSeparatorPath = privateDirectory.replace(
+        '/private/',
+        '%2F..%2Fworkspace/private%2F'
+      );
+      const text = `Read ${encodedSeparatorPath}/${run}/a.ts`;
+      expect(
+        projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+      ).toEqual({ text: `Read ${publicDirectory}/${run}/a.ts` });
+    }
+  );
+
+  it('decodes valid escapes next to a malformed percent byte without throwing', () => {
+    const encodedSeparatorPath = privateDirectory.replace(
+      '/private/',
+      '%2F..%2Fworkspace/private%2F'
+    );
+    const text = `Read ${encodedSeparatorPath}/%FF%2Fa.ts`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${publicDirectory}/%FF/a.ts` });
+  });
+
+  it('decodes valid multi-byte escapes beside a mixed encoded directory', () => {
+    const encodedSeparatorPath = privateDirectory.replace(
+      '/private/',
+      '%2F..%2Fworkspace/private%2F'
+    );
+    const suffix = '/caf%C3%A9%E2%82%AC%F0%9F%98%80.txt';
+    const text = `Read ${encodedSeparatorPath}${suffix}`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${publicDirectory}${suffix}` });
+  });
+
   it('leaves another URI-encoded worktree unchanged', () => {
     const value = {
       text: `?path=%2Fworkspace%2F%2Fother%2Fworktrees%2Fworktree_${generatedUuid(9)}%2Fa.ts`,

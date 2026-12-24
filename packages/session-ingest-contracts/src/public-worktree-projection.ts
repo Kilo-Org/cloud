@@ -41,34 +41,61 @@ const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
 
 function safeDecodePercent(token: string): string {
   return token.replace(/(?:%[0-9a-f]{2})+/gi, sequence => {
-    try {
-      return decodeURIComponent(sequence);
-    } catch {
-      // Decode valid UTF-8 sub-runs and ASCII escapes (such as %2F next to %FF) while
-      // keeping malformed bytes verbatim so invalid escapes cannot mask path separators.
-      let decoded = '';
-      for (let i = 0; i < sequence.length;) {
-        let matched = false;
-        for (let bytes = 4; bytes >= 1; bytes--) {
-          const end = i + bytes * 3;
-          if (end > sequence.length) continue;
-          const slice = sequence.slice(i, end);
-          try {
-            decoded += decodeURIComponent(slice);
-            i = end;
-            matched = true;
-            break;
-          } catch {
-            // Try a shorter byte sequence.
-          }
-        }
-        if (!matched) {
-          decoded += sequence.slice(i, i + 3);
-          i += 3;
-        }
+    // Decode valid UTF-8 sequences and ASCII escapes (such as %2F next to %FF) while
+    // keeping malformed bytes verbatim so invalid escapes cannot mask path separators.
+    // The lead byte gives the expected sequence length, so malformed runs never throw.
+    let decoded = '';
+    for (let i = 0; i < sequence.length; i += 3) {
+      const byte = Number.parseInt(sequence.slice(i + 1, i + 3), 16);
+      if (byte <= 0x7f) {
+        decoded += String.fromCharCode(byte);
+        continue;
       }
-      return decoded;
+      let length: number;
+      let secondMin = 0x80;
+      let secondMax = 0xbf;
+      if (byte >= 0xc2 && byte <= 0xdf) {
+        length = 2;
+      } else if (byte >= 0xe0 && byte <= 0xef) {
+        length = 3;
+        if (byte === 0xe0) secondMin = 0xa0;
+        else if (byte === 0xed) secondMax = 0x9f;
+      } else if (byte >= 0xf0 && byte <= 0xf4) {
+        length = 4;
+        if (byte === 0xf0) secondMin = 0x90;
+        else if (byte === 0xf4) secondMax = 0x8f;
+      } else {
+        decoded += sequence.slice(i, i + 3);
+        continue;
+      }
+      if (i + length * 3 > sequence.length) {
+        decoded += sequence.slice(i, i + 3);
+        continue;
+      }
+      let codePoint = length === 2 ? byte & 0x1f : length === 3 ? byte & 0x0f : byte & 0x07;
+      let valid = true;
+      for (let offset = 1; offset < length; offset++) {
+        const continuation = Number.parseInt(
+          sequence.slice(i + offset * 3 + 1, i + offset * 3 + 3),
+          16
+        );
+        if (
+          continuation < (offset === 1 ? secondMin : 0x80) ||
+          continuation > (offset === 1 ? secondMax : 0xbf)
+        ) {
+          valid = false;
+          break;
+        }
+        codePoint = (codePoint << 6) | (continuation & 0x3f);
+      }
+      if (!valid) {
+        decoded += sequence.slice(i, i + 3);
+        continue;
+      }
+      decoded += String.fromCodePoint(codePoint);
+      i += (length - 1) * 3;
     }
+    return decoded;
   });
 }
 
@@ -289,14 +316,10 @@ function createTextProjector(
         // Preserve original percent-encoding on a clean suffix after the matched worktree segment.
         const rawMatch = /worktree_[0-9a-f-]+((?:\/[^/]*)*)$/i.exec(token);
         const rawSuffix = rawMatch?.[1];
-        if (
-          rawSuffix &&
-          !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix) &&
-          replaced.endsWith(safeDecodePercent(rawSuffix))
-        ) {
-          return (
-            replaced.slice(0, replaced.length - safeDecodePercent(rawSuffix).length) + rawSuffix
-          );
+        if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
+          const decodedSuffix = safeDecodePercent(rawSuffix);
+          if (replaced.endsWith(decodedSuffix))
+            return replaced.slice(0, replaced.length - decodedSuffix.length) + rawSuffix;
         }
         return replaced;
       }

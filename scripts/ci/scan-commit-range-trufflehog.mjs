@@ -18,6 +18,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -324,6 +325,31 @@ export function parseNumstatZ(raw) {
   return entries;
 }
 
+/**
+ * In a shallow clone, git reports a cut-off commit as a root commit, so its diff
+ * is the whole repository. If the range holds one, fetch the full history first.
+ */
+function ensureCompleteRange(repoDir, commits) {
+  const shallowFile = git(repoDir, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-path',
+    'shallow',
+  ]).trim();
+  if (!existsSync(shallowFile)) return false;
+  const cutOff = new Set(readFileSync(shallowFile, 'utf8').split('\n').filter(Boolean));
+  if (!commits.some(commit => cutOff.has(commit))) return false;
+  git(repoDir, ['fetch', '--unshallow', '--no-tags', '--quiet']);
+  return true;
+}
+
+function listCommits(repoDir, baseSha, headSha) {
+  return git(repoDir, ['rev-list', '--reverse', `${baseSha}..${headSha}`])
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+}
+
 const COMMIT_METADATA_FILE = '.trufflehog-commit-metadata.txt';
 
 export function scanCommitRange(args) {
@@ -334,10 +360,10 @@ export function scanCommitRange(args) {
     return 0;
   }
 
-  const commits = git(args.repoDir, ['rev-list', '--reverse', `${baseSha}..${headSha}`])
-    .trim()
-    .split('\n')
-    .filter(Boolean);
+  let commits = listCommits(args.repoDir, baseSha, headSha);
+  if (ensureCompleteRange(args.repoDir, commits)) {
+    commits = listCommits(args.repoDir, baseSha, headSha);
+  }
 
   if (commits.length === 0) {
     console.log('No commits in range; nothing to scan.');

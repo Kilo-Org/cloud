@@ -1797,7 +1797,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const [result, usageByKey] = await Promise.all([
         fetchGitHubRepositoriesForUser(ctx.user.id, input.forceRefresh),
-        fetchRepositoryUsageByKey({ userId: ctx.user.id, organizationId: null }),
+        fetchRepositoryUsageByKey({
+          userId: ctx.user.id,
+          organizationId: null,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        }),
       ]);
       return {
         repositories: sortRepositoriesByUsage({
@@ -1841,7 +1845,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const [result, usageByKey] = await Promise.all([
         fetchGitLabRepositoriesForUser(ctx.user.id, input.forceRefresh),
-        fetchRepositoryUsageByKey({ userId: ctx.user.id, organizationId: null }),
+        fetchRepositoryUsageByKey({
+          userId: ctx.user.id,
+          organizationId: null,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+        }),
       ]);
       return {
         repositories: sortRepositoriesByUsage({

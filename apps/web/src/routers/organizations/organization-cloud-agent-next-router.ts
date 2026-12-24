@@ -2203,6 +2203,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         fetchRepositoryUsageByKey({
           userId: ctx.user.id,
           organizationId: input.organizationId,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
         }),
       ]);
       return {
@@ -2250,6 +2251,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         fetchRepositoryUsageByKey({
           userId: ctx.user.id,
           organizationId: input.organizationId,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
         }),
       ]);
       return {
@@ -2299,6 +2301,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           organizationId: input.organizationId,
           platform: 'bitbucket',
           repositories: result.repositories,
+          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
         }),
       };
     }),

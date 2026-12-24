@@ -242,6 +242,7 @@ const mockFetchRepositoryUsageByKey = jest.fn<
   (params: {
     userId: string;
     organizationId: string | null;
+    headersList?: Headers;
   }) => Promise<Map<string, { count: number; latestUsedAt: string }> | null>
 >(async () => null);
 const mockSortRepositoriesByUsage = jest.fn(
@@ -2702,6 +2703,33 @@ describe('cloudAgentNextRouter helper procedures', () => {
         usageByKey: null,
       });
       expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForUser],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForUser],
+  ] as const)(
+    'forwards request headers when ranking personal %s repositories',
+    async (_, method, fetchRepositories) => {
+      fetchRepositories.mockResolvedValue({
+        repositories: [],
+        integrationInstalled: true,
+        syncedAt: null,
+      });
+      const headersList = new Headers({ 'x-request-id': 'request-1' });
+      const caller = createCaller({
+        user: { id: 'user-repositories', is_admin: false } as User,
+        headersList,
+      });
+
+      await caller[method]({ forceRefresh: false });
+
+      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+        userId: 'user-repositories',
+        organizationId: null,
+        headersList,
+      });
     }
   );
 

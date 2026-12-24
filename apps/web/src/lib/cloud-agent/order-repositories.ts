@@ -32,11 +32,23 @@ function buildRepositoryUrl(
   }
 }
 
-/**
- * Loads the caller's Cloud Agent usage history keyed by normalized repository URL.
- * Returns null when the rank read fails so callers keep provider order.
- */
-export async function fetchRepositoryUsageByKey(params: {
+// Each HTTP request supplies its own Headers object (see createTRPCContext), so this memo
+// shares one usage aggregation across concurrent members of a tRPC batch and is released
+// with the request.
+const usageByRequest = new WeakMap<
+  Headers,
+  Map<string, Promise<Map<string, UsageRecord> | null>>
+>();
+
+function usageCacheKey(userId: string, organizationId: string | null): string {
+  const scope =
+    organizationId === null
+      ? 'personal'
+      : `org:${organizationId.length}:${organizationId.toLowerCase()}`;
+  return `${userId.length}:${userId}:${scope}`;
+}
+
+async function loadRepositoryUsageByKey(params: {
   userId: string;
   organizationId: string | null;
 }): Promise<Map<string, UsageRecord> | null> {
@@ -83,6 +95,46 @@ export async function fetchRepositoryUsageByKey(params: {
     // Rank-read failure only: keep the legacy provider order and fields.
     return null;
   }
+}
+
+/**
+ * Loads the caller's Cloud Agent usage history keyed by normalized repository URL.
+ * Returns null when the rank read fails so callers keep provider order.
+ *
+ * When `headersList` is supplied, the read is shared per request (weakly keyed by
+ * the request Headers) across user and organization scopes. Failed reads are
+ * evicted so a transient database failure is not sticky for the rest of the request.
+ */
+export async function fetchRepositoryUsageByKey(params: {
+  userId: string;
+  organizationId: string | null;
+  headersList?: Headers;
+}): Promise<Map<string, UsageRecord> | null> {
+  const { userId, organizationId, headersList } = params;
+  if (!headersList) return loadRepositoryUsageByKey({ userId, organizationId });
+
+  let entries = usageByRequest.get(headersList);
+  if (!entries) {
+    entries = new Map();
+    usageByRequest.set(headersList, entries);
+  }
+  const key = usageCacheKey(userId, organizationId);
+  const cached = entries.get(key);
+  if (cached) return cached;
+
+  const requestEntries = entries;
+  const pending = loadRepositoryUsageByKey({ userId, organizationId }).then(
+    result => {
+      if (result === null && requestEntries.get(key) === pending) requestEntries.delete(key);
+      return result;
+    },
+    error => {
+      if (requestEntries.get(key) === pending) requestEntries.delete(key);
+      throw error;
+    }
+  );
+  requestEntries.set(key, pending);
+  return pending;
 }
 
 /**
@@ -145,11 +197,16 @@ export async function orderRepositoriesByUsage<T extends RepositoryWithFullName>
   platform: RepositoryPlatform;
   repositories: T[];
   gitlabInstanceUrl?: string;
+  headersList?: Headers;
 }): Promise<T[]> {
-  const { userId, organizationId, platform, repositories, gitlabInstanceUrl } = params;
+  const { userId, organizationId, platform, repositories, gitlabInstanceUrl, headersList } = params;
   if (repositories.length <= 1) return repositories;
 
-  const usageByKey = await fetchRepositoryUsageByKey({ userId, organizationId });
+  const usageByKey = await fetchRepositoryUsageByKey({
+    userId,
+    organizationId,
+    ...(headersList === undefined ? {} : { headersList }),
+  });
   return sortRepositoriesByUsage({
     platform,
     repositories,

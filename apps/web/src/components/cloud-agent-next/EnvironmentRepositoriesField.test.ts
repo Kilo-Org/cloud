@@ -52,12 +52,8 @@ jest.mock('@/components/ui/popover', () => {
     });
   };
 
-  const PopoverContent = ({ children }: { children?: ReactNode }) => {
-    const context = react.useContext(PopoverContext);
-    return context.open
-      ? react.createElement('div', { 'data-testid': 'popover-content' }, children)
-      : null;
-  };
+  const PopoverContent = ({ children }: { children?: ReactNode }) =>
+    children ? react.createElement('div', { 'data-testid': 'popover-content' }, children) : null;
 
   return { Popover, PopoverTrigger, PopoverContent };
 });

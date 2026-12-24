@@ -22,7 +22,10 @@ import {
 import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
 import { isInFlightReviewStatus, isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
-import { getCodeReviewDisplayBehavior } from './code-review-stream-behavior';
+import {
+  getCodeReviewDisplayBehavior,
+  getCodeReviewTranscriptPollInterval,
+} from './code-review-stream-behavior';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
   createCodeReviewEventBuffer,
@@ -172,6 +175,15 @@ export function CodeReviewStreamView({
   const wasRunningRef = useRef(false);
   const reconcileUntilRef = useRef(0);
   const previousStatusRef = useRef<string | null>(null);
+  const idleTranscriptPollsRef = useRef(0);
+  const transcriptPollGenerationRef = useRef(0);
+  const previousTranscriptPollRef = useRef<{
+    entriesLength: number;
+    lastEntryKey: string;
+    lastEntryMessage: string;
+    nextCursor?: string;
+    status?: string;
+  } | null>(null);
 
   const orderedAttempts = [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
   const attemptIds = orderedAttempts.map(attempt => attempt.id).join('|');
@@ -226,6 +238,9 @@ export function CodeReviewStreamView({
     wasRunningRef.current = false;
     reconcileUntilRef.current = 0;
     previousStatusRef.current = null;
+    transcriptPollGenerationRef.current += 1;
+    idleTranscriptPollsRef.current = 0;
+    previousTranscriptPollRef.current = null;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
     return () => {
@@ -294,6 +309,7 @@ export function CodeReviewStreamView({
   } = useQuery({
     ...sessionMessagesOptions,
     queryFn: async context => {
+      const transcriptPollGeneration = transcriptPollGenerationRef.current;
       const cached = queryClient.getQueryData<SessionMessagesData>(sessionMessagesOptions.queryKey);
       const cursor = cached?.success ? cached.nextCursor : undefined;
       const requestOptions = cursor
@@ -307,11 +323,75 @@ export function CodeReviewStreamView({
       if (!requestOptions.queryFn) {
         throw new Error('Session messages query is unavailable');
       }
-      const result = (await requestOptions.queryFn({
-        ...context,
-        queryKey: requestOptions.queryKey,
-      } as never)) as SessionMessagesData;
-      return mergeSessionMessages(cached, result);
+      let result: SessionMessagesData;
+      try {
+        result = (await requestOptions.queryFn({
+          ...context,
+          queryKey: requestOptions.queryKey,
+        } as never)) as SessionMessagesData;
+      } catch (error) {
+        if (transcriptPollGeneration === transcriptPollGenerationRef.current) {
+          if (previousTranscriptPollRef.current === null) {
+            previousTranscriptPollRef.current = {
+              entriesLength: 0,
+              lastEntryKey: '',
+              lastEntryMessage: '',
+            };
+          } else {
+            idleTranscriptPollsRef.current = Math.min(idleTranscriptPollsRef.current + 1, 3);
+          }
+        }
+        throw error;
+      }
+      const merged = mergeSessionMessages(cached, result);
+      if (transcriptPollGeneration !== transcriptPollGenerationRef.current) {
+        return merged;
+      }
+      const previous = previousTranscriptPollRef.current;
+      const status = merged.streamInfo?.status ?? previous?.status;
+      if (!merged.success) {
+        const statusChanged = previous !== null && status !== previous.status;
+        if (previous === null) {
+          idleTranscriptPollsRef.current = 0;
+          previousTranscriptPollRef.current = {
+            entriesLength: 0,
+            lastEntryKey: '',
+            lastEntryMessage: '',
+            status,
+          };
+        } else {
+          idleTranscriptPollsRef.current = statusChanged
+            ? 0
+            : Math.min(idleTranscriptPollsRef.current + 1, 3);
+          previousTranscriptPollRef.current = { ...previous, status };
+        }
+      } else {
+        const entries = merged.entries;
+        const last = entries.at(-1);
+        const nextSnapshot = {
+          entriesLength: entries.length,
+          lastEntryKey: last?.key ?? '',
+          lastEntryMessage: last?.message ?? '',
+          nextCursor: merged.nextCursor,
+          status,
+        };
+        const hasNewEntries =
+          entries.length > 0 &&
+          (previous === null ||
+            nextSnapshot.entriesLength !== previous.entriesLength ||
+            nextSnapshot.lastEntryKey !== previous.lastEntryKey ||
+            nextSnapshot.lastEntryMessage !== previous.lastEntryMessage);
+        const changed =
+          previous === null ||
+          nextSnapshot.status !== previous.status ||
+          nextSnapshot.nextCursor !== previous.nextCursor ||
+          hasNewEntries;
+        idleTranscriptPollsRef.current = changed
+          ? 0
+          : Math.min(idleTranscriptPollsRef.current + 1, 3);
+        previousTranscriptPollRef.current = nextSnapshot;
+      }
+      return merged;
     },
     enabled: !!reviewId && (initialDisplayBehavior?.shouldLoadMessages ?? false) && !accessDenied,
     refetchInterval: query => {
@@ -324,8 +404,10 @@ export function CodeReviewStreamView({
       const queryBehavior = queryStreamSource
         ? getCodeReviewDisplayBehavior(queryStreamSource)
         : null;
-      return (queryBehavior?.shouldPollMessages ?? false) ||
-        ((queryBehavior?.isTerminal ?? false) && Date.now() < reconcileUntilRef.current)
+      if (queryBehavior?.shouldPollMessages ?? false) {
+        return getCodeReviewTranscriptPollInterval(idleTranscriptPollsRef.current);
+      }
+      return (queryBehavior?.isTerminal ?? false) && Date.now() < reconcileUntilRef.current
         ? 2000
         : false;
     },

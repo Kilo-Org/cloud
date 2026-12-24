@@ -35,7 +35,10 @@ import {
 } from './session-activity-tokens-android';
 import {
   _resetSessionTokenIdentityForTests,
+  readScopeTokenIdentitiesForAccount,
   readSessionTokenIdentitiesForScope,
+  rememberScopeTokenIdentity,
+  retireScopeTokenIdentities,
   retireSessionTokenIdentities,
   type SessionTokenAccount,
 } from './session-token-identity';
@@ -111,6 +114,10 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
+      const { kind, userId } = target;
+      if (userId !== null && kind !== 'ios_activity') {
+        await rememberScopeTokenIdentity({ userId }, token);
+      }
       const answer = await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: target.kind,
@@ -283,10 +290,11 @@ const delivery: GlanceableDelivery = {
       const retiringAccount = includeScope ? await readRetiringAccount() : null;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
+      const recordedScope =
+        retiringAccount === null ? [] : await readScopeTokenIdentitiesForAccount(retiringAccount);
+      const recordedTokens = [...recorded.flatMap(identity => identity.tokens), ...recordedScope];
       const tokens = unionTokens(
-        includeScope
-          ? [...records, new Set(recorded.flatMap(identity => identity.tokens))]
-          : [activityTokens]
+        includeScope ? [...records, new Set(recordedTokens)] : [activityTokens]
       );
       // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
       const authToken = tokens.length > 0 ? await readUnregisterAuthToken() : null;
@@ -297,7 +305,11 @@ const delivery: GlanceableDelivery = {
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */
-        retireSessionTokenIdentities(retiringAccount, new Set(failed));
+        const failedTokens = new Set(failed);
+        await retireSessionTokenIdentities(retiringAccount, failedTokens);
+        if (includeScope) {
+          await retireScopeTokenIdentities(retiringAccount, failedTokens);
+        }
       }
       // Keep Android's existing successful-cleanup result contract.
       return {

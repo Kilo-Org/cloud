@@ -39,6 +39,8 @@ type SessionTokenIdentity = SessionTokenScope & {
   readonly tokens: readonly string[];
 };
 
+const storedTokensSchema = z.array(z.string().min(1));
+
 const storedRecordSchema = z.object({
   version: z.literal(1),
   sessions: z.record(
@@ -48,19 +50,24 @@ const storedRecordSchema = z.object({
       organizationId: z.string().min(1).nullable(),
       /** Absent in a record written before versions, which reads as 0. */
       version: z.number().int().nonnegative().optional(),
-      tokens: z.array(z.string().min(1)),
+      tokens: storedTokensSchema,
     })
   ),
+  /** Absent in a record written before scope tokens were persisted. */
+  scopes: z.record(z.string().min(1), z.object({ tokens: storedTokensSchema })).optional(),
 });
 
-/** The newest tokens a row of one session may have been written with. */
-const MAX_TOKENS_PER_SESSION = 3;
+/** The newest tokens one session or one account's scope may have been written with. */
+const MAX_RECORDED_TOKENS = 3;
 
 /** The newest sessions kept; an older entry is dropped whole. */
 const MAX_SESSIONS = 32;
 
 /** What this process knows, authoritative over the store while it runs. */
 const identities = new Map<string, SessionTokenIdentity>();
+
+/** Scope-lifetime tokens this process knows, mirrored to the store per account. */
+const scopeIdentities = new Map<string, readonly string[]>();
 
 /** The highest version issued here or read from the store, so a restart cannot repeat one. */
 let lastIssuedVersion = 0;
@@ -78,32 +85,40 @@ function getSecureStore(): GatedSecureStore {
   return secureStoreForTests ?? widgetSecureStore();
 }
 
+type StoredIdentities = {
+  readonly sessions: Map<string, SessionTokenIdentity>;
+  readonly scopes: Map<string, readonly string[]>;
+};
+
+function emptyStoredIdentities(): StoredIdentities {
+  return { sessions: new Map(), scopes: new Map() };
+}
+
 /** The stored record, or null when it cannot be read now (a locked keychain). */
-async function readStoredIdentities(): Promise<Map<string, SessionTokenIdentity> | null> {
+async function readStoredIdentities(): Promise<StoredIdentities | null> {
   const stored = await readGatedValueForUpdate(getSecureStore, SESSION_TOKEN_IDENTITY_KEY);
   if (stored.status === 'unreadable') {
     return null;
   }
   if (stored.value === null) {
-    return new Map();
+    return emptyStoredIdentities();
   }
   try {
     const parsed = storedRecordSchema.safeParse(JSON.parse(stored.value));
     if (!parsed.success) {
-      return new Map();
+      return emptyStoredIdentities();
     }
-    const records = new Map<string, SessionTokenIdentity>();
+    const sessions = new Map<string, SessionTokenIdentity>();
     for (const [sessionId, identity] of Object.entries(parsed.data.sessions)) {
-      records.set(sessionId, {
-        userId: identity.userId,
-        organizationId: identity.organizationId,
-        version: identity.version ?? 0,
-        tokens: identity.tokens,
-      });
+      sessions.set(sessionId, { ...identity, version: identity.version ?? 0 });
     }
-    return records;
+    const scopes = new Map<string, readonly string[]>();
+    for (const [userId, identity] of Object.entries(parsed.data.scopes ?? {})) {
+      scopes.set(userId, identity.tokens);
+    }
+    return { sessions, scopes };
   } catch {
-    return new Map();
+    return emptyStoredIdentities();
   }
 }
 
@@ -121,6 +136,12 @@ export type SessionTokenAccount = { readonly userId: string };
  * re-registration after a rotation must not replace the token an earlier upsert
  * landed with, or the old row can never be named again.
  */
+function mergeTokens(persisted: readonly string[], current: readonly string[]): readonly string[] {
+  return [...persisted.filter(token => !current.includes(token)), ...current].slice(
+    -MAX_RECORDED_TOKENS
+  );
+}
+
 function mergedIdentity(
   persisted: SessionTokenIdentity,
   current: SessionTokenIdentity
@@ -129,11 +150,7 @@ function mergedIdentity(
     // Another account's row is not this one's to delete.
     return current;
   }
-  const tokens = [
-    ...persisted.tokens.filter(token => !current.tokens.includes(token)),
-    ...current.tokens,
-  ];
-  return { ...current, tokens: tokens.slice(-MAX_TOKENS_PER_SESSION) };
+  return { ...current, tokens: mergeTokens(persisted.tokens, current.tokens) };
 }
 
 async function loadFromStore(): Promise<boolean> {
@@ -141,13 +158,14 @@ async function loadFromStore(): Promise<boolean> {
   if (stored === null) {
     return false;
   }
-  for (const [sessionId, persisted] of stored) {
+  for (const [sessionId, persisted] of stored.sessions) {
     lastIssuedVersion = Math.max(lastIssuedVersion, persisted.version);
-    const current = identities.get(sessionId);
-    identities.set(
-      sessionId,
-      current === undefined ? persisted : mergedIdentity(persisted, current)
-    );
+    const known = identities.get(sessionId);
+    identities.set(sessionId, known === undefined ? persisted : mergedIdentity(persisted, known));
+  }
+  for (const [userId, persisted] of stored.scopes) {
+    const known = scopeIdentities.get(userId);
+    scopeIdentities.set(userId, known === undefined ? persisted : mergeTokens(persisted, known));
   }
   return true;
 }
@@ -170,25 +188,35 @@ function ensureHydrated(): Promise<boolean> {
   return hydration;
 }
 
+/** Writes run one at a time, newest last, so a delayed write cannot revive a retired token. */
+let pendingWrite: Promise<void> = Promise.resolve();
+
 async function persist(): Promise<void> {
-  const sessions: Record<string, SessionTokenIdentity> = {};
-  for (const [sessionId, identity] of identities) {
-    sessions[sessionId] = identity;
+  const previous = pendingWrite;
+  let release: () => void = () => undefined;
+  pendingWrite = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    // Snapshot when this queued write runs, so it includes every mutation
+    // queued before it and an earlier write cannot restore a retired one.
+    const sessions = Object.fromEntries(identities);
+    const scopes = Object.fromEntries(
+      [...scopeIdentities].map(([userId, tokens]) => [userId, { tokens }] as const)
+    );
+    const value = JSON.stringify({ version: 1, sessions, scopes });
+    await writeGatedValue(getSecureStore, SESSION_TOKEN_IDENTITY_KEY, value);
+  } finally {
+    release();
   }
-  await writeGatedValue(
-    getSecureStore,
-    SESSION_TOKEN_IDENTITY_KEY,
-    JSON.stringify({ version: 1, sessions })
-  );
 }
 
 /** Persist the map once this process has read it; a failed read leaves memory authoritative. */
-function persistWhenHydrated(): void {
-  void (async () => {
-    if (await ensureHydrated()) {
-      await persist();
-    }
-  })();
+async function persistWhenHydrated(): Promise<void> {
+  if (await ensureHydrated()) {
+    await persist();
+  }
 }
 
 /** One session's tokens, newest last, bounded to what a row may have been written with. */
@@ -197,12 +225,11 @@ function nextIdentity(
   scope: SessionTokenScope,
   token: string
 ): SessionTokenIdentity {
-  const kept = (previous?.tokens ?? []).filter(one => one !== token);
   return {
     userId: scope.userId,
     organizationId: scope.organizationId,
     version: nextVersion(),
-    tokens: [...kept, token].slice(-MAX_TOKENS_PER_SESSION),
+    tokens: mergeTokens(previous?.tokens ?? [], [token]),
   };
 }
 
@@ -223,7 +250,52 @@ export function rememberSessionTokenIdentity(
     }
     identities.delete(oldest.value);
   }
-  persistWhenHydrated();
+  void persistWhenHydrated();
+}
+
+/** Record a scope activity token an upsert for this account is about to write, before the upsert is sent. */
+export async function rememberScopeTokenIdentity(
+  account: SessionTokenAccount,
+  token: string
+): Promise<void> {
+  const previous = scopeIdentities.get(account.userId) ?? [];
+  scopeIdentities.set(account.userId, mergeTokens(previous, [token]));
+  if (await ensureHydrated()) {
+    await persist();
+  }
+}
+
+/** Every scope activity token recorded for one account, so a scope teardown can delete the rows they name. */
+export async function readScopeTokenIdentitiesForAccount(
+  account: SessionTokenAccount
+): Promise<readonly string[]> {
+  await ensureHydrated();
+  return scopeIdentities.get(account.userId) ?? [];
+}
+
+/** Retire one account's scope tokens whose rows the teardown deleted; a token whose delete failed stays recorded. */
+export async function retireScopeTokenIdentities(
+  account: SessionTokenAccount,
+  failed: ReadonlySet<string>
+): Promise<void> {
+  const hydrated = await ensureHydrated();
+  const tokens = scopeIdentities.get(account.userId);
+  if (tokens === undefined) {
+    return;
+  }
+  const kept = tokens.filter(token => failed.has(token));
+  if (kept.length === tokens.length) {
+    return;
+  }
+  if (kept.length === 0) {
+    scopeIdentities.delete(account.userId);
+  } else {
+    scopeIdentities.set(account.userId, kept);
+  }
+  // The store may be unreadable now: memory is still authoritative for this process.
+  if (hydrated) {
+    await persist();
+  }
 }
 
 /** One session's identity and the version that names it, or null when this account has none. */
@@ -299,34 +371,32 @@ export function forgetSessionTokenIdentity(sessionId: string, version?: number):
  * token whose delete failed stays recorded, because it still names a row the
  * next cleanup has to remove.
  */
-export function retireSessionTokenIdentities(
+export async function retireSessionTokenIdentities(
   account: SessionTokenAccount,
   failed: ReadonlySet<string>
-): void {
-  void (async () => {
-    if (!(await ensureHydrated())) {
-      return;
-    }
-    let changed = false;
-    /* A delete or a rewrite of the entry being visited is well defined for a
-       `Map` iterator, and every other entry keeps its turn. */
-    for (const [sessionId, identity] of identities) {
-      if (identity.userId === account.userId) {
-        const kept = identity.tokens.filter(token => failed.has(token));
-        if (kept.length !== identity.tokens.length) {
-          changed = true;
-          if (kept.length === 0) {
-            identities.delete(sessionId);
-          } else {
-            identities.set(sessionId, { ...identity, version: nextVersion(), tokens: kept });
-          }
+): Promise<void> {
+  if (!(await ensureHydrated())) {
+    return;
+  }
+  let changed = false;
+  /* A delete or a rewrite of the entry being visited is well defined for a
+     `Map` iterator, and every other entry keeps its turn. */
+  for (const [sessionId, identity] of identities) {
+    if (identity.userId === account.userId) {
+      const kept = identity.tokens.filter(token => failed.has(token));
+      if (kept.length !== identity.tokens.length) {
+        changed = true;
+        if (kept.length === 0) {
+          identities.delete(sessionId);
+        } else {
+          identities.set(sessionId, { ...identity, version: nextVersion(), tokens: kept });
         }
       }
     }
-    if (changed) {
-      await persist();
-    }
-  })();
+  }
+  if (changed) {
+    await persist();
+  }
 }
 
 // ── Test-only helpers ──────────────────────────────────────────────────────
@@ -338,6 +408,7 @@ export function _setSessionTokenIdentityStoreForTests(store: GatedSecureStore | 
 export function _resetSessionTokenIdentityForTests(): void {
   secureStoreForTests = null;
   identities.clear();
+  scopeIdentities.clear();
   hydration = null;
   lastIssuedVersion = 0;
 }

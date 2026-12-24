@@ -353,6 +353,16 @@ export function redirectSystemPath({
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
     }
+    // Dev-only organization service accounts states
+    // (`kiloapp:///dev/service-accounts-fixture/<state>`): each link opens one
+    // fixed list or form state without a backend.
+    const serviceAccountsFixture =
+      /(?:^|\/)dev\/service-accounts-fixture\/(happy|empty|loading|error|permission-denied|form-create|form-edit)\/?$/.exec(
+        path
+      );
+    if (serviceAccountsFixture) {
+      return `/(auth)/service-accounts-fixture?state=${serviceAccountsFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

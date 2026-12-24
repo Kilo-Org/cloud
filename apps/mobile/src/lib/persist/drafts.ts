@@ -190,6 +190,17 @@ export function orgGroupFormDraftKey(organizationId: string, groupId: string | n
   return `org-group-form:${organizationId}:${groupId ?? 'new'}`;
 }
 
+/**
+ * Organization service account form draft entity key; `null` is the create
+ * form, so a new account and an edited one never share typed text.
+ */
+export function orgServiceAccountFormDraftKey(
+  organizationId: string,
+  serviceAccountId: string | null
+): string {
+  return `org-service-account-form:${organizationId}:${serviceAccountId ?? 'new'}`;
+}
+
 /** Organization guardrails form draft entity key, unique per organization. */
 export function orgGuardrailsFormDraftKey(organizationId: string): string {
   return `org-guardrails-form:${organizationId}`;

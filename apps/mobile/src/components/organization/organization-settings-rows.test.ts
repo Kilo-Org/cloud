@@ -12,6 +12,7 @@ import { i18n } from '@/i18n';
 // The row table carries icon components; the pure node project cannot load the
 // native icon package, and the icons are not what this suite asserts.
 vi.mock('@/components/ui/icons', () => ({
+  Bot: 'Bot',
   Cpu: 'Cpu',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
@@ -92,6 +93,7 @@ describe('visibleInAppSettingsRows', () => {
     expect(inAppAreas({ role: 'owner' })).toEqual([
       'customModes',
       'groups',
+      'serviceAccounts',
       'usageDetails',
       'auditLogs',
       'requestLogs',
@@ -102,6 +104,7 @@ describe('visibleInAppSettingsRows', () => {
     expect(inAppAreas({ role: 'admin' })).toEqual([
       'customModes',
       'groups',
+      'serviceAccounts',
       'usageDetails',
       'requestLogs',
       'providersAndModels',
@@ -134,10 +137,21 @@ describe('visibleInAppSettingsRows', () => {
   it('keeps the keys for a billing role on the teams plan, where the audit log is refused', () => {
     expect(inAppAreas({ plan: 'teams', guardrailsEnabled: false })).toEqual([
       'customModes',
+      'serviceAccounts',
       'usageDetails',
       'requestLogs',
       'byok',
     ]);
+  });
+
+  it('shows service accounts to owners and admins on both plans only', () => {
+    for (const plan of ['teams', 'enterprise'] as const) {
+      expect(inAppAreas({ plan, role: 'owner' })).toContain('serviceAccounts');
+      expect(inAppAreas({ plan, role: 'admin' })).toContain('serviceAccounts');
+      expect(inAppAreas({ plan, role: 'billing_manager' })).not.toContain('serviceAccounts');
+      expect(inAppAreas({ plan, role: 'member' })).not.toContain('serviceAccounts');
+      expect(inAppAreas({ plan, role: undefined })).not.toContain('serviceAccounts');
+    }
   });
 
   it('opens the native screen that owns each setting', () => {
@@ -152,6 +166,9 @@ describe('visibleInAppSettingsRows', () => {
     const byArea = new Map(rows.map(row => [row.area, row]));
     expect(byArea.get('customModes')?.href).toBe('/(app)/(tabs)/(3_profile)/organization/modes');
     expect(byArea.get('groups')?.href).toBe('/(app)/(tabs)/(3_profile)/organization/groups');
+    expect(byArea.get('serviceAccounts')?.href).toBe(
+      '/(app)/(tabs)/(3_profile)/organization/service-accounts'
+    );
     expect(byArea.get('usageDetails')?.href).toBe('/(app)/(tabs)/(3_profile)/organization/usage');
     expect(byArea.get('auditLogs')?.href).toBe('/(app)/(tabs)/(3_profile)/organization/audit-log');
     expect(byArea.get('requestLogs')?.href).toBe(

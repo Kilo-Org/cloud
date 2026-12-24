@@ -8,6 +8,7 @@ import { type Href } from 'expo-router';
 
 import { DirectionalLogs } from '@/components/ui/directional-icons';
 import {
+  Bot,
   Cpu,
   KeyRound,
   LineChart,
@@ -88,6 +89,7 @@ export type OrgSettingsRow = Readonly<{
 type OrgInAppSettingsArea =
   | 'customModes'
   | 'groups'
+  | 'serviceAccounts'
   | 'usageDetails'
   | 'auditLogs'
   | 'requestLogs'
@@ -199,6 +201,14 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     href: () => '/(app)/(tabs)/(3_profile)/organization/groups',
     visible: gate => gate.plan === 'enterprise',
   },
+  // Service accounts: the web page and procedures admit an owner or admin on
+  // both plans, so the row follows the same role gate.
+  {
+    area: 'serviceAccounts',
+    icon: Bot,
+    href: () => '/(app)/(tabs)/(3_profile)/organization/service-accounts',
+    visible: gate => canManageOrganization(gate.role),
+  },
   // "Usage": the app's own usage screen reads the same summary, series and
   // breakdown the web page charts, so the row opens the screen. Every member
   // sees it, as on the web sidebar, and nothing in its gate needs a payload.
@@ -257,6 +267,7 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
 const IN_APP_TITLE_KEYS = {
   customModes: 'agentChat.modePicker.customModes',
   groups: 'organization.settingsOnWeb.groups',
+  serviceAccounts: 'organization.serviceAccounts.title',
   // The copy's own name keeps its group prefix: the web sidebar lists the same
   // area under Dashboard, and check:i18n refuses a second key with this copy.
   usageDetails: 'organization.settingsOnWeb.usageDetails',

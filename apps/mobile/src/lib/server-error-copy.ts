@@ -71,6 +71,12 @@ const ORGANIZATION_INVITE_MISSING_MESSAGE = 'Invitation not found';
 const CLONE_SOURCE_CHANGED_MESSAGE = 'source_digest_changed';
 const CLONE_STAGING_FAILED_MESSAGE = 'clone_setup_failed';
 
+/** `organizations.serviceAccounts.update`/`setStatus`/`delete`: the row is gone. */
+const SERVICE_ACCOUNT_NOT_FOUND_MESSAGE = 'Service account not found';
+/** `organizations.serviceAccounts.create`: the server's active-account cap. */
+const SERVICE_ACCOUNT_LIMIT_PREFIX = 'Organization has reached the maximum of ';
+const SERVICE_ACCOUNT_LIMIT_SUFFIX = ' active service accounts';
+
 /**
  * The i18n key for a server sentence the app explains, or `undefined` when it
  * has none. A `switch` keeps the mapping exhaustive and typo-free without an
@@ -87,6 +93,15 @@ function copyKeyFor(
   canManageBilling: boolean,
   billingStep: TrialRefusalBillingStep
 ): string | undefined {
+  if (message === SERVICE_ACCOUNT_NOT_FOUND_MESSAGE) {
+    return 'organization.serviceAccounts.notFound';
+  }
+  if (
+    message.startsWith(SERVICE_ACCOUNT_LIMIT_PREFIX) &&
+    message.endsWith(SERVICE_ACCOUNT_LIMIT_SUFFIX)
+  ) {
+    return 'organization.serviceAccounts.limitReached';
+  }
   switch (message) {
     case ORGANIZATION_ACCESS_MESSAGE: {
       return 'agentChat.newSession.checkOrganizationAccess';

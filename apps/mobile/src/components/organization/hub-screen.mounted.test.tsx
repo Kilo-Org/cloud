@@ -232,6 +232,7 @@ vi.mock('@/components/ui/directional-icons', () => ({
 // row table resolves them at module scope, so a missing export fails collection.
 vi.mock('@/components/ui/icons', () => ({
   Bell: 'Bell',
+  Bot: 'Bot',
   Building2: 'Building2',
   Cpu: 'Cpu',
   CreditCard: 'CreditCard',
@@ -1438,5 +1439,42 @@ describe('Organization hub Kilo Pass icon tile', () => {
     expect(tokens).toContain('bg-warn-tile-bg');
     expect(tokens).toContain('border-warn-tile-border');
     unmount();
+  });
+});
+
+describe('Organization hub service accounts row', () => {
+  it('opens the native service accounts screen for an owner on either plan', async () => {
+    for (const plan of ['teams', 'enterprise'] as const) {
+      boundary.plan = plan;
+      // eslint-disable-next-line no-await-in-loop -- one plan mounts at a time to keep the boundary mock isolated
+      const { renderer, unmount } = await renderHub();
+      const row = renderer.root
+        .findAllByType('ConfigureRow')
+        .find(node => node.props.title === i18n.t('organization.serviceAccounts.title'));
+      if (row === undefined) {
+        throw new Error(`the hub shows the service accounts row on ${plan}`);
+      }
+      act(() => {
+        (row.props.onPress as () => void)();
+      });
+      expect(routerPush).toHaveBeenLastCalledWith(
+        '/(app)/(tabs)/(3_profile)/organization/service-accounts'
+      );
+      unmount();
+    }
+  });
+
+  it('hides the row from members and billing managers', async () => {
+    for (const role of ['member', 'billing_manager'] as const) {
+      boundary.role = role;
+      // eslint-disable-next-line no-await-in-loop -- one role mounts at a time to keep the boundary mock isolated
+      const { renderer, unmount } = await renderHub();
+      expect(
+        renderer.root
+          .findAllByType('ConfigureRow')
+          .some(node => node.props.title === i18n.t('organization.serviceAccounts.title'))
+      ).toBe(false);
+      unmount();
+    }
   });
 });

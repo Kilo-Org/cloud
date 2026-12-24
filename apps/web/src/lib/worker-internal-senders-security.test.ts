@@ -12,7 +12,7 @@ import {
   registerSenderLifecycle,
   securityFailure,
   setRuntime,
-} from './worker-internal-senders-test-helpers';
+} from './__fixtures__/worker-internal-senders-helpers';
 
 // The web app's senders to the six Workers' `/internal` routes under their deployment policies: the real
 // resolver (`service-sender-auth.ts`), the real lazy STS module, the shared token module and the real

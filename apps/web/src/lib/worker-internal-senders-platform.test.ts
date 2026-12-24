@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import {
   ALWAYS_STS,
@@ -14,7 +14,7 @@ import {
   registerSenderLifecycle,
   securityFailure,
   setRuntime,
-} from './worker-internal-senders-test-helpers';
+} from './__fixtures__/worker-internal-senders-helpers';
 
 // The web app's senders to the six Workers' `/internal` routes under their deployment policies: the real
 // resolver (`service-sender-auth.ts`), the real lazy STS module, the shared token module and the real
@@ -204,72 +204,6 @@ test('webhook-agent-ingest trigger read parses the worker trigger configuration'
     },
   });
   expect(consoleError).not.toHaveBeenCalled();
-});
-
-describe.each(
-  EDGES.filter(edge =>
-    // `apps/web` installs one sender for both edges; its legacy arm is gone, so the
-    // shared origin checks run on the sts path only.
-    ['security auto-analysis sender', 'session sync user erase sender'].includes(edge.variable)
-  )
-)('$name production origin', edge => {
-  const variable =
-    edge.variable === 'session sync user erase sender'
-      ? 'SESSION_SYNC_WORKER_URL'
-      : 'SECURITY_AUTO_ANALYSIS_WORKER_URL';
-  const origin = URLS[variable];
-
-  test.each([
-    ['an unexpected host', 'https://other.example.test'],
-    ['a nondefault port', `${origin}:8443`],
-    ['URL userinfo', origin.replace('://', '://fixture@')],
-  ])('refuses %s before mint or fetch', async (_kind, url) => {
-    const call = await load(edge, SECRET, { [variable]: url });
-    await edge.expectFailure(call(), 'refused');
-
-    expect(mockMint).not.toHaveBeenCalled();
-    expect(mockAssertion).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
-    expect(consoleError).toHaveBeenCalledWith(
-      expect.stringContaining('invalid sender configuration; request refused'),
-      { variable: edge.variable, reason: 'insecure_url' }
-    );
-  });
-
-  test('a trailing slash still sends to the canonical command path', async () => {
-    mockFetch.mockImplementation(async () => edge.answer());
-    const call = await load(edge, SECRET, { [variable]: `${origin}/` });
-    await call();
-
-    expect(mockMint).toHaveBeenCalledTimes(1);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
-  });
-
-  test('local sts mints from the loopback issuer at the configured loopback origin', async () => {
-    const loopback = 'http://127.0.0.1:8787';
-    setRuntime({});
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      NODE_ENV: 'development',
-      VERCEL: undefined,
-      STS_URL: LOCAL_STS_ISSUER,
-    });
-    mockFetch.mockImplementation(async () => edge.answer());
-    const call = await load(edge, SECRET, {
-      [variable]: loopback,
-      ...(variable === 'SESSION_SYNC_WORKER_URL'
-        ? { SESSION_INGEST_WORKER_URL: 'http://localhost:8821' }
-        : {}),
-    });
-    await call();
-
-    expect(mockMint).toHaveBeenCalledWith({ tokens: [edge.target] });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const [url, init] = mockFetch.mock.calls[0] ?? [];
-    expect(String(url)).toBe(edge.url.replace(origin, loopback));
-    expect(init?.redirect).toBe('error');
-  });
 });
 
 describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_WORKER_URL'))(

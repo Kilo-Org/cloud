@@ -412,15 +412,10 @@ export const EDGES: Edge[] = [
   },
 ];
 
-const SECURITY_EDGE_NAMES: Record<string, true> = {
-  'security-sync manual sync': true,
-  'security-sync dismiss finding': true,
-  'security-auto-analysis manual analysis': true,
-  'security-auto-analysis remediation start': true,
-  'session-sync user erase': true,
-};
-export const SECURITY_EDGES = EDGES.filter(edge => SECURITY_EDGE_NAMES[edge.name] === true);
-export const PLATFORM_EDGES = EDGES.filter(edge => SECURITY_EDGE_NAMES[edge.name] !== true);
+const isSecurityEdge = (edge: Edge): boolean =>
+  edge.security || edge.variable === 'session sync user erase sender';
+export const SECURITY_EDGES = EDGES.filter(isSecurityEdge);
+export const PLATFORM_EDGES = EDGES.filter(edge => !isSecurityEdge(edge));
 
 const runtimeNames = [
   'VERCEL_ENV',

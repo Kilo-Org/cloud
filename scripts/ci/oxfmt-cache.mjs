@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -40,9 +41,34 @@ function exactOxfmtVersion(workspace) {
   return typeof version === 'string' && EXACT_VERSION_RE.test(version) ? version : null;
 }
 
-function cacheKey(workspace) {
-  const version = exactOxfmtVersion(workspace);
-  return version === null ? null : `${version}-${process.platform}-${process.arch}`;
+function isValidCacheEntry(dest, version) {
+  const bin = join(dest, 'node_modules', 'oxfmt', 'bin', 'oxfmt');
+  const bindingRoot = join(dest, 'node_modules', '@oxfmt');
+  if (
+    !existsSync(join(dest, '.ready')) ||
+    !existsSync(bin) ||
+    !existsSync(join(dest, 'node_modules', 'tinypool', 'package.json')) ||
+    !existsSync(bindingRoot)
+  ) {
+    return false;
+  }
+  try {
+    const bindings = readdirSync(bindingRoot).filter(name => name.startsWith('binding-'));
+    const packages = [
+      join(dest, 'node_modules', 'oxfmt', 'package.json'),
+      ...bindings.map(name => join(bindingRoot, name, 'package.json')),
+    ];
+    if (bindings.length === 0 || packages.some(path => readJson(path).version !== version)) {
+      return false;
+    }
+    const output = execFileSync(process.execPath, [bin, '--version'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    return output.includes(version);
+  } catch {
+    return false;
+  }
 }
 
 function probe({ 'cache-root': cacheRoot, workspace = process.cwd() }) {
@@ -53,35 +79,25 @@ function probe({ 'cache-root': cacheRoot, workspace = process.cwd() }) {
   }
   const key = `${version}-${process.platform}-${process.arch}`;
   const dest = join(cacheRoot, key);
+  if (!isValidCacheEntry(dest, version)) {
+    return { hit: false, key, bin: '' };
+  }
   const bin = join(dest, 'node_modules', 'oxfmt', 'bin', 'oxfmt');
-  const bindingRoot = join(dest, 'node_modules', '@oxfmt');
-  if (
-    !existsSync(join(dest, '.ready')) ||
-    !existsSync(bin) ||
-    !existsSync(join(dest, 'node_modules', 'tinypool', 'package.json')) ||
-    !existsSync(bindingRoot)
-  ) {
-    return { hit: false, key, bin: '' };
-  }
-  const bindings = readdirSync(bindingRoot).filter(name => name.startsWith('binding-'));
-  const packages = [
-    join(dest, 'node_modules', 'oxfmt', 'package.json'),
-    ...bindings.map(name => join(bindingRoot, name, 'package.json')),
-  ];
-  if (bindings.length === 0 || packages.some(path => readJson(path).version !== version)) {
-    return { hit: false, key, bin: '' };
-  }
   return { hit: true, key, bin };
 }
 
 function save({ 'cache-root': cacheRoot, workspace = process.cwd(), key }) {
-  if (!key || cacheKey(workspace) !== key) {
+  const version = exactOxfmtVersion(workspace);
+  if (!key || version === null || `${version}-${process.platform}-${process.arch}` !== key) {
     process.stderr.write('oxfmt cache: key does not match the root oxfmt version; skipping\n');
     return { saved: false, reason: 'key-mismatch' };
   }
   const dest = join(cacheRoot, key);
-  if (existsSync(join(dest, '.ready'))) {
+  if (isValidCacheEntry(dest, version)) {
     return { saved: false, reason: 'already-present' };
+  }
+  if (existsSync(dest)) {
+    rmSync(dest, { recursive: true, force: true });
   }
   mkdirSync(cacheRoot, { recursive: true });
   const require = createRequire(join(workspace, 'package.json'));

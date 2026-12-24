@@ -8,6 +8,7 @@ import {
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import { insertSecurityFindingAuditEvent } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  projectFindingAnalysisStatus,
   transitionAnalysisCallbackLifecycle,
   transitionAnalysisStartLifecycle,
 } from './analysis-start-lifecycle.js';
@@ -138,48 +139,24 @@ beforeEach(() => {
   vi.mocked(insertSecurityFindingAuditEvent).mockClear();
 });
 
+describe('projectFindingAnalysisStatus', () => {
+  it.each([
+    ['queued', null, null],
+    ['pending', null, 'pending'],
+    ['running', null, 'running'],
+    ['completed', null, 'completed'],
+    ['completed', 'SKIPPED_NO_LONGER_ELIGIBLE', null],
+    ['failed', 'UPSTREAM_5XX', 'failed'],
+    ['failed', null, 'failed'],
+  ] as const)(
+    'maps queue status %s with failure code %s to %s',
+    (queueStatus, failureCode, expected) => {
+      expect(projectFindingAnalysisStatus(queueStatus, failureCode)).toBe(expected);
+    }
+  );
+});
+
 describe('analysis lifecycle transition query shape', () => {
-  it('settles already-terminal callbacks with one guarded UPDATE and no transaction', async () => {
-    const fake = createFakeDb([[{ id: 'queue-1' }]]);
-
-    await expect(
-      transitionAnalysisCallbackLifecycle(fake.db, {
-        findingId: FINDING_ID,
-        attemptToken: 'attempt-1',
-        outcome: {
-          type: 'already-terminal',
-          findingStatus: 'completed',
-          failureCode: null,
-          errorMessage: null,
-        },
-      })
-    ).resolves.toEqual({ status: 'already-terminal' });
-
-    expect(fake.transaction).not.toHaveBeenCalled();
-    expect(fake.execute).toHaveBeenCalledTimes(1);
-    expect(fake.statements[0]).toMatch(/^\s*UPDATE security_analysis_queue/);
-    expect(fake.statements[0]).not.toMatch(/SELECT/i);
-  });
-
-  it('reports stale attempts when the guarded queue UPDATE matches no row', async () => {
-    const fake = createFakeDb([[]]);
-
-    await expect(
-      transitionAnalysisCallbackLifecycle(fake.db, {
-        findingId: FINDING_ID,
-        attemptToken: 'stale-attempt',
-        outcome: {
-          type: 'already-terminal',
-          findingStatus: 'failed',
-          failureCode: 'UPSTREAM_5XX',
-          errorMessage: 'upstream failed',
-        },
-      })
-    ).resolves.toEqual({ status: 'stale-attempt' });
-
-    expect(fake.execute).toHaveBeenCalledTimes(1);
-  });
-
   it('settles superseded callbacks with one CTE statement and no transaction', async () => {
     const fake = createFakeDb([[{ updated_count: 1 }]]);
 
@@ -204,7 +181,7 @@ describe('analysis lifecycle transition query shape', () => {
         {
           active_count: 1,
           eligible_count: 1,
-          previous_analysis_status: 'running',
+          previous_queue_status: 'running',
           ...findingRow,
         },
       ],
@@ -245,7 +222,7 @@ describe('analysis lifecycle transition query shape', () => {
         {
           active_count: 0,
           eligible_count: 0,
-          previous_analysis_status: null,
+          previous_queue_status: null,
         },
       ],
     ]);
@@ -354,7 +331,6 @@ describe('analysis lifecycle transition query shape', () => {
           from_state: null,
           attempt_count: null,
           updated_count: 0,
-          previous_analysis_status: null,
         },
       ],
     ]);
@@ -387,7 +363,6 @@ describe('analysis lifecycle transition query shape', () => {
           from_state: 'pending',
           attempt_count: 0,
           updated_count: 1,
-          previous_analysis_status: 'pending',
           ...findingRow,
         },
       ],

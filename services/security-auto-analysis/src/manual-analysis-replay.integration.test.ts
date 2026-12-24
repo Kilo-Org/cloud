@@ -143,11 +143,17 @@ beforeAll(async () => {
   });
 
   backend = createServer((request, response) => {
+    const { pathname } = new URL(request.url ?? '/', 'http://127.0.0.1');
     let body = '';
     request.on('data', chunk => {
       body += String(chunk);
     });
     request.on('end', async () => {
+      if (pathname === '/api/openrouter/models') {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ data: [] }));
+        return;
+      }
       const parsed = JSON.parse(body || '{}') as { model?: string };
       triageRequests.push({ model: parsed.model ?? '' });
       await beforeTriage?.();

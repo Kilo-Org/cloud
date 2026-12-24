@@ -35,11 +35,9 @@ export async function analysisAttemptState(
     .select({
       queueStatus: security_analysis_queue.queue_status,
       claimToken: security_analysis_queue.claim_token,
-      findingStatus: security_findings.analysis_status,
       liveRead: LIVE_READ,
     })
     .from(security_analysis_queue)
-    .innerJoin(security_findings, eq(security_findings.id, security_analysis_queue.finding_id))
     .where(
       and(
         eq(security_analysis_queue.finding_id, findingId),
@@ -48,7 +46,7 @@ export async function analysisAttemptState(
     )
     .limit(1);
   if (!row?.claimToken || !timingSafeEqual(row.claimToken, proof)) return 'inactive';
-  if (row.queueStatus === 'running' && row.findingStatus === 'running') return 'running';
+  if (row.queueStatus === 'running') return 'running';
   return row.queueStatus === 'pending' ? 'not-yet-running' : 'inactive';
 }
 
@@ -86,7 +84,7 @@ export async function verifyAnalysisCallbackAttempt(
     )
     .limit(1);
   if (!row?.claimToken || !timingSafeEqual(row.claimToken, proof)) return { status: 'inactive' };
-  if (row.queueStatus === 'running' && row.finding.analysis_status === 'running') {
+  if (row.queueStatus === 'running') {
     return {
       status: 'running',
       db,

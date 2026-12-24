@@ -8200,7 +8200,7 @@ test('the BYOC image release keeps baking and publication in separate roles', ()
       'aws:ResourceTag/kilo:image-layer': 'release',
     },
   });
-  assert.deepEqual(publication('s3:PutObject'), { Null: { 's3:if-none-match': 'false' } });
+  assert.deepEqual(publication('s3:PutObject'), { StringEquals: { 's3:if-none-match': '*' } });
   const publishScript = release.jobs.publish.steps.map(step => step.run ?? '').join('\n');
   assert.match(publishScript, /aws s3api put-object --if-none-match '\*'/);
   assert.doesNotMatch(publishScript, /aws s3 cp/);

@@ -139,7 +139,7 @@ import {
   stripe_service_fee_assessments,
   bouncer_credit_event_outbox,
 } from '@kilocode/db/schema';
-import { db, pool, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool, seatUpdateLockPool, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { softDeleteUser } from '@/lib/user';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
@@ -7024,6 +7024,7 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     const transactionSpy = jest.spyOn(db, 'transaction');
     let transactionCallsDuringUpdate = -1;
     let activePrimaryConnectionsDuringUpdate = -1;
+    let activeSeatUpdateLockConnectionsDuringUpdate = -1;
     const originalInsert = store.insert.bind(store);
     jest.spyOn(store, 'insert').mockImplementation(async record => {
       calls.push('assessment-insert');
@@ -7049,6 +7050,8 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
       calls.push('update');
       transactionCallsDuringUpdate = transactionSpy.mock.calls.length;
       activePrimaryConnectionsDuringUpdate = pool.totalCount - pool.idleCount;
+      activeSeatUpdateLockConnectionsDuringUpdate =
+        seatUpdateLockPool.totalCount - seatUpdateLockPool.idleCount;
       return {
         ...orgSubscription(),
         latest_invoice: draftInvoice(),
@@ -7078,6 +7081,7 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
 
     expect(transactionCallsDuringUpdate).toBe(0);
     expect(activePrimaryConnectionsDuringUpdate).toBe(0);
+    expect(activeSeatUpdateLockConnectionsDuringUpdate).toBe(1);
     const updateIndex = calls.indexOf('update');
     expect(updateIndex).toBeGreaterThan(-1);
     expect(calls.indexOf('preview')).toBeLessThan(updateIndex);

@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
+/* eslint-disable max-dependencies, max-lines, promise/avoid-new, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -142,6 +142,7 @@ const backgroundStorageState = vi.hoisted(() => {
   return { getCalls, setCalls, storage, values };
 });
 
+// eslint-disable-next-line vitest/prefer-import-in-mock -- WXT virtual module has no importable runtime type in Vitest.
 vi.mock('#imports', () => ({ storage: backgroundStorageState.storage }));
 
 // eslint-disable-next-line import/first

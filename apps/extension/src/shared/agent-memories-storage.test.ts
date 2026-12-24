@@ -1,4 +1,4 @@
-/* eslint-disable vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks -- Per-account isolation tests assert each account's keys together and reset the scope after each case. */
+/* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks -- Per-account isolation tests assert each account's keys together and reset the scope after each case. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_MEMORY_COUNT,
@@ -25,10 +25,6 @@ import {
 import type { AgentMemoriesStorageArea } from './agent-memories-storage';
 import { accountStoreKey, setAccountScope } from './account-scope';
 
-afterEach(() => {
-  setAccountScope(null);
-});
-
 const createStorage = (): AgentMemoriesStorageArea & {
   values: Map<string, unknown>;
 } => {
@@ -54,6 +50,10 @@ const baseInput = {
 };
 
 describe('agent memories storage', () => {
+  afterEach(() => {
+    setAccountScope(null);
+  });
+
   it('loads an empty list for missing or malformed storage and drops invalid entries', async () => {
     const storage = createStorage();
     await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);

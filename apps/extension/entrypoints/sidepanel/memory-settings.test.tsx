@@ -170,7 +170,8 @@ describe('memory settings auto-approve toggle', () => {
     setAccountScope('account-a');
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(mockSave).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+      expect(mockSave).toHaveBeenCalledOnce();
     });
     fireEvent.click(toggle);
 
@@ -180,8 +181,7 @@ describe('memory settings auto-approve toggle', () => {
       setTimeout(resolve, 0);
     });
 
-    expect(mockSave).toHaveBeenCalledTimes(1);
-    expect(mockSave).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockSave).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
       autoApproveMemorySaves: true,
     });
   });

@@ -9,10 +9,6 @@ import {
 } from './agent-memory-settings';
 import { accountStoreKey, setAccountScope } from './account-scope';
 
-afterEach(() => {
-  setAccountScope(null);
-});
-
 const createStorage = () => {
   const values = new Map<string, unknown>();
   return {
@@ -25,6 +21,10 @@ const createStorage = () => {
 };
 
 describe('memory settings storage', () => {
+  afterEach(() => {
+    setAccountScope(null);
+  });
+
   it('defaults auto-approve of memory saves to off', () => {
     expect(DEFAULT_MEMORY_SETTINGS).toStrictEqual({ autoApproveMemorySaves: false });
   });
@@ -100,7 +100,7 @@ describe('memory settings storage', () => {
         readStarted.resolve();
         return read.promise;
       },
-      setItem: () => undefined,
+      setItem: () => {},
     };
 
     setAccountScope('account-a');

@@ -507,21 +507,22 @@ const handleAddToMemoryClick = (
     }
   }
 
-  // eslint-disable-next-line promise/prefer-await-to-then, promise/prefer-await-to-callbacks -- keep open/save non-blocking in the SW click path
-  void navigator.locks
-    .request(ACCOUNT_STORES_LOCK, async () => {
-      if ((await readPendingCleanup(storage)) !== null) {
-        return;
-      }
-      const owner = await readOwner(storage);
-      if (owner === null) {
-        return;
-      }
-      await savePendingAgentMemoryDraftForSubject(storage, owner.subject, draft);
-    })
-    .catch((error: unknown) => {
+  void (async (): Promise<void> => {
+    try {
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+        if ((await readPendingCleanup(storage)) !== null) {
+          return;
+        }
+        const owner = await readOwner(storage);
+        if (owner === null) {
+          return;
+        }
+        await savePendingAgentMemoryDraftForSubject(storage, owner.subject, draft);
+      });
+    } catch (error: unknown) {
       console.warn('Failed to save pending agent memory draft:', error);
-    });
+    }
+  })();
 };
 
 export default defineBackground(() => {

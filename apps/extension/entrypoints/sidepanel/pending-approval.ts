@@ -247,7 +247,27 @@ const isMemoryDraft = (draft: ApprovalDraft): draft is PendingAgentMemoryDraft =
 const isWorkflowDraft = (draft: ApprovalDraft): draft is PendingAgentWorkflowDraft =>
   'script' in draft && 'scopeOrigin' in draft;
 
-// eslint-disable-next-line max-params -- The store, kind, draft, and captured write scope are separate inputs.
+const isWorkflowWriteScope = (
+  scope: WorkflowWriteScope | MemoryWriteScope | undefined
+): scope is WorkflowWriteScope => scope !== undefined && 'workflowsKey' in scope;
+
+const isMemoryWriteScope = (
+  scope: WorkflowWriteScope | MemoryWriteScope | undefined
+): scope is MemoryWriteScope => scope !== undefined && 'memoriesKey' in scope;
+
+const resolveWriteScope = <TScope extends WorkflowWriteScope | MemoryWriteScope>(options: {
+  approvalScope: WorkflowWriteScope | MemoryWriteScope | undefined;
+  capture: () => TScope;
+  isScope: (scope: WorkflowWriteScope | MemoryWriteScope | undefined) => scope is TScope;
+  shouldCapture: boolean;
+}): TScope | undefined => {
+  if (!options.shouldCapture) {
+    return undefined;
+  }
+  return options.isScope(options.approvalScope) ? options.approvalScope : options.capture();
+};
+
+// eslint-disable-next-line max-params -- The store, kind, draft, and each kind's captured write scope are separate inputs.
 const persistDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
@@ -266,6 +286,7 @@ const persistDraft = async (
   throw new Error('Approval draft does not match its kind.');
 };
 
+// eslint-disable-next-line max-params -- The store, kind, and each kind's captured write scope are separate inputs.
 const clearDraft = async (
   storage: UnifiedStorage,
   kind: ApprovalKind,
@@ -297,14 +318,18 @@ export const applyApprovalDecision = async (
   approved: boolean,
   approvalScope?: WorkflowWriteScope | MemoryWriteScope
 ): Promise<ApprovalOutcome> => {
-  const workflowScope =
-    kind === 'workflow'
-      ? ((approvalScope as WorkflowWriteScope | undefined) ?? captureWorkflowWriteScope())
-      : undefined;
-  const memoryScope =
-    kind === 'memory'
-      ? ((approvalScope as MemoryWriteScope | undefined) ?? captureMemoryWriteScope())
-      : undefined;
+  const workflowScope = resolveWriteScope({
+    approvalScope,
+    capture: captureWorkflowWriteScope,
+    isScope: isWorkflowWriteScope,
+    shouldCapture: kind === 'workflow',
+  });
+  const memoryScope = resolveWriteScope({
+    approvalScope,
+    capture: captureMemoryWriteScope,
+    isScope: isMemoryWriteScope,
+    shouldCapture: kind === 'memory',
+  });
   if (!approved) {
     try {
       await clearDraft(storage, kind, workflowScope, memoryScope);

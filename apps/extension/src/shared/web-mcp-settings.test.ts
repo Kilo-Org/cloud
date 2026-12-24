@@ -9,10 +9,6 @@ import {
 } from './web-mcp-settings';
 import { accountStoreKey, setAccountScope } from './account-scope';
 
-afterEach(() => {
-  setAccountScope(null);
-});
-
 const createStorage = () => {
   const values = new Map<string, unknown>();
   return {
@@ -25,6 +21,10 @@ const createStorage = () => {
 };
 
 describe('web MCP settings storage', () => {
+  afterEach(() => {
+    setAccountScope(null);
+  });
+
   it('defaults allowing WebMCP in safe mode to off', () => {
     expect(DEFAULT_WEB_MCP_SETTINGS).toStrictEqual({ allowWebMcpInSafeMode: false });
   });
@@ -120,7 +120,7 @@ describe('web MCP settings storage', () => {
         readStarted.resolve();
         return read.promise;
       },
-      setItem: () => undefined,
+      setItem: () => {},
     };
 
     setAccountScope('account-a');

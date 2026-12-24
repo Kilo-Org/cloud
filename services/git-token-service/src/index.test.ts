@@ -7,6 +7,12 @@ import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
 import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
 import type * as GitHubEgressModule from './github-egress.js';
+import type * as GitAssertionAuthModule from './git-assertion-auth.js';
+import type { admitGitAssertion } from './git-assertion-auth.js';
+
+const authMocks = vi.hoisted(() => ({
+  admitGitAssertion: null as typeof admitGitAssertion | null,
+}));
 
 const serviceMocks = vi.hoisted(() => ({
   findInstallationId: vi.fn(),
@@ -27,6 +33,8 @@ const serviceMocks = vi.hoisted(() => ({
   findAuthorizedGitLabIntegrations: vi.fn(),
   getGitLabToken: vi.fn(),
   resolveGitLabCredential: vi.fn(),
+  gitLabBrokerRequest: vi.fn(),
+  admitGitAssertion: vi.fn(),
   hasGitLabProjectCredentialCandidates: vi.fn(),
   listBitbucketRepositories: vi.fn(),
   resolveBitbucketToken: vi.fn(),
@@ -106,8 +114,12 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
     handleGitLabCredentialBrokerRequest: async (
       _env: CloudflareEnv,
       actor: { userId: string; orgId?: string },
-      selector: { credential: 'integration' | 'project-exact'; integrationId: string }
+      selector: { credential: 'integration' | 'project-exact'; integrationId: string },
+      _ctx?: unknown,
+      workflowGrantId?: string,
+      options?: Record<string, unknown>
     ) => {
+      serviceMocks.gitLabBrokerRequest({ actor, selector, workflowGrantId, options });
       const result = await serviceMocks.resolveGitLabCredential(actor, selector);
       if (result.status !== 'available') return result;
       return {
@@ -117,6 +129,16 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
         glabIsOAuth2: result.glabIsOAuth2,
       };
     },
+  };
+});
+
+vi.mock('./git-assertion-auth.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitAssertionAuthModule>();
+  authMocks.admitGitAssertion = actual.admitGitAssertion;
+  return {
+    ...actual,
+    admitGitAssertion: (...args: Parameters<typeof actual.admitGitAssertion>) =>
+      serviceMocks.admitGitAssertion(...args),
   };
 });
 
@@ -177,6 +199,12 @@ async function expectFixedRpcFailure(call: () => Promise<unknown>, operation: st
 beforeEach(() => {
   egressMocks.forInstallation.mockReset().mockResolvedValue(null);
   serviceMocks.hasGitLabProjectCredentialCandidates.mockReset().mockResolvedValue(false);
+  serviceMocks.gitLabBrokerRequest.mockReset();
+  serviceMocks.admitGitAssertion
+    .mockReset()
+    .mockImplementation((...args: Parameters<typeof admitGitAssertion>) =>
+      authMocks.admitGitAssertion!(...args)
+    );
   serviceMocks.resolveGitLabCredential.mockReset().mockImplementation(async (actor, selector) => {
     const latestIntegrationLookup = serviceMocks.findGitLabIntegration.mock.results.at(-1)?.value;
     const latestAuthorizedLookup =
@@ -626,6 +654,83 @@ describe('GitLab credential broker HTTP authorization', () => {
     expect(response.status).toBe(401);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(serviceMocks.findGitLabIntegration).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitLab credential broker route options', () => {
+  const integrationId = '00000000-0000-4000-8000-000000000001';
+  const grantId = '00000000-0000-4000-8000-000000000002';
+  const body = JSON.stringify({
+    credential: 'project-exact',
+    integrationId,
+    projectId: '42',
+  });
+  const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    WORKER_ENV: 'development',
+  } as CloudflareEnv;
+
+  async function post(path: string, admission: unknown) {
+    serviceMocks.admitGitAssertion.mockResolvedValueOnce(admission);
+    serviceMocks.resolveGitLabCredential.mockResolvedValueOnce({
+      status: 'reconnect_required',
+    });
+    const response = await gitTokenServiceWorker.fetch(
+      new Request(`https://git-token-service.test${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'reconnect_required' });
+    const call = serviceMocks.gitLabBrokerRequest.mock.calls.at(-1)?.[0] as
+      | { workflowGrantId?: string; options?: Record<string, unknown> }
+      | undefined;
+    if (!call) throw new Error('Missing GitLab broker call');
+    return call;
+  }
+
+  it('marks a web read as enrollment', async () => {
+    const call = await post('/internal/gitlab/credentials', {
+      kind: 'sts',
+      actor: { kiloUserId: 'user-1' },
+      bytes: new TextEncoder().encode(body),
+    });
+    expect(call.workflowGrantId).toBeUndefined();
+    expect(call.options).toEqual({
+      includeIdentity: false,
+      unenrolledFallback: false,
+      enrollment: true,
+    });
+  });
+
+  it('omits enrollment from the unenrolled fallback route', async () => {
+    const call = await post('/internal/unenrolled/gitlab/credentials', {
+      kind: 'sts',
+      actor: { kiloUserId: 'user-1' },
+      bytes: new TextEncoder().encode(body),
+    });
+    expect(call.workflowGrantId).toBeUndefined();
+    expect(call.options).toEqual({
+      includeIdentity: false,
+      unenrolledFallback: true,
+    });
+  });
+
+  it('omits enrollment from a workflow-grant read', async () => {
+    const call = await post('/internal/gitlab/credentials', {
+      kind: 'uts',
+      actor: { kiloUserId: 'user-1' },
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      grantId,
+    });
+    expect(call.workflowGrantId).toBe(grantId);
+    expect(call.options).toEqual({
+      includeIdentity: false,
+      unenrolledFallback: false,
+    });
   });
 });
 

@@ -87,7 +87,7 @@ describe('GitLab credential fence SQL guards', () => {
       .toSQL();
 
     expect(query.params).toContain('bot-user');
-    expect(query.params).toContain('member-1');
+    expect(query.params.filter(param => param === 'member-1')).toEqual(['member-1', 'member-1']);
     expect(query.sql).toContain('"organization_memberships"');
   });
 

@@ -363,6 +363,8 @@ describe('GitLabCredentialService', () => {
             ownedByOrganizationId: null,
             providerBaseUrl: 'https://gitlab.example.com',
             providerSubjectId: '123',
+            hasForgeGrantKey: false,
+            projectSelected: true,
           },
           credential: {
             id: 'project-credential-1',
@@ -632,17 +634,33 @@ describe('GitLabCredentialService workflow grant reads', () => {
     expect(fences[0]?.unenrolledFallback).toBeUndefined();
   });
 
-  it('refuses a non-workflow project read for another tenant or project', async () => {
+  it('refuses a non-workflow project read for another tenant, account, or project', async () => {
     await expect(
-      serviceFor({ hasForgeGrantKey: true }).getCredential(
-        { userId: 'user-1', orgId: otherOrg },
-        project
-      )
+      serviceFor({
+        hasForgeGrantKey: true,
+        ownedByUserId: null,
+        ownedByOrganizationId: otherOrg,
+      }).getCredential({ userId: 'user-1', orgId: otherOrg }, project)
     ).resolves.toEqual({ status: 'reconnect_required' });
     await expect(
       serviceFor({
         hasForgeGrantKey: true,
         forgeGrant: { ...grant, provider_account_id: '78' },
+      }).getCredential({ userId: 'user-1' }, project)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    await expect(
+      serviceFor({
+        hasForgeGrantKey: true,
+        forgeGrant: { ...grant, projects: {} },
+      }).getCredential({ userId: 'user-1' }, project)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('refuses a non-workflow personal project read for another grant subject', async () => {
+    await expect(
+      serviceFor({
+        hasForgeGrantKey: true,
+        forgeGrant: { ...grant, subject_user_id: 'user-2' },
       }).getCredential({ userId: 'user-1' }, project)
     ).resolves.toEqual({ status: 'reconnect_required' });
   });

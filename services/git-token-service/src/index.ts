@@ -2610,7 +2610,7 @@ export default {
           {
             includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1',
             unenrolledFallback,
-            enrollment,
+            ...(enrollment ? { enrollment: true } : {}),
           }
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });

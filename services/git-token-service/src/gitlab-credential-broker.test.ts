@@ -62,6 +62,26 @@ describe('GitLabCredentialBroker', () => {
     ).resolves.toEqual({ status: 'not_connected' });
   });
 
+  it('forwards read options to the credential service', async () => {
+    const getEncryptedCredential = vi.fn().mockResolvedValue({ status: 'reconnect_required' });
+    const broker = new GitLabCredentialBroker({
+      getEncryptedCredential,
+      hasProjectCredentialCandidates: vi.fn().mockResolvedValue(false),
+    });
+    const selector = {
+      credential: 'project-exact' as const,
+      integrationId: 'integration-1',
+      projectId: '42',
+    };
+
+    await expect(
+      broker.resolveCredential({ userId: 'user-1' }, selector, undefined, { enrollment: true })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(getEncryptedCredential).toHaveBeenCalledWith({ userId: 'user-1' }, selector, undefined, {
+      enrollment: true,
+    });
+  });
+
   it('passes through other encrypted-credential failures unchanged', async () => {
     const broker = new GitLabCredentialBroker({
       getEncryptedCredential: async () => ({ status: 'reconnect_required' }),

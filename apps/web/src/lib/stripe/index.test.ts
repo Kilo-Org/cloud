@@ -23,6 +23,29 @@ import type * as serviceFeeCheckoutModule from '@kilocode/web-shared/lib/service
 
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const store = new Map<string, string>();
+  const evalMock = jest.fn(async (script: string, keys: string[], args: unknown[]) => {
+    const [key] = keys;
+    const [token] = args;
+    if (script.includes("redis.call('DEL'")) {
+      if (store.get(key) !== token) return 0;
+      store.delete(key);
+      return 1;
+    }
+    const holder = store.get(key);
+    if (holder === undefined) {
+      store.set(key, String(token));
+      return 1;
+    }
+    return holder === token ? 1 : 0;
+  });
+  return {
+    getRedisClient: jest.fn(async () => ({ eval: evalMock })),
+    evalMock,
+  };
+});
+
 // Allow spying on processTopUp / processTopupForOrganization inside stripe.ts.
 // The mock delegates to the real implementation by default so existing tests are unaffected.
 // We use global `jest` (not the @jest/globals import) because SWC only hoists bare
@@ -140,6 +163,7 @@ import {
   bouncer_credit_event_outbox,
 } from '@kilocode/db/schema';
 import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
+import { stripeSeatUpdateLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { softDeleteUser } from '@/lib/user';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
@@ -5922,6 +5946,9 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
   const seatProductId = [...SEAT_PRODUCT_IDS][0] ?? 'prod_seat';
   let actor: User;
   let organizationId: string;
+  const redisMock = jest.requireMock<{ getRedisClient: jest.Mock; evalMock: jest.Mock }>(
+    '@kilocode/web-shared/lib/redis'
+  );
 
   function memoryStore() {
     return createMemoryAssessmentStore();
@@ -6035,6 +6062,36 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     } as Stripe.Subscription;
   }
 
+  function seatOnlySubscription(id = subscriptionId): Stripe.Subscription {
+    return {
+      id,
+      object: 'subscription',
+      status: 'active',
+      metadata: {
+        type: 'seats',
+        kiloUserId: actor.id,
+        organizationId,
+        seats: '5',
+      },
+      items: {
+        data: [
+          {
+            id: seatItemId,
+            quantity: 5,
+            current_period_start: prorationDate,
+            current_period_end: prorationDate + 2_592_000,
+            price: {
+              id: seatPriceId,
+              product: seatProductId,
+              unit_amount: 2_900,
+              recurring: { interval: 'month' },
+            },
+          },
+        ],
+      },
+    } as unknown as Stripe.Subscription;
+  }
+
   function previewInvoice(lines = mixedLines()): Stripe.Invoice {
     return {
       id: 'in_preview',
@@ -6061,6 +6118,8 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
   }
 
   beforeEach(async () => {
+    redisMock.getRedisClient.mockClear();
+    redisMock.evalMock.mockClear();
     KNOWN_SEAT_PRICE_IDS.add(seatPriceId);
     jest.spyOn(client.invoices, 'list').mockResolvedValue({
       object: 'list',
@@ -6440,7 +6499,7 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     expect(calls).toEqual(['preview', 'attach', 'update', 'attach', 'finalize', 'pay']);
   });
 
-  test('does not preview, look up tax/exemption, or write assessments after the advisory lock', async () => {
+  test('does not open a Postgres transaction while releasing a schedule or updating the subscription', async () => {
     const store = memoryStore();
     const calls: string[] = [];
     const originalTransaction = db.transaction.bind(db);
@@ -6484,14 +6543,14 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
       calls.push('attach');
       return { id: 'ii_fee', amount: 150 } as never;
     });
-    jest.spyOn(client.invoices, 'finalizeInvoice').mockResolvedValue({
-      ...draftInvoice(),
-      status: 'open',
-    } as never);
-    jest.spyOn(client.invoices, 'pay').mockResolvedValue({
-      ...draftInvoice(),
-      status: 'paid',
-    } as never);
+    jest.spyOn(client.invoices, 'finalizeInvoice').mockImplementation(async () => {
+      calls.push('finalize');
+      return { ...draftInvoice(), status: 'open' } as never;
+    });
+    jest.spyOn(client.invoices, 'pay').mockImplementation(async () => {
+      calls.push('pay');
+      return { ...draftInvoice(), status: 'paid' } as never;
+    });
 
     await handleUpdateSeatCount(subscriptionId, 10, 5, {
       now,
@@ -6502,21 +6561,121 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
       sendAlert: async () => undefined,
     });
 
-    const transactionStart = calls.indexOf('transaction-start');
-    const transactionEnd = calls.indexOf('transaction-end');
-    expect(transactionStart).toBeGreaterThan(-1);
-    expect(transactionEnd).toBeGreaterThan(transactionStart);
-    expect(calls.indexOf('preview')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('tax')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('exemption')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('assessment-insert')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('attach')).toBeLessThan(transactionStart);
-    expect(calls.lastIndexOf('attach')).toBeGreaterThan(transactionEnd);
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('preview');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('tax');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('exemption');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('assessment-insert');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('attach');
+    const updateIndex = calls.indexOf('update');
+    expect(updateIndex).toBeGreaterThan(-1);
+    expect(calls.slice(0, updateIndex)).not.toContain('transaction-start');
+    expect(calls.indexOf('preview')).toBeGreaterThan(-1);
+    expect(calls.indexOf('tax')).toBeGreaterThan(-1);
+    expect(calls.indexOf('exemption')).toBeGreaterThan(-1);
+    expect(calls.indexOf('assessment-insert')).toBeGreaterThan(-1);
+    expect(calls.indexOf('preview')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('tax')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('exemption')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('assessment-insert')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('attach')).toBeLessThan(updateIndex);
+    expect(calls.lastIndexOf('attach')).toBeGreaterThan(updateIndex);
+    expect(calls.indexOf('finalize')).toBeGreaterThan(updateIndex);
+    expect(calls.indexOf('pay')).toBeGreaterThan(calls.indexOf('finalize'));
+  });
+
+  test('serializes concurrent updates for the same subscription with a token-checked Redis lock', async () => {
+    jest
+      .spyOn(client.subscriptions, 'retrieve')
+      .mockImplementation(async id => seatOnlySubscription(String(id)) as never);
+    const firstUpdateStarted = Promise.withResolvers<void>();
+    const releaseFirstUpdate = Promise.withResolvers<void>();
+    const update = jest
+      .spyOn(client.subscriptions, 'update')
+      .mockImplementationOnce(async id => {
+        firstUpdateStarted.resolve();
+        await releaseFirstUpdate.promise;
+        return seatOnlySubscription(String(id)) as never;
+      })
+      .mockImplementationOnce(async id => seatOnlySubscription(String(id)) as never);
+
+    const first = handleUpdateSeatCount(subscriptionId, 3, 5, { now });
+    await firstUpdateStarted.promise;
+    const second = handleUpdateSeatCount(subscriptionId, 4, 5, { now });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(update).toHaveBeenCalledTimes(1);
+
+    releaseFirstUpdate.resolve();
+    await Promise.all([first, second]);
+
+    expect(update).toHaveBeenCalledTimes(2);
+    const evalCalls = redisMock.evalMock.mock.calls;
+    expect(evalCalls).toHaveLength(4);
+    const key = stripeSeatUpdateLockRedisKey(subscriptionId);
+    expect(evalCalls[0]?.[0]).toContain("'NX'");
+    expect(evalCalls[0]?.[1]).toEqual([key]);
+    expect(evalCalls[0]?.[2]).toEqual([expect.any(String), expect.any(Number)]);
+    const firstToken = evalCalls[0]?.[2]?.[0];
+    expect(evalCalls[1]?.[0]).toContain("'DEL'");
+    expect(evalCalls[1]?.[1]).toEqual([key]);
+    expect(evalCalls[1]?.[2]).toEqual([firstToken]);
+    const secondToken = evalCalls[2]?.[2]?.[0];
+    expect(secondToken).not.toBe(firstToken);
+    expect(evalCalls[3]?.[2]).toEqual([secondToken]);
+  });
+
+  test('does not block seat updates for different subscriptions on each other', async () => {
+    jest
+      .spyOn(client.subscriptions, 'retrieve')
+      .mockImplementation(async id => seatOnlySubscription(String(id)) as never);
+    const firstUpdateStarted = Promise.withResolvers<void>();
+    const releaseFirstUpdate = Promise.withResolvers<void>();
+    const update = jest.spyOn(client.subscriptions, 'update').mockImplementation(async id => {
+      if (String(id) === 'sub_seat_update_a') {
+        firstUpdateStarted.resolve();
+        await releaseFirstUpdate.promise;
+      }
+      return seatOnlySubscription(String(id)) as never;
+    });
+
+    const first = handleUpdateSeatCount('sub_seat_update_a', 3, 5, { now });
+    await firstUpdateStarted.promise;
+    await expect(handleUpdateSeatCount('sub_seat_update_b', 3, 5, { now })).resolves.toEqual(
+      expect.objectContaining({ success: true })
+    );
+
+    expect(update).toHaveBeenCalledTimes(2);
+    releaseFirstUpdate.resolve();
+    await expect(first).resolves.toEqual(expect.objectContaining({ success: true }));
+  });
+
+  test('degrades to in-process serialization when Redis is unavailable on acquire', async () => {
+    redisMock.getRedisClient.mockRejectedValueOnce(new Error('redis unavailable'));
+    jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatOnlySubscription() as never);
+    jest.spyOn(client.subscriptions, 'update').mockResolvedValue(seatOnlySubscription() as never);
+
+    await expect(handleUpdateSeatCount(subscriptionId, 3, 5, { now })).resolves.toEqual(
+      expect.objectContaining({ success: true })
+    );
+    expect(redisMock.evalMock).not.toHaveBeenCalled();
+  });
+
+  test('fails with a contention error when a Redis lock holder does not release in time', async () => {
+    const defaultEval = redisMock.evalMock.getMockImplementation();
+    const transaction = jest.spyOn(db, 'transaction');
+    jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatOnlySubscription() as never);
+    const update = jest
+      .spyOn(client.subscriptions, 'update')
+      .mockResolvedValue(seatOnlySubscription() as never);
+    redisMock.evalMock.mockImplementation(async () => 0);
+    jest.useFakeTimers();
+    const promise = handleUpdateSeatCount(subscriptionId, 3, 5, { now });
+    const assertion = expect(promise).rejects.toThrow('already in progress');
+    try {
+      await jest.advanceTimersByTimeAsync(1);
+      await jest.advanceTimersByTimeAsync(30_000);
+      await assertion;
+    } finally {
+      redisMock.evalMock.mockImplementation(defaultEval ?? (async () => 0));
+      jest.useRealTimers();
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(redisMock.evalMock.mock.calls.length).toBeGreaterThan(0);
   });
 });
 

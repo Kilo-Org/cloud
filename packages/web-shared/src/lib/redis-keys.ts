@@ -106,6 +106,10 @@ export const USAGE_BACKFILL_HEALTH_KEY = redisKey('microdollar-usage-backfill:in
 export const kiloPassCheckoutLockRedisKey = (userId: string) =>
   redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
 
+/** Held while one Stripe subscription's seat quantity update runs. */
+export const stripeSeatUpdateLockRedisKey = (subscriptionStripeId: string) =>
+  redisKey(`stripe:seat-update-lock:v1:${subscriptionStripeId}`);
+
 /**
  * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
  * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.

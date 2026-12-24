@@ -2,14 +2,14 @@ import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
+import type { KFactoryDatabase } from './database';
+import { kfactoryDocumentUnitIdSchema } from './documents';
 import {
-  appendKFactoryJournalEntry,
   checkKFactoryIdempotentWrite,
-  kfactoryDocumentUnitIdSchema,
   runKFactoryIdempotentWrite,
-  type KFactoryDatabase,
   type KFactoryIdempotentWriteResult,
-} from './adapter';
+} from './idempotency';
+import { appendKFactoryJournalEntry } from './journal';
 import { artifactPublications, contextLinks } from './handoff-schema';
 import { loadKFactoryTaskContext, lockKFactoryTaskContext } from './task-context';
 

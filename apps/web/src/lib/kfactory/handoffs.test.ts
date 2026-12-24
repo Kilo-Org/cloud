@@ -2,23 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import type { KFactoryBlobStore } from './blob-store';
+import { createKFactoryConfiguration } from './configurations';
+import type { KFactoryDatabase } from './database';
 import {
-  applyKFactoryMigrations,
-  contentVersions,
-  createKFactoryConfiguration,
   createKFactoryDocument,
-  createKFactoryTask,
   downloadKFactoryDocumentRevision,
-  readKFactoryJournalPage,
   retireKFactoryDocument,
   reviseKFactoryDocument,
-  taskRevisionUnitConditions,
-  taskRevisionUnits,
-  tasks,
-  type KFactoryBlobStore,
-  type KFactoryDatabase,
-  type KFactoryWorkflowDefinition,
-} from './adapter';
+} from './documents';
+import { readKFactoryJournalPage } from './journal';
+import { applyKFactoryMigrations } from './migrate';
+import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
+import { createKFactoryTask } from './tasks';
+import type { KFactoryWorkflowDefinition } from './workflows';
+import { prdDrivenWorkflow } from './workflows.fixture';
 import {
   KFactoryArtifactCursorError,
   acceptKFactoryArtifact,
@@ -47,7 +45,6 @@ import {
   publishKFactoryHandoff,
 } from './handoffs';
 import { handoffRevisions, handoffs } from './handoff-schema';
-import { prdDrivenWorkflow } from '../factory/workflows.fixture';
 
 jest.setTimeout(120_000);
 

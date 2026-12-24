@@ -1,16 +1,16 @@
 import { z } from 'zod';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
-  admitKFactoryApiRequest,
-  kfactoryDocumentUnitIdSchema,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-} from '@/lib/kfactory/adapter';
+} from '@/lib/kfactory/http';
+import { kfactoryDocumentUnitIdSchema } from '@/lib/kfactory/documents';
+import { listKFactoryArtifactConsumptionsForOwner } from '@/lib/kfactory/handoff-runtime';
 import {
   KFactoryConsumptionCursorError,
   MAX_KFACTORY_ARTIFACT_LIST_LIMIT,
 } from '@/lib/kfactory/artifacts';
-import { listKFactoryArtifactConsumptionsForOwner } from '@/lib/kfactory/handoff-runtime';
 
 const TaskId = z.uuid();
 const ListLimit = z.coerce.number().int().min(1).max(MAX_KFACTORY_ARTIFACT_LIST_LIMIT);

@@ -1,12 +1,11 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
+import type { KFactoryDatabase } from './database';
+import { documentRevisions, documents } from './schema';
 import {
-  documentRevisions,
-  documents,
   kfactoryHandoffKindSchema,
   kfactoryWorkflowNameSchema,
-  type KFactoryDatabase,
   type KFactoryHandoffKind,
-} from './adapter';
+} from './workflows';
 import {
   artifactAcceptances,
   artifactPublications,

@@ -1,10 +1,10 @@
 import { z } from 'zod';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
-  admitKFactoryApiRequest,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-} from '@/lib/kfactory/adapter';
+} from '@/lib/kfactory/http';
 import { getKFactoryArtifactConsumptionForOwner } from '@/lib/kfactory/handoff-runtime';
 
 const TaskId = z.uuid();

@@ -1,14 +1,9 @@
 import 'server-only';
 
-import { attachDatabasePool } from '@vercel/functions';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import {
-  kfactoryBlobStore,
-  kfactoryEnabled,
-  openKFactoryDatabase,
-  type KFactoryBlobStore,
-  type KFactoryDatabase,
-} from './adapter';
+import { kfactoryBlobStore } from './blob';
+import type { KFactoryBlobStore } from './blob-store';
+import type { KFactoryDatabase } from './database';
+import { withKFactoryDatabase } from './runtime';
 import {
   acceptKFactoryArtifact,
   acknowledgeKFactoryArtifactConsumption,
@@ -44,48 +39,10 @@ import {
   type PublishKFactoryHandoffInput,
 } from './handoffs';
 
-type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
-  connectionString: string;
-  activeOperations: number;
-};
-
-let database: KFactoryDatabasePool | undefined;
-
-function closeRetiredPool(retired: KFactoryDatabasePool) {
-  if (retired === database || retired.activeOperations > 0) return;
-  void retired.pool
-    .end()
-    .catch(() => console.warn('Could not close retired KFactory database pool'));
-}
-
-async function withKFactoryDatabase<T>(
-  operation: (db: KFactoryDatabase) => Promise<T>
-): Promise<T> {
-  if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
-  const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
-  if (database?.connectionString !== connectionString) {
-    const previous = database;
-    const { db, pool } = openKFactoryDatabase(connectionString);
-    if (process.env.VERCEL === '1') attachDatabasePool(pool);
-    database = { db, pool, connectionString, activeOperations: 0 };
-    if (previous) closeRetiredPool(previous);
-  }
-
-  const current = database;
-  current.activeOperations++;
-  try {
-    return await operation(current.db);
-  } finally {
-    current.activeOperations--;
-    closeRetiredPool(current);
-  }
-}
-
 async function withKFactoryStore<T>(
   operation: (db: KFactoryDatabase, store: KFactoryBlobStore) => Promise<T>
 ): Promise<T> {
-  const store = await kfactoryBlobStore();
-  return withKFactoryDatabase(db => operation(db, store));
+  return withKFactoryDatabase(async db => operation(db, await kfactoryBlobStore()));
 }
 
 export function listKFactoryArtifactsForOwner(

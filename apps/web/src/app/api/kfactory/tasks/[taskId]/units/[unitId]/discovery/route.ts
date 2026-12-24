@@ -1,11 +1,11 @@
 import { z } from 'zod';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
-  admitKFactoryApiRequest,
-  kfactoryDocumentUnitIdSchema,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-} from '@/lib/kfactory/adapter';
+} from '@/lib/kfactory/http';
+import { kfactoryDocumentUnitIdSchema } from '@/lib/kfactory/documents';
 import { getKFactoryUnitDiscoveryForOwner } from '@/lib/kfactory/handoff-runtime';
 
 const TaskId = z.uuid();

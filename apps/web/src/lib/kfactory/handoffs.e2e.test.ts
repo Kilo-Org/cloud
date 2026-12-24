@@ -6,24 +6,20 @@ import { device_sessions } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken } from '../auth/kilo-token-signing';
-import { factoryBlobStore } from '../factory/blob';
-import { openFactoryDatabase } from '../factory/database';
-import {
-  applyKFactoryMigrations,
-  createKFactoryConfiguration,
-  createKFactoryDocument,
-  createKFactoryTask,
-  reviseKFactoryDocument,
-  taskRevisionUnitConditions,
-  type KFactoryBlobStore,
-  type KFactoryDatabase,
-} from './adapter';
-import { prdDrivenWorkflow } from '../factory/workflows.fixture';
+import { kfactoryBlobStore } from './blob';
+import type { KFactoryBlobStore } from './blob-store';
+import { createKFactoryConfiguration } from './configurations';
+import { openKFactoryDatabase, type KFactoryDatabase } from './database';
+import { createKFactoryDocument, reviseKFactoryDocument } from './documents';
+import { applyKFactoryMigrations } from './migrate';
+import { taskRevisionUnitConditions } from './schema';
+import { createKFactoryTask } from './tasks';
+import { prdDrivenWorkflow } from './workflows.fixture';
 
-jest.mock('@/lib/factory/blob', () => ({ factoryBlobStore: jest.fn() }));
-jest.mock('@/lib/factory/database', () => ({
-  ...jest.requireActual('@/lib/factory/database'),
-  openFactoryDatabase: jest.fn(),
+jest.mock('./blob', () => ({ kfactoryBlobStore: jest.fn() }));
+jest.mock('./database', () => ({
+  ...jest.requireActual('./database'),
+  openKFactoryDatabase: jest.fn(),
 }));
 
 jest.setTimeout(120_000);
@@ -141,7 +137,7 @@ async function routes() {
     import('@/app/api/kfactory/tasks/[taskId]/units/[unitId]/discovery/route'),
     import('@/app/api/kfactory/tasks/[taskId]/context-links/route'),
     import('@/app/api/kfactory/tasks/[taskId]/context-links/[linkId]/route'),
-    import('@/app/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/route'),
+    import('@/app/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/route'),
   ]);
   return {
     artifacts,
@@ -165,7 +161,7 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
   let admin: pg.Client | undefined;
   let client: pg.Client | undefined;
   let pool: pg.Pool | undefined;
-  let db: ReturnType<typeof openFactoryDatabase>['db'];
+  let db: ReturnType<typeof openKFactoryDatabase>['db'];
   let created = false;
 
   beforeAll(async () => {
@@ -209,8 +205,8 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
       FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
-    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: pool as pg.Pool });
-    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: pool as pg.Pool });
+    jest.mocked(kfactoryBlobStore).mockResolvedValue(store);
     try {
       const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
       const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
@@ -413,7 +409,7 @@ describe('KFactory authenticated routes with real PostgreSQL', () => {
         apiRequest(
           freshToken,
           'GET',
-          `https://app.kilo.ai/api/factory/tasks/${task.id}/documents/${document.id}/revisions/${document.currentRevision.id}`
+          `https://app.kilo.ai/api/kfactory/tasks/${task.id}/documents/${document.id}/revisions/${document.currentRevision.id}`
         ),
         {
           params: Promise.resolve({

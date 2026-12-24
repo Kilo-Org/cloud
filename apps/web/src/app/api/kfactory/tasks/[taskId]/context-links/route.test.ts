@@ -1,4 +1,3 @@
-import type * as KFactoryAdapter from '@/lib/kfactory/adapter';
 import { KFactoryContextLinkCursorError } from '@/lib/kfactory/context-links';
 
 const mockAdmit = jest.fn();
@@ -6,13 +5,9 @@ const mockListLinks = jest.fn();
 const mockCreateLink = jest.fn();
 const mockGetLink = jest.fn();
 
-jest.mock('@/lib/kfactory/adapter', () => {
-  const actual = jest.requireActual<typeof KFactoryAdapter>('@/lib/kfactory/adapter');
-  return {
-    ...actual,
-    admitKFactoryApiRequest: (...args: unknown[]) => mockAdmit(...args),
-  };
-});
+jest.mock('@/lib/kfactory/api-access', () => ({
+  admitKFactoryApiRequest: (...args: unknown[]) => mockAdmit(...args),
+}));
 jest.mock('@/lib/kfactory/handoff-runtime', () => ({
   listKFactoryContextLinksForOwner: (...args: unknown[]) => mockListLinks(...args),
   createKFactoryContextLinkForOwner: (...args: unknown[]) => mockCreateLink(...args),

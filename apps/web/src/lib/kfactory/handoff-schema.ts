@@ -12,13 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import {
-  contentVersions,
-  documentRevisions,
-  documents,
-  factory as kfactory,
-  tasks,
-} from '../factory/schema';
+import { contentVersions, documentRevisions, documents, kfactory, tasks } from './schema';
 
 export const KFACTORY_IMPLEMENTATION_REF_KINDS = [
   'branch',

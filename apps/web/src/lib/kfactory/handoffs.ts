@@ -2,23 +2,23 @@ import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
+import type { KFactoryBlobStore } from './blob-store';
 import {
-  appendKFactoryJournalEntry,
-  checkKFactoryIdempotentWrite,
-  discardKFactoryContent,
-  kfactoryDocumentUnitIdSchema,
-  kfactoryHandoffKindSchema,
+  discardPendingKFactoryContent,
   publishKFactoryContent,
   readKFactoryContent,
-  runKFactoryIdempotentWrite,
   stageKFactoryContentBatch,
-  taskRevisionUnitConditions,
-  taskRevisionUnits,
-  type KFactoryBlobStore,
-  type KFactoryDatabase,
-  type KFactoryHandoffKind,
+} from './content';
+import type { KFactoryDatabase } from './database';
+import { kfactoryDocumentUnitIdSchema } from './documents';
+import {
+  checkKFactoryIdempotentWrite,
+  runKFactoryIdempotentWrite,
   type KFactoryIdempotentWriteResult,
-} from './adapter';
+} from './idempotency';
+import { appendKFactoryJournalEntry } from './journal';
+import { taskRevisionUnitConditions, taskRevisionUnits } from './schema';
+import { kfactoryHandoffKindSchema, type KFactoryHandoffKind } from './workflows';
 import {
   loadKFactoryArtifactPublicationSummaries,
   loadKFactoryLatestArtifactReferences,
@@ -685,11 +685,11 @@ export async function publishKFactoryHandoff(
       },
     });
     if (result.status !== 'applied') {
-      await discardKFactoryContent(db, store, input.ownerId, staged);
+      await discardPendingKFactoryContent(db, store, input.ownerId, staged);
     }
     return result;
   } catch (error) {
-    await discardKFactoryContent(db, store, input.ownerId, staged);
+    await discardPendingKFactoryContent(db, store, input.ownerId, staged);
     if (error instanceof KFactoryHandoffNotFoundError) return { status: 'not_found' };
     if (error instanceof KFactoryHandoffInvalidContextError) return { status: 'invalid_request' };
     if (error instanceof KFactoryHandoffWrongProducerError) return { status: 'wrong_producer' };

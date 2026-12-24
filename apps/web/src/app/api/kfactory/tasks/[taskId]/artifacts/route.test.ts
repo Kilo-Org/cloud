@@ -1,4 +1,3 @@
-import type * as KFactoryAdapter from '@/lib/kfactory/adapter';
 import {
   KFactoryArtifactCursorError,
   KFactoryConsumptionCursorError,
@@ -16,13 +15,9 @@ const mockListConsumptions = jest.fn();
 const mockGetConsumption = jest.fn();
 const mockGetArtifactConsumers = jest.fn();
 
-jest.mock('@/lib/kfactory/adapter', () => {
-  const actual = jest.requireActual<typeof KFactoryAdapter>('@/lib/kfactory/adapter');
-  return {
-    ...actual,
-    admitKFactoryApiRequest: (...args: unknown[]) => mockAdmit(...args),
-  };
-});
+jest.mock('@/lib/kfactory/api-access', () => ({
+  admitKFactoryApiRequest: (...args: unknown[]) => mockAdmit(...args),
+}));
 jest.mock('@/lib/kfactory/handoff-runtime', () => ({
   listKFactoryArtifactsForOwner: mockListArtifacts,
   publishKFactoryArtifactForOwner: mockPublishArtifact,

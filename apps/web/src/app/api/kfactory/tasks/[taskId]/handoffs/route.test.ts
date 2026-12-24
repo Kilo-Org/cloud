@@ -1,4 +1,3 @@
-import type * as KFactoryAdapter from '@/lib/kfactory/adapter';
 import { KFactoryHandoffCursorError } from '@/lib/kfactory/handoffs';
 
 const mockAdmit = jest.fn();
@@ -8,13 +7,9 @@ const mockGetHandoff = jest.fn();
 const mockGetHandoffRevision = jest.fn();
 const mockGetDiscovery = jest.fn();
 
-jest.mock('@/lib/kfactory/adapter', () => {
-  const actual = jest.requireActual<typeof KFactoryAdapter>('@/lib/kfactory/adapter');
-  return {
-    ...actual,
-    admitKFactoryApiRequest: (...args: unknown[]) => mockAdmit(...args),
-  };
-});
+jest.mock('@/lib/kfactory/api-access', () => ({
+  admitKFactoryApiRequest: (...args: unknown[]) => mockAdmit(...args),
+}));
 jest.mock('@/lib/kfactory/handoff-runtime', () => ({
   listKFactoryHandoffsForOwner: (...args: unknown[]) => mockListHandoffs(...args),
   publishKFactoryHandoffForOwner: (...args: unknown[]) => mockPublishHandoff(...args),

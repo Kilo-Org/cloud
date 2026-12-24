@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
-  admitKFactoryApiRequest,
   kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
-  kfactoryIdempotencyKeySchema,
   kfactoryJsonResponse,
-} from '@/lib/kfactory/adapter';
+} from '@/lib/kfactory/http';
+import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
 import {
   MAX_KFACTORY_ARTIFACT_REQUEST_BYTES,
   recordKFactoryArtifactConsumptionInputSchema,

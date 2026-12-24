@@ -1,13 +1,8 @@
 import { and, eq } from 'drizzle-orm';
-import {
-  resolveConfigurationPinWorkflow,
-  taskRevisionUnits,
-  taskRevisions,
-  tasks,
-  type KFactoryDatabase,
-  type KFactoryTransaction,
-  type KFactoryWorkflowDefinition,
-} from './adapter';
+import type { KFactoryDatabase, KFactoryTransaction } from './database';
+import { taskRevisionUnits, taskRevisions, tasks } from './schema';
+import { resolveConfigurationPinWorkflow } from './tasks';
+import type { KFactoryWorkflowDefinition } from './workflows';
 
 export type KFactoryTaskContext = {
   taskId: string;

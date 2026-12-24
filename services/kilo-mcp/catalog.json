@@ -17603,6 +17603,29 @@
     ],
     "searchBlob": "cloudEnvironments.setupRuns.listForEnvironment List recent setup runs for an environment without configuration changes or live agent state. cloudenvironments setupruns listforenvironment organizationid environmentid organizationId environmentId"
   },
+  "cloudEnvironments.setupRuns.listOpenStatuses": {
+    "path": "cloudEnvironments.setupRuns.listOpenStatuses",
+    "kind": "query",
+    "summary": "List open setup runs owned by the caller with only status and environment links.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "cloudenvironments",
+      "setupruns",
+      "listopenstatuses",
+      "organizationid"
+    ],
+    "searchBlob": "cloudEnvironments.setupRuns.listOpenStatuses List open setup runs owned by the caller with only status and environment links. cloudenvironments setupruns listopenstatuses organizationid organizationId"
+  },
   "cloudEnvironments.setupRuns.resume": {
     "path": "cloudEnvironments.setupRuns.resume",
     "kind": "mutation",

@@ -675,6 +675,37 @@ export async function getSetupRunBySession(
   return run ? parseSetupRun(run) : null;
 }
 
+export type OpenSetupRunStatus = {
+  id: string;
+  status: EnvironmentSetupRunStatus;
+  targetEnvironmentId: string | null;
+  draftEnvironmentId: string | null;
+  publishedEnvironmentId: string | null;
+};
+
+/**
+ * Lists only the scalar status and environment links of an owner's open setup
+ * runs in one query, so list views can badge every environment without
+ * loading run payloads or expanding environment variables.
+ */
+export async function listOpenSetupRunStatusesForOwner(
+  db: Pick<WorkerDb, 'select'>,
+  owner: EnvironmentOwner
+): Promise<OpenSetupRunStatus[]> {
+  return db
+    .select({
+      id: runs.id,
+      status: runs.status,
+      targetEnvironmentId: runs.target_environment_id,
+      draftEnvironmentId: runs.draft_environment_id,
+      publishedEnvironmentId: runs.published_environment_id,
+    })
+    .from(runs)
+    .where(
+      and(setupRunOwnershipCondition(owner), inArray(runs.status, [...OPEN_SETUP_RUN_STATUSES]))
+    );
+}
+
 export async function listSetupRunsForEnvironment(
   db: WorkerDb,
   environmentId: string,

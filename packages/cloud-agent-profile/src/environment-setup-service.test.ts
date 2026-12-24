@@ -19,9 +19,11 @@ import {
   completeSetupRun,
   createSetupRunWithDraft,
   failSetupRunByAgent,
+  listOpenSetupRunStatusesForOwner,
   resolveNetworkRequests,
   updateDraftByAgent,
 } from './environment-setup-service';
+import { OPEN_SETUP_RUN_STATUSES } from './environment-setup-contracts';
 
 const DRAFT_ENV_ID = '11111111-1111-4111-8111-111111111111';
 const TARGET_ENV_ID = '22222222-2222-4222-8222-222222222222';
@@ -1484,5 +1486,74 @@ describe('cleanupSetupRuns stale draft bounds and batching', () => {
     const bulkDelete = txStatements.find(statement => statement.kind === 'delete');
     expect(bulkDelete?.where?.params).toEqual(expect.arrayContaining(['draft-0']));
     expect(bulkDelete?.where?.params).not.toContain('draft-2');
+  });
+});
+
+describe('listOpenSetupRunStatusesForOwner', () => {
+  test('reads only scalar status columns for the owner open runs in one query', async () => {
+    const dialect = new PgDialect();
+    const selections: Array<Record<string, { name?: string }>> = [];
+    let whereCondition: SQL | undefined;
+    const statusRows = [
+      {
+        id: RUN_ID,
+        status: 'running' as const,
+        targetEnvironmentId: TARGET_ENV_ID,
+        draftEnvironmentId: DRAFT_ENV_ID,
+        publishedEnvironmentId: null,
+      },
+    ];
+    class SelectQuery {
+      from() {
+        return this;
+      }
+      where(condition: SQL) {
+        whereCondition = condition;
+        return this;
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return Promise.resolve(statusRows).then(onfulfilled, onrejected);
+      }
+    }
+    const db = {
+      select(selection: Record<string, { name?: string }>) {
+        selections.push(selection);
+        return new SelectQuery();
+      },
+    };
+
+    const result = await listOpenSetupRunStatusesForOwner(
+      db as unknown as Parameters<typeof listOpenSetupRunStatusesForOwner>[0],
+      ORG_OWNER
+    );
+
+    expect(selections).toHaveLength(1);
+    const selection = selections[0]!;
+    expect(Object.keys(selection).sort()).toEqual([
+      'draftEnvironmentId',
+      'id',
+      'publishedEnvironmentId',
+      'status',
+      'targetEnvironmentId',
+    ]);
+    expect(
+      Object.fromEntries(Object.entries(selection).map(([key, column]) => [key, column.name]))
+    ).toEqual({
+      id: 'id',
+      status: 'status',
+      targetEnvironmentId: 'target_environment_id',
+      draftEnvironmentId: 'draft_environment_id',
+      publishedEnvironmentId: 'published_environment_id',
+    });
+    const query = dialect.sqlToQuery(whereCondition!);
+    expect(query.sql).toContain('"cloud_agent_environment_setup_runs"."owned_by_organization_id"');
+    expect(query.params).toContain(ORG_ID);
+    for (const status of OPEN_SETUP_RUN_STATUSES) {
+      expect(query.params).toContain(status);
+    }
+    expect(result).toEqual(statusRows);
   });
 });

@@ -78,6 +78,20 @@ export function useEnvironmentSetupRunsForEnvironment(
   );
 }
 
+export function useOpenEnvironmentSetupRunStatuses(options: Options = {}) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.cloudEnvironments.setupRuns.listOpenStatuses.queryOptions(
+      { organizationId: options.organizationId },
+      {
+        enabled: options.enabled !== false,
+        refetchInterval: query =>
+          query.state.data?.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
+      }
+    )
+  );
+}
+
 export function useEnvironmentSetupRunMutations() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -87,6 +101,7 @@ export function useEnvironmentSetupRunMutations() {
         trpc.cloudEnvironments.setupRuns.get.queryKey(),
         trpc.cloudEnvironments.setupRuns.getBySession.queryKey(),
         trpc.cloudEnvironments.setupRuns.listForEnvironment.queryKey(),
+        trpc.cloudEnvironments.setupRuns.listOpenStatuses.queryKey(),
         trpc.cloudEnvironments.list.queryKey(),
         trpc.cloudEnvironments.listAll.queryKey(),
         trpc.cloudEnvironments.get.queryKey(),

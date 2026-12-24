@@ -24,10 +24,7 @@ import {
   type EnvironmentRepository,
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
-import {
-  isOpenEnvironmentSetupRun,
-  useEnvironmentSetupRunsForEnvironment,
-} from '@/hooks/useEnvironmentSetupRuns';
+import { useOpenEnvironmentSetupRunStatuses } from '@/hooks/useEnvironmentSetupRuns';
 import {
   EnvironmentDetailPane,
   EnvironmentDraftBadge,
@@ -54,6 +51,17 @@ export function EnvironmentsSection({
 }: EnvironmentsSectionProps) {
   const query = useCloudAgentEnvironmentsForOwner({ organizationId, enabled: active });
   const environments = query.data ?? [];
+  const openSetupRuns = useOpenEnvironmentSetupRunStatuses({ organizationId, enabled: active });
+  const setupInProgressEnvironmentIds = new Set<string>();
+  for (const run of openSetupRuns.data ?? []) {
+    for (const environmentId of [
+      run.targetEnvironmentId,
+      run.draftEnvironmentId,
+      run.publishedEnvironmentId,
+    ]) {
+      if (environmentId) setupInProgressEnvironmentIds.add(environmentId);
+    }
+  }
   const listLoading = query.isLoading && !query.data;
   const listError = query.isError && !query.data;
 
@@ -190,13 +198,12 @@ export function EnvironmentsSection({
             <div className="py-1">
               {environments.map(environment => (
                 <EnvironmentRow
-                  organizationId={organizationId}
-                  active={active}
                   key={environment.id}
                   environment={environment}
                   canManage={canManage}
                   selected={!draft && selectedId === environment.id}
                   disabled={saving}
+                  setupInProgress={setupInProgressEnvironmentIds.has(environment.id)}
                   onSelect={() => selectEnvironment(environment.id)}
                 />
               ))}
@@ -345,27 +352,20 @@ function EnvironmentRepositoryPickerContent({
 }
 
 function EnvironmentRow({
-  organizationId,
-  active,
   environment,
   canManage,
   selected,
   disabled,
+  setupInProgress,
   onSelect,
 }: {
-  organizationId?: string;
-  active: boolean;
   environment: EnvironmentSummary;
   canManage: boolean;
   selected: boolean;
   disabled: boolean;
+  setupInProgress: boolean;
   onSelect: () => void;
 }) {
-  const setupRuns = useEnvironmentSetupRunsForEnvironment(environment.id, {
-    organizationId,
-    enabled: active,
-  });
-  const setupInProgress = setupRuns.data?.some(run => isOpenEnvironmentSetupRun(run.status));
   const members = environmentMembers(environment);
   return (
     <button

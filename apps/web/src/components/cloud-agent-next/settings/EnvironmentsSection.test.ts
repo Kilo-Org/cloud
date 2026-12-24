@@ -24,6 +24,18 @@ let mockListError = false;
 let mockListOptions: { organizationId?: string; enabled?: boolean } | null = null;
 const mockBuildStatus = jest.fn(() => ({ data: undefined }));
 
+let mockOpenSetupRuns: Array<{
+  id: string;
+  status: string;
+  targetEnvironmentId: string | null;
+  draftEnvironmentId: string | null;
+  publishedEnvironmentId: string | null;
+}> = [];
+const mockUseOpenEnvironmentSetupRunStatuses = jest.fn((..._args: unknown[]) => ({
+  data: mockOpenSetupRuns,
+}));
+const mockUseEnvironmentSetupRunsForEnvironment = jest.fn((..._args: unknown[]) => ({ data: [] }));
+
 const mockRefetchList = jest.fn(async () => undefined);
 const mockRefetchDetail = jest.fn(async () => undefined);
 const mockToastSuccess = jest.fn();
@@ -88,7 +100,10 @@ const mockRouterPush = jest.fn();
 const setupModel = 'anthropic/claude-sonnet-4.5';
 
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
+  useEnvironmentSetupRunsForEnvironment: (...args: unknown[]) =>
+    mockUseEnvironmentSetupRunsForEnvironment(...args),
+  useOpenEnvironmentSetupRunStatuses: (...args: unknown[]) =>
+    mockUseOpenEnvironmentSetupRunStatuses(...args),
   isOpenEnvironmentSetupRun: () => false,
   useEnvironmentSetupEnabled: () => ({
     data: { enabled: true, canStart: mockSetupCanStart },
@@ -389,6 +404,9 @@ beforeEach(() => {
   ];
   nextCreatedId = 'env-created';
   mockSetupCanStart = false;
+  mockOpenSetupRuns = [];
+  mockUseOpenEnvironmentSetupRunStatuses.mockClear();
+  mockUseEnvironmentSetupRunsForEnvironment.mockClear();
   mockStartSetup.mockClear();
   mockRouterPush.mockClear();
   mockDetailErrorId = null;
@@ -1378,6 +1396,85 @@ describe('EnvironmentsSection with agent setup', () => {
     const mounted = mount(renderSection(false));
     try {
       expect(findButton(mounted.container, 'Update with agent')).toBeUndefined();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+});
+
+describe('EnvironmentsSection setup-run status batching', () => {
+  test('issues one batched open-status query instead of one query per environment row', () => {
+    mockEnvironments = Array.from({ length: 6 }, (_, index) =>
+      makeEnvironmentSummary(`env-${index}`, `Environment ${index}`, `acme/repo-${index}`)
+    );
+    const mounted = mount(renderSection(true));
+    try {
+      expect(mockUseOpenEnvironmentSetupRunStatuses).toHaveBeenCalled();
+      expect(mockUseOpenEnvironmentSetupRunStatuses).toHaveBeenCalledWith({
+        organizationId: undefined,
+        enabled: true,
+      });
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('disables the batched open-status query while the section is inactive', () => {
+    mockEnvironments = [
+      makeEnvironmentSummary('env-1', 'Environment 1', 'acme/repo-1'),
+      makeEnvironmentSummary('env-2', 'Environment 2', 'acme/repo-2'),
+    ];
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { canManage: true, active: false })
+    );
+    try {
+      expect(mockUseOpenEnvironmentSetupRunStatuses).toHaveBeenCalledWith({
+        organizationId: undefined,
+        enabled: false,
+      });
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('shows the Setup in progress badge for target, draft, and published links only', () => {
+    mockEnvironments = ['target', 'draft', 'published', 'none'].map(slot =>
+      makeEnvironmentSummary(`env-${slot}`, `${slot} environment`, `acme/${slot}`)
+    );
+    mockOpenSetupRuns = [
+      {
+        id: 'run-target',
+        status: 'running',
+        targetEnvironmentId: 'env-target',
+        draftEnvironmentId: null,
+        publishedEnvironmentId: null,
+      },
+      {
+        id: 'run-draft',
+        status: 'needs_input',
+        targetEnvironmentId: null,
+        draftEnvironmentId: 'env-draft',
+        publishedEnvironmentId: null,
+      },
+      {
+        id: 'run-published',
+        status: 'verifying',
+        targetEnvironmentId: null,
+        draftEnvironmentId: null,
+        publishedEnvironmentId: 'env-published',
+      },
+    ];
+    const mounted = mount(renderSection(true));
+    try {
+      const rowText = (slot: string) =>
+        mounted.container.querySelector(`[aria-label="Edit environment ${slot} environment"]`)
+          ?.textContent ?? '';
+      expect(rowText('target')).toContain('Setup in progress');
+      expect(rowText('draft')).toContain('Setup in progress');
+      expect(rowText('published')).toContain('Setup in progress');
+      expect(rowText('none')).not.toContain('Setup in progress');
     } finally {
       mounted.cleanup();
     }

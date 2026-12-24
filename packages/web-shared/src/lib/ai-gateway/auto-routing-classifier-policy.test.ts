@@ -13,6 +13,7 @@ import {
   getModelIdToProviderSlugsIndex,
   getProviderSlugsForModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -431,6 +432,21 @@ describe('getOrganizationClassifierBlock', () => {
       await expect(blockWith({ data_region }, JEV, worker)).resolves.toEqual({
         reason: 'inference_region',
       });
+    });
+
+    it('fails instead of reporting a block while Vercel ID overrides are unavailable', async () => {
+      const original = getVercelModelIdOverrides.getWithSource;
+      getVercelModelIdOverrides.getWithSource = async () => ({
+        value: new Map(),
+        coldDefault: true,
+      });
+      try {
+        await expect(blockWith({ data_region: 'eu' }, JEV, regional)).rejects.toThrow(
+          'Classifier catalog unavailable'
+        );
+      } finally {
+        getVercelModelIdOverrides.getWithSource = original;
+      }
     });
 
     it('fails instead of reporting a block when the worker could not read its key', async () => {

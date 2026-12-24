@@ -17,6 +17,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -117,7 +118,7 @@ export async function POST(request: Request): Promise<Response> {
     findUserById(caller.subject),
     queryPersonalRuntimeControlTarget(db, caller.subject, sessionId),
   ]);
-  if (!user || user.blocked_at || user.blocked_reason || (await isUserBlacklistedByDomain(user))) {
+  if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {
     return unauthorized('invalid_token');
   }
   if (!session) return status(403);

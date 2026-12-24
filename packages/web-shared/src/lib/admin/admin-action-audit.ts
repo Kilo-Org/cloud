@@ -936,14 +936,19 @@ export type AdminAuditSpec =
     }
   | { kind: 'exempt'; reason: string };
 
-/** Declarative target read from one string field of the call input. */
+/**
+ * Declarative target read from one string field of the call input. Organization
+ * targets are lowercased to match the canonical UUID the input schema parses,
+ * since the spec target is evaluated against raw tRPC input.
+ */
 export function inputFieldTarget(
   type: AdminActionAuditTargetType,
   field: string
 ): (input: unknown) => AdminActionTarget | null {
   return input => {
     const id = targetIdFromInput(field, input);
-    return id === null ? null : { type, id };
+    if (id === null) return null;
+    return { type, id: type === 'organization' ? id.toLowerCase() : id };
   };
 }
 

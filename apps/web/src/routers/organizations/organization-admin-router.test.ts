@@ -229,6 +229,48 @@ describe('organization admin router', () => {
       }
     });
 
+    it('normalizes an uppercase organizationId for declarative admin audit targets', async () => {
+      const organizationId = '00000000-0000-4000-8000-0000000000ac';
+      await db
+        .insert(organizations)
+        .values({ id: organizationId, name: 'Declarative Uppercase Normalization Org' });
+      try {
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setServiceFeeExemption({
+          organizationId: organizationId.toUpperCase(),
+          isExempt: true,
+          reason: 'uppercase normalization check',
+        });
+
+        const audits = await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(
+            and(
+              eq(admin_action_audit_logs.action, 'organization.service_fee_exemption.set'),
+              eq(admin_action_audit_logs.target_id, organizationId)
+            )
+          );
+
+        expect(audits).toHaveLength(1);
+        expect(audits[0]?.target_id).toBe(organizationId);
+        expect(audits[0]?.target_id).not.toBe(organizationId.toUpperCase());
+      } finally {
+        await db
+          .delete(admin_action_audit_logs)
+          .where(
+            inArray(admin_action_audit_logs.target_id, [
+              organizationId,
+              organizationId.toUpperCase(),
+            ])
+          );
+        await db
+          .delete(organization_service_fee_exemptions)
+          .where(eq(organization_service_fee_exemptions.organization_id, organizationId));
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      }
+    });
+
     it('toggles GitHub Egress only for Kilo admins and audits both values', async () => {
       await expect(
         (

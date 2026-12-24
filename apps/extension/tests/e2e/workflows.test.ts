@@ -813,7 +813,8 @@ test('memory and workflow can be used together', async () => {
         pageUrl: priceFixture.url,
         text: '$58',
       };
-      await setExtensionStorage(sidePanel, { [AGENT_MEMORIES_KEY]: [oldMemory] });
+      const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
+      await setExtensionStorage(sidePanel, { [memoriesKey]: [oldMemory] });
 
       await seedApprovedWorkflow(sidePanel, {
         description: 'Get the current price.',
@@ -856,7 +857,7 @@ test('memory and workflow can be used together', async () => {
 
       // Verify the new memory in storage has the $42 price.
       const memories = normalizeAgentMemories(
-        await readExtensionLocalStorage(sidePanel, AGENT_MEMORIES_KEY)
+        await readExtensionLocalStorage(sidePanel, memoriesKey)
       );
       const newMemory = memories.find(m => m.text === '$42');
       expect(newMemory).toBeDefined();

@@ -20,6 +20,8 @@ import type {
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
+import { storage } from '#imports';
+import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
 /*
@@ -795,6 +797,12 @@ describe('background extension global resolution', () => {
     expect(harness.sidePanelBehaviorTargets).toStrictEqual(['browser']);
   });
 
+  const flushEventLoop = async (): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    await promise;
+  };
+
   it('opens the side panel through the browser global on add-to-memory', () => {
     const listener = harness.menuClickListeners.at(-1);
 
@@ -810,6 +818,169 @@ describe('background extension global resolution', () => {
 
     expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 7 });
     expect(harness.sidePanelOpens).not.toContainEqual({ target: 'chrome', windowId: 7 });
+  });
+
+  it('stores an add-to-memory draft under the signed-in account owner', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+
+    try {
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      await vi.waitUntil(() => values.has('local:kiloPendingAgentMemoryDraft:account-1'));
+      expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(true);
+      expect(values.has('local:kiloPendingAgentMemoryDraft')).toBe(false);
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('waits for the account stores lock before reading the owner for a draft', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      values.set(key, value);
+    });
+    const lockHeld = Promise.withResolvers<void>();
+    const releaseLock = Promise.withResolvers<void>();
+    const lockTask = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockHeld.resolve();
+      await releaseLock.promise;
+    });
+
+    try {
+      await lockHeld.promise;
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      // Give queued work a turn while the lock is held; the owner read must still wait.
+      await flushEventLoop();
+      expect(getItemSpy).not.toHaveBeenCalled();
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      // The account cleanup deletes the owner while holding the same lock.
+      values.delete(ACCOUNT_OWNER_KEY);
+      releaseLock.resolve();
+      await lockTask;
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, () => undefined);
+
+      expect(getItemSpy).toHaveBeenCalledWith(ACCOUNT_OWNER_KEY);
+      expect(setItemSpy).not.toHaveBeenCalled();
+      expect(values.has('local:kiloPendingAgentMemoryDraft:account-1')).toBe(false);
+    } finally {
+      releaseLock.resolve();
+      await lockTask;
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('waits for the account stores lock and saves the draft inside it', async () => {
+    const values = new Map<string, unknown>([
+      [
+        ACCOUNT_OWNER_KEY,
+        JSON.stringify({
+          grantId: '00000000-0000-4000-8000-000000000001',
+          subject: 'account-1',
+        }),
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => values.get(key));
+    const heldLockNamesDuringSave: (string | undefined)[][] = [];
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      const { held = [] } = await navigator.locks.query();
+      heldLockNamesDuringSave.push(held.map(lock => lock.name));
+      values.set(key, value);
+    });
+    const lockHeld = Promise.withResolvers<void>();
+    const releaseLock = Promise.withResolvers<void>();
+    const lockTask = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockHeld.resolve();
+      await releaseLock.promise;
+    });
+
+    try {
+      await lockHeld.promise;
+      const listener = harness.menuClickListeners.at(-1);
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'selected text',
+        },
+        { windowId: 7 }
+      );
+
+      await flushEventLoop();
+      expect({
+        getItemCalls: getItemSpy.mock.calls,
+        scopedDraftStored: values.has('local:kiloPendingAgentMemoryDraft:account-1'),
+        setItemCalls: setItemSpy.mock.calls,
+      }).toStrictEqual({ getItemCalls: [], scopedDraftStored: false, setItemCalls: [] });
+
+      releaseLock.resolve();
+      await lockTask;
+      await vi.waitUntil(() => values.has('local:kiloPendingAgentMemoryDraft:account-1'));
+      await navigator.locks.request(ACCOUNT_STORES_LOCK, () => undefined);
+
+      expect({
+        defaultDraftStored: values.has('local:kiloPendingAgentMemoryDraft'),
+        heldLockNamesDuringSave,
+        ownerReads: getItemSpy.mock.calls,
+        savedKeys: setItemSpy.mock.calls.map(([key]) => key),
+      }).toStrictEqual({
+        defaultDraftStored: false,
+        heldLockNamesDuringSave: [[ACCOUNT_STORES_LOCK]],
+        ownerReads: [[ACCOUNT_OWNER_KEY]],
+        savedKeys: ['local:kiloPendingAgentMemoryDraft:account-1'],
+      });
+    } finally {
+      releaseLock.resolve();
+      await lockTask;
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 });
 

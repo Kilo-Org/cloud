@@ -1800,9 +1800,10 @@ function classifyHistoryRead(rawHistory: unknown): SessionHistoryRead {
 
 /**
  * Paginated session-message history for any Kilo session the user owns.
- * Reuses the same `(owner, current organization membership)` check shape as
- * `SessionIngestRPC.findOwnedAccessibleSession` and delegates the bounded
- * read to `SessionIngestDO.readKiloSdkMessages`. Mobile uses the default
+ * Access resolves through `resolveAccessibleKiloSession` (the per-user access
+ * cache for legacy bearers, the authoritative personal-only lookup for a UTS
+ * bearer) and the bounded read delegates to
+ * `SessionIngestDO.readKiloSdkMessages`. Mobile uses the default
  * page size of 50; the existing max of 100 is honored for callers that
  * request more.
  *
@@ -1859,40 +1860,13 @@ api.get('/session/:sessionId/messages', async c => {
     );
   }
 
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  // Mirrors `SessionIngestRPC.findOwnedAccessibleSession`. The join is
-  // duplicated here (instead of going through the RPC) because importing
-  // `SessionIngestRPC` from `routes/api.ts` would create a cycle
-  // `api.ts -> session-ingest-rpc.ts -> app.ts -> api.ts` and break the
-  // node-env vitest suite that loads this module. Keep the two queries
-  // in sync if the access shape ever changes.
-  const authorized = await db
-    .select({ sessionId: cli_sessions_v2.session_id })
-    .from(cli_sessions_v2)
-    .leftJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition({
-        kiloUserId,
-        organizationIdColumn: cli_sessions_v2.organization_id,
-      })
-    )
-    .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
-    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
-    .leftJoin(
-      parentOrganizationMembershipsTable,
-      parentOrganizationMembershipJoinCondition(kiloUserId)
-    )
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, inputParse.data.kiloSessionId),
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        c.get('userBearer') === 'uts'
-          ? isNull(cli_sessions_v2.organization_id)
-          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
-      )
-    )
-    .limit(1);
-  if (authorized.length === 0) {
+  const personalOnly = c.get('userBearer') === 'uts';
+  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
+    kiloUserId,
+    kiloSessionId: inputParse.data.kiloSessionId,
+    ...(personalOnly && { personalOnly }),
+  });
+  if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
 

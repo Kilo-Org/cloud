@@ -64,6 +64,21 @@ type ProcessTopUpOptions = {
    * "create a paid credit transaction" primitive.
    */
   skipPostTopUpFreeStuff?: boolean;
+
+  /**
+   * Runs at the start of the transaction that inserts the credit transaction,
+   * before the owner row lock taken by credit expiration reconciliation. Use it
+   * to acquire related row locks in the same order as other transactions that
+   * update the same rows.
+   */
+  beforeCreditTransaction?: (tx: DrizzleTransaction) => Promise<void>;
+
+  /**
+   * Runs inside the transaction that inserts the credit transaction, and only
+   * when a new row is inserted. Throwing rolls back the credit insert and
+   * balance update.
+   */
+  onCreditTransactionInserted?: (tx: DrizzleTransaction) => Promise<void>;
 };
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -97,6 +112,8 @@ export async function processTopUp(
   );
 
   const insertCreditTransactionAndUpdateBalance = async (tx: DrizzleTransaction) => {
+    await options.beforeCreditTransaction?.(tx);
+
     const current = await reconcileCreditExpirationsInTransaction(
       { type: 'user', id: user.id },
       tx
@@ -145,6 +162,8 @@ export async function processTopUp(
     if ((updateResult.rowCount ?? 0) === 0) {
       throw new Error(`Failed to update user balance for top-up: kilo_user_id=${user.id}`);
     }
+
+    await options.onCreditTransactionInserted?.(tx);
 
     return true;
   };

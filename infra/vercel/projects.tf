@@ -2,6 +2,7 @@
 # Env vars stay owned by config/env/*.yaml + reconcile-env-vars.yml: without an `environment`
 # argument the provider neither reads, reports, nor removes them.
 # README.md ("Vercel root") lists the settings that this public repository leaves out.
+# Every project ignores the same access settings, whether or not a live value exists.
 
 locals {
   vercel_project_ids = {
@@ -69,8 +70,16 @@ resource "vercel_project" "kilocode_app" {
 
   lifecycle {
     prevent_destroy = true
-    # The live maximum age is 1 hour, which the provider reads but does not accept as a value.
-    ignore_changes = [skew_protection]
+    ignore_changes = [
+      options_allowlist,
+      passport,
+      password_protection,
+      trusted_ips,
+      trusted_sources,
+      vercel_authentication,
+      # The live maximum age is 1 hour, which the provider reads but does not accept as a value.
+      skew_protection,
+    ]
   }
 }
 
@@ -121,6 +130,14 @@ resource "vercel_project" "kilocode_ai_gateway" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes = [
+      options_allowlist,
+      passport,
+      password_protection,
+      trusted_ips,
+      trusted_sources,
+      vercel_authentication,
+    ]
   }
 }
 
@@ -170,6 +187,14 @@ resource "vercel_project" "kilocode_ai_gateway_secure_proxy" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes = [
+      options_allowlist,
+      passport,
+      password_protection,
+      trusted_ips,
+      trusted_sources,
+      vercel_authentication,
+    ]
   }
 }
 
@@ -223,6 +248,14 @@ resource "vercel_project" "kilocode_landing" {
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes = [
+      options_allowlist,
+      passport,
+      password_protection,
+      trusted_ips,
+      trusted_sources,
+      vercel_authentication,
+    ]
   }
 }
 
@@ -270,7 +303,13 @@ resource "vercel_project" "community_contributions_dashboard" {
 
   lifecycle {
     prevent_destroy = true
-    # The live value is not public. The provider keeps it unchanged.
-    ignore_changes = [trusted_sources]
+    ignore_changes = [
+      options_allowlist,
+      passport,
+      password_protection,
+      trusted_ips,
+      trusted_sources,
+      vercel_authentication,
+    ]
   }
 }

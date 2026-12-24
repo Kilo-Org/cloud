@@ -10,12 +10,6 @@ resource "vercel_team_config" "kilocode" {
   name = "Kilo Code"
   slug = "kilocode"
 
-  default_deployment_protection = {
-    vercel_authentication = {
-      deployment_type = "standard_protection_new"
-    }
-  }
-
   remote_caching = {
     enabled = true
   }
@@ -26,6 +20,8 @@ resource "vercel_team_config" "kilocode" {
 
   lifecycle {
     prevent_destroy = true
+    # Ignored like the access settings of every project; omitting it alone plans an update.
+    ignore_changes = [default_deployment_protection]
   }
 }
 

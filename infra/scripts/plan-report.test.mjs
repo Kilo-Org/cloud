@@ -488,9 +488,16 @@ test('a denied Vercel request names the status and the declared resource only', 
   const hcl = `provider "vercel" {}
 resource "vercel_project" "app" {}
 resource "vercel_project_domain" "all" {}
+resource "vercel_project_crons" "all" {}
+resource "vercel_project_deployment_retention" "all" {}
+resource "vercel_project_rolling_release" "all" {}
+resource "vercel_project_speed_insights" "app" {}
+resource "vercel_project_web_analytics" "app" {}
+resource "vercel_blob_store" "all" {}
 resource "vercel_team_config" "team" {}
 locals {
   id     = "prj_declared"
+  store  = "store_declared"
   domain = "docs.example.test"
 }
 `;
@@ -503,6 +510,38 @@ locals {
     [
       `Error: Error reading project domain configuration\n\nCould not get DNS configuration for domain docs.example.test and project\nprj_declared, unexpected error: unable to get domain config: forbidden - Not\nauthorized ${CANARY}`,
       'resource: vercel_project_domain (docs.example.test)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project crons\n\nCould not get project crons team_${CANARY} prj_declared, unexpected\nerror: unable to get project: forbidden - ${CANARY}`,
+      'resource: vercel_project_crons (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project deployment retention\n\nCould not get project deployment retention team_${CANARY}\nprj_declared, unexpected error: forbidden - ${CANARY}`,
+      'resource: vercel_project_deployment_retention (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project rolling release\n\nCould not get project rolling release team_${CANARY}\nprj_declared, unexpected error: error getting rolling-release: forbidden -\n${CANARY}`,
+      'resource: vercel_project_rolling_release (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading Project Speed Insights\n\nCould not get Project Speed Insights team_${CANARY} prj_declared,\nunexpected error: forbidden - ${CANARY}`,
+      'resource: vercel_project_speed_insights (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing project Web Analytics\n\nunable to get project: forbidden - ${CANARY}`,
+      'resource: vercel_project_web_analytics\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing Blob store\n\nCould not read Blob store team_${CANARY} store_declared, unexpected\nerror: forbidden - ${CANARY}`,
+      'resource: vercel_blob_store (store_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing Blob store\n\nCould not read Blob store store_declared, unexpected error: error performing\nAPI request: 403 {"${CANARY}":1}`,
+      'resource: vercel_blob_store (store_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing Blob store\n\nCould not read Blob store store_declared, unexpected error: error\nunmarshaling response for status code 502: ${CANARY}`,
+      'resource: vercel_blob_store (store_declared)\nerror: http_502\n',
     ],
     [
       `Error: Error reading team\n\nCould not get team team_${CANARY}, unexpected error: forbidden - ${CANARY}`,

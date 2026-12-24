@@ -33,9 +33,10 @@ These settings stay outside this public repository, whatever their live value:
 |---|---|
 |Environment variables, Blob store connections|`config/env/*.yaml` owns env vars; a Blob connection creates them|
 |Firewall config and bypasses|`packages/web-shared/src/lib/vercel-firewall-rules.json` owns the rate-limit rules; the provider writes the whole config at once, including IP addresses|
-|Deployment protection mode, protection bypasses|Access posture and secrets; the provider keeps the live value|
+|Project access settings: Vercel Authentication, Passport, password protection, trusted IPs, trusted sources, `OPTIONS` allowlist|Access rules are not public; every project ignores the same fields, so a plan neither changes nor reports them|
+|Team default for deployment protection|Access rules are not public; the root ignores the field, so a plan neither changes nor reports it|
+|Protection bypasses|Secrets|
 |Log drains|Endpoints and headers are not public|
-|Trusted sources|OIDC claims of other repositories are not public; the provider keeps the live value|
 |Static IPs|Egress addresses are not public|
 
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map

@@ -92,14 +92,19 @@ function isDeclared(address, keys) {
 }
 
 /**
- * The Vercel provider prints a denied request as `forbidden - <message>` without the HTTP status.
- * A failed import has no address either, so name the resource type and the ID from the root's code.
+ * The Vercel provider prints a denied request as `forbidden - <message>` without the HTTP status,
+ * and prints the status only when the response has no error code.
  */
-function vercelDenied(output, text, keys) {
-  const denied = /\b(?:unexpected error|unable to get [a-z ]+): forbidden - /.exec(text);
-  if (!denied) return null;
+const VERCEL_FAILURE =
+  /\b(?:(?:unexpected error|unable to get [a-z ]+|error getting [a-z-]+): forbidden - |error performing API request: ([45]\d\d) |error unmarshaling response for status code ([45]\d\d): )/;
+
+/** A failed Vercel import has no address, so name the resource type and the ID from the root's code. */
+function vercelFailure(output, text, keys) {
+  const failure = VERCEL_FAILURE.exec(text);
+  if (!failure) return null;
+  const status = Number(failure[1] ?? failure[2] ?? 403);
   const provider = /^[ \t]*on \S+ line \d+, in provider "(\w+)":$/m.exec(output)?.[1];
-  if (provider && keys.has(provider)) return { address: `provider.${provider}` };
+  if (provider && keys.has(provider)) return { status, address: `provider.${provider}` };
   const title = /^Error: Error (?:importing|reading) ([A-Za-z ]+)$/m.exec(output)?.[1] ?? '';
   const name = title
     .replace(/ configuration$/, '')
@@ -107,10 +112,10 @@ function vercelDenied(output, text, keys) {
     .replaceAll(' ', '_');
   const type = [`vercel_${name}`, `vercel_${name}_config`].find(value => keys.has(value));
   const id = text
-    .slice(0, denied.index)
+    .slice(0, failure.index)
     .split(/[ ,]+/)
     .find(word => /^(?:(?:prj|store)_\w+|[\w-]+(?:\.[\w-]+)+)$/.test(word) && keys.has(word));
-  return { address: type ? (id ? `${type} (${id})` : type) : null };
+  return { status, address: type ? (id ? `${type} (${id})` : type) : null };
 }
 
 function classifyFailure(stage, output, keys) {
@@ -121,15 +126,15 @@ function classifyFailure(stage, output, keys) {
   const text = output.replace(/\s+/g, ' ');
   const candidate =
     line && /^(module\.\w+\.)*(data\.)?\w+\.[\w-]+(\[[^\]]*\])?$/.test(line) ? line : null;
-  const denied = vercelDenied(output, text, keys);
+  const vercel = vercelFailure(output, text, keys);
   const address =
-    [candidate, blockAddress].find(value => value && isDeclared(value, keys)) ?? denied?.address;
+    [candidate, blockAddress].find(value => value && isDeclared(value, keys)) ?? vercel?.address;
   const statusMatch =
     /\bError ([45]\d\d)\b/.exec(text) ??
     /\bHTTP ([45]\d\d)\b/.exec(text) ??
     /\bstatus code: ([45]\d\d)\b/.exec(text) ??
     /: ([45]\d\d) (?:Forbidden|Unauthorized|Not Found|Too Many Requests)\b/.exec(text);
-  const status = statusMatch ? Number(statusMatch[1]) : denied ? 403 : null;
+  const status = statusMatch ? Number(statusMatch[1]) : (vercel?.status ?? null);
   const permission = PERMISSION_PATTERNS.map(pattern => pattern.exec(text)?.[1]).find(Boolean);
   let error = status
     ? `http_${status}`

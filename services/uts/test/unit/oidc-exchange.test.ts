@@ -1,3 +1,8 @@
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+} from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -25,7 +30,13 @@ import {
   isAllowedOidcJwksUrl,
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
-import { exchangeWorkloadOidcToken, mintForTrustPolicies } from '../../src/oidc-exchange/endpoint';
+import {
+  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  WORKLOAD_OIDC_AUDIENCE,
+  exchangeWorkloadOidcToken,
+  mintForTrustPolicies,
+  policyAllowsWorkloadScope,
+} from '../../src/oidc-exchange/endpoint';
 import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
 import { paramsOf } from '../../src/oauth/params';
 import {
@@ -1227,6 +1238,52 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     expect(verifySpy).toHaveBeenCalledTimes(1);
     expect(getCalls()).toBe(2);
   });
+
+  it.each<[string, unknown]>([
+    ['whitespace-delimited', '  openid\tkilo-mcp:catalog.read   '],
+    ['an array', ['openid', 'kilo-mcp:catalog.read']],
+  ])(
+    'accepts a token scope claim with %s against a matching Kilo policy pin',
+    async (_name, claim) => {
+      clearOidcJwksCache();
+      const issuer = 'https://oidc-scope-claim.example.com';
+      const { keyPair, publicJwk } = await generateSigningKey('k1');
+      const now = Math.floor(Date.now() / 1000);
+      const token = await signJwt({
+        keyPair,
+        kid: 'k1',
+        issuer,
+        subject: 'repo:acme/app:main',
+        audience: utsIssuer,
+        now,
+        extraClaims: { scope: claim },
+      });
+      const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+
+      const result = await mintForTrustPolicies({
+        store: fakeMintStore(),
+        utsIssuer,
+        token,
+        serviceAccountId: botUserId,
+        policies: [
+          makePolicy({
+            id: 'pol-scope-claim',
+            issuer,
+            extraClaims: { scope: 'openid\tkilo-mcp:catalog.read' },
+          }),
+        ],
+        environment: 'production',
+        grantType: 'token_exchange',
+        verify: { requireIat: true },
+        targetScope: KILO_MCP_CATALOG_READ_SCOPE,
+        signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
+        isServiceAccountActive: async () => 'active',
+        fetchImpl: fetcher,
+      });
+
+      expect(result).toMatchObject({ ok: true, scope: KILO_MCP_CATALOG_READ_SCOPE });
+    }
+  );
 
   it('verifies each distinct expected audience independently', async () => {
     clearOidcJwksCache();
@@ -3428,6 +3485,26 @@ describe('touchOidcPolicyAndConsumeReplay CTE SQL', () => {
       subjectRevoked: true,
     });
     expect(revokedStatements).toHaveLength(2);
+  });
+});
+
+describe('workload OIDC scope constants and policy pins', () => {
+  it('derives the workload scope and audience from uts-contracts', () => {
+    expect(WORKLOAD_OIDC_ALLOWED_SCOPE).toBe(KILO_GATEWAY_INFERENCE_SCOPE);
+    expect(WORKLOAD_OIDC_AUDIENCE).toBe(KILO_GATEWAY_AUDIENCE);
+  });
+
+  it('parses whitespace-delimited policy pins and keeps non-Kilo pins inference-only', () => {
+    const optedIn = {
+      extraClaims: { scope: '  openid\tkilo-mcp:catalog.read   kilo-gateway:inference ' },
+    };
+    expect(policyAllowsWorkloadScope(optedIn, 'kilo-mcp:catalog.read')).toBe(true);
+    expect(policyAllowsWorkloadScope(optedIn, 'kilo-gateway:inference')).toBe(true);
+    expect(policyAllowsWorkloadScope(optedIn, 'kilo-mcp:catalog.invoke')).toBe(false);
+
+    const customerDefined = { extraClaims: { scope: 'customer:read customer:write' } };
+    expect(policyAllowsWorkloadScope(customerDefined, 'kilo-gateway:inference')).toBe(true);
+    expect(policyAllowsWorkloadScope(customerDefined, 'kilo-mcp:catalog.read')).toBe(false);
   });
 });
 

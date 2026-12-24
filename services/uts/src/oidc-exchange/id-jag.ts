@@ -1,4 +1,5 @@
 import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ID_JAG_JWT_TYPE,
   isServiceAccountUserId,
   type UtsEnvironment,
@@ -10,17 +11,20 @@ import { sha256 } from '../token/credentials';
 import {
   type IsServiceAccountActive,
   type SignWorkloadInferenceToken,
-  WORKLOAD_OIDC_EXT_AUTH_SCOPES,
-  type WorkloadExtAuthScope,
   type WorkloadOidcMintError,
   type WorkloadOidcMintResult,
   defaultWorkloadScopeForResources,
-  isWorkloadExtAuthScope,
   mintForTrustPolicies,
   namesWorkloadTarget,
   storeAccessOf,
   type WorkloadStoreAccessSource,
 } from './endpoint';
+import {
+  WORKLOAD_OIDC_EXT_AUTH_SCOPES,
+  type WorkloadExtAuthScope,
+  isWorkloadExtAuthScope,
+  parseOidcScopeClaim,
+} from './scopes';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
   decodeUnverifiedJwtPayload,
@@ -85,7 +89,7 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
     client_id: z.literal(clientId),
     cnf: z.looseObject({ jkt: z.literal(jkt) }),
     resource: ResourceClaimSchema,
-    scope: z.optional(z.string()),
+    scope: z.optional(z.union([z.string(), z.array(z.string())])),
     iat: z.number(),
     exp: z.number(),
     jti: z.string().min(1).max(256),
@@ -181,7 +185,7 @@ export async function exchangeIdJagAssertion(
       request.resources.length > 0 ? request.resources : unverifiedResources,
       environment
     ) ??
-    WORKLOAD_OIDC_EXT_AUTH_SCOPES[0];
+    KILO_GATEWAY_INFERENCE_SCOPE;
   if (
     request.resources.length > 0 &&
     !namesWorkloadTarget(inferredScope, request.resources, environment)
@@ -218,10 +222,11 @@ export async function exchangeIdJagAssertion(
         return false;
       }
       const named = resourcesOfClaim(parsed.data.resource);
+      const grantedScopes = parseOidcScopeClaim(parsed.data.scope);
       const scopeExplicitlyAuthorized =
-        inferredScope === WORKLOAD_OIDC_EXT_AUTH_SCOPES[0]
-          ? parsed.data.scope === undefined || parsed.data.scope.split(' ').includes(inferredScope)
-          : parsed.data.scope !== undefined && parsed.data.scope.split(' ').includes(inferredScope);
+        inferredScope === KILO_GATEWAY_INFERENCE_SCOPE
+          ? parsed.data.scope === undefined || grantedScopes.includes(inferredScope)
+          : parsed.data.scope !== undefined && grantedScopes.includes(inferredScope);
       return (
         scopeExplicitlyAuthorized &&
         namesWorkloadTarget(inferredScope, named, environment) &&

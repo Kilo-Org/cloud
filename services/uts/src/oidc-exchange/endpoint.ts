@@ -1,5 +1,4 @@
 import {
-  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_CLIENT_AUTHENTICATION_JWT_TYPE,
   UTS_ID_JAG_JWT_TYPE,
@@ -16,6 +15,17 @@ import type { DpopProof } from '../oauth/dpop';
 import { classifyFailure } from '../oauth/errors';
 import { audiencesOfResources, resourceTargetMismatch, targetMismatch } from '../oauth/params';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
+import {
+  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  WORKLOAD_OIDC_AUDIENCE,
+  WORKLOAD_OIDC_EXT_AUTH_SCOPES,
+  WORKLOAD_OIDC_MCP_SCOPES,
+  type WorkloadExtAuthScope,
+  isWorkloadExtAuthScope,
+  parseOidcScopeClaim,
+  policyAllowsWorkloadScope,
+  policyPinsWorkloadScope,
+} from './scopes';
 import { type IssuerJwksResult, fetchIssuerJwksWithStatus } from './ssrf-jwks';
 import {
   type StoredOidcTrustPolicy,
@@ -34,46 +44,16 @@ import {
   verifyExternalOidcJwtDetailed,
 } from './verify-jwt';
 
-export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
-export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
-export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
-
-export const WORKLOAD_OIDC_MCP_SCOPES = [
-  KILO_MCP_CATALOG_READ_SCOPE,
-  KILO_MCP_CATALOG_INVOKE_SCOPE,
-] as const;
-
-export const WORKLOAD_OIDC_EXT_AUTH_SCOPES = [
+export {
   WORKLOAD_OIDC_ALLOWED_SCOPE,
-  KILO_MCP_CATALOG_READ_SCOPE,
-  KILO_MCP_CATALOG_INVOKE_SCOPE,
-] as const;
-
-export type WorkloadExtAuthScope = (typeof WORKLOAD_OIDC_EXT_AUTH_SCOPES)[number];
-
-export function isWorkloadExtAuthScope(scope: string): scope is WorkloadExtAuthScope {
-  return (WORKLOAD_OIDC_EXT_AUTH_SCOPES as readonly string[]).includes(scope);
-}
-
-/**
- * Per-policy scope opt-in gate:
- * - A policy whose `extraClaims.scope` names any Kilo workload/MCP scope treats that claim as an
- *   explicit allowlist across every workload scope (gateway inference and MCP alike).
- * - Existing policies without `extraClaims.scope`, or with only customer-defined non-Kilo values,
- *   authorize only `kilo-gateway:inference` and refuse MCP scopes.
- */
-export function policyAllowsWorkloadScope(
-  policy: Pick<StoredOidcTrustPolicy, 'extraClaims'>,
-  scope: WorkloadExtAuthScope
-): boolean {
-  const pinnedScope = policy.extraClaims['scope'];
-  const pinnedScopes =
-    typeof pinnedScope === 'string' ? pinnedScope.trim().split(/\s+/).filter(Boolean) : [];
-  if (pinnedScopes.some(token => isWorkloadExtAuthScope(token))) {
-    return pinnedScopes.includes(scope);
-  }
-  return scope === WORKLOAD_OIDC_ALLOWED_SCOPE;
-}
+  WORKLOAD_OIDC_AUDIENCE,
+  WORKLOAD_OIDC_EXT_AUTH_SCOPES,
+  WORKLOAD_OIDC_MCP_SCOPES,
+  type WorkloadExtAuthScope,
+  isWorkloadExtAuthScope,
+  policyAllowsWorkloadScope,
+};
+export const WORKLOAD_OIDC_GATEWAY_MAX_TTL_SECONDS = 600;
 
 /** RFC 8707: whether `resources` name the exact target for `scope` in `environment`. */
 export function namesWorkloadTarget(
@@ -474,24 +454,14 @@ export async function mintForTrustPolicies(
     // whitespace-delimited allowlist checked token-wise against the verified token's `scope`
     // claim (failing closed if missing/unmatched). Policies without such a pin keep full strict
     // `matchOidcExtraClaims` semantics on every key (including customer-defined `scope` values).
-    const pinnedScope = policy.extraClaims['scope'];
-    const pinnedScopes =
-      typeof pinnedScope === 'string' ? pinnedScope.trim().split(/\s+/).filter(Boolean) : [];
-    const pinsKiloScope = pinnedScopes.some(token => isWorkloadExtAuthScope(token));
-    if (pinsKiloScope) {
+    if (policyPinsWorkloadScope(policy)) {
       const strictExtraClaims = { ...policy.extraClaims };
       delete strictExtraClaims['scope'];
       if (!matchOidcExtraClaims(strictExtraClaims, payload)) {
         verifiedRefusal ??= { policy, payload, reason: 'claims_mismatch' };
         continue;
       }
-      const rawScope = payload['scope'];
-      const tokenScopes =
-        typeof rawScope === 'string'
-          ? rawScope.trim().split(/\s+/).filter(Boolean)
-          : Array.isArray(rawScope)
-            ? rawScope.filter((entry): entry is string => typeof entry === 'string')
-            : [];
+      const tokenScopes = parseOidcScopeClaim(payload['scope']);
       if (!tokenScopes.includes(targetScope)) {
         verifiedRefusal ??= { policy, payload, reason: 'scope_not_granted' };
         continue;

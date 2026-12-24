@@ -1014,6 +1014,19 @@ describe('ledger marker copy per surface', () => {
     }
   });
 
+  it('maps a repository outside the integration onto the repository-access copy', () => {
+    const rejection = Object.assign(new Error('Repository not found in your GitHub integration'), {
+      data: { code: 'FORBIDDEN', upstreamCode: 'security_github_repository_not_found' },
+    });
+    const mapped = mapSecuritySyncOperationError(rejection);
+    expect(mapped.message).toBe(
+      'Repository is no longer available to GitHub App. Refresh repository access, then retry.'
+    );
+    expect(securitySyncPreconditionFor(mapped)).toBe('repositoryNotFound');
+    expect(isSecuritySyncRetryable(mapped)).toBe(false);
+    expect(securityRetainsOperationKey(mapped)).toBe(false);
+  });
+
   it('finds the precondition on a server-shaped error too', () => {
     const shaped = {
       shape: {

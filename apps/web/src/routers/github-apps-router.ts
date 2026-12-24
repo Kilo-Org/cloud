@@ -435,10 +435,22 @@ export const githubAppsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      const integrations = await githubAppsService.listIntegrations({
-        type: 'org',
-        id: input.organizationId,
-      });
+      const [[organizationRow], integrations] = await Promise.all([
+        db
+          .select({ name: organizations.name, settings: organizations.settings })
+          .from(organizations)
+          .where(eq(organizations.id, input.organizationId))
+          .limit(1),
+        githubAppsService.listIntegrations({
+          type: 'org',
+          id: input.organizationId,
+        }),
+      ]);
+      const organization = {
+        name: organizationRow?.name ?? 'Organization',
+        githubAppType: organizationRow?.settings?.github_app_type === 'lite' ? 'lite' : 'standard',
+        githubEgressEnabled: organizationRow?.settings?.github_egress_enabled ?? false,
+      } as const;
       // A locally disconnected connection has already relinquished its slot:
       // it must not keep counting toward "this org already has an
       // installation" cardinality checks, or the org would be unable to add
@@ -462,6 +474,7 @@ export const githubAppsRouter = createTRPCRouter({
             : { allowed: true as const, reason: null };
 
       return {
+        organization,
         connectionManagementEnabled: true,
         canConnectExisting: existingConnectionAdmission.allowed,
         existingConnectionAdmission,

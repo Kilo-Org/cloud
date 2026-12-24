@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { asc, eq, lte } from 'drizzle-orm';
+import { asc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { github_signing_key_cleanups, user_github_app_tokens } from '@kilocode/db/schema';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -84,6 +84,7 @@ export type GitHubSigningKeyCleanupSummary = {
 };
 
 const MAX_CLEANUP_BATCH = 50;
+export const DEFAULT_CLEANUP_CONCURRENCY = 8;
 const BASE_RETRY_DELAY_MS = 60 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000;
 
@@ -94,11 +95,15 @@ function retryDelayMs(attempts: number): number {
 
 /** Processes due retired-key rows in a bounded batch. Safe to call concurrently. */
 export async function processGitHubSigningKeyCleanups(
-  options: { limit?: number; now?: Date; deadlineMs?: number } = {}
+  options: { limit?: number; now?: Date; deadlineMs?: number; concurrency?: number } = {}
 ): Promise<GitHubSigningKeyCleanupSummary> {
   const now = options.now ?? new Date();
   const deadlineMs = options.deadlineMs ?? Infinity;
   const limit = Math.min(Math.max(1, options.limit ?? MAX_CLEANUP_BATCH), MAX_CLEANUP_BATCH);
+  const concurrency = Math.min(
+    Math.max(1, Math.trunc(options.concurrency ?? DEFAULT_CLEANUP_CONCURRENCY)),
+    MAX_CLEANUP_BATCH
+  );
   const rows = await db
     .select()
     .from(github_signing_key_cleanups)
@@ -113,28 +118,73 @@ export async function processGitHubSigningKeyCleanups(
   };
   if (rows.length === 0 || Date.now() >= deadlineMs) return summary;
 
-  let manager: ReturnType<typeof getGitHubSigningKeyManager> | undefined;
-  for (const row of rows) {
-    if (Date.now() >= deadlineMs) break;
-    summary.processed += 1;
-    try {
-      manager ??= getGitHubSigningKeyManager();
-      const result = await retireQueuedKey(manager, row.kms_key_arn, row.reason);
-      if (result === 'scheduled') summary.scheduled += 1;
-      else summary.alreadyUnavailable += 1;
-    } catch (error) {
-      const code = error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsCleanupFailed';
-      const attempts = row.attempts + 1;
-      await db
-        .update(github_signing_key_cleanups)
-        .set({
-          attempts,
-          next_attempt_at: new Date(now.getTime() + retryDelayMs(attempts)).toISOString(),
-        })
-        .where(eq(github_signing_key_cleanups.kms_key_arn, row.kms_key_arn));
-      summary.failed += 1;
-      logCleanupFailure('github_user_signing_key_cleanup_failed', code);
+  const activeAbandonedKeys = new Set<string>();
+  const abandonedKeyArns = rows
+    .filter(row => row.reason === 'abandoned')
+    .map(row => row.kms_key_arn);
+  if (abandonedKeyArns.length > 0) {
+    const active = await db
+      .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+      .from(user_github_app_tokens)
+      .where(inArray(user_github_app_tokens.signing_key_kms_key_arn, abandonedKeyArns));
+    for (const entry of active) {
+      if (entry.kmsKeyArn !== null) activeAbandonedKeys.add(entry.kmsKeyArn);
     }
+  }
+
+  const terminalKeyArns: string[] = [];
+  const failedKeyArnsByNextAttemptAt = new Map<string, string[]>();
+  let manager: ReturnType<typeof getGitHubSigningKeyManager> | undefined;
+  let nextIndex = 0;
+
+  async function runWorker(): Promise<void> {
+    while (true) {
+      if (Date.now() >= deadlineMs) return;
+      const index = nextIndex;
+      if (index >= rows.length) return;
+      nextIndex += 1;
+      const row = rows[index];
+      summary.processed += 1;
+      let failureCode = 'KmsCleanupFailed';
+      try {
+        manager ??= getGitHubSigningKeyManager();
+        if (row.reason === 'abandoned' && activeAbandonedKeys.has(row.kms_key_arn)) {
+          throw new GitHubSigningKeyKmsError('KmsKeyStillInUse');
+        }
+        const result = await manager.scheduleKeyDeletion(row.kms_key_arn);
+        terminalKeyArns.push(row.kms_key_arn);
+        if (result === 'scheduled') summary.scheduled += 1;
+        else summary.alreadyUnavailable += 1;
+        continue;
+      } catch (error) {
+        failureCode = error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsCleanupFailed';
+      }
+      const attempts = row.attempts + 1;
+      const nextAttemptAt = new Date(now.getTime() + retryDelayMs(attempts)).toISOString();
+      const failedKeyArns = failedKeyArnsByNextAttemptAt.get(nextAttemptAt) ?? [];
+      failedKeyArns.push(row.kms_key_arn);
+      failedKeyArnsByNextAttemptAt.set(nextAttemptAt, failedKeyArns);
+      summary.failed += 1;
+      logCleanupFailure('github_user_signing_key_cleanup_failed', failureCode);
+    }
+  }
+
+  const workerCount = Math.min(concurrency, rows.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  if (terminalKeyArns.length > 0) {
+    await db
+      .delete(github_signing_key_cleanups)
+      .where(inArray(github_signing_key_cleanups.kms_key_arn, terminalKeyArns));
+  }
+  for (const [nextAttemptAt, failedKeyArns] of failedKeyArnsByNextAttemptAt) {
+    await db
+      .update(github_signing_key_cleanups)
+      .set({
+        attempts: sql`${github_signing_key_cleanups.attempts} + 1`,
+        next_attempt_at: nextAttemptAt,
+      })
+      .where(inArray(github_signing_key_cleanups.kms_key_arn, failedKeyArns));
   }
   return summary;
 }

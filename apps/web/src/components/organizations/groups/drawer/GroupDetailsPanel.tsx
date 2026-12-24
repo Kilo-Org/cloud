@@ -173,7 +173,10 @@ export function GroupDetailsPanel({
   }
 
   async function invalidate() {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+    ]);
   }
 
   function openModelEditor() {

@@ -208,4 +208,163 @@ describe('GitHub signing key cleanup outbox (simulated KMS manager)', () => {
     await expect(completeGitHubSigningKeyCleanup(KEY_ARN_1)).resolves.toBe(true);
     await expect(db.select().from(github_signing_key_cleanups)).resolves.toEqual([]);
   });
+
+  it('bounds cleanup concurrency and processes more rows than the worker pool', async () => {
+    const ROW_COUNT = 12;
+    const arns = Array.from(
+      { length: ROW_COUNT },
+      (_, i) =>
+        `arn:aws:kms:us-east-1:111122223333:key/${String(i).padStart(8, '0')}-2222-4333-8444-555555555555`
+    );
+    for (const arn of arns) {
+      await enqueueGitHubSigningKeyCleanup(db, arn, 'replaced');
+    }
+    const releases: Array<() => void> = [];
+    const callWaiters: Array<{ count: number; resolve: () => void }> = [];
+    let started = 0;
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let resolveFirstCall: (() => void) | undefined;
+    const firstCall = new Promise<void>(resolve => {
+      resolveFirstCall = resolve;
+    });
+    function waitForStartedCalls(count: number): Promise<void> {
+      if (started >= count) return Promise.resolve();
+      return new Promise(resolve => callWaiters.push({ count, resolve }));
+    }
+    mockKms.scheduleKeyDeletion.mockImplementation(async () => {
+      started += 1;
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      resolveFirstCall?.();
+      resolveFirstCall = undefined;
+      for (let i = callWaiters.length - 1; i >= 0; i -= 1) {
+        if (started >= callWaiters[i].count) {
+          callWaiters[i].resolve();
+          callWaiters.splice(i, 1);
+        }
+      }
+      await new Promise<void>(resolve => releases.push(resolve));
+      inFlight -= 1;
+      return 'scheduled';
+    });
+
+    const now = new Date(Date.now() + 60_000);
+    const tracked = processGitHubSigningKeyCleanups({ now });
+    const trackedSettled = tracked.then(
+      () => undefined,
+      () => undefined
+    );
+    try {
+      await firstCall;
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledTimes(8);
+      expect(inFlight).toBe(8);
+      expect(peakInFlight).toBe(8);
+
+      while (releases.length > 0) releases.shift()?.();
+      await waitForStartedCalls(ROW_COUNT);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(inFlight).toBe(ROW_COUNT - 8);
+      expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledTimes(ROW_COUNT);
+
+      while (releases.length > 0) releases.shift()?.();
+      await expect(tracked).resolves.toEqual({
+        processed: ROW_COUNT,
+        scheduled: ROW_COUNT,
+        alreadyUnavailable: 0,
+        failed: 0,
+      });
+      expect(peakInFlight).toBe(8);
+      expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledTimes(ROW_COUNT);
+      await expect(db.select().from(github_signing_key_cleanups)).resolves.toEqual([]);
+    } finally {
+      let settled = false;
+      void trackedSettled.then(() => {
+        settled = true;
+      });
+      while (!settled) {
+        while (releases.length > 0) releases.shift()?.();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    }
+  });
+
+  it('batches abandoned key in-use lookups and skips them when unused', async () => {
+    const now = new Date(Date.now() + 60_000);
+    await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'abandoned');
+    await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_2, 'abandoned');
+    mockKms.scheduleKeyDeletion.mockResolvedValue('scheduled');
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await processGitHubSigningKeyCleanups({ now });
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+
+      selectSpy.mockClear();
+      await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'replaced');
+      await processGitHubSigningKeyCleanups({ now: new Date(now.getTime() + 60_000) });
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('batches terminal deletions and groups failure updates by backoff tier', async () => {
+    const arns = Array.from(
+      { length: 7 },
+      (_, i) =>
+        `arn:aws:kms:us-east-1:111122223333:key/${String(i).padStart(8, '0')}-3333-4333-8444-555555555555`
+    );
+    const failureAttempts = new Map([
+      [arns[2], 0],
+      [arns[3], 0],
+      [arns[4], 1],
+      [arns[5], 2],
+      [arns[6], 6],
+    ]);
+    for (const arn of arns) {
+      await enqueueGitHubSigningKeyCleanup(
+        db,
+        arn,
+        failureAttempts.has(arn) ? 'removed' : 'revoked'
+      );
+    }
+    for (const [arn, attempts] of failureAttempts) {
+      await db
+        .update(github_signing_key_cleanups)
+        .set({ attempts })
+        .where(eq(github_signing_key_cleanups.kms_key_arn, arn));
+    }
+    mockKms.scheduleKeyDeletion.mockImplementation(async arn => {
+      if (failureAttempts.has(arn)) {
+        throw new GitHubSigningKeyKmsError('ThrottlingException');
+      }
+      return 'scheduled';
+    });
+
+    const deleteSpy = jest.spyOn(db, 'delete');
+    const updateSpy = jest.spyOn(db, 'update');
+    try {
+      const now = new Date(Date.now() + 60_000);
+      await expect(processGitHubSigningKeyCleanups({ now })).resolves.toEqual({
+        processed: 7,
+        scheduled: 2,
+        alreadyUnavailable: 0,
+        failed: 5,
+      });
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledTimes(4);
+
+      const remaining = await db.select().from(github_signing_key_cleanups);
+      const byArn = new Map(remaining.map(row => [row.kms_key_arn, row]));
+      expect(byArn.get(arns[2])?.attempts).toBe(1);
+      expect(byArn.get(arns[3])?.attempts).toBe(1);
+      expect(byArn.get(arns[4])?.attempts).toBe(2);
+      expect(byArn.get(arns[5])?.attempts).toBe(3);
+      expect(byArn.get(arns[6])?.attempts).toBe(7);
+    } finally {
+      deleteSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
+  });
 });

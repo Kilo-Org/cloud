@@ -179,42 +179,48 @@ export async function GET(
     const orderFunction = sortOrder === 'asc' ? asc : desc;
     const orderCondition = orderFunction(kilocode_users[sortField]);
 
-    const users = await db.query.kilocode_users.findMany({
-      where: whereCondition,
-      orderBy: orderCondition,
-      limit: limit,
-      offset: (page - 1) * limit,
-    });
-
-    const totalUserCountResult = await db
-      .select({ count: count() })
-      .from(kilocode_users)
-      .where(whereCondition);
+    const [users, totalUserCountResult] = await Promise.all([
+      db.query.kilocode_users.findMany({
+        where: whereCondition,
+        orderBy: orderCondition,
+        limit: limit,
+        offset: (page - 1) * limit,
+      }),
+      db.select({ count: count() }).from(kilocode_users).where(whereCondition),
+    ]);
 
     const totalUserCount = totalUserCountResult[0]?.count || 0;
-
-    const userIds = users.map(user => user.id);
-
-    const paymentMethodsByUserId = await getPaymentStatusByUserIds(userIds);
-    const notes =
-      userIds.length <= 0
-        ? []
-        : await db.query.user_admin_notes.findMany({
-            where: inArray(user_admin_notes.kilo_user_id, userIds),
-            orderBy: desc(user_admin_notes.created_at),
-          });
-    const usersWithValidationCredits = await getUsersWithAnyFreeWelcomeCredits(userIds);
-
-    const notesByUserId = Map.groupBy(notes, note => note.kilo_user_id);
-
     const totalPages = Math.ceil(totalUserCount / limit);
 
+    if (users.length === 0) {
+      return NextResponse.json({
+        users: [],
+        pagination: {
+          page,
+          limit,
+          total: totalUserCount,
+          totalPages,
+        },
+      } satisfies UsersApiResponse);
+    }
+
+    const userIds = users.map(user => user.id);
     const domainSuffixesByUserId = new Map(
       users.map(user => [user.id, emailDomainSuffixes(user.google_user_email)])
     );
-    const blacklistedDomains = await findBlacklistedDomains(db, [
-      ...new Set([...domainSuffixesByUserId.values()].flat()),
-    ]);
+
+    const [paymentMethodsByUserId, notes, usersWithValidationCredits, blacklistedDomains] =
+      await Promise.all([
+        getPaymentStatusByUserIds(userIds),
+        db.query.user_admin_notes.findMany({
+          where: inArray(user_admin_notes.kilo_user_id, userIds),
+          orderBy: desc(user_admin_notes.created_at),
+        }),
+        getUsersWithAnyFreeWelcomeCredits(userIds),
+        findBlacklistedDomains(db, [...new Set([...domainSuffixesByUserId.values()].flat())]),
+      ]);
+
+    const notesByUserId = Map.groupBy(notes, note => note.kilo_user_id);
 
     const usersWithPaymentStatus: UserTableProps[] = users.map(user => ({
       ...toClientUser(user),

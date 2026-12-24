@@ -1,14 +1,17 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bundleDeliveredEvent } from '../../src/audit/events';
+import {
+  bundleDeliveredEvent,
+  encodeBundleDeliveredSecretAttributes,
+} from '../../src/audit/events';
 import {
   AuditLog,
   BUNDLE_DELIVERED_KEY_CHECKPOINT,
   STALE_ALARM_GRACE_MS,
   bundleDeliveredKeyValuesJson,
+  projectBundleDeliveredAttributes,
   projectBundleDeliveredKeys,
-  projectBundleDeliveredSecrets,
   scheduleAlarmAt,
 } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
@@ -3162,8 +3165,18 @@ describe('bundle delivered key index (B2-M01)', () => {
         missing,
         run: null,
       });
+      const encodedSecrets = encodeBundleDeliveredSecretAttributes(secrets);
+      const encodedEvent = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'wide-etag',
+        stale: false,
+        encodedSecrets,
+        missing,
+        run: null,
+      });
       const projected = projectBundleDeliveredKeys(event);
-      const projectedFromSecrets = projectBundleDeliveredSecrets(secrets);
+      const projectedFromSecrets = projectBundleDeliveredAttributes(encodedSecrets);
       const valuesJson = bundleDeliveredKeyValuesJson(projected);
       // Native scalar expansion: for an object binding `json_each` exposes each member
       // name as `key` and its 0 | 1 flag as `atom` (no array indexes, no nested arrays).
@@ -3175,12 +3188,9 @@ describe('bundle delivered key index (B2-M01)', () => {
         .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', emptyJson)
         .toArray();
       const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
-      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, {
-        precomputedKeyValuesJson: valuesJson,
-      });
-      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, {
-        precomputedKeyValuesJson: valuesJson,
-      });
+      // One raw-secrets delivery and one pre-encoded delivery of the same attributes.
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event);
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', encodedEvent);
       return {
         projected,
         projectedFromSecrets,
@@ -3188,10 +3198,12 @@ describe('bundle delivered key index (B2-M01)', () => {
         emptyJson,
         emptyExpanded,
         attributes: event.data.attributes,
+        encodedAttributes: encodedEvent.data.attributes,
       };
     });
 
     expect(live.projectedFromSecrets).toEqual(live.projected);
+    expect(live.encodedAttributes).toEqual(live.attributes);
     const byKey = new Map(live.projected.map(row => [row.key, row.ownFolder]));
     expect(byKey.size).toBe(97);
     expect(byKey.get('OWN_00')).toBe(1);

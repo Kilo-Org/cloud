@@ -31,6 +31,7 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Org admins set MCP guardrail policy in the app only. Clients read the policy and report
   // connections through /api/organizations/[id]/guardrails, which is not part of the tRPC catalog.
   'organizations.mcpGuardrails.add': true,
+  'organizations.mcpGuardrails.addMany': true,
   'organizations.mcpGuardrails.update': true,
   'organizations.mcpGuardrails.setStatus': true,
   'organizations.mcpGuardrails.setEnforcement': true,

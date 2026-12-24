@@ -33,8 +33,8 @@ import {
   createOrganization,
   getOrganizationById,
   getOrganizationMembers,
-  getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { toClientOrganization } from '@/lib/organizations/client-organization';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -67,9 +67,10 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { and, asc, desc, eq, inArray, isNull, notLike, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import {
+  excludeOrganizationConsumptionTransactionsSql,
   getCreditTransactionsForOrganization,
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
@@ -259,7 +260,7 @@ export const organizationsRouter = createTRPCRouter({
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization listing is not delegated' });
     }
     const { user } = opts.ctx;
-    const directOrganizations = await getUserOrganizationsWithSeats(user.id);
+    const directOrganizations = await getRequestUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(
       org => org.role === 'owner' || org.role === 'billing_manager'
     );
@@ -766,10 +767,7 @@ export const organizationsRouter = createTRPCRouter({
         // One consumption row is written per billed request, and none of them holds a credit lot.
         where: and(
           eq(credit_transactions.organization_id, organizationId),
-          or(
-            isNull(credit_transactions.credit_category),
-            notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-          )
+          excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
         ),
       });
 

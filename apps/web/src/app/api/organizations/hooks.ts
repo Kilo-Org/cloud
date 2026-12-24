@@ -276,6 +276,7 @@ const useInvalidateOrganizationDataAndDefaults = () => {
   return function (_: unknown, { organizationId }: { organizationId: Organization['id'] }) {
     void queryClient.invalidateQueries({ queryKey: trpc.organizations.pathKey() });
     void queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] });
+    void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
     // Reset, because invalidating keeps a first request that is still reading the old settings.
     void queryClient.resetQueries({
       queryKey: trpc.autoRouting.getClassifierBlock.pathKey(),

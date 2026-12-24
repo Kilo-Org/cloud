@@ -38,7 +38,10 @@ import {
   getOrganizationGroupPolicyContext,
   type OrganizationGroupPolicyContext,
 } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
-import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   evaluateEffectiveModelAccessPolicy,
   getEffectiveModelDecision,
@@ -285,7 +288,7 @@ export const DEFAULT_ORGANIZATION_AUTO_MODEL_SETTINGS: OrganizationAutoModelSett
 };
 
 export function isOrganizationAutoEligible(organization: Pick<Organization, 'plan'>): boolean {
-  return organization.plan === 'enterprise';
+  return hasEnforcedModelRestrictions(organization);
 }
 
 // The rollout is actor-scoped so flagged admins can configure eligible organizations early.
@@ -702,12 +705,11 @@ export async function validateOrganizationAutoTarget(
     };
   }
 
+  const restrictionsEnabled = hasEnforcedModelRestrictions(organization);
   const restrictions = {
-    requireModelInCurrentSnapshot: organization.plan === 'enterprise',
-    providerAllowList:
-      organization.plan === 'enterprise' ? organization.settings.provider_allow_list : undefined,
-    modelDenyList:
-      organization.plan === 'enterprise' ? (organization.settings.model_deny_list ?? []) : [],
+    requireModelInCurrentSnapshot: restrictionsEnabled,
+    providerAllowList: restrictionsEnabled ? organization.settings.provider_allow_list : undefined,
+    modelDenyList: restrictionsEnabled ? (organization.settings.model_deny_list ?? []) : [],
     modelAllowList: getEnforcedModelAllowList(organization),
   };
 
@@ -719,10 +721,7 @@ export async function validateOrganizationAutoTarget(
       };
     }
 
-    if (
-      organization.plan === 'enterprise' &&
-      hasActiveOrganizationModelPolicy(organization.settings)
-    ) {
+    if (restrictionsEnabled && hasActiveOrganizationModelPolicy(organization.settings)) {
       return {
         kind: 'error',
         message: `Organization Auto route target '${targetModelId}' cannot use an auto tier while the organization has an active model policy. Choose a concrete allowed model instead.`,

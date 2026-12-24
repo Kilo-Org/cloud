@@ -114,12 +114,14 @@ export function readLlmProxyHeaders(request: NextRequest) {
   return {
     mode: extractHeaderAndLimitLength(request, 'x-kilocode-mode'),
     taskId,
-    // `x-kilo-session` and `x-session-id` are fallback session ids for clients
-    // that send no `x-kilocode-taskid` (e.g. omp, pi, opencode, and other harnesses).
+    // Fallback session ids for 3rd-party clients that send no `x-kilocode-taskid`
+    // (e.g. Kilo SDKs, Vercel/OpenAI SDKs, Claude Code, omp, pi, opencode).
     sessionId:
       taskId ??
       extractHeaderAndLimitLength(request, 'x-kilo-session') ??
-      extractHeaderAndLimitLength(request, 'x-session-id'),
+      extractHeaderAndLimitLength(request, 'x-session-id') ??
+      extractHeaderAndLimitLength(request, 'x-session-affinity') ??
+      extractHeaderAndLimitLength(request, 'x-claude-code-session-id'),
     parentSessionId: extractParentSessionId(request),
     // Per-message id from the kilocode client. Joinable to PostHog
     // `Feedback Submitted.parentMessageID`.

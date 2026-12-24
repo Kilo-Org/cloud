@@ -24,6 +24,7 @@ import {
 import { eq, and, asc, gt, sql } from 'drizzle-orm';
 import { type Result, failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
+import { isOrganizationConsumptionCreditCategory } from '@kilocode/worker-utils/organization-consumption';
 import {
   applyBalanceRepair,
   computeBalanceRepair,
@@ -154,7 +155,9 @@ export async function recomputeOrganizationBalances(args: {
     // Kilo Pass consumption debits mirror usage already counted in microdollars_used and never
     // change total_microdollars_acquired, so they are not acquired credit.
     includeInAcquiredTotal: txn =>
-      !(txn.amount_microdollars < 0 && txn.credit_category?.startsWith('kpo:consumption:')),
+      !(
+        txn.amount_microdollars < 0 && isOrganizationConsumptionCreditCategory(txn.credit_category)
+      ),
   });
 
   const updates: OrganizationBalanceUpdates = {

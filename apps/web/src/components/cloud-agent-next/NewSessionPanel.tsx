@@ -34,7 +34,11 @@ import { MobileSidebarToggle } from './MobileSidebarToggle';
 import { MobileToolbarPopover } from './MobileToolbarPopover';
 import { BrowseCommandsDialog } from './BrowseCommandsDialog';
 
-import { useProfiles, useCombinedProfiles, useProfile } from '@/hooks/useCloudAgentProfiles';
+import {
+  useProfileMetadata,
+  useCombinedProfileMetadata,
+  useProfile,
+} from '@/hooks/useCloudAgentProfiles';
 import { useRefreshRepositories } from '@/hooks/useRefreshRepositories';
 import { useSlashCommandAutocomplete } from '@/hooks/useSlashCommandAutocomplete';
 import { commandsOrDefault } from '@cloud-agent-shared';
@@ -425,11 +429,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     [model, persistServerLastSelected]
   );
 
-  const { data: combinedProfilesData } = useCombinedProfiles({
+  const { data: combinedProfilesData } = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: !!organizationId,
   });
-  const { data: personalProfiles } = useProfiles({
+  const { data: personalProfiles } = useProfileMetadata({
     organizationId: undefined,
     enabled: !organizationId,
   });

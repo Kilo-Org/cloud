@@ -10,7 +10,18 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassOrgBonusMode, KiloPassOrgIssuanceKind } from '@kilocode/db/schema-types';
 import type { OrganizationTransaction } from './organization-usage';
-import { and, eq, gt, inArray, isNull, lte, sql, type SQL, type SQLChunk } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  sql,
+  type SQL,
+  type SQLChunk,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import {
   emptyOrganizationUsageResult,
   organizationUsageBalanceUpdateCte,
@@ -56,8 +67,24 @@ type UpdatedSnapshotSpendRow = {
   bonus_credit_microdollars: bigint | number | string;
 };
 
+export const ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX = 'kpo:consumption:';
+
+export const ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN = `${ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX}%`;
+
+export function isOrganizationConsumptionCreditCategory(
+  creditCategory: string | null | undefined
+): boolean {
+  return creditCategory?.startsWith(ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX) ?? false;
+}
+
+export function excludeOrganizationConsumptionTransactionsSql(
+  creditCategory: SQLWrapper = sql`credit_category`
+): SQL {
+  return sql`(${creditCategory} is null or ${creditCategory} not like ${ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN})`;
+}
+
 function sourceIdentity(input: RecordOrganizationConsumptionInput): string {
-  return `kpo:consumption:${input.source}:${input.sourceId}`;
+  return `${ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX}${input.source}:${input.sourceId}`;
 }
 
 function sqlIdList(ids: string[]): SQL {

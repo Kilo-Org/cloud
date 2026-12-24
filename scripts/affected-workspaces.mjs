@@ -334,21 +334,22 @@ function workspaces() {
 
 const TRIVIA_TOKENS = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*/g;
 
-function owner(dirs, file) {
-  let best = null;
-  for (const dir of dirs) {
-    if ((file === dir || file.startsWith(`${dir}/`)) && (!best || dir.length > best.length)) {
-      best = dir;
+function ownerLookup(dirs) {
+  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
+  const cache = new Map();
+  return file => {
+    const cached = cache.get(file);
+    if (cached !== undefined) return cached;
+    let best = null;
+    for (const dir of sortedDirs) {
+      if (file === dir || file.startsWith(`${dir}/`)) {
+        best = dir;
+        break;
+      }
     }
-  }
-  return best;
-}
-
-function ownerSorted(sortedDirs, file) {
-  for (const dir of sortedDirs) {
-    if (file === dir || file.startsWith(`${dir}/`)) return dir;
-  }
-  return null;
+    cache.set(file, best);
+    return best;
+  };
 }
 
 // Whether the quoted literal at `index` is a module specifier: it follows
@@ -365,7 +366,13 @@ export function isModuleSpecifier(text, index) {
         if (start < 0) break;
         i = start - 1;
       } else {
-        const start = Math.max(text.lastIndexOf('\n', i), text.lastIndexOf('\r', i)) + 1;
+        let lineStart = i;
+        while (lineStart >= 0) {
+          const code = text.charCodeAt(lineStart);
+          if (code === 10 || code === 13) break;
+          lineStart--;
+        }
+        const start = lineStart + 1;
         const line = text.slice(start, i + 1);
         if (!line.includes('//')) break;
         const comment = [...line.matchAll(TRIVIA_TOKENS)].find(token => token[0].startsWith('//'));
@@ -493,7 +500,7 @@ function ignoredTestConfigRanges(text) {
 }
 
 export function relativeReferences(dirs) {
-  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
+  const ownerOf = ownerLookup(dirs);
   let out = '';
   try {
     out = git('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
@@ -502,7 +509,7 @@ export function relativeReferences(dirs) {
   }
   const references = [];
   for (const file of out.split('\0').filter(Boolean)) {
-    if (!ownerSorted(sortedDirs, file)) continue;
+    if (!ownerOf(file)) continue;
     const text = readFileSync(file, 'utf8');
     const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
     for (const match of text.matchAll(/['"]((?:\.\.\/)+[^'"`$ \n]*)['"]/g)) {
@@ -583,35 +590,77 @@ function isDirectory(path, statCache) {
   return statKindOf(path, statCache) === 'dir';
 }
 
-function resolveModuleFiles(base, statCache, moduleCache) {
+function directoryEntries(dir, dirCache) {
+  if (dirCache.has(dir)) return dirCache.get(dir);
+  let entries = null;
+  try {
+    entries = new Map();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile()) entries.set(entry.name, 'file');
+      else if (entry.isDirectory()) entries.set(entry.name, 'dir');
+      else entries.set(entry.name, 'other');
+    }
+  } catch {
+    entries = null;
+  }
+  dirCache.set(dir, entries);
+  return entries;
+}
+
+function entryKindOf(path, name, entries, statCache) {
+  if (entries === null) return statKindOf(path, statCache);
+  const kind = entries.get(name);
+  if (kind === 'file' || kind === 'dir') return kind;
+  if (kind === 'other') return statKindOf(path, statCache);
+  return 'none';
+}
+
+function resolveModuleFiles(base, statCache, moduleCache, dirCache) {
   if (moduleCache) {
     const cached = moduleCache.get(base);
     if (cached !== undefined) return cached;
   }
   const hits = new Set();
-  if (isFile(base, statCache)) hits.add(base);
-  const extension = posix.extname(base);
+  const dir = posix.dirname(base);
+  const name = posix.basename(base);
+  const special = name === '.' || name === '..' || name === '' || base.endsWith('/');
+  const entries = special ? null : directoryEntries(dir, dirCache);
+  const baseKind = special
+    ? statKindOf(base, statCache)
+    : entryKindOf(base, name, entries, statCache);
+  if (baseKind === 'file') hits.add(base);
+  const extension = posix.extname(name);
   const replacements = extension ? EXTENSION_REPLACEMENTS[extension] : undefined;
   if (replacements) {
-    const stem = base.slice(0, -extension.length);
+    const stemName = name.slice(0, -extension.length);
+    const stemBase = base.slice(0, -extension.length);
     for (const replacement of replacements) {
-      const candidate = `${stem}${replacement}`;
-      if (isFile(candidate, statCache)) hits.add(candidate);
+      const fileName = `${stemName}${replacement}`;
+      if (entryKindOf(`${stemBase}${replacement}`, fileName, entries, statCache) === 'file') {
+        hits.add(`${stemBase}${replacement}`);
+      }
     }
   }
   for (const extensionCandidate of MODULE_EXTENSIONS) {
-    const candidate = `${base}${extensionCandidate}`;
-    if (isFile(candidate, statCache)) hits.add(candidate);
+    const fileName = `${name}${extensionCandidate}`;
+    if (entryKindOf(`${base}${extensionCandidate}`, fileName, entries, statCache) === 'file') {
+      hits.add(`${base}${extensionCandidate}`);
+    }
   }
-  // A directory with its own package.json can redirect require('./dir') via
-  // `main`/`exports`; fail closed rather than guessing index.*.
-  if (isFile(`${base}/package.json`, statCache)) {
-    moduleCache?.set(base, null);
-    return null;
-  }
-  for (const extensionCandidate of MODULE_EXTENSIONS) {
-    const candidate = `${base}/index${extensionCandidate}`;
-    if (isFile(candidate, statCache)) hits.add(candidate);
+  if (baseKind === 'dir') {
+    const entriesInside = directoryEntries(base, dirCache);
+    // A directory with its own package.json can redirect require('./dir') via
+    // `main`/`exports`; fail closed rather than guessing index.*.
+    if (entryKindOf(`${base}/package.json`, 'package.json', entriesInside, statCache) === 'file') {
+      moduleCache?.set(base, null);
+      return null;
+    }
+    for (const extensionCandidate of MODULE_EXTENSIONS) {
+      const fileName = `index${extensionCandidate}`;
+      if (entryKindOf(`${base}/${fileName}`, fileName, entriesInside, statCache) === 'file') {
+        hits.add(`${base}/${fileName}`);
+      }
+    }
   }
   const result = hits.size > 0 ? [...hits] : null;
   moduleCache?.set(base, result);
@@ -819,9 +868,10 @@ function matchesAlias(specifier, pattern) {
 }
 
 function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
-  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
+  const ownerOf = ownerLookup(dirs);
   const statCache = new Map();
   const moduleCache = new Map();
+  const dirCache = new Map();
   const nameToDir = new Map(items.map(item => [item.name, item.dir]));
   const packageNames = [...nameToDir.keys()].sort((a, b) => b.length - a.length);
   const aliasCache = new Map();
@@ -845,11 +895,11 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     if (clean.startsWith('.')) {
       const base = posix.normalize(posix.join(posix.dirname(file), clean));
       if (base.startsWith('..') || base.startsWith('/')) return null;
-      const resolved = resolveModuleFiles(base, statCache, moduleCache);
+      const resolved = resolveModuleFiles(base, statCache, moduleCache, dirCache);
       if (!resolved) return null;
       return { kind: 'resolved', files: resolved };
     }
-    const aliases = aliasesFor(ownerSorted(sortedDirs, file));
+    const aliases = aliasesFor(ownerOf(file));
     if (aliases === null) return null;
     const matchedAliases = aliases.filter(alias => matchesAlias(clean, alias.pattern));
     if (matchedAliases.length > 0) {
@@ -864,7 +914,7 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
           const mapped = star < 0 ? target : target.replace('*', () => capture);
           const base = posix.normalize(posix.join(alias.base, mapped));
           if (base.startsWith('..') || base.startsWith('/')) return null;
-          const resolved = resolveModuleFiles(base, statCache, moduleCache);
+          const resolved = resolveModuleFiles(base, statCache, moduleCache, dirCache);
           if (!resolved) continue;
           resolvedAny = true;
           for (const candidate of resolved) files.add(candidate);
@@ -916,17 +966,17 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     return files;
   };
   const computeClosure = target => {
-    const to = ownerSorted(sortedDirs, target);
+    const to = ownerOf(target);
     if (!to || target === to) return null;
     let starts;
     if (isDirectory(target, statCache)) {
       if (isFile(`${target}/package.json`, statCache)) return null;
       const listed = listSourceFiles(target);
       if (!listed) return null;
-      const siblings = resolveModuleFiles(target, statCache, moduleCache) ?? [];
+      const siblings = resolveModuleFiles(target, statCache, moduleCache, dirCache) ?? [];
       starts = [...new Set([...listed.filter(file => !TEST_FILE.test(file)), ...siblings])];
     } else {
-      const resolved = resolveModuleFiles(target, statCache, moduleCache);
+      const resolved = resolveModuleFiles(target, statCache, moduleCache, dirCache);
       if (!resolved) return null;
       starts = resolved;
     }
@@ -957,7 +1007,7 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
         if (resolution.kind === 'dep') workspaces.add(resolution.dir);
         else if (resolution.kind === 'resolved') {
           for (const candidate of resolution.files) {
-            const resolvedOwner = ownerSorted(sortedDirs, candidate);
+            const resolvedOwner = ownerOf(candidate);
             if (resolvedOwner && resolvedOwner !== to) workspaces.add(resolvedOwner);
             else if (addFile(candidate) === false) return null;
           }
@@ -969,8 +1019,8 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
   const closures = {};
   const seen = new Set();
   for (const [file, target, asPath] of references) {
-    const from = owner(dirs, file);
-    const to = owner(dirs, target);
+    const from = ownerOf(file);
+    const to = ownerOf(target);
     if (!to || from === to || (asPath && TEST_FILE.test(file))) continue;
     if (dirtyWorkspaces.has(to)) continue;
     if (seen.has(target)) continue;
@@ -990,6 +1040,14 @@ export function selectAffected({
   deletedFiles = [],
 }) {
   const dirs = items.map(item => item.dir);
+  const ownerOf = ownerLookup(dirs);
+  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
+  const parentOf = dir => {
+    for (const candidate of sortedDirs) {
+      if (candidate !== dir && dir.startsWith(`${candidate}/`)) return candidate;
+    }
+    return null;
+  };
   const dirOf = new Map(items.map(item => [item.name, item.dir]));
   const nameOf = new Map(items.map(item => [item.dir, item.name]));
   const scoped = targetClosures !== undefined;
@@ -1029,10 +1087,7 @@ export function selectAffected({
         }
       }
     }
-    const parent = owner(
-      dirs.filter(other => other !== dir),
-      dir
-    );
+    const parent = parentOf(dir);
     read(parent, dir);
     readRuntime(parent, dir);
   }
@@ -1047,8 +1102,8 @@ export function selectAffected({
   // dependency the closure imports.
   const conditionalRefs = [];
   for (const [file, target, asPath] of references) {
-    const from = owner(dirs, file);
-    const to = owner(dirs, target);
+    const from = ownerOf(file);
+    const to = ownerOf(target);
     const isTest = TEST_FILE.test(file);
     const testFile = asPath && isTest ? file : null;
     if (to && testFile) testReads.push([from, to, file, target]);
@@ -1077,7 +1132,7 @@ export function selectAffected({
           readRuntime(from, to);
           const anyInTarget =
             from !== to &&
-            changedFiles.some(changed => owner(dirs, changed) === to && !changed.endsWith('.md'));
+            changedFiles.some(changed => ownerOf(changed) === to && !changed.endsWith('.md'));
           if (anyInTarget) {
             conditionalRefs.push({
               from,
@@ -1096,7 +1151,7 @@ export function selectAffected({
       const files = new Set(closure.files ?? []);
       const deps = new Set(closure.workspaces ?? []);
       const resolutionChanged =
-        deletedFiles.some(file => owner(dirs, file) === to) ||
+        deletedFiles.some(file => ownerOf(file) === to) ||
         changedFiles.some(
           file =>
             file === `${to}/package.json` ||
@@ -1149,7 +1204,7 @@ export function selectAffected({
   // `changed`.
   const testOnlyChanged = new Set();
   for (const file of changedFiles) {
-    const dir = owner(dirs, file);
+    const dir = ownerOf(file);
     if (dir) {
       if (!file.endsWith('.md')) {
         if (isTestPath(file)) testOnlyChanged.add(dir);
@@ -1490,11 +1545,16 @@ function detect(base, worktree) {
   // HEAD dependency.
   const dirtyWorkspaces = new Set();
   if (valid && !worktree) {
-    const dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD')
-      .split('\0')
-      .filter(Boolean);
-    for (const file of dirty) {
-      const dir = owner(dirs, file);
+    let dirty = '';
+    try {
+      git('diff', '--quiet', 'HEAD');
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD');
+    }
+    const ownerOf = ownerLookup(dirs);
+    for (const file of dirty.split('\0').filter(Boolean)) {
+      const dir = ownerOf(file);
       if (dir) dirtyWorkspaces.add(dir);
     }
   }

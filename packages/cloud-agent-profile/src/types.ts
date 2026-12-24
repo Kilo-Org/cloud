@@ -1,6 +1,7 @@
 import type { LedgerDatabase, LedgerTransaction } from '@kilocode/db/operation-ledger';
 import type { z } from 'zod';
 import type {
+  combinedProfileMetadataResultSchema,
   combinedProfilesResultSchema,
   mcpServerConfigFragmentSchema,
   profileAgentResponseSchema,
@@ -9,6 +10,7 @@ import type {
   profileKiloCommandResponseSchema,
   profileMcpServerResponseSchema,
   profileMetadataSchema,
+  profileMetadataWithOwnerSchema,
   profileOverviewSchema,
   profileOwnerTypeSchema,
   profileResponseSchema,
@@ -78,6 +80,8 @@ export type ProfileResponseWithOwner = z.infer<typeof profileResponseWithOwnerSc
 
 export type ProfileMetadata = z.infer<typeof profileMetadataSchema>;
 
+export type ProfileMetadataWithOwner = z.infer<typeof profileMetadataWithOwnerSchema>;
+
 export type ProfileSummary = z.infer<typeof profileSummarySchema>;
 
 export type ProfileSummaryWithOwner = z.infer<typeof profileSummaryWithOwnerSchema>;
@@ -86,3 +90,6 @@ export type ProfileOverview = z.infer<typeof profileOverviewSchema>;
 
 /** Combined profiles result for org context - returns both org and personal profiles with effective default. */
 export type CombinedProfilesResult = z.infer<typeof combinedProfilesResultSchema>;
+
+/** Combined metadata-only profiles result for org context. */
+export type CombinedProfileMetadataResult = z.infer<typeof combinedProfileMetadataResultSchema>;

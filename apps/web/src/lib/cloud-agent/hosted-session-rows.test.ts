@@ -8,6 +8,7 @@ const getHostedSessionSummaries = jest.fn();
 const lookupHostedSessionSummary = jest.fn();
 const readAccessibleOrganizationIds = jest.fn();
 const readWorkspaceRegistryRows = jest.fn();
+const readManifestWorkspacesForSessions = jest.fn();
 const readWorkspacePullRequests = jest.fn();
 const readLatestSessionRuns = jest.fn();
 
@@ -25,6 +26,9 @@ jest.mock('./worktree-session-manifest', () => ({
     readAccessibleOrganizationIds(...args),
   readWorkspaceRegistryRows: (...args: Parameters<typeof readWorkspaceRegistryRows>) =>
     readWorkspaceRegistryRows(...args),
+  readManifestWorkspacesForSessions: (
+    ...args: Parameters<typeof readManifestWorkspacesForSessions>
+  ) => readManifestWorkspacesForSessions(...args),
   readWorkspacePullRequests: (...args: Parameters<typeof readWorkspacePullRequests>) =>
     readWorkspacePullRequests(...args),
   readLatestSessionRuns: (...args: Parameters<typeof readLatestSessionRuns>) =>
@@ -110,6 +114,10 @@ beforeEach(() => {
     async (_database: unknown, scope: { organizationId: string | null }) =>
       scope.organizationId === null ? [] : [registryRow()]
   );
+  readManifestWorkspacesForSessions.mockImplementation(
+    async (_database: unknown, scope: { organizationId: string | null }) =>
+      scope.organizationId === null ? [] : [registryRow()]
+  );
 });
 
 describe('readHostedSessionCandidates', () => {
@@ -169,6 +177,7 @@ describe('readHostedSessionCandidates', () => {
     readWorkspacePullRequests.mockResolvedValue(new Map());
     readLatestSessionRuns.mockResolvedValue(new Map());
     readWorkspaceRegistryRows.mockResolvedValue([]);
+    readManifestWorkspacesForSessions.mockResolvedValue([]);
     listHostedSessionSummaries.mockResolvedValue({ ok: true, value: [] });
     getHostedSessionSummaries.mockImplementation(
       async (_scope: unknown, ids: readonly string[]) => ({
@@ -247,6 +256,36 @@ describe('readHostedSessionCandidates', () => {
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]!.pr).toMatchObject({ prNumber: 7, prTitle: 'Overlap the reads' });
     expect(result.candidates[0]!.run).toEqual(run);
+  });
+
+  it('reads placements with only the summaries of that scope and their matched pairs', async () => {
+    listHostedSessionSummaries.mockImplementation(
+      async (query: { organizationId: string | null }) => ({
+        ok: true,
+        value: query.organizationId === null ? [personalSummary] : [organizationSummary],
+      })
+    );
+
+    await readHostedSessionCandidates({} as never, {
+      userId: USER_ID,
+      organizationId: undefined,
+      limit: 200,
+    });
+
+    const personalCall = readManifestWorkspacesForSessions.mock.calls.find(
+      call => (call[1] as { organizationId: string | null }).organizationId === null
+    );
+    const organizationCall = readManifestWorkspacesForSessions.mock.calls.find(
+      call => (call[1] as { organizationId: string | null }).organizationId === ORGANIZATION_ID
+    );
+    expect(personalCall?.[2]).toEqual([PERSONAL_SESSION, PERSONAL_CLOUD]);
+    expect(organizationCall?.[2]).toEqual([ORG_SESSION, ORG_CLOUD]);
+    expect(readWorkspacePullRequests).toHaveBeenCalledTimes(1);
+    expect(readWorkspacePullRequests).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId: USER_ID, organizationId: ORGANIZATION_ID },
+      [{ gitUrl: GIT_URL, gitBranch: ORG_BRANCH }]
+    );
   });
 
   it('derives the runtime id from the registry when the summary has none', async () => {

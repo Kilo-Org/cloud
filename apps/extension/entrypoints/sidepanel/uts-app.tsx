@@ -1,7 +1,14 @@
 /* eslint-disable import/max-dependencies, max-lines, react/immutability -- one release panel composes its lifecycle, stores and signed-in surface; its ref mirrors each transition for async callbacks */
 import { browser, storage } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ClipboardCheck, Layers, Loader2, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ClipboardCheck,
+  Layers,
+  Loader2,
+  ShieldCheck,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
@@ -87,7 +94,7 @@ function failureText(reason: string): string {
 }
 
 const actionButtonBaseClassName =
-  'inline-flex min-h-11 items-center justify-center rounded-md border px-4 type-label transition outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-raised motion-reduce:transition-none';
+  'inline-flex min-h-11 items-center justify-center gap-2 rounded-md border px-4 type-label transition outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-raised motion-reduce:transition-none';
 const primaryButtonClassName = `${actionButtonBaseClassName} w-full border-transparent bg-brand-primary font-semibold text-brand-primary-foreground hover:bg-brand-primary-hover`;
 const secondaryButtonClassName = `${actionButtonBaseClassName} border-border bg-surface-overlay text-foreground-on-secondary hover:bg-surface-hover`;
 const TRANSIENT_RECHECK_MS = 30_000;
@@ -187,6 +194,7 @@ function ActionButton({
       type="button"
     >
       {children}
+      {variant === 'primary' ? <ArrowRight aria-hidden="true" className="size-4 shrink-0" /> : null}
     </button>
   );
 }
@@ -1003,12 +1011,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       <ShellHeader>
         <SignedOutHeaderActions />
       </ShellHeader>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-background p-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-background px-4 pt-4 pb-10 sm:px-6 sm:pt-6 sm:pb-12">
         <section
           aria-labelledby="uts-onboarding-heading"
-          className="m-auto w-full max-w-sm rounded-xl border border-border bg-surface-raised p-6"
+          className="m-auto w-full max-w-[400px] rounded-xl border border-border bg-surface-raised p-6"
         >
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-3">
             <div
               aria-atomic="true"
               aria-live={feedbackLive}
@@ -1017,7 +1025,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             >
               <div className="flex items-center gap-2.5">
                 <PhaseIcon tone={tone} />
-                <h1 className="type-heading text-foreground" id="uts-onboarding-heading">
+                <h1 className="type-title text-foreground" id="uts-onboarding-heading">
                   {heading}
                 </h1>
               </div>
@@ -1026,24 +1034,28 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               )}
             </div>
             {onboarding === true ? (
-              <ul
-                aria-label="Kilo browser capabilities"
-                className="flex flex-col gap-2.5 border-t border-border pt-4"
-              >
-                {ONBOARDING_CAPABILITIES.map(({ Icon, label }) => (
-                  <li
-                    className="type-body flex items-start gap-2.5 text-foreground-muted"
-                    key={label}
-                  >
-                    <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                    <span>{label}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="-mx-6 flex flex-col gap-3 border-y border-border bg-surface-inset px-6 py-4">
+                <p className="type-eyebrow text-foreground-muted">What you can do</p>
+                <ul aria-label="Kilo browser capabilities" className="flex flex-col gap-3">
+                  {ONBOARDING_CAPABILITIES.map(({ Icon, label }) => (
+                    <li
+                      className="type-body flex items-start gap-3 text-foreground-muted"
+                      key={label}
+                    >
+                      <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-foreground" />
+                      <span>{label}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
-            {action}
-            {onboarding === true ? (
-              <p className="type-label text-foreground-muted">{SIGN_IN_EXPECTATION}</p>
+            {action !== undefined || onboarding === true ? (
+              <div className="flex flex-col gap-3">
+                {action}
+                {onboarding === true ? (
+                  <p className="type-label text-foreground-muted">{SIGN_IN_EXPECTATION}</p>
+                ) : null}
+              </div>
             ) : null}
           </div>
         </section>

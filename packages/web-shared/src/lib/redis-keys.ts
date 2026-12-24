@@ -147,6 +147,13 @@ export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, 
 export const githubUserSigningKeyGenerationLockRedisKey = (userId: string) =>
   redisKey(`user:github-signing-key-generation-lock:v1:${userId}`);
 
+/**
+ * Serializes a paid benchmark start against risky custom-router edits and deletes on one router;
+ * see `withRouterBenchmarkFence` in `auto-routing-custom-routers.ts`.
+ */
+export const autoRoutingCustomRouterBenchmarkLockRedisKey = (routerId: string) =>
+  redisKey(`auto-routing:custom-router-benchmark-lock:v1:${routerId}`);
+
 /** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
 export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
   'leaderboard:provider-race:weeks:v1'

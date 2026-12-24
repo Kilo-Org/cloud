@@ -2132,6 +2132,53 @@
     ],
     "searchBlob": "agentProfiles.listCombined Get both an organization's agent profiles and the user's personal profiles in one call, including which profile is the active default. agentprofiles listcombined organizationid organizationId"
   },
+  "agentProfiles.listCombinedMetadata": {
+    "path": "agentProfiles.listCombinedMetadata",
+    "kind": "query",
+    "summary": "Get both an organization's agent profiles and the user's personal profiles in one call without collection counts, including which profile is the active default.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "listcombinedmetadata",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.listCombinedMetadata Get both an organization's agent profiles and the user's personal profiles in one call without collection counts, including which profile is the active default. agentprofiles listcombinedmetadata organizationid organizationId"
+  },
+  "agentProfiles.listMetadata": {
+    "path": "agentProfiles.listMetadata",
+    "kind": "query",
+    "summary": "List agent profiles owned by the current user or a given organization without collection counts.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "agentprofiles",
+      "listmetadata",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.listMetadata List agent profiles owned by the current user or a given organization without collection counts. agentprofiles listmetadata organizationid organizationId"
+  },
   "agentProfiles.listRepoBindings": {
     "path": "agentProfiles.listRepoBindings",
     "kind": "query",
@@ -40496,6 +40543,31 @@
         "endDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -40508,9 +40580,12 @@
       "getauditreport",
       "organizationid",
       "startdate",
-      "enddate"
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
     ],
-    "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate organizationId startDate endDate"
+    "searchBlob": "organizations.securityAgent.getAuditReport Generate a security audit report for the organization (billing gated). organizations securityagent getauditreport organizationid startdate enddate severity state repofullname organizationId startDate endDate severity state repoFullName"
   },
   "organizations.securityAgent.getAutoDismissEligible": {
     "path": "organizations.securityAgent.getAutoDismissEligible",
@@ -47208,6 +47283,31 @@
         "endDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "fixed",
+            "ignored",
+            "closed",
+            "dismissed",
+            "superseded",
+            "deleted"
+          ]
+        },
+        "repoFullName": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -47215,9 +47315,12 @@
       "securityagent",
       "getauditreport",
       "startdate",
-      "enddate"
+      "enddate",
+      "severity",
+      "state",
+      "repofullname"
     ],
-    "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate startDate endDate"
+    "searchBlob": "securityAgent.getAuditReport Generate or retrieve a security audit report, typically for a specific repository. securityagent getauditreport startdate enddate severity state repofullname startDate endDate severity state repoFullName"
   },
   "securityAgent.getAutoDismissEligible": {
     "path": "securityAgent.getAutoDismissEligible",
@@ -52408,6 +52511,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cursor": {
+          "type": "string"
         }
       },
       "required": [
@@ -52421,9 +52527,10 @@
       "getrequestlogs",
       "triggerid",
       "requestid",
-      "organizationid"
+      "organizationid",
+      "cursor"
     ],
-    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid triggerId requestId organizationId"
+    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor triggerId requestId organizationId cursor"
   },
   "webhookTriggers.invoke": {
     "path": "webhookTriggers.invoke",

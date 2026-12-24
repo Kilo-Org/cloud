@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
@@ -29,15 +29,14 @@ import {
   useUtsCardLifecycle,
 } from '@/components/auth/AccountCredentialsCard';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+import {
+  SIGNED_IN_DEVICES_GC_TIME_MS,
+  signedInDevicesQueryKey,
+  signedInDevicesStaleTime,
+  type SignedInDevicesLoad,
+} from '@/lib/auth/signed-in-devices-query';
 
-type DevicesLoad =
-  | { status: 'sign_in' }
-  | { status: 'loading' }
-  | { status: 'empty' }
-  | { status: 'ready'; devices: DeviceGrant[] }
-  | { status: 'retryable'; message: string }
-  | { status: 'failed'; message: string }
-  | { status: 'stale' };
+type DevicesLoad = SignedInDevicesLoad;
 
 type DisconnectState =
   | { status: 'idle' }
@@ -73,7 +72,6 @@ export function SignedInDevicesCard({
   canSignIn: boolean;
   organizations?: readonly OrganizationName[];
 }) {
-  const instanceId = useId();
   const [disconnect, setDisconnect] = useState<DisconnectState>({ status: 'idle' });
   const busy = useRef(false);
 
@@ -85,10 +83,7 @@ export function SignedInDevicesCard({
     return device.org === null ? 'Personal' : (orgNames.get(device.org) ?? 'Organization');
   }
 
-  const queryKey = useMemo(
-    () => ['uts-signed-in-devices', sessionRef, instanceId],
-    [sessionRef, instanceId]
-  );
+  const queryKey = useMemo(() => signedInDevicesQueryKey(sessionRef), [sessionRef]);
 
   const reset = useCallback(() => {
     busy.current = false;
@@ -96,10 +91,11 @@ export function SignedInDevicesCard({
   }, []);
   const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
 
-  const query = useQuery({
+  const query = useQuery<DevicesLoad>({
     queryKey,
     enabled: !retired && sessionRef !== null,
-    gcTime: 0,
+    staleTime: query => signedInDevicesStaleTime(query.state.data),
+    gcTime: SIGNED_IN_DEVICES_GC_TIME_MS,
     retry: false,
     queryFn: async ({ signal }): Promise<DevicesLoad> => {
       if (sessionRef === null) return { status: 'stale' };

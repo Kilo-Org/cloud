@@ -79,6 +79,7 @@ import {
 } from '@kilocode/app-shared/organizations';
 import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
 import {
@@ -1656,6 +1657,8 @@ export const organizationAdminRouter = createTRPCRouter({
           .where(eq(organizations.id, organizationId));
       });
 
+      invalidateCreditCategoryStatsCache('organization_custom');
+
       return {
         message: `Successfully granted $${amount_usd} credits to organization ${existingOrg.name}`,
         amount_usd,
@@ -1714,6 +1717,7 @@ export const organizationAdminRouter = createTRPCRouter({
       });
 
       addAdminAuditMetadata({ amountUsdNullified: result.amountUsdNullified });
+      invalidateCreditCategoryStatsCache('organization_custom');
 
       return {
         message: `Successfully nullified $${result.amountUsdNullified.toFixed(2)} credits from organization ${result.orgName}`,

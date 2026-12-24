@@ -1271,6 +1271,10 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -1333,6 +1337,10 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -1357,7 +1365,12 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($6::text[])) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $6 THEN $7 END,
+    $8::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $9
+  ) = ANY($10::text[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -1400,22 +1413,22 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $7) AS model,
-      left(mu.requested_model, $8) AS requested_model,
+      left(mu.model, $11) AS model,
+      left(mu.requested_model, $12) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $9) AS provider,
-      left(mu.inference_provider, $10) AS inference_provider,
+      left(mu.provider, $13) AS provider,
+      left(mu.inference_provider, $14) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $11) AS project,
+      left(mu.project_id, $15) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($12::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($13::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($14::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($16::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($17::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($18::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -1424,10 +1437,10 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $15 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $17 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $19 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -1436,23 +1449,28 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $19
-      AND meta.created_at < $20
-    WHERE mu.created_at >= $21
-      AND mu.created_at < $22
+      AND meta.created_at >= $23
+      AND meta.created_at < $24
+    WHERE mu.created_at >= $25
+      AND mu.created_at < $26
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($23::uuid[]) AND r.kilo_user_id = $24) u
-      WHERE u.organization_numeric_id = ANY($25::int[]) AND u.user_numeric_id = ANY($26::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($27::text[])) AND u.inference_provider = ANY($28::text[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($27::uuid[]) AND r.kilo_user_id = $28) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id = ANY($30::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($31::text[])) AND COALESCE(
+    CASE WHEN u.inference_provider ~ $32 THEN $33 END,
+    $34::jsonb ->> regexp_replace(lower(u.inference_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(u.inference_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $35
+  ) = ANY($36::text[])) u
       GROUP BY 1, 2
     )
-    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $29) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $37) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $30
+    LIMIT $38
   ",
   },
   {
@@ -1468,6 +1486,10 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -1482,6 +1504,10 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -1506,18 +1532,28 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($6::text[])) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $6 THEN $7 END,
+    $8::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $9
+  ) = ANY($10::text[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $7::timestamptz AND u.hour < $8::timestamptz AND u.organization_numeric_id = ANY($9::int[]) AND u.user_numeric_id = ANY($10::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($11::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($12::text[]))) u
+      WHERE u.hour >= $11::timestamptz AND u.hour < $12::timestamptz AND u.organization_numeric_id = ANY($13::int[]) AND u.user_numeric_id = ANY($14::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($15::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $16 THEN $17 END,
+    $18::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $19
+  ) = ANY($20::text[]))) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_project_id.usage_project, $13) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(l_project_id.usage_project, $21) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $14
+    LIMIT $22
   ",
   },
 ]
@@ -2337,6 +2373,10 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       "gas_town",
       "unknown",
       "",
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       "unknown",
       1000,
     ],
@@ -2448,7 +2488,12 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       WHERE u.organization_numeric_id = ANY($22::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($23::text[]))))) u
       GROUP BY 1, 2, 3, 4, 5
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 ELSE l_feature_id.feature END, $62) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $63) AS "dim_autoModel", COALESCE(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), $64) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 ELSE l_feature_id.feature END, $62) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $63) AS "dim_autoModel", COALESCE(COALESCE(
+    CASE WHEN COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id) ~ $64 THEN $65 END,
+    $66::jsonb ->> regexp_replace(lower(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id)), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $67
+  ), $68) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -2460,7 +2505,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id LEFT JOIN usage_provider l_inference_provider_id ON l_inference_provider_id.usage_provider_id = agg.d_inference_provider_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $65
+    LIMIT $69
   ",
   },
   {
@@ -2521,6 +2566,10 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       "gas_town",
       "unknown",
       "",
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       "unknown",
       1000,
     ],
@@ -2548,7 +2597,12 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       WHERE u.hour >= $5::timestamptz AND u.hour < $6::timestamptz AND u.organization_numeric_id = ANY($7::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($8::text[]))))) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $9 THEN $10 WHEN $11 THEN $12 WHEN $13 THEN $14 WHEN $15 THEN $16 WHEN $17 THEN $18 WHEN $19 THEN $20 WHEN $21 THEN $22 WHEN $23 THEN $24 WHEN $25 THEN $26 WHEN $27 THEN $28 WHEN $29 THEN $30 WHEN $31 THEN $32 WHEN $33 THEN $34 WHEN $35 THEN $36 WHEN $37 THEN $38 WHEN $39 THEN $40 WHEN $41 THEN $42 WHEN $43 THEN $44 WHEN $45 THEN $46 ELSE l_feature_id.feature END, $47) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $48) AS "dim_autoModel", COALESCE(l_inference_provider_id.usage_provider, $49) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $9 THEN $10 WHEN $11 THEN $12 WHEN $13 THEN $14 WHEN $15 THEN $16 WHEN $17 THEN $18 WHEN $19 THEN $20 WHEN $21 THEN $22 WHEN $23 THEN $24 WHEN $25 THEN $26 WHEN $27 THEN $28 WHEN $29 THEN $30 WHEN $31 THEN $32 WHEN $33 THEN $34 WHEN $35 THEN $36 WHEN $37 THEN $38 WHEN $39 THEN $40 WHEN $41 THEN $42 WHEN $43 THEN $44 WHEN $45 THEN $46 ELSE l_feature_id.feature END, $47) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $48) AS "dim_autoModel", COALESCE(COALESCE(
+    CASE WHEN l_inference_provider_id.usage_provider ~ $49 THEN $50 END,
+    $51::jsonb ->> regexp_replace(lower(l_inference_provider_id.usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(l_inference_provider_id.usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $52
+  ), $53) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -2560,7 +2614,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id LEFT JOIN usage_provider l_inference_provider_id ON l_inference_provider_id.usage_provider_id = agg.d_inference_provider_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $50
+    LIMIT $54
   ",
   },
 ]
@@ -5589,6 +5643,10 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -5651,6 +5709,10 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -5675,7 +5737,12 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($6::text[])) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $6 THEN $7 END,
+    $8::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $9
+  ) = ANY($10::text[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -5718,22 +5785,22 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $7) AS model,
-      left(mu.requested_model, $8) AS requested_model,
+      left(mu.model, $11) AS model,
+      left(mu.requested_model, $12) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $9) AS provider,
-      left(mu.inference_provider, $10) AS inference_provider,
+      left(mu.provider, $13) AS provider,
+      left(mu.inference_provider, $14) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $11) AS project,
+      left(mu.project_id, $15) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($12::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($13::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($14::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($16::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($17::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($18::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -5742,10 +5809,10 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $15 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $16 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $17 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $18 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $19 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $20 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $21 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $22 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -5754,23 +5821,28 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $19
-      AND meta.created_at < $20
-    WHERE mu.created_at >= $21
-      AND mu.created_at < $22
+      AND meta.created_at >= $23
+      AND meta.created_at < $24
+    WHERE mu.created_at >= $25
+      AND mu.created_at < $26
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($23::uuid[]) AND r.kilo_user_id = $24) u
-      WHERE u.organization_numeric_id = ANY($25::int[]) AND u.user_numeric_id = ANY($26::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($27::text[])) AND u.inference_provider = ANY($28::text[])) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($27::uuid[]) AND r.kilo_user_id = $28) u
+      WHERE u.organization_numeric_id = ANY($29::int[]) AND u.user_numeric_id = ANY($30::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($31::text[])) AND COALESCE(
+    CASE WHEN u.inference_provider ~ $32 THEN $33 END,
+    $34::jsonb ->> regexp_replace(lower(u.inference_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(u.inference_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $35
+  ) = ANY($36::text[])) u
       GROUP BY 1, 2
     )
-    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $29) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $37) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $30
+    LIMIT $38
   ",
   },
 ]
@@ -6502,6 +6574,10 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
       "gas_town",
       "unknown",
       "",
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       "unknown",
       1000,
     ],
@@ -6613,7 +6689,12 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
       WHERE u.organization_numeric_id = ANY($22::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($23::text[]))))) u
       GROUP BY 1, 2, 3, 4, 5
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 ELSE l_feature_id.feature END, $62) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $63) AS "dim_autoModel", COALESCE(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), $64) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 WHEN $56 THEN $57 WHEN $58 THEN $59 WHEN $60 THEN $61 ELSE l_feature_id.feature END, $62) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $63) AS "dim_autoModel", COALESCE(COALESCE(
+    CASE WHEN COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id) ~ $64 THEN $65 END,
+    $66::jsonb ->> regexp_replace(lower(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id)), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(COALESCE(l_inference_provider_id.usage_provider, agg.t_inference_provider_id), '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $67
+  ), $68) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -6625,7 +6706,7 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id LEFT JOIN usage_provider l_inference_provider_id ON l_inference_provider_id.usage_provider_id = agg.d_inference_provider_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $65
+    LIMIT $69
   ",
   },
 ]
@@ -8781,6 +8862,10 @@ exports[`the rollup plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -8795,6 +8880,10 @@ exports[`the rollup plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -8809,6 +8898,10 @@ exports[`the rollup plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -8833,21 +8926,36 @@ exports[`the rollup plan breakdown by project, own usage 1`] = `
       FROM (
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($6::text[])) UNION ALL 
+      WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id = ANY($4::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($5::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $6 THEN $7 END,
+    $8::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $9
+  ) = ANY($10::text[])) UNION ALL 
     SELECT (u.day::timestamp AT TIME ZONE 'UTC') AS hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
     FROM usage_daily u
-    WHERE u.day >= $7::date AND u.day < $8::date AND u.organization_numeric_id = ANY($9::int[]) AND u.user_numeric_id = ANY($10::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($11::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($12::text[])) UNION ALL 
+    WHERE u.day >= $11::date AND u.day < $12::date AND u.organization_numeric_id = ANY($13::int[]) AND u.user_numeric_id = ANY($14::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($15::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $16 THEN $17 END,
+    $18::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $19
+  ) = ANY($20::text[])) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $13::timestamptz AND u.hour < $14::timestamptz AND u.organization_numeric_id = ANY($15::int[]) AND u.user_numeric_id = ANY($16::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($17::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE usage_provider = ANY($18::text[]))) u
+      WHERE u.hour >= $21::timestamptz AND u.hour < $22::timestamptz AND u.organization_numeric_id = ANY($23::int[]) AND u.user_numeric_id = ANY($24::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($25::text[])) AND u.inference_provider_id IN (SELECT usage_provider_id FROM usage_provider WHERE COALESCE(
+    CASE WHEN usage_provider ~ $26 THEN $27 END,
+    $28::jsonb ->> regexp_replace(lower(usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $29
+  ) = ANY($30::text[]))) u
       GROUP BY 1
     )
-    SELECT COALESCE(l_project_id.usage_project, $19) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(l_project_id.usage_project, $31) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $20
+    LIMIT $32
   ",
   },
 ]
@@ -9288,6 +9396,10 @@ exports[`the rollup plan table by day, grouped by feature, auto model and infere
       "gas_town",
       "unknown",
       "",
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       "unknown",
       1000,
     ],
@@ -9318,7 +9430,12 @@ exports[`the rollup plan table by day, grouped by feature, auto model and infere
       WHERE u.hour >= $9::timestamptz AND u.hour < $10::timestamptz AND u.organization_numeric_id = ANY($11::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($12::text[]))))) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $13 THEN $14 WHEN $15 THEN $16 WHEN $17 THEN $18 WHEN $19 THEN $20 WHEN $21 THEN $22 WHEN $23 THEN $24 WHEN $25 THEN $26 WHEN $27 THEN $28 WHEN $29 THEN $30 WHEN $31 THEN $32 WHEN $33 THEN $34 WHEN $35 THEN $36 WHEN $37 THEN $38 WHEN $39 THEN $40 WHEN $41 THEN $42 WHEN $43 THEN $44 WHEN $45 THEN $46 WHEN $47 THEN $48 WHEN $49 THEN $50 ELSE l_feature_id.feature END, $51) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $52) AS "dim_autoModel", COALESCE(l_inference_provider_id.usage_provider, $53) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $13 THEN $14 WHEN $15 THEN $16 WHEN $17 THEN $18 WHEN $19 THEN $20 WHEN $21 THEN $22 WHEN $23 THEN $24 WHEN $25 THEN $26 WHEN $27 THEN $28 WHEN $29 THEN $30 WHEN $31 THEN $32 WHEN $33 THEN $34 WHEN $35 THEN $36 WHEN $37 THEN $38 WHEN $39 THEN $40 WHEN $41 THEN $42 WHEN $43 THEN $44 WHEN $45 THEN $46 WHEN $47 THEN $48 WHEN $49 THEN $50 ELSE l_feature_id.feature END, $51) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $52) AS "dim_autoModel", COALESCE(COALESCE(
+    CASE WHEN l_inference_provider_id.usage_provider ~ $53 THEN $54 END,
+    $55::jsonb ->> regexp_replace(lower(l_inference_provider_id.usage_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(l_inference_provider_id.usage_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $56
+  ), $57) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -9330,7 +9447,7 @@ exports[`the rollup plan table by day, grouped by feature, auto model and infere
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id LEFT JOIN usage_provider l_inference_provider_id ON l_inference_provider_id.usage_provider_id = agg.d_inference_provider_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $54
+    LIMIT $58
   ",
   },
 ]
@@ -10756,6 +10873,10 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
       [
         "kilo-auto/balanced",
       ],
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       [
         "acme",
       ],
@@ -10862,15 +10983,20 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
     JOIN organizations o ON o.id = r.organization_id AND COALESCE(o.settings->>'is_sales_demo' = 'true', false)
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
     WHERE r.organization_id = ANY($15::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id = ANY($17::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($18::text[])) AND u.inference_provider = ANY($19::text[])) u
+      WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id = ANY($17::int[]) AND u.auto_model_id IN (SELECT auto_model_id FROM auto_model WHERE auto_model = ANY($18::text[])) AND COALESCE(
+    CASE WHEN u.inference_provider ~ $19 THEN $20 END,
+    $21::jsonb ->> regexp_replace(lower(u.inference_provider), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(u.inference_provider, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $22
+  ) = ANY($23::text[])) u
       GROUP BY 1
     )
-    SELECT COALESCE(agg.d_project_id, $20) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
+    SELECT COALESCE(agg.d_project_id, $24) AS "dim_project", (COALESCE(SUM(agg.cost), 0))::float8 AS value
     FROM agg
     
     GROUP BY 1
     ORDER BY value DESC, 1
-    LIMIT $21
+    LIMIT $25
   ",
   },
 ]
@@ -11231,6 +11357,10 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
       "gas_town",
       "unknown",
       "",
+      "^\\s*private-[a-z0-9]{10}\\s*$",
+      "private",
+      "{"aionlabs":"aionlabs","akashml":"akashml","alibaba":"alibaba","amazonbedrock":"bedrock","ambient":"ambient","antdigital":"antdigital","anthropic":"anthropic","anyscale":"anyscale","azure":"azure","baidu":"baidu","baseten":"baseten","cerebras":"cerebras","chutes":"chutes","claudeonaws":"claudeplatformonaws","cloudflare":"cloudflare","cohere":"cohere","confidentialai":"confidential-ai","coreweave":"coreweave","crusoe":"crusoe","darkbloom":"darkbloom","decart":"decart","deepinfra":"deepinfra","deepseek":"deepseek","dekallm":"dekallm","digitalocean":"digitalocean","doubleword":"doubleword","featherless":"featherless","fireworks":"fireworks","friendli":"friendli","googleaistudio":"google","googlevertex":"google","groq":"groq","hyperbolic":"hyperbolic","inceptron":"inceptron","inferactvllm":"inferact-vllm","inferencenet":"inferencenet","inworld":"inworld","ionet":"ionet","ionstream":"ionstream","juice":"juice","krea":"krea","kt":"kt","liquid":"liquid","makora":"makora","meituan":"meituan","meta":"meta","minimax":"minimax","mistral":"mistral","modal":"modal","modelrun":"modelrun","moonshotai":"moonshotai","morph":"morph","nearai":"nearai","nebius":"nebius","nexagi":"nexagi","nextbit":"nextbit","novita":"novita","nvidia":"nvidia","openinference":"openinference","openai":"openai","ornn":"ornn","parasail":"parasail","paretoinference":"pareto","particleai":"particle","pearlresearch":"pearl-research","perceptron":"perceptron","perplexity":"perplexity","primalabs":"primalabs","primeintellect":"primeintellect","recursive":"recursive","reflection":"reflection","reka":"reka","relace":"relace","river":"river","sailresearch":"sailresearch","sakana":"sakana","sambanova":"sambanova","scaledown":"scaledown","seed":"bytedance","siliconflow":"siliconflow","stealth":"stealth","stepfun":"stepfun","streamlake":"streamlake","subquadratic":"subquadratic","tencent":"tencent","tenstorrent":"tenstorrent","thinkingmachines":"thinkingmachines","tinfoil":"tinfoil","together":"together","typesafe":"typesafe","upstage":"upstage","venice":"venice","wafer":"wafer","xai":"xai","xiaomi":"xiaomi","zai":"zai","ai21":"ai21","arceeai":"arceeai","assemblyai":"assemblyai","atlascloud":"atlascloud","bedrock":"bedrock","blackbox":"blackbox","blackforestlabs":"blackforestlabs","boundless":"boundless","bytedance":"bytedance","byteplus":"byteplus","claudeplatformonaws":"claudeplatformonaws","corethink":"corethink","edenai":"edenai","genlabs":"genlabs","gigapotato":"gigapotato","gmicloud":"gmicloud","google":"google","inception":"inception","mara":"mara","ncompass":"ncompass","openaichatgpt":"openaichatgpt","opencodego":"opencodego","openrouter":"openrouter","orcarouter":"orcarouter","other":"other","pareto":"pareto","particle":"particle","runinfra":"runinfra","runware":"runware","wandb":"wandb","ai21labs":"ai21","blackboxai":"blackbox","claudeaws":"claudeplatformonaws","custom":"other","directbyok":"other","fireworksai":"fireworks","friendliai":"friendli","longcat":"meituan","martian":"stealth","meituanlongcat":"meituan","novitaai":"novita","sakanaai":"sakana","spacexai":"xai","spacexsi":"xai","togetherai":"together","unknown":"unknown","vertex":"google","vertexanthropic":"google","weightsbiases":"wandb","typesafeai":"typesafe"}",
+      "unknown",
       "unknown",
       1000,
     ],
@@ -11337,7 +11467,12 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
       WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NOT NULL AND NOT (u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($17::text[]))))) u
       GROUP BY 1, 2, 3, 4
     )
-    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $18 THEN $19 WHEN $20 THEN $21 WHEN $22 THEN $23 WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 ELSE l_feature_id.feature END, $56) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $57) AS "dim_autoModel", COALESCE(agg.d_inference_provider_id, $58) AS "dim_inferenceProvider", 
+    SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(CASE l_feature_id.feature WHEN $18 THEN $19 WHEN $20 THEN $21 WHEN $22 THEN $23 WHEN $24 THEN $25 WHEN $26 THEN $27 WHEN $28 THEN $29 WHEN $30 THEN $31 WHEN $32 THEN $33 WHEN $34 THEN $35 WHEN $36 THEN $37 WHEN $38 THEN $39 WHEN $40 THEN $41 WHEN $42 THEN $43 WHEN $44 THEN $45 WHEN $46 THEN $47 WHEN $48 THEN $49 WHEN $50 THEN $51 WHEN $52 THEN $53 WHEN $54 THEN $55 ELSE l_feature_id.feature END, $56) AS "dim_feature", COALESCE(l_auto_model_id.auto_model, $57) AS "dim_autoModel", COALESCE(COALESCE(
+    CASE WHEN agg.d_inference_provider_id ~ $58 THEN $59 END,
+    $60::jsonb ->> regexp_replace(lower(agg.d_inference_provider_id), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(agg.d_inference_provider_id, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    $61
+  ), $62) AS "dim_inferenceProvider", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -11349,7 +11484,7 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
     LEFT JOIN feature l_feature_id ON l_feature_id.feature_id = agg.d_feature_id LEFT JOIN auto_model l_auto_model_id ON l_auto_model_id.auto_model_id = agg.d_auto_model_id 
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $59
+    LIMIT $63
   ",
   },
 ]

@@ -5,12 +5,32 @@ import {
   fixtureTool,
 } from '@/components/cloud-agent-next/assistant-ui/__fixtures__/transcript';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
+import type { SessionLogEntry } from '@/lib/code-reviews/session-log';
+import type { StoredMessage } from '@/components/cloud-agent-next/types';
+import {
+  applyWebhookRequestLogsCursor,
+  type WebhookRequestLogsResult,
+  type WebhookRequestLogsSnapshot,
+} from '@/lib/webhook-request-logs-cursor';
 import { WebhookRequestLogs } from './WebhookRequestLogs';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 
-const mockPersonalOptions = jest.fn(() => ({ queryKey: ['personal'] }));
-const mockAdminOptions = jest.fn(() => ({ queryKey: ['admin'] }));
+type QueryOptionsInput = Record<string, unknown>;
+type MockQueryContext = { queryKey: readonly unknown[] };
+
+const mockFetchLogs = jest.fn();
+const mockPersonalOptions = jest.fn((input: QueryOptionsInput) => ({
+  queryKey: ['personal', input] as const,
+  queryFn: (context: MockQueryContext) =>
+    mockFetchLogs((context.queryKey[1] ?? {}) as QueryOptionsInput),
+}));
+const mockAdminOptions = jest.fn((input: QueryOptionsInput) => ({
+  queryKey: ['admin', input] as const,
+  queryFn: (context: MockQueryContext) =>
+    mockFetchLogs((context.queryKey[1] ?? {}) as QueryOptionsInput),
+}));
 const mockUseQuery = jest.fn();
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -20,6 +40,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
   useQuery: (options: unknown) => mockUseQuery(options),
 }));
 
@@ -48,9 +69,56 @@ function render(props: Partial<React.ComponentProps<typeof WebhookRequestLogs>> 
   );
 }
 
+function storedMessage(id: string, text: string): StoredMessage {
+  return {
+    info: {
+      id,
+      role: 'assistant',
+      sessionID: 'ses_fixture',
+      parentID: 'user-1',
+      time: { created: 1, completed: 2 },
+      modelID: 'fixture',
+      providerID: 'fixture',
+      mode: 'code',
+      agent: 'code',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+    parts: [{ id: `part-${id}`, sessionID: 'ses_fixture', messageID: id, type: 'text', text }],
+  };
+}
+
+function logEntry(message: string): SessionLogEntry {
+  return { timestamp: '2026-01-01T00:00:00.000Z', eventType: 'info', message };
+}
+
+function logsSnapshot(
+  messages: StoredMessage[],
+  logs: SessionLogEntry[]
+): WebhookRequestLogsSnapshot {
+  return {
+    logs,
+    transcript: { version: 'v2', messages },
+    processStatus: 'inprogress',
+    logsReady: true,
+  };
+}
+
+function capturedQueryOptions() {
+  return mockUseQuery.mock.calls.at(-1)?.[0] as {
+    queryKey: readonly unknown[];
+    queryFn: (context: {
+      queryKey: readonly unknown[];
+      client: QueryClient;
+    }) => Promise<WebhookRequestLogsResult>;
+  };
+}
+
 beforeEach(() => {
   Object.assign(globalThis, { React });
   jest.clearAllMocks();
+  mockFetchLogs.mockReset();
   mockUseQuery.mockReturnValue({
     data: { logs: [], processStatus: 'captured', logsReady: false },
     isLoading: false,
@@ -77,6 +145,166 @@ it('uses the separately authorized admin endpoint', () => {
     scope: 'user',
     userId: 'owner',
   });
+  expect(mockPersonalOptions).not.toHaveBeenCalled();
+});
+
+it('reads the cached cursor from the query cache and merges incremental deltas', async () => {
+  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const messages = [storedMessage('m1', 'one'), storedMessage('m2', 'two')];
+  const logs = [logEntry('one'), logEntry('two')];
+  const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
+  const appended = storedMessage('m3', 'three');
+  const appendedMessages = [storedMessage('m1', 'one'), storedMessage('m2', 'two'), appended];
+  const appendedLogs = [logEntry('one'), logEntry('two'), logEntry('three')];
+  const delta = applyWebhookRequestLogsCursor(
+    logsSnapshot(appendedMessages, appendedLogs),
+    initial.nextCursor
+  );
+  expect(delta).toMatchObject({ incremental: true, fromIndex: 2, logFromIndex: 2 });
+
+  mockFetchLogs.mockResolvedValueOnce(initial).mockResolvedValueOnce(delta);
+  render({ organizationId: 'org' });
+  const options = capturedQueryOptions();
+  expect(options.queryKey).toEqual(['personal', baseInput]);
+
+  const client = new QueryClient();
+  const context = { queryKey: options.queryKey, client };
+
+  const first = await options.queryFn(context);
+  expect(mockFetchLogs).toHaveBeenLastCalledWith(baseInput);
+  expect(first.transcript?.messages).toEqual(messages);
+  client.setQueryData(options.queryKey, first);
+
+  const second = await options.queryFn(context);
+  expect(mockFetchLogs).toHaveBeenLastCalledWith({
+    ...baseInput,
+    cursor: initial.nextCursor,
+  });
+  expect(second).not.toBe(first);
+  expect(second.transcript?.messages).toEqual(appendedMessages);
+  expect(second.transcript?.messages[0]).toBe(first.transcript?.messages[0]);
+  expect(second.transcript?.messages[1]).toBe(first.transcript?.messages[1]);
+  expect(second.transcript?.messages[2]).toBe(appended);
+  expect(second.logs[0]).toBe(first.logs[0]);
+  expect(second.logs[1]).toBe(first.logs[1]);
+  expect(second.logs[2]).toBe(appendedLogs[2]);
+  client.setQueryData(options.queryKey, second);
+  const cachedSecond = client.getQueryData<WebhookRequestLogsResult>(options.queryKey);
+  expect(cachedSecond).toBeDefined();
+
+  const unchanged = applyWebhookRequestLogsCursor(
+    logsSnapshot(appendedMessages, appendedLogs),
+    second.nextCursor
+  );
+  expect(unchanged).toMatchObject({ incremental: true, fromIndex: 3, logFromIndex: 3 });
+  mockFetchLogs.mockResolvedValueOnce(unchanged);
+  expect(await options.queryFn(context)).toBe(cachedSecond);
+
+  mockUseQuery.mockReturnValue({
+    data: second,
+    isLoading: false,
+    isFetching: false,
+    refetch: jest.fn(),
+  });
+  render({ organizationId: 'org' });
+  expect(capturedQueryOptions().queryKey).toEqual(['personal', baseInput]);
+});
+
+it('does not send a stale cursor after the cached snapshot is evicted', async () => {
+  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const initial = applyWebhookRequestLogsCursor(
+    logsSnapshot([storedMessage('m1', 'one'), storedMessage('m2', 'two')], [logEntry('one')])
+  );
+  const freshMessages = [
+    storedMessage('m1', 'one'),
+    storedMessage('m2', 'two'),
+    storedMessage('m3', 'three'),
+  ];
+  const freshLogs = [logEntry('one'), logEntry('two'), logEntry('three')];
+  const freshFull = applyWebhookRequestLogsCursor(logsSnapshot(freshMessages, freshLogs));
+  mockFetchLogs.mockImplementation(async (input: QueryOptionsInput) => {
+    if (typeof input.cursor === 'string') {
+      return applyWebhookRequestLogsCursor(logsSnapshot(freshMessages, freshLogs), input.cursor);
+    }
+    return freshFull;
+  });
+
+  render({ organizationId: 'org' });
+  const options = capturedQueryOptions();
+  const client = new QueryClient();
+  client.setQueryData(options.queryKey, initial);
+  client.removeQueries({ queryKey: options.queryKey });
+  mockFetchLogs.mockClear();
+
+  const result = await options.queryFn({ queryKey: options.queryKey, client });
+  expect(mockFetchLogs).toHaveBeenCalledTimes(1);
+  expect(mockFetchLogs.mock.calls[0]?.[0]).toEqual(baseInput);
+  expect(result).toBe(freshFull);
+  expect(result.transcript?.messages).toEqual(freshMessages);
+});
+
+it('refetches a full snapshot when an incremental delta cannot be merged', async () => {
+  const baseInput = { triggerId: 'trigger', requestId: 'request', organizationId: 'org' };
+  const messages = [storedMessage('m1', 'one'), storedMessage('m2', 'two')];
+  const logs = [logEntry('one'), logEntry('two')];
+  const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
+  const freshMessages = [...messages, storedMessage('m3', 'three')];
+  const freshLogs = [...logs, logEntry('three')];
+  const delta = applyWebhookRequestLogsCursor(
+    logsSnapshot(freshMessages, freshLogs),
+    initial.nextCursor
+  );
+  const freshFull = applyWebhookRequestLogsCursor(logsSnapshot(freshMessages, freshLogs));
+  mockFetchLogs.mockResolvedValueOnce({ ...delta, fromIndex: -1, logFromIndex: -1 });
+  mockFetchLogs.mockResolvedValueOnce(freshFull);
+
+  render({ organizationId: 'org' });
+  const options = capturedQueryOptions();
+  const client = new QueryClient();
+  client.setQueryData(options.queryKey, initial);
+
+  const result = await options.queryFn({ queryKey: options.queryKey, client });
+  expect(mockFetchLogs).toHaveBeenNthCalledWith(1, {
+    ...baseInput,
+    cursor: initial.nextCursor,
+  });
+  expect(mockFetchLogs).toHaveBeenNthCalledWith(2, baseInput);
+  expect(result).toBe(freshFull);
+  expect(result.transcript?.messages).toEqual(freshMessages);
+});
+
+it('reads the cursor for the admin endpoint from its own cached snapshot', async () => {
+  const baseAdminInput = {
+    triggerId: 'trigger',
+    requestId: 'request',
+    scope: 'organization',
+    organizationId: 'org',
+  };
+  const messages = [storedMessage('m1', 'one')];
+  const logs = [logEntry('one')];
+  const initial = applyWebhookRequestLogsCursor(logsSnapshot(messages, logs));
+  const appended = storedMessage('m2', 'two');
+  const delta = applyWebhookRequestLogsCursor(
+    logsSnapshot([...messages, appended], [...logs, logEntry('two')]),
+    initial.nextCursor
+  );
+  mockFetchLogs.mockResolvedValueOnce(initial).mockResolvedValueOnce(delta);
+
+  render({ adminScope: { scope: 'organization', organizationId: 'org' } });
+  const options = capturedQueryOptions();
+  expect(options.queryKey).toEqual(['admin', baseAdminInput]);
+  expect(mockPersonalOptions).not.toHaveBeenCalled();
+
+  const client = new QueryClient();
+  const context = { queryKey: options.queryKey, client };
+  client.setQueryData(options.queryKey, await options.queryFn(context));
+  const result = await options.queryFn(context);
+
+  expect(mockFetchLogs).toHaveBeenLastCalledWith({
+    ...baseAdminInput,
+    cursor: initial.nextCursor,
+  });
+  expect(result.transcript?.messages).toEqual([...messages, appended]);
   expect(mockPersonalOptions).not.toHaveBeenCalled();
 });
 

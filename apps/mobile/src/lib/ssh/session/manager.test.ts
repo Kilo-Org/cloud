@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers auth-boundary decisions across session operations. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -9,6 +10,8 @@ import {
   endShell,
   openSession,
   resumeSshSessions,
+  submitPassphrase,
+  submitPassword,
   submitPrompts,
 } from './manager';
 import { clearSshSessionOwner, setActiveSshAccountUserId } from './owner';
@@ -320,5 +323,28 @@ describe('account boundary guards in SSH session manager', () => {
     state.stillOpen.mockReturnValue(false);
     resumeSshSessions();
     expect(state.attempt).not.toHaveBeenCalled();
+  });
+
+  it('guards password and passphrase submission across auth boundaries', () => {
+    const entry = sessionEntry();
+    entry.authHostId = 'host';
+    state.signOutActive = true;
+    setSignOutActive(true);
+    submitPassword('session', 'secret');
+    submitPassphrase('session', 'passphrase');
+    expect([entry.passwords.size, entry.passphrase]).toEqual([0, null]);
+    expect(state.attempt).not.toHaveBeenCalled();
+    state.signOutActive = false;
+    setSignOutActive(false);
+    state.stillOpen.mockReturnValue(false);
+    submitPassword('session', 'secret');
+    submitPassphrase('session', 'passphrase');
+    expect([entry.passwords.size, entry.passphrase]).toEqual([0, null]);
+    expect(state.attempt).not.toHaveBeenCalled();
+    state.stillOpen.mockReturnValue(true);
+    submitPassword('session', 'secret');
+    submitPassphrase('session', 'passphrase');
+    expect([entry.passwords.get('host'), entry.passphrase]).toEqual(['secret', 'passphrase']);
+    expect(state.attempt).toHaveBeenCalledTimes(2);
   });
 });

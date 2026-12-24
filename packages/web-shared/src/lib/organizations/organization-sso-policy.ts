@@ -6,7 +6,16 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  buildSsoAuthoritiesByDomain,
+  collectOrganizationSsoDomains,
+  liveSsoDomainClaimPredicate,
+  loadLiveDomainAuthorities,
+  organizationSsoAuthorityRowsSql,
+  organizationSsoDomainsSql,
+  ssoDomainClaimProjection,
+} from '@kilocode/worker-utils/organization-sso';
 import { and, eq, inArray, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -64,49 +73,11 @@ const parentAuthorityVersions = alias(
   'sso_policy_parent_authority_versions'
 );
 
-function domainClaimProjection() {
-  return {
-    id: organizations.id,
-    domain: organization_sso_domains.domain,
-    matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
-    parentOrganizationId: organizations.parent_organization_id,
-    workosOrganizationId: organizations.external_org_id,
-  };
-}
-
-function liveDomainClaimPredicate(domains: readonly string[]) {
-  return and(
-    inArray(organization_sso_domains.domain, [...domains]),
-    isNull(organizations.deleted_at)
-  );
-}
-
 function organizationStreamVersionJoin(
   table: typeof uts_web_authority_versions | typeof parentAuthorityVersions,
   organizationId: SQLWrapper
 ) {
   return and(eq(table.stream, 'organization'), sql`${table.subject} = ${organizationId}::text`);
-}
-
-/**
- * The live organization claims for each of the given normalized domains. A
- * domain is unique in `organization_sso_domains`, so it normally maps to one
- * row; the caller still groups the rows by domain and lets
- * `decideDomainAuthority` judge each group.
- */
-async function loadLiveDomainAuthorities(
-  domains: readonly string[],
-  dbOrTx: DrizzleConnection
-): Promise<SsoAuthorityRow[]> {
-  if (domains.length === 0) {
-    return [];
-  }
-
-  return dbOrTx
-    .select(domainClaimProjection())
-    .from(organization_sso_domains)
-    .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(liveDomainClaimPredicate(domains));
 }
 
 async function resolveAuthorityForNormalizedDomain(
@@ -194,7 +165,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
 
   const rows = await dbOrTx
     .select({
-      ...domainClaimProjection(),
+      ...ssoDomainClaimProjection(),
       orgName: organizations.name,
       sourceVersion: uts_web_authority_versions.source_version,
     })
@@ -204,7 +175,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
       uts_web_authority_versions,
       organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
     )
-    .where(liveDomainClaimPredicate([normalizedDomain]));
+    .where(liveSsoDomainClaimPredicate([normalizedDomain]));
 
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
@@ -262,7 +233,7 @@ export async function resolveSsoAuthoritiesForDomains(
   }
   if (rawByNormalized.size === 0) return authorities;
 
-  const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
+  const rows = await loadLiveDomainAuthorities(dbOrTx, [...rawByNormalized.keys()]);
   // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
   // matched with, so a database case mapping that differs from the JavaScript one cannot split
   // or merge authorities that this read answered for.
@@ -279,91 +250,6 @@ export async function resolveSsoAuthoritiesForDomains(
   return authorities;
 }
 
-function organizationDomains(organizationId: SQLWrapper) {
-  return sql<
-    string[]
-  >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
-}
-
-/**
- * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. The requested
- * domains drive the read and are matched against the stored unique `domain`
- * values directly (the table's normalized check guarantees they are already
- * lowercased), so the authority lookup uses `UQ_organization_sso_domains_domain`
- * and skips the authority table when the organization has no domains.
- * `loadOrganizationSsoInput` buckets on each authority's database-lowercased
- * domain and falls back to `loadLiveDomainAuthorities` when normalization changes
- * the stored value.
- */
-function organizationAuthorityRows(organizationId: SQLWrapper) {
-  return sql<SsoAuthorityRow[]>`COALESCE((
-    SELECT jsonb_agg(jsonb_build_object(
-      'id', authority_org.id,
-      'domain', claimed.domain,
-      'matchedDomain', lower(claimed.domain),
-      'parentOrganizationId', authority_org.parent_organization_id,
-      'workosOrganizationId', authority_org.external_org_id
-    ))
-    FROM (
-      SELECT DISTINCT requested_domain.domain
-      FROM ${organization_sso_domains} requested_domain
-      WHERE requested_domain.organization_id = ${organizationId}
-        OR requested_domain.organization_id = (
-          SELECT requested_org.parent_organization_id
-          FROM ${organizations} requested_org
-          WHERE requested_org.id = ${organizationId}
-        )
-    ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
-    INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
-    WHERE authority_org.deleted_at IS NULL
-  ), '[]'::jsonb)`;
-}
-
-type OrganizationDomainSource = Pick<OrganizationSsoRow, 'domains' | 'parentDomains'> & {
-  authorityRows: readonly SsoAuthorityRow[];
-};
-
-function organizeOrganizationDomains(rows: readonly OrganizationDomainSource[]) {
-  const normalizedDomains = new Set<string>();
-  const edgeNormalizedDomains = new Set<string>();
-  for (const organization of rows) {
-    for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
-      const domain = normalizeSsoDomain(rawDomain);
-      if (!domain) continue;
-      normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. Any stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
-    }
-  }
-  return { normalizedDomains, edgeNormalizedDomains };
-}
-
-function buildAuthoritiesByDomain(
-  rows: readonly Pick<OrganizationDomainSource, 'authorityRows'>[],
-  normalizedDomains: ReadonlySet<string>,
-  fallbackRows: readonly SsoAuthorityRow[]
-): Map<string, SsoAuthorityRow[]> {
-  const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
-  const seenAuthorityDomains = new Set<string>();
-  const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
-    if (seenAuthorityDomains.has(authority.domain)) return;
-    seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
-    matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
-  };
-  for (const row of rows) {
-    for (const authority of row.authorityRows) addAuthority(authority);
-  }
-  for (const authority of fallbackRows) addAuthority(authority);
-  return authoritiesByDomain;
-}
-
 async function loadOrganizationSsoInput(
   organizationIds: readonly string[],
   dbOrTx: DrizzleConnection
@@ -372,27 +258,27 @@ async function loadOrganizationSsoInput(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
+      domains: organizationSsoDomainsSql(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizations.id,
       parentDeletedAt: parentOrganizations.deleted_at,
-      parentDomains: organizationDomains(parentOrganizations.id),
+      parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
-      authorityRows: organizationAuthorityRows(organizations.id),
+      authorityRows: organizationSsoAuthorityRowsSql(organizations.id),
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
     .where(inArray(organizations.id, [...organizationIds]));
 
   const { normalizedDomains, edgeNormalizedDomains } =
-    organizeOrganizationDomains(rawOrganizationRows);
+    collectOrganizationSsoDomains(rawOrganizationRows);
   const fallbackRows =
     edgeNormalizedDomains.size > 0
-      ? await loadLiveDomainAuthorities([...edgeNormalizedDomains], dbOrTx)
+      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains])
       : [];
-  const authoritiesByDomain = buildAuthoritiesByDomain(
+  const authoritiesByDomain = buildSsoAuthoritiesByDomain(
     rawOrganizationRows,
     normalizedDomains,
     fallbackRows
@@ -435,15 +321,15 @@ async function loadOrganizationSsoSnapshotRow(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      domains: organizationDomains(organizations.id),
+      domains: organizationSsoDomainsSql(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizations.id,
       parentDeletedAt: parentOrganizations.deleted_at,
-      parentDomains: organizationDomains(parentOrganizations.id),
+      parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
-      authorityRows: organizationAuthorityRows(organizations.id),
+      authorityRows: organizationSsoAuthorityRowsSql(organizations.id),
       name: organizations.name,
       parentName: parentOrganizations.name,
       sourceVersion: uts_web_authority_versions.source_version,
@@ -479,18 +365,18 @@ async function snapshotFromRow(
   }
 
   const rows = [row];
-  const { normalizedDomains, edgeNormalizedDomains } = organizeOrganizationDomains(rows);
+  const { normalizedDomains, edgeNormalizedDomains } = collectOrganizationSsoDomains(rows);
   if (edgeNormalizedDomains.size > 0 && !insideTransaction) {
     return RETRY_ORGANIZATION_SSO_SNAPSHOT;
   }
   const fallbackRows =
     edgeNormalizedDomains.size > 0
-      ? await loadLiveDomainAuthorities([...edgeNormalizedDomains], dbOrTx)
+      ? await loadLiveDomainAuthorities(dbOrTx, [...edgeNormalizedDomains])
       : [];
   const policy = decideOrganizationSsoPolicy(
     {
       organizationsById: new Map([[row.id, row]]),
-      authoritiesByDomain: buildAuthoritiesByDomain(rows, normalizedDomains, fallbackRows),
+      authoritiesByDomain: buildSsoAuthoritiesByDomain(rows, normalizedDomains, fallbackRows),
     },
     row.id
   );

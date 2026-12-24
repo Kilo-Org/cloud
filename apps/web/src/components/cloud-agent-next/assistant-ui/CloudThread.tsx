@@ -150,12 +150,14 @@ export function CloudReadOnlyThread({
   messages,
   isStreaming = false,
   messageGroups,
+  groupingMode,
   presentationMode = 'historical',
   ...props
 }: CloudThreadProps & {
   messages: readonly StoredMessage[];
   isStreaming?: boolean;
   messageGroups?: readonly (readonly StoredMessage[])[];
+  groupingMode?: 'consecutive-assistant';
 }) {
   return (
     <ReadOnlyCloudAgentBoundary>
@@ -163,8 +165,10 @@ export function CloudReadOnlyThread({
         projection={{
           messages,
           isStreaming,
+          groupingMode,
           messageGroups:
-            messageGroups ?? (props.child ? messages.map(message => [message]) : undefined),
+            messageGroups ??
+            (props.child && !groupingMode ? messages.map(message => [message]) : undefined),
         }}
         state={{
           isLoading: false,

@@ -1,11 +1,43 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
-import { recordOrganizationConsumption } from './organization-consumption';
+import {
+  ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN,
+  ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX,
+  excludeOrganizationConsumptionTransactionsSql,
+  isOrganizationConsumptionCreditCategory,
+  recordOrganizationConsumption,
+} from './organization-consumption';
 import type { OrganizationTransaction } from './organization-usage';
 
 const dialect = new PgDialect();
 const compiledSql = (query: SQL) => dialect.sqlToQuery(query).sql;
+
+describe('organization consumption credit category filter', () => {
+  it('exposes one canonical prefix for source identities and category matching', () => {
+    expect(ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX).toBe('kpo:consumption:');
+    expect(ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN).toBe(
+      `${ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX}%`
+    );
+    expect(isOrganizationConsumptionCreditCategory('kpo:consumption:models')).toBe(true);
+    expect(
+      isOrganizationConsumptionCreditCategory(
+        `${ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX}ai-gateway:request`
+      )
+    ).toBe(true);
+    expect(isOrganizationConsumptionCreditCategory('purchase')).toBe(false);
+    expect(isOrganizationConsumptionCreditCategory(null)).toBe(false);
+    expect(isOrganizationConsumptionCreditCategory(undefined)).toBe(false);
+  });
+
+  it('excludes consumption categories in SQL while keeping NULL categories visible', () => {
+    const query = excludeOrganizationConsumptionTransactionsSql();
+    const rendered = dialect.sqlToQuery(query);
+
+    expect(rendered.sql).toBe('(credit_category is null or credit_category not like $1)');
+    expect(rendered.params).toEqual([ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN]);
+  });
+});
 
 const baseInput = {
   organizationId: '11111111-1111-4111-8111-111111111111',

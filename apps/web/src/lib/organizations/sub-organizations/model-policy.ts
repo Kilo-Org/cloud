@@ -11,6 +11,7 @@ import { computeModelAllowList, getCatalogModelIds } from '@/lib/organizations/m
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
   readModelAllowList,
 } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
@@ -280,7 +281,7 @@ async function calculateOrganizationCeilingAccess(
 ): Promise<CatalogAccess> {
   const access = await calculateCatalogAccess(organization, DEFAULT_GROUP_POLICIES, catalog);
   const settings = OrganizationSettingsSchema.parse(organization.settings);
-  if (organization.plan !== 'enterprise' || settings.provider_allow_list === undefined) {
+  if (!hasEnforcedModelRestrictions(organization) || settings.provider_allow_list === undefined) {
     return { models: access.models, providers: new Set(catalog.providerSlugs) };
   }
   const providerCeiling = new Set(normalizeInferenceProviderIds(settings.provider_allow_list));
@@ -309,7 +310,7 @@ function summarizeOrganization(params: {
   }>;
 }): OrganizationModelPolicySummary {
   const settings = OrganizationSettingsSchema.parse(params.organization.settings);
-  const enforced = params.organization.plan === 'enterprise';
+  const enforced = hasEnforcedModelRestrictions(params.organization);
   const stored = readModelAllowList(settings);
   const allowed = stored ? new Set(stored.map(normalizeModelId)) : null;
   const configuredIds = allowed ? [...allowed].sort() : null;

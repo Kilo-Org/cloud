@@ -51,6 +51,8 @@ export type CloudProjectionInput = {
   messages: readonly StoredMessage[];
   /** Explicit groups preserve historical and nested consumer presentation. */
   messageGroups?: readonly (readonly StoredMessage[])[];
+  /** Consecutive-assistant grouping skips user/parent/commit barriers. */
+  groupingMode?: 'consecutive-assistant';
   isStreaming: boolean;
   pendingMessages?: ReadonlyMap<string, MessageDeliveryState>;
   sendingMessageIds?: ReadonlySet<string>;

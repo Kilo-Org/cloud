@@ -221,6 +221,31 @@ describe('buildHomeWidgetResponseForUser', () => {
       warn.mockRestore();
     });
 
+    it('reuses the listed runtime id without querying cli_sessions_v2 for the front approval', async () => {
+      const front = { ...permissionRows[2]!, cloudAgentSessionId: CLOUD_SESSION };
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [permissionRows[0]!, permissionRows[1]!, front],
+      });
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(db.select).not.toHaveBeenCalled();
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_oldest_permission',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.details.approvalKey).toBe(KEY);
+    });
+
     it('asks for no identity when the approvable row is a remote CLI session', async () => {
       mockedListActiveSessions.mockResolvedValue({ sessions: permissionRows });
       limit.mockResolvedValue([{ cloudAgentSessionId: null }]);

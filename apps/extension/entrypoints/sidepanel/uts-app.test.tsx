@@ -716,10 +716,24 @@ describe('UTS panel account lifecycle', () => {
     const heading = await screen.findByRole('heading', { name: 'Sign in to Kilo' });
     const card = screen.getByRole('region', { name: 'Sign in to Kilo' });
     expect(heading).toBeTruthy();
+    expect(heading.className).toContain('type-title');
     expect(card.className).toContain('bg-surface-raised');
     expect(card.className).toContain('border-border');
     expect(card.className).toContain('rounded-xl');
     expect(card.className).toContain('p-6');
+    expect(card.className).toContain('max-w-[400px]');
+    expect(card.className).not.toContain('max-w-[360px]');
+    expect(card.className).not.toContain('max-w-sm');
+    const scrollContainer = card.parentElement;
+    expect(scrollContainer?.className).toContain('overflow-y-auto');
+    expect(scrollContainer?.className).toContain('px-4');
+    expect(scrollContainer?.className).toContain('pt-4');
+    expect(scrollContainer?.className).toContain('pb-10');
+    expect(scrollContainer?.className).toContain('sm:px-6');
+    expect(scrollContainer?.className).toContain('sm:pt-6');
+    expect(scrollContainer?.className).toContain('sm:pb-12');
+    expect(card.className).toContain('m-auto');
+    expect(screen.queryByText('Kilo browser extension')).toBeNull();
     expect(
       screen.getByText(
         'Inspect the active tab, run approval-gated workflows, and continue in Cloud Agent sessions.'
@@ -731,6 +745,8 @@ describe('UTS panel account lifecycle', () => {
     expect(signIn.className).toContain('text-brand-primary-foreground');
     expect(signIn.className).toContain('hover:bg-brand-primary-hover');
     expect(signIn.className).toContain('min-h-11');
+    expect(signIn.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(signIn.querySelector('svg')?.getAttribute('class')).toContain('size-4');
     const status = screen.getByRole('status');
     expect(status.textContent).toContain('Sign in to Kilo');
     expect(status.getAttribute('aria-live')).toBe('polite');
@@ -744,8 +760,16 @@ describe('UTS panel account lifecycle', () => {
 
     await screen.findByRole('heading', { name: 'Sign in to Kilo' });
     const cues = screen.getByRole('list', { name: 'Kilo browser capabilities' });
-    expect(cues.className).toContain('border-t');
-    expect(cues.className).toContain('border-border');
+    expect(cues.className).toContain('gap-3');
+    const capabilityBand = cues.parentElement;
+    expect(capabilityBand?.className).toContain('bg-surface-inset');
+    expect(capabilityBand?.className).toContain('border-y');
+    expect(capabilityBand?.className).toContain('border-border');
+    expect(capabilityBand?.className).toContain('-mx-6');
+    expect(capabilityBand?.className).toContain('px-6');
+    expect(capabilityBand?.className).toContain('py-4');
+    expect(capabilityBand?.className).not.toContain('rounded');
+    expect(screen.getByText('What you can do').className).toContain('type-eyebrow');
     expect(cues.querySelectorAll('li')).toHaveLength(3);
     expect(cues.textContent).toContain('Inspect the active tab in safe read-only mode');
     expect(cues.textContent).toContain('Run reusable site workflows with approval');
@@ -753,7 +777,14 @@ describe('UTS panel account lifecycle', () => {
     expect(
       Array.from(cues.querySelectorAll('svg'), icon => icon.getAttribute('aria-hidden'))
     ).toStrictEqual(['true', 'true', 'true']);
+    expect(cues.querySelectorAll('li > svg')).toHaveLength(3);
+    expect(
+      Array.from(cues.querySelectorAll('li > svg'), icon =>
+        icon.classList.contains('text-foreground')
+      )
+    ).toStrictEqual([true, true, true]);
     expect(cues.closest('[role="status"]')).toBeNull();
+    expect(capabilityBand?.closest('[role="status"]')).toBeNull();
 
     const expectation = screen.getByText(
       'Sign-in opens a browser window and returns you to the side panel when complete.'
@@ -762,6 +793,43 @@ describe('UTS panel account lifecycle', () => {
     expect(screen.getByRole('button', { name: 'Sign in with Kilo' }).textContent).toBe(
       'Sign in with Kilo'
     );
+  });
+
+  it('keeps one compact onboarding card, capability band, and primary action across resting, authorizing, and error phases', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    const pendingSignIn = Promise.withResolvers<unknown>();
+    renderApp();
+
+    const restingCard = await screen.findByRole('region', { name: 'Sign in to Kilo' });
+    expect(restingCard.className).toContain('max-w-[400px]');
+    expect(screen.getByRole('heading', { name: 'Sign in to Kilo' }).className).toContain(
+      'type-title'
+    );
+    expect(screen.getByText('What you can do').className).toContain('type-eyebrow');
+    const signIn = screen.getByRole('button', { name: 'Sign in with Kilo' });
+    expect(signIn.className).toContain('min-h-11');
+    expect(signIn.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect([...restingCard.querySelectorAll('.bg-brand-primary')]).toStrictEqual([signIn]);
+
+    state.session = pendingSignIn.promise;
+    fireEvent.click(signIn);
+    const authorizing = await screen.findByRole('status');
+    expect(authorizing.textContent).toContain('Complete sign in');
+    expect(screen.getByRole('region', { name: 'Complete sign in' })).toBe(restingCard);
+    expect(screen.queryByRole('list', { name: 'Kilo browser capabilities' })).toBeNull();
+    expect(restingCard.querySelectorAll('.bg-brand-primary')).toHaveLength(0);
+
+    pendingSignIn.resolve({ kind: 'signedOut', reason: 'browser' });
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      'Browser sign-in did not complete. Close the sign-in window and try again.'
+    );
+    expect(screen.getByRole('region', { name: 'Sign in to Kilo' })).toBe(restingCard);
+    expect(screen.queryByRole('list', { name: 'Kilo browser capabilities' })).toBeNull();
+    const retrySignIn = screen.getByRole('button', { name: 'Sign in with Kilo' });
+    expect(retrySignIn.className).toContain('min-h-11');
+    expect([...restingCard.querySelectorAll('.bg-brand-primary')]).toStrictEqual([retrySignIn]);
   });
 
   it('keeps one persistent live region from the resting card through authorizing', async () => {

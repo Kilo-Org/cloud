@@ -108,6 +108,7 @@ import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
+import { inferenceProviderDisplayLabel } from './inference-provider-labels';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 
 /**
@@ -500,8 +501,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       ['mode', 'exclude', filters.excludedModes],
       ['user', 'include', filters.userIds],
       ['user', 'exclude', filters.excludedUserIds],
-      ['provider', 'include', filters.providers],
-      ['provider', 'exclude', filters.excludedProviders],
+      ['inferenceProvider', 'include', filters.inferenceProviders],
+      ['inferenceProvider', 'exclude', filters.excludedInferenceProviders],
       ['project', 'include', filters.projects],
       ['project', 'exclude', filters.excludedProjects],
     ] as const) {
@@ -573,6 +574,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
+      if (dim === 'inferenceProvider') return inferenceProviderDisplayLabel(value);
       return value;
     },
     [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
@@ -1279,6 +1281,7 @@ function UsageDetailedReport({
     if (splitByDimension === 'feature') return featureLabelFor;
     if (splitByDimension === 'mode') return modeLabelFor;
     if (splitByDimension === 'project') return projectLabelFor;
+    if (splitByDimension === 'inferenceProvider') return inferenceProviderDisplayLabel;
     return identityLabelFor;
   }, [splitByDimension, userDimensionLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]);
   const tableUserLabelFor = tableGroupBy.includes('user')
@@ -1290,6 +1293,7 @@ function UsageDetailedReport({
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
+      if (dim === 'inferenceProvider') return inferenceProviderDisplayLabel(value);
       return value;
     },
     [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
@@ -1673,8 +1677,8 @@ function keyFor(dimension: Dimension, direction: FilterDirection): keyof UsageFi
       return direction === 'include' ? 'modes' : 'excludedModes';
     case 'user':
       return direction === 'include' ? 'userIds' : 'excludedUserIds';
-    case 'provider':
-      return direction === 'include' ? 'providers' : 'excludedProviders';
+    case 'inferenceProvider':
+      return direction === 'include' ? 'inferenceProviders' : 'excludedInferenceProviders';
     case 'project':
       return direction === 'include' ? 'projects' : 'excludedProjects';
   }

@@ -17,7 +17,10 @@ import {
   type OrganizationGuardrail,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -33,6 +36,7 @@ import {
   browseMcpCatalog,
   findMcpCatalogMatch,
   resolveMcpCatalogItem,
+  type McpCatalogItem,
   type McpCatalogSource,
 } from '@/lib/organizations/guardrails/catalog';
 import {
@@ -58,6 +62,9 @@ import { isUniqueViolation } from '@/lib/db-errors';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
 
+/** Caps one addMany batch's catalog lookups well below the tRPC route's 800s maxDuration. */
+const CATALOG_LOOKUP_BUDGET_MS = 120_000;
+
 /** Serializes guardrail creation per organization so the count/insert cap check is atomic. */
 export function organizationGuardrailLockKey(organizationId: string): string {
   return `organization-guardrails:${organizationId}`;
@@ -72,7 +79,7 @@ const VersionSpecInputSchema = z.string().max(MAX_SEMVER_LENGTH).nullable().opti
 
 const GuardrailIdInputSchema = OrganizationIdInputSchema.extend({ guardrailId: z.uuid() });
 
-const AddFromRegistryInputSchema = OrganizationIdInputSchema.extend({
+const AddFromRegistryFields = {
   type: z.literal('mcp'),
   source: McpCatalogSourceSchema,
   sourceId: z.string().min(1).max(300),
@@ -80,9 +87,9 @@ const AddFromRegistryInputSchema = OrganizationIdInputSchema.extend({
   versionSpec: VersionSpecInputSchema,
   /** Transitional alias for clients deployed before version ranges. */
   minVersion: VersionSpecInputSchema,
-});
+};
 
-const AddCustomInputSchema = OrganizationIdInputSchema.extend({
+const AddCustomFields = {
   type: z.literal('mcp'),
   source: z.literal('custom'),
   name: GuardrailNameSchema.optional(),
@@ -90,13 +97,27 @@ const AddCustomInputSchema = OrganizationIdInputSchema.extend({
   versionSpec: VersionSpecInputSchema,
   /** Transitional alias for clients deployed before version ranges. */
   minVersion: VersionSpecInputSchema,
-});
+};
+
+const AddFromRegistryInputSchema = OrganizationIdInputSchema.extend(AddFromRegistryFields);
+
+const AddCustomInputSchema = OrganizationIdInputSchema.extend(AddCustomFields);
 
 const AddInputSchema = z.discriminatedUnion('source', [
   AddFromRegistryInputSchema.extend({ source: z.literal('kilo_marketplace') }),
   AddFromRegistryInputSchema.extend({ source: z.literal('mcp_registry') }),
   AddCustomInputSchema,
 ]);
+
+const AddManyItemSchema = z.discriminatedUnion('source', [
+  z.object(AddFromRegistryFields).extend({ source: z.literal('kilo_marketplace') }),
+  z.object(AddFromRegistryFields).extend({ source: z.literal('mcp_registry') }),
+  z.object(AddCustomFields),
+]);
+
+const AddManyInputSchema = OrganizationIdInputSchema.extend({
+  items: z.array(z.unknown()).min(1).max(MAX_ORGANIZATION_GUARDRAILS),
+});
 
 type Actor = { id: string; google_user_email: string; google_user_name: string };
 
@@ -251,24 +272,37 @@ async function resolveAddInput(input: z.infer<typeof AddInputSchema>): Promise<{
   };
 }
 
-async function loadCatalogItem(source: McpCatalogSource, sourceId: string) {
-  let item;
+type CatalogResolution =
+  | { kind: 'ok'; item: McpCatalogItem }
+  | { kind: 'missing' }
+  | { kind: 'unavailable'; error: unknown };
+
+async function resolveCatalogItem(
+  source: McpCatalogSource,
+  sourceId: string
+): Promise<CatalogResolution> {
   try {
-    item = await resolveMcpCatalogItem({ source, sourceId });
+    const item = await resolveMcpCatalogItem({ source, sourceId });
+    return item ? { kind: 'ok', item } : { kind: 'missing' };
   } catch (error) {
-    captureException(error, { tags: { source: 'organization-mcp-guardrails-catalog' } });
+    return { kind: 'unavailable', error };
+  }
+}
+
+async function loadCatalogItem(source: McpCatalogSource, sourceId: string) {
+  const result = await resolveCatalogItem(source, sourceId);
+  if (result.kind === 'ok') return result.item;
+  if (result.kind === 'unavailable') {
+    captureException(result.error, { tags: { source: 'organization-mcp-guardrails-catalog' } });
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message: 'The registry couldn’t be reached. Try again.',
     });
   }
-  if (!item) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'That server isn’t listed in the registry anymore.',
-    });
-  }
-  return item;
+  throw new TRPCError({
+    code: 'NOT_FOUND',
+    message: 'That server isn’t listed in the registry anymore.',
+  });
 }
 
 async function findGuardrail(
@@ -370,6 +404,253 @@ async function createGuardrail(params: {
     });
     return serializeGuardrail(created);
   });
+}
+
+type AddManyItem = z.infer<typeof AddManyItemSchema>;
+type RegistryAddManyItem = Extract<AddManyItem, { source: McpCatalogSource }>;
+type AddManyOutcome =
+  | { ok: true; guardrail: ReturnType<typeof serializeGuardrail> }
+  | { ok: false; code: string; message: string };
+
+type PreparedAdd = {
+  index: number;
+  target: McpTarget;
+  name: string;
+  description: string | null;
+  source: OrganizationGuardrailSource;
+  versionSpec: string | null;
+  identityKey: string;
+};
+
+const MAX_CATALOG_LOOKUP_CONCURRENCY = 6;
+const CATALOG_LOOKUP_TIMED_OUT = Symbol('catalog-lookup-timed-out');
+const CATALOG_TIMEOUT_MESSAGE = 'The registry took too long to respond. Try again.';
+
+type CatalogLookupRequest = { source: McpCatalogSource; sourceId: string };
+
+type CatalogLookupEntry =
+  | { key: string; ok: true; item: McpCatalogItem }
+  | { key: string; ok: false; code: string; message: string };
+
+function startCatalogDeadline(budgetMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const promise = new Promise<typeof CATALOG_LOOKUP_TIMED_OUT>(resolve => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolve(CATALOG_LOOKUP_TIMED_OUT);
+    }, budgetMs);
+  });
+  return {
+    promise,
+    isExpired: () => expired,
+    clear: () => {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * Resolves a batch's unique catalog requests under one shared deadline, so a slow
+ * registry cannot outlast the route. Remaining lookups become BAD_GATEWAY outcomes,
+ * and upstream failures are reported once for the batch rather than once per entry.
+ */
+async function lookupCatalogRequests(
+  requests: readonly (readonly [string, CatalogLookupRequest])[],
+  budgetMs: number = CATALOG_LOOKUP_BUDGET_MS
+): Promise<CatalogLookupEntry[]> {
+  if (requests.length === 0) return [];
+  const deadline = startCatalogDeadline(budgetMs);
+  let firstUpstreamError: unknown;
+  let failedLookups = 0;
+  let timedOutLookups = 0;
+  try {
+    const entries = await mapWithConcurrency(
+      requests,
+      MAX_CATALOG_LOOKUP_CONCURRENCY,
+      async ([key, request]): Promise<CatalogLookupEntry> => {
+        if (deadline.isExpired()) {
+          timedOutLookups += 1;
+          return { key, ok: false, code: 'BAD_GATEWAY', message: CATALOG_TIMEOUT_MESSAGE };
+        }
+        const resolution = await Promise.race([
+          resolveCatalogItem(request.source, request.sourceId),
+          deadline.promise,
+        ]);
+        if (resolution === CATALOG_LOOKUP_TIMED_OUT) {
+          timedOutLookups += 1;
+          return { key, ok: false, code: 'BAD_GATEWAY', message: CATALOG_TIMEOUT_MESSAGE };
+        }
+        if (resolution.kind === 'ok') return { key, ok: true, item: resolution.item };
+        if (resolution.kind === 'missing') {
+          return {
+            key,
+            ok: false,
+            code: 'NOT_FOUND',
+            message: 'That server isn’t listed in the registry anymore.',
+          };
+        }
+        failedLookups += 1;
+        if (failedLookups === 1) firstUpstreamError = resolution.error;
+        return {
+          key,
+          ok: false,
+          code: 'BAD_GATEWAY',
+          message: 'The registry couldn’t be reached. Try again.',
+        };
+      }
+    );
+    if (failedLookups > 0 || timedOutLookups > 0) {
+      captureException(
+        firstUpstreamError ??
+          new Error(`MCP catalog lookups exceeded the ${budgetMs}ms batch budget.`),
+        {
+          tags: { source: 'organization-mcp-guardrails-catalog' },
+          extra: {
+            failedLookups,
+            timedOutLookups,
+            totalLookups: requests.length,
+          },
+        }
+      );
+    }
+    return entries;
+  } finally {
+    deadline.clear();
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= items.length) return;
+        results[index] = await task(items[index], index);
+      }
+    })
+  );
+  return results;
+}
+
+function failureFromError(error: TRPCError): AddManyOutcome {
+  return { ok: false, code: error.code, message: error.message };
+}
+
+export async function prepareAddMany(
+  items: readonly unknown[],
+  options: { catalogLookupBudgetMs?: number } = {}
+): Promise<{
+  outcomes: (AddManyOutcome | undefined)[];
+  prepared: PreparedAdd[];
+}> {
+  const outcomes: (AddManyOutcome | undefined)[] = new Array(items.length);
+  const prepared: PreparedAdd[] = [];
+  const registryRequests = new Map<string, { source: McpCatalogSource; sourceId: string }>();
+  const pendingRegistry: {
+    index: number;
+    input: RegistryAddManyItem;
+    versionRequest: RequestedVersionSpec;
+  }[] = [];
+
+  items.forEach((raw, index) => {
+    const parsed = AddManyItemSchema.safeParse(raw);
+    if (!parsed.success) {
+      outcomes[index] = {
+        ok: false,
+        code: 'BAD_REQUEST',
+        message: parsed.error.issues[0]?.message ?? 'Invalid entry.',
+      };
+      return;
+    }
+    const input = parsed.data;
+    try {
+      const versionRequest = requestedVersionSpec(input);
+      if (input.source === 'custom') {
+        const target = targetFromCustomInput(input.target);
+        const name = input.name ?? defaultCustomName(target);
+        const identityKey = identityKeyForAllowList(target);
+        const versionSpec = versionSpecForTarget(target, versionRequest);
+        prepared.push({
+          index,
+          target,
+          name,
+          description: null,
+          source: { registry: 'custom', id: null },
+          versionSpec,
+          identityKey,
+        });
+        return;
+      }
+      const key = `${input.source}\u0000${input.sourceId}`;
+      if (!registryRequests.has(key)) {
+        registryRequests.set(key, { source: input.source, sourceId: input.sourceId });
+      }
+      pendingRegistry.push({ index, input, versionRequest });
+    } catch (error) {
+      if (error instanceof TRPCError) outcomes[index] = failureFromError(error);
+      else throw error;
+    }
+  });
+
+  const catalogEntries = await lookupCatalogRequests(
+    [...registryRequests.entries()],
+    options.catalogLookupBudgetMs
+  );
+  const catalogByKey = new Map(catalogEntries.map(entry => [entry.key, entry] as const));
+
+  for (const { index, input, versionRequest } of pendingRegistry) {
+    const key = `${input.source}\u0000${input.sourceId}`;
+    const result = catalogByKey.get(key);
+    if (!result) {
+      outcomes[index] = {
+        ok: false,
+        code: 'NOT_FOUND',
+        message: 'That server isn’t listed in the registry anymore.',
+      };
+      continue;
+    }
+    if (!result.ok) {
+      outcomes[index] = { ok: false, code: result.code, message: result.message };
+      continue;
+    }
+    const item = result.item;
+    const variant = item.variants.find(
+      candidate => candidate.eligible && candidate.identityKey === input.identityKey
+    );
+    if (!variant?.eligible) {
+      outcomes[index] = {
+        ok: false,
+        code: 'CONFLICT',
+        message: 'That option changed in the registry. Refresh the results and try again.',
+      };
+      continue;
+    }
+    try {
+      const target = variant.target;
+      const name = clipDisplayName(item.name) || defaultCustomName(target);
+      const description = item.description.trim().slice(0, 500) || null;
+      const source: OrganizationGuardrailSource = { registry: input.source, id: item.sourceId };
+      const identityKey = identityKeyForAllowList(target);
+      const versionSpec = versionSpecForTarget(target, versionRequest);
+      prepared.push({ index, target, name, description, source, versionSpec, identityKey });
+    } catch (error) {
+      if (error instanceof TRPCError) outcomes[index] = failureFromError(error);
+      else throw error;
+    }
+  }
+
+  prepared.sort((left, right) => left.index - right.index);
+  return { outcomes, prepared };
 }
 
 const CONNECTIONS_PAGE_SIZE = 50;
@@ -542,6 +823,109 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       auditVerb: 'Added',
     });
   }),
+
+  addMany: organizationAdminMutationProcedure
+    .input(AddManyInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      await requireGuardrailsOrganization(input.organizationId);
+      const { outcomes: initialOutcomes, prepared } = await prepareAddMany(input.items);
+      const outcomes = initialOutcomes.slice();
+      if (prepared.length === 0) {
+        return outcomes.map(
+          outcome => outcome ?? { ok: false, code: 'BAD_REQUEST', message: 'Invalid entry.' }
+        );
+      }
+
+      return await db.transaction(async tx => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationGuardrailLockKey(input.organizationId)}, 0))`
+        );
+        const [{ total }] = await tx
+          .select({ total: count() })
+          .from(organization_guardrails)
+          .where(eq(organization_guardrails.organization_id, input.organizationId));
+        const keys = [...new Set(prepared.map(entry => entry.identityKey))];
+        const existing = await tx
+          .select({ identityKey: organization_guardrails.identity_key })
+          .from(organization_guardrails)
+          .where(
+            and(
+              eq(organization_guardrails.organization_id, input.organizationId),
+              eq(organization_guardrails.type, 'mcp'),
+              inArray(organization_guardrails.identity_key, keys)
+            )
+          );
+        const existingKeys = new Set(existing.map(row => row.identityKey));
+        const accepted: PreparedAdd[] = [];
+        const acceptedKeys = new Set<string>();
+        let remaining = MAX_ORGANIZATION_GUARDRAILS - total;
+        for (const entry of prepared) {
+          if (existingKeys.has(entry.identityKey) || acceptedKeys.has(entry.identityKey)) {
+            outcomes[entry.index] = {
+              ok: false,
+              code: 'CONFLICT',
+              message: 'This MCP server is already on the allow list.',
+            };
+            continue;
+          }
+          if (remaining <= 0) {
+            outcomes[entry.index] = {
+              ok: false,
+              code: 'BAD_REQUEST',
+              message: `An organization can have at most ${MAX_ORGANIZATION_GUARDRAILS} guardrails.`,
+            };
+            continue;
+          }
+          acceptedKeys.add(entry.identityKey);
+          accepted.push(entry);
+          remaining -= 1;
+        }
+
+        if (accepted.length > 0) {
+          const created = await tx
+            .insert(organization_guardrails)
+            .values(
+              accepted.map(entry => ({
+                organization_id: input.organizationId,
+                type: 'mcp' as const,
+                identity_key: entry.identityKey,
+                name: entry.name,
+                description: entry.description,
+                config: configForTarget(entry.target, entry.versionSpec),
+                source: entry.source,
+                created_by_kilo_user_id: ctx.user.id,
+              }))
+            )
+            .onConflictDoNothing()
+            .returning();
+          const createdByKey = new Map(created.map(row => [row.identity_key, row] as const));
+          const auditLogs: Parameters<typeof createAuditLogs>[0] = [];
+          for (const entry of accepted) {
+            const row = createdByKey.get(entry.identityKey);
+            if (!row) {
+              outcomes[entry.index] = {
+                ok: false,
+                code: 'CONFLICT',
+                message: 'This MCP server is already on the allow list.',
+              };
+              continue;
+            }
+            outcomes[entry.index] = { ok: true, guardrail: serializeGuardrail(row) };
+            auditLogs.push({
+              action: 'organization.guardrail.add',
+              ...auditEntry(ctx, input.organizationId),
+              details: { id: 'guardrail.identity', type: row.type, name: row.name },
+              message: `Added ${describeGuardrail(row)}`,
+            });
+          }
+          if (auditLogs.length > 0) await createAuditLogs(auditLogs, tx);
+        }
+
+        return outcomes.map(
+          outcome => outcome ?? { ok: false, code: 'BAD_REQUEST', message: 'Invalid entry.' }
+        );
+      });
+    }),
 
   update: organizationAdminMutationProcedure
     .input(

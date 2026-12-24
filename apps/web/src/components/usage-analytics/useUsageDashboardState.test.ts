@@ -21,6 +21,14 @@ beforeAll(async () => {
   dashboardState = await import('./useUsageDashboardState');
 });
 
+describe('parseDashboardStateFromParams grouping', () => {
+  it.each(['provider', 'inferenceProvider'])('opens group=%s by inference provider', group => {
+    expect(parseDashboardStateFromParams(new URLSearchParams({ group })).groupBy).toBe(
+      'inferenceProvider'
+    );
+  });
+});
+
 describe('parseDashboardStateFromParams account filter', () => {
   it('parses valid accounts values and falls back to all', () => {
     expect(
@@ -149,6 +157,15 @@ describe('useUsageDashboardState account filter persistence', () => {
     expect(new URL(mockReplace.mock.calls.at(-1)?.[0] ?? '').searchParams.has('accounts')).toBe(
       false
     );
+  });
+
+  it('opens an old provider grouping link by inference provider on popstate', () => {
+    const current = renderHook();
+    location.search = '?group=provider';
+    act(() => {
+      window.dispatchEvent(new Event('popstate'));
+    });
+    expect(current().state.groupBy).toBe('inferenceProvider');
   });
 
   it('restores the account filter on popstate and re-serializes later updates', () => {

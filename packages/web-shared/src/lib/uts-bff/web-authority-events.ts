@@ -1,11 +1,10 @@
 import {
-  CredentialRemovalRequestSchema,
-  CredentialResetRequestSchema,
-  EmailSyncRequestSchema,
-  MembershipRemovedRequestSchema,
   SubjectOperationRequestSchema,
+  UTS_AUTHORITY_KINDS,
+  UTS_AUTHORITY_REQUEST_SCHEMAS,
+  UTS_SUBJECT_OPERATION_KINDS,
   UTS_SUBJECT_OPERATIONS,
-  WorkosRelinkRequestSchema,
+  type AuthorityKind,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -20,34 +19,65 @@ export class WebAuthorityHoldUnavailable extends Error {
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
 
-export const webAuthorityPayloads = {
-  revoke: SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS.revoke.reasons),
-  }),
-  unblock: SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS.unblock.reasons),
-  }),
-  'end-browser-sessions': SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons),
-  }),
-  'end-device-sessions': SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS['end-device-sessions'].reasons),
-  }),
-  'revoke-api-credentials': SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS['revoke-api-credentials'].reasons),
-  }),
-  email: EmailSyncRequestSchema.omit(common),
-  'credential-removal': CredentialRemovalRequestSchema.omit(common),
-  'credential-reset': CredentialResetRequestSchema.omit(common),
-  'workos-relink': WorkosRelinkRequestSchema.omit(common),
-  'membership-removed': MembershipRemovedRequestSchema.omit(common),
+/**
+ * Body of one subject-operation event: the operation contract without its envelope, with the
+ * reason narrowed to the operation's canonical reason list.
+ */
+type SubjectOperationBody<K extends SubjectOperation> = Omit<
+  z.input<typeof SubjectOperationRequestSchema>,
+  'operation_id' | 'subject' | 'source_version' | 'reason'
+> & {
+  reason: (typeof UTS_SUBJECT_OPERATIONS)[K]['reasons'][number];
 };
 
-type WebAuthorityKind = keyof typeof webAuthorityPayloads;
+/** Body of one authority sync event: its contract without the shared envelope fields. */
+type AuthorityBody<K extends AuthorityKind> = Omit<
+  z.input<(typeof UTS_AUTHORITY_REQUEST_SCHEMAS)[K]>,
+  'operation_id' | 'subject' | 'source_version'
+>;
 
-export type WebAuthorityEvent = {
-  [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
-}[WebAuthorityKind];
+type WebAuthorityPayloads = {
+  [K in SubjectOperation]: z.ZodType<SubjectOperationBody<K>>;
+} & {
+  [K in AuthorityKind]: z.ZodType<AuthorityBody<K>>;
+};
+
+/**
+ * Strips the shared envelope from an authority request schema. The contract map constrains every
+ * entry to a `z.ZodObject`, so a non-omittable schema fails at the contract map instead of here.
+ */
+function authorityPayloadSchema(schema: z.ZodObject): z.ZodType {
+  return schema.omit(common);
+}
+
+const webAuthorityPayloads = {
+  ...Object.fromEntries(
+    UTS_SUBJECT_OPERATION_KINDS.map(
+      operation =>
+        [
+          operation,
+          SubjectOperationRequestSchema.omit(common).extend({
+            reason: z.enum(UTS_SUBJECT_OPERATIONS[operation].reasons),
+          }),
+        ] as const
+    )
+  ),
+  ...Object.fromEntries(
+    UTS_AUTHORITY_KINDS.map(
+      kind => [kind, authorityPayloadSchema(UTS_AUTHORITY_REQUEST_SCHEMAS[kind])] as const
+    )
+  ),
+} as WebAuthorityPayloads;
+
+export { webAuthorityPayloads };
+
+export type WebAuthorityEvent =
+  | {
+      [K in SubjectOperation]: { kind: K; body: SubjectOperationBody<K> };
+    }[SubjectOperation]
+  | {
+      [K in AuthorityKind]: { kind: K; body: AuthorityBody<K> };
+    }[AuthorityKind];
 
 export function webAuthorityEnabled(): boolean {
   return webAccountCopyEnabled();

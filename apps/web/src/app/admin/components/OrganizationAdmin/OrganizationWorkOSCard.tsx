@@ -239,7 +239,7 @@ export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCar
     }
   };
 
-  // Don't show the card if organization requires seats (not eligible for WorkOS)
+  // Only show the card for enterprise-plan organizations (eligible for WorkOS)
   if (organization?.plan !== 'enterprise') {
     return null;
   }

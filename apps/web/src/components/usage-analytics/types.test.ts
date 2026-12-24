@@ -37,8 +37,7 @@ describe('usage analytics types', () => {
 
   it('covers the UI dimensions exposed by the router schema', () => {
     const uiDimensions = DimensionSchema.options.filter(
-      (dimension): dimension is Dimension =>
-        dimension !== 'autoModel' && dimension !== 'inferenceProvider'
+      (dimension): dimension is Dimension => dimension !== 'autoModel' && dimension !== 'provider'
     );
     expect(Object.keys(DIMENSION_LABELS).sort()).toEqual([...uiDimensions].sort());
   });

@@ -429,6 +429,10 @@ export async function applyProviderSpecificLogic({
       payer === 'user_gateway' ? null : userByok,
       payer === 'kilo' ? dataRegion : null
     );
+    const vercelSessionId = requestToMutate.body.providerOptions?.gateway?.sessionId;
+    if (typeof vercelSessionId === 'string' && /^[\x21-\x7e]+$/.test(vercelSessionId)) {
+      extraHeaders['x-session-affinity'] = vercelSessionId;
+    }
   }
 
   await provider.transformRequest({

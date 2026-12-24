@@ -95,6 +95,7 @@ describe('listActiveSessions hosted phase', () => {
       id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
       status: 'busy',
       worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
     });
   });
 

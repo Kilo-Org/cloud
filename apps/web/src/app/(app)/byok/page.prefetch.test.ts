@@ -28,12 +28,21 @@ const OPENAI_STATUS_DATA = { state: 'disconnected' };
 const CLAUDE_STATUS_DATA = { state: 'not_connected' };
 const FALLBACK_DATA = { enabled: false };
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(redirect?: string) => Promise<Record<string, unknown>>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const AUTH_RESPONSE = { user: { id: 'user-1' }, authFailedResponse: null };
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<
+    (redirect?: string) => Promise<{ auth: Record<string, unknown>; user: Record<string, unknown> }>
+  >();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: Record<string, unknown>) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockPersonalBYOKPageClient = jest.fn(() => null);
-const mockByokListQueryOptions = jest.fn((_input: unknown) => ({
+const mockByokListQueryOptions = jest.fn<
+  (_input: unknown) => {
+    queryKey: unknown[];
+    queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
+  }
+>(_input => ({
   queryKey: ['byok', 'list', {}],
   queryFn: () => Promise.resolve(LIST_DATA),
 }));
@@ -89,8 +98,8 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('./PersonalBYOKPageClient', () => ({
   PersonalBYOKPageClient: mockPersonalBYOKPageClient,
@@ -121,7 +130,10 @@ async function loadPage() {
 describe('PersonalBYOKPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH_RESPONSE,
+      user: { id: 'user-1' },
+    });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
@@ -129,8 +141,9 @@ describe('PersonalBYOKPage prefetch', () => {
     const PersonalBYOKPage = await loadPage();
     const page = await PersonalBYOKPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith();
-    expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
     expect(mockByokPrivateProvidersEnabledQueryOptions).not.toHaveBeenCalled();
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
@@ -156,7 +169,7 @@ describe('PersonalBYOKPage prefetch', () => {
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(redirectSentinel);
     const PersonalBYOKPage = await loadPage();
 
     await expect(PersonalBYOKPage()).rejects.toBe(redirectSentinel);
@@ -214,6 +227,74 @@ describe('PersonalBYOKPage prefetch', () => {
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a late context rejection after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (error: Error) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const PersonalBYOKPage = await loadPage();
+      const pagePromise = PersonalBYOKPage();
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      rejectContext(new Error('late context failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels in-flight prefetches at the deadline while keeping resolved queries', async () => {
+    jest.useFakeTimers();
+    try {
+      let signalAborted = false;
+      mockByokListQueryOptions.mockImplementationOnce((_input: unknown) => ({
+        queryKey: ['byok', 'list', {}],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              signalAborted = true;
+              reject(new Error('aborted'));
+            });
+          }),
+      }));
+      const PersonalBYOKPage = await loadPage();
+      const pagePromise = PersonalBYOKPage();
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
+      expect(signalAborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(signalAborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
+      expect(
+        hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])
+      ).toEqual(CLAUDE_STATUS_DATA);
+      expect(
+        hydratedQueryData(page, ['byok', 'getKiloCreditsFallback', { organizationId: undefined }])
+      ).toEqual(FALLBACK_DATA);
     } finally {
       jest.useRealTimers();
     }

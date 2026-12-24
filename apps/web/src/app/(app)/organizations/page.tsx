@@ -1,7 +1,7 @@
 import * as Sentry from '@sentry/nextjs';
-import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { UserOrganizationWithSeats } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { NoOrganizationsState } from '@/components/organizations/NoOrganizationsState';
 import { OrganizationsErrorState } from '@/components/organizations/OrganizationsErrorState';
 import { OrganizationsList } from '@/components/organizations/OrganizationsList';
@@ -58,11 +58,11 @@ function isRetryableOrganizationsError(error: unknown): boolean {
 }
 
 export default async function OrganizationsPage() {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in');
+  const { user } = await getServerComponentUserOrRedirect('/users/sign_in');
 
   let orgs: UserOrganizationWithSeats[];
   try {
-    orgs = await getUserOrganizationsWithSeats(user.id);
+    orgs = await getRequestUserOrganizationsWithSeats(user.id);
   } catch (error) {
     Sentry.captureException(error, {
       tags: { section: 'organizations' },

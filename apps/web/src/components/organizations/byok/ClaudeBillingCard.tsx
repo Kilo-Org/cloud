@@ -368,6 +368,7 @@ function ClaudeBillingCardContent({
     Promise.all([
       queryClient.invalidateQueries(trpc.claudeBilling.status.pathFilter()),
       queryClient.invalidateQueries(trpc.byok.previewRouting.pathFilter()),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
       ...(scope === 'personal' ? [queryClient.invalidateQueries(trpc.byok.list.pathFilter())] : []),
     ]);
   const shareMutation = useMutation(

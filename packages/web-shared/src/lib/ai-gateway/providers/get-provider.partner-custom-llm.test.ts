@@ -75,6 +75,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   resolveOpenRouterModelAlias: jest.fn(async (model: string) =>
     model === '~moonshotai/kimi-latest' ? 'moonshotai/kimi-k2.6' : model
   ),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({
+    'moonshotai/kimi-k2.6': {
+      id: 'moonshotai/kimi-k2.6',
+      name: 'Kimi',
+      endpoints: [{ tag: 'moonshotai/int4' }],
+    },
+  })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   canRouteToVercel: jest.fn(),
@@ -586,6 +593,30 @@ describe('getProvider skips the partner', () => {
       .mockRejectedValue(new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]'));
     const { result: coldResult } = await routeAndRecord(input);
     expect((await coldResult.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error for an API kind no gateway serves', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'generate_content'] });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const { result } = await routeAndRecord({
+      request: { kind: 'generate_content', body: { model: MODEL, contents: [] } },
+      taskId: 'task-1',
+    });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error when OpenRouter serves none of the allowed providers', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const recordedProviderType = async (only: string[]) => {
+      const { result } = await routeAndRecord({ request: chatRequest({ only }), taskId: 'task-1' });
+      return (await result.routes[0]()).provider.type;
+    };
+    await expect(recordedProviderType([PARTNER_PROVIDER])).resolves.toBe('partner');
+    await expect(recordedProviderType([PARTNER_PROVIDER, 'moonshotai'])).resolves.toBe(
+      'openrouter'
+    );
   });
 
   test('for an organization that disables OpenRouter when a secure proxy forwards to OpenRouter', async () => {

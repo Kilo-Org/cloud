@@ -32,16 +32,14 @@ export async function buildPartnerSnapshotModels(
       public_id,
       definition,
     });
-    const listedModels = providerModelData
+    // Compare exact variants: latest aliases are listed only where their exact target is.
+    const listed = providerModelData
       .filter(({ provider }) => normalizeInferenceProviderId(provider.slug) === slug)
       .flatMap(({ models }) => models)
-      .filter(model => model.slug === catalogModel.slug);
-    if (listedModels.length > 0) {
-      const listed = listedModels.find(
-        model => getSnapshotModelVariantId(model) === public_id.toLowerCase()
-      );
+      .find(model => getSnapshotModelVariantId(model) === public_id.toLowerCase());
+    if (listed) {
       // The partner serves the listed model without OpenRouter.
-      if (listed?.endpoint && !endpoint.openrouter_required) {
+      if (listed.endpoint && !endpoint.openrouter_required) {
         delete listed.endpoint.openrouter_required;
       }
       continue;

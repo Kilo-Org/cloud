@@ -5,6 +5,7 @@ import type {
 import {
   GatewayUserByokProviderIdSchema,
   UserByokProviderIdSchema,
+  compileProviderPreferences,
   getRequestIgnoredVercelProviderIds,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -78,7 +79,10 @@ import type {
 import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterModelsMetadataFromDatabase,
+  resolveOpenRouterModelAlias,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
 import {
   getChatReasoningEffort,
@@ -546,7 +550,10 @@ async function resolvePartnerRoute(
   partner: PartnerCustomLlm,
   input: GetProviderInput,
   isFree: boolean,
-  hasGatewayFallback: () => Promise<boolean>
+  hasGatewayFallback: (
+    partner: PartnerCustomLlm,
+    providerConfig: OpenRouterProviderConfig | undefined
+  ) => Promise<boolean>
 ): Promise<ProviderRoute | PartnerSkipReason> {
   const { definition } = partner;
   if (!getCustomLlmApiKinds(definition).includes(input.request.kind)) {
@@ -590,7 +597,9 @@ async function resolvePartnerRoute(
   }
   // Once the session's prompt cache sits with Kilo's route, returning to the partner would
   // discard it, and the partner may still be failing. Without a fallback, retry the partner.
-  if ((await recentUpstreamError) && (await hasGatewayFallback())) return 'recent-upstream-error';
+  if ((await recentUpstreamError) && (await hasGatewayFallback(partner, providerConfig))) {
+    return 'recent-upstream-error';
+  }
   // Unlike a custom LLM that owns its id, a partner has a fallback, so unusable
   // credentials skip it instead of failing the request.
   let auth: DirectUpstreamAuth;
@@ -1111,14 +1120,24 @@ async function selectProvider(
     });
 
   /** Whether Kilo's gateway is known to serve the request if a partner does not. */
-  const hasGatewayFallback = async (): Promise<boolean> => {
-    if (!input.openRouterDisabled) return true;
+  const hasGatewayFallback = async (
+    partner: PartnerCustomLlm,
+    providerConfig: OpenRouterProviderConfig | undefined
+  ): Promise<boolean> => {
+    if (!KILO_GATEWAY_CHAT_APIS.includes(request.kind)) return false;
     try {
-      return (await kiloGatewayOf()) === 'vercel';
+      if ((await kiloGatewayOf()) === 'vercel') return true;
     } catch (error) {
       if (error instanceof GatewayRoutingConfigUnavailableError) return false;
       throw error;
     }
+    if (input.openRouterDisabled) return false;
+    const models = await getOpenRouterModelsMetadataFromDatabase();
+    const modelId = partner.public_id.toLowerCase();
+    if (!Object.hasOwn(models, modelId)) return true;
+    const preferences = compileProviderPreferences(providerConfig);
+    // An endpoint without a tag could belong to any provider.
+    return models[modelId].endpoints.some(({ tag }) => !tag || preferences.allows(tag));
   };
 
   /** Kilo's own route, which the owner's setting may refuse when a BYOK route could not serve. */

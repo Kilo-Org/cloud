@@ -27,6 +27,14 @@ function provider(slug: string): OpenRouterProvider {
   };
 }
 
+const endpoint = {
+  provider_display_name: 'Mistral',
+  variant: 'standard',
+  is_free: false,
+  pricing: { prompt: '0.00001', completion: '0.00002' },
+  data_policy: { noTraining: true, zdr: true },
+};
+
 const card: OpenRouterModel = {
   slug: id,
   name: 'Nano',
@@ -37,13 +45,7 @@ const card: OpenRouterModel = {
   context_length: 1000,
   input_modalities: ['text'],
   output_modalities: ['text'],
-  endpoint: {
-    provider_display_name: 'Mistral',
-    variant: 'standard',
-    is_free: false,
-    pricing: { prompt: '0.00001', completion: '0.00002' },
-    data_policy: { noTraining: true, zdr: true },
-  },
+  endpoint,
 };
 const otherCard = { ...card, slug: 'other/model', name: 'Other' };
 
@@ -61,6 +63,10 @@ async function render(customLlms: CustomLlm[]) {
       { provider: provider('mistral'), models: [card] },
       { provider: provider('deepinfra'), models: [otherCard] },
       { provider: provider('idle'), models: [] },
+      {
+        provider: provider('free-only'),
+        models: [{ ...card, endpoint: { ...endpoint, variant: 'free', is_free: true } }],
+      },
       {
         provider: {
           ...provider('trains'),
@@ -197,11 +203,16 @@ test('changes a model the provider already lists only to lift its OpenRouter req
   const original = listed(await render([]));
   expect(original?.endpoint?.openrouter_required).toBe(true);
 
-  const { openrouter_required: _, ...endpoint } = original?.endpoint ?? {};
-  expect(listed(await render([partner('mistral')]))).toEqual({ ...original, endpoint });
+  const { openrouter_required: _, ...lifted } = original?.endpoint ?? {};
+  expect(listed(await render([partner('mistral')]))).toEqual({ ...original, endpoint: lifted });
   expect(
     listed(await render([partner('mistral', { base_url: 'https://openrouter.ai/api/v1' })]))
   ).toEqual(original);
+});
+
+test('lists the alias under a provider that only lists the free variant of the model', async () => {
+  const providers = await render([partner('free-only', { may_train_on_prompts: false })]);
+  expect(slugsOf(providers.get('free-only'))).toEqual([id, alias].sort());
 });
 
 test('leaves out a partner of a model no provider lists', async () => {

@@ -426,6 +426,24 @@ describe('trigger configuration response validation', () => {
   });
 });
 
+describe('webhook agent client non-JSON error responses', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rejects an unparseable 404 on ordinary trigger routes', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => new Response('404 Not Found', { status: 404 }));
+
+    await expect(getWorkerTrigger('user-1', undefined, 'trigger')).rejects.toThrow(SyntaxError);
+    await expect(deleteWorkerTrigger('user-1', undefined, 'trigger')).rejects.toThrow(SyntaxError);
+    await expect(
+      updateWorkerTrigger('user-1', undefined, 'trigger', { isActive: false })
+    ).rejects.toThrow(SyntaxError);
+  });
+});
+
 describe('scheduled trigger invocation', () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -808,5 +826,42 @@ describe('webhook agent client execution identity batches', () => {
       executionUserIds: new Map(),
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops remaining chunks and cancels in-flight requests after a chunk fails', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const firstWave = Promise.withResolvers<void>();
+    const pendingSignals: AbortSignal[] = [];
+    let calls = 0;
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+      const call = ++calls;
+      const signal = init?.signal;
+      if (call === 4) {
+        firstWave.resolve();
+      }
+      if (call === 1) {
+        await firstWave.promise;
+        return new Response(JSON.stringify({ success: false, error: 'Unavailable' }), {
+          status: 503,
+        });
+      }
+      if (signal) pendingSignals.push(signal);
+      return await new Promise<Response>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+        } else {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }
+      });
+    });
+    const ids = Array.from({ length: 501 }, (_, index) => `trigger-${index}`);
+
+    await expect(getOrgWorkerTriggerExecutionUserIds('org-1', ids)).rejects.toThrow('Unavailable');
+
+    // Six chunks would be needed; the failed first chunk aborts the other
+    // three in flight and the two queued chunks never start.
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(pendingSignals).toHaveLength(3);
+    expect(pendingSignals.every(signal => signal.aborted)).toBe(true);
   });
 });

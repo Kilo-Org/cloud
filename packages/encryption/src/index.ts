@@ -119,6 +119,13 @@ export {
 export type { GcpKmsErrorKind, GcpKmsIntegrityReason } from './gcp-kms-errors';
 
 export {
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
+  buildGitHubUserTokenAad,
+} from './github-user-token-envelope';
+
+export type { GitHubUserTokenKind, GitHubUserTokenAppType } from './github-user-token-envelope';
+
+export {
   SshSigningError,
   parseOpenSshEd25519PrivateKey,
   parseOpenSshEd25519PublicKey,

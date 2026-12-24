@@ -48,6 +48,7 @@ import {
   type BuildBundleRequest,
   type PutBundleResult,
   type RetainedSinceMap,
+  type SecretSource,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
   type WorkloadBundle,
@@ -3132,7 +3133,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     const secrets: Array<{
       name: string;
       version: number;
-      source?: 'own' | 'shared' | 'group';
+      source?: SecretSource;
       sharedTarget?: string;
     }> = [
       ...names('OWN', 60).map(name => ({ name, version: 1, source: 'own' as const })),

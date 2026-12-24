@@ -7,7 +7,13 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
-const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
+export const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
+export type SecretSource = z.infer<typeof SecretSourceSchema>;
+/** Provenance values that do not prove a workload read its own folder's copy. */
+export const NON_OWN_SECRET_SOURCES = SecretSourceSchema.options.filter(source => source !== 'own');
+export function isNonOwnSecretSource(source: string | undefined): boolean {
+  return source !== undefined && (NON_OWN_SECRET_SOURCES as readonly string[]).includes(source);
+}
 const BundleSecretSchema = SharedBundleSecretSchema.extend({
   id: z.string().min(1),
   sharedTarget: SecretNameSchema.optional(),

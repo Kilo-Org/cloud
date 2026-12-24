@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
 import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
-import type { BundleSecrets, RetainedSinceMap } from '../types';
+import type { BundleSecrets, RetainedSinceMap, SecretSource } from '../types';
 
 export const RefusedReferenceSchema = z.strictObject({
   path: z.string(),
@@ -41,7 +41,7 @@ const REFERENCE_PREFIX = '${';
 
 export type SecretEligibilityCandidate = {
   value: string;
-  source?: 'own' | 'shared' | 'group';
+  source?: SecretSource;
   sharedTarget?: string;
   aliasTarget?: string;
 };
@@ -340,7 +340,7 @@ export function resolveWorkloadSecrets(
     // row serves from the group tier; an absent, refused or reference-derived group row leaves
     // `/shared` eligible.
     let entry: ServedEntry | null | undefined;
-    let source: 'own' | 'group' | 'shared' = 'own';
+    let source: SecretSource = 'own';
     if (local !== undefined) {
       entry = local;
       source = 'own';

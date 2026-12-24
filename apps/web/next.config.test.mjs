@@ -162,3 +162,14 @@ test('redirects /organizations/:id/usage to /organizations/:id/usage-details', a
   assert.equal(rule.destination, '/organizations/:id/usage-details');
   assert.equal(rule.permanent, true);
 });
+
+test('serves the extension CIMD document with cross-origin resource policy', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.headers();
+  const rule = rules.find(entry => entry.source === '/.well-known/oauth-client/extension.json');
+  assert.ok(rule, 'missing header rule for /.well-known/oauth-client/extension.json');
+  const corp = rule.headers.find(
+    header => header.key.toLowerCase() === 'cross-origin-resource-policy'
+  );
+  assert.equal(corp?.value, 'cross-origin');
+});

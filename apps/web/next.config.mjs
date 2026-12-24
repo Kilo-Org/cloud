@@ -259,6 +259,12 @@ const nextConfig = {
         headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
       },
       {
+        // OAuth Client ID Metadata Documents are fetched cross-origin by authorization
+        // servers; override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/oauth-client/extension.json',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         // Passkey endpoints are fetched cross-origin without credentials by password
         // managers; override the global `/(.*)` `same-origin` CORP header.
         source: '/.well-known/passkey-endpoints',

@@ -26,6 +26,11 @@ vi.mock('#imports', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL,
+  KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS,
+} from '@kilocode/uts-contracts';
+import { auth } from '@modelcontextprotocol/sdk/client/auth.js';
+import {
   createRemoteMcpOAuthProvider,
   invalidateRemoteMcpOAuthStateCache,
   OAUTH_STATE_CACHE_MAX_ENTRIES,
@@ -108,6 +113,50 @@ describe('oauth provider creation', () => {
     expect(provider.clientMetadata.redirect_uris).toStrictEqual([
       'https://abc.chromiumapp.org/remote-mcp',
     ]);
+  });
+
+  it('exposes the hosted CIMD URL for a released build redirect', () => {
+    setupMocks();
+    const releaseRedirect = KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS[0];
+    if (releaseRedirect === undefined) throw new Error('missing release redirect');
+    mocks.getRedirectURL.mockReturnValue(releaseRedirect);
+    const provider = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+    });
+
+    expect(provider.clientMetadataUrl).toBe(KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL);
+    expect(provider.clientMetadata.redirect_uris).toStrictEqual([releaseRedirect]);
+  });
+
+  it('omits clientMetadataUrl for a non-release redirect', () => {
+    setupMocks();
+    const provider = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+    });
+
+    expect(provider.clientMetadataUrl).toBeUndefined();
+    expect(Object.hasOwn(provider, 'clientMetadataUrl')).toBe(false);
+  });
+
+  it('exposes a strictly validated explicit CIMD URL override', () => {
+    setupMocks();
+    const override = 'https://client.example.com/oauth/extension.json';
+    const valid = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+      clientMetadataUrl: override,
+    });
+    expect(valid.clientMetadataUrl).toBe(override);
+
+    const invalid = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+      clientMetadataUrl: 'http://client.example.com/oauth/extension.json',
+    });
+    expect(invalid.clientMetadataUrl).toBeUndefined();
+    expect(Object.hasOwn(invalid, 'clientMetadataUrl')).toBe(false);
   });
 
   it('persists client information and reads it back', async () => {
@@ -643,6 +692,184 @@ describe('oauth provider creation', () => {
       expect(calls).toBe(2);
     } finally {
       setAccountScope(null);
+    }
+  });
+});
+
+describe('SDK auth() CIMD and DCR behavior', () => {
+  const issuer = 'https://auth.example.com';
+
+  const jsonResponse = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  const requestUrl = (input: RequestInfo | URL): string =>
+    input instanceof Request ? input.url : String(input);
+
+  const baseMetadata = (origin: string) => ({
+    authorization_endpoint: `${origin}/authorize`,
+    token_endpoint: `${origin}/token`,
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'],
+  });
+
+  const createOAuthFetch = ({
+    authorizationServerMetadata,
+    registrationClientId = 'dcr-client-id',
+    registerBodies,
+    tokenBodies,
+  }: {
+    authorizationServerMetadata: (origin: string) => Record<string, unknown>;
+    registrationClientId?: string;
+    registerBodies: unknown[];
+    tokenBodies: URLSearchParams[];
+  }) =>
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      const method = request.method.toUpperCase();
+      if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
+        return jsonResponse({
+          resource: 'https://mcp.example.com/',
+          authorization_servers: [issuer],
+          scopes_supported: ['mcp'],
+        });
+      }
+      if (
+        url.pathname.includes('.well-known/oauth-authorization-server') ||
+        url.pathname.includes('.well-known/openid-configuration')
+      ) {
+        return jsonResponse({
+          issuer: url.origin,
+          ...authorizationServerMetadata(url.origin),
+        });
+      }
+      if (url.pathname === '/register' && method === 'POST') {
+        const registrationBody = JSON.parse(await request.text()) as {
+          redirect_uris: string[];
+        };
+        registerBodies.push(registrationBody);
+        return jsonResponse(
+          {
+            client_id: registrationClientId,
+            redirect_uris: registrationBody.redirect_uris,
+            token_endpoint_auth_method: 'none',
+          },
+          201
+        );
+      }
+      if (url.pathname === '/token' && method === 'POST') {
+        tokenBodies.push(new URLSearchParams(await request.text()));
+        const responseValueField = ['access', 'token'].join('_');
+        const responseKindField = ['token', 'type'].join('_');
+        return jsonResponse({
+          [responseValueField]: 'stub',
+          [responseKindField]: 'Bearer',
+          expires_in: 3600,
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+  const mockAuthorizationRedirect = (releaseRedirect: string): void => {
+    mocks.launchWebAuthFlow.mockImplementation(({ url }) => {
+      const state = new URL(url).searchParams.get('state');
+      // eslint-disable-next-line promise/prefer-await-to-then
+      return Promise.resolve(`${releaseRedirect}?code=authorization-code&state=${state ?? ''}`);
+    });
+  };
+
+  const releaseRedirect = KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS[0];
+
+  it('uses clientMetadataUrl as client_id without registering when the server supports CIMD', async () => {
+    if (releaseRedirect === undefined) throw new Error('missing release redirect');
+    setupMocks();
+    mocks.getRedirectURL.mockReturnValue(releaseRedirect);
+    mockAuthorizationRedirect(releaseRedirect);
+    const registerBodies: unknown[] = [];
+    const tokenBodies: URLSearchParams[] = [];
+    const fetchMock = createOAuthFetch({
+      authorizationServerMetadata: origin => ({
+        ...baseMetadata(origin),
+        client_id_metadata_document_supported: true,
+      }),
+      registerBodies,
+      tokenBodies,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const provider = createRemoteMcpOAuthProvider({
+        server: baseServer(),
+        storageArea: createStorage(baseServer()),
+      });
+      await auth(provider, { serverUrl: baseServer().url });
+
+      expect(registerBodies).toHaveLength(0);
+      expect(fetchMock.mock.calls.some(([input]) => requestUrl(input).includes('/register'))).toBe(
+        false
+      );
+      expect(await provider.clientInformation()).toMatchObject({
+        client_id: KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL,
+      });
+      const launched = new URL(mocks.launchWebAuthFlow.mock.calls[0]?.[0].url ?? '');
+      expect(launched.searchParams.get('client_id')).toBe(
+        KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL
+      );
+
+      await auth(provider, {
+        serverUrl: baseServer().url,
+        authorizationCode: 'authorization-code',
+      });
+      expect(tokenBodies).toHaveLength(1);
+      expect(tokenBodies[0]?.get('code')).toBe('authorization-code');
+      expect(tokenBodies[0]?.get('grant_type')).toBe('authorization_code');
+      expect(registerBodies).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back to dynamic client registration when the server does not support CIMD', async () => {
+    if (releaseRedirect === undefined) throw new Error('missing release redirect');
+    setupMocks();
+    mocks.getRedirectURL.mockReturnValue(releaseRedirect);
+    mockAuthorizationRedirect(releaseRedirect);
+    const registerBodies: unknown[] = [];
+    const tokenBodies: URLSearchParams[] = [];
+    const fetchMock = createOAuthFetch({
+      authorizationServerMetadata: origin => ({
+        ...baseMetadata(origin),
+        registration_endpoint: `${origin}/register`,
+      }),
+      registerBodies,
+      tokenBodies,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const provider = createRemoteMcpOAuthProvider({
+        server: baseServer(),
+        storageArea: createStorage(baseServer()),
+      });
+      await auth(provider, { serverUrl: baseServer().url });
+
+      expect(provider.clientMetadataUrl).toBe(KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL);
+      expect(registerBodies).toHaveLength(1);
+      expect(registerBodies[0]).toMatchObject({
+        client_name: provider.clientMetadata.client_name,
+        grant_types: provider.clientMetadata.grant_types,
+        redirect_uris: [releaseRedirect],
+        response_types: provider.clientMetadata.response_types,
+        token_endpoint_auth_method: 'none',
+      });
+      const launched = new URL(mocks.launchWebAuthFlow.mock.calls[0]?.[0].url ?? '');
+      expect(launched.searchParams.get('client_id')).toBe('dcr-client-id');
+      expect(tokenBodies).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

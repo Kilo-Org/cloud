@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL,
+  KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS,
+} from '@kilocode/uts-contracts';
+import {
   buildPublicClientMetadata,
   generateOAuthState,
   parseAuthorizationRedirect,
+  resolveClientMetadataUrl,
 } from './remote-mcp-oauth';
 
 describe('oauth state generation', () => {
@@ -107,5 +112,42 @@ describe('public client metadata builder', () => {
     expect(metadata.grant_types).toContain('authorization_code');
     expect(metadata.grant_types).toContain('refresh_token');
     expect(metadata.response_types).toContain('code');
+  });
+});
+
+describe('client metadata URL resolution', () => {
+  it('uses the hosted CIMD document for released extension redirect URIs', () => {
+    for (const redirectUrl of KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS) {
+      expect(resolveClientMetadataUrl(redirectUrl)).toBe(
+        KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL
+      );
+    }
+  });
+
+  it('leaves unpacked and development redirect URIs without a CIMD document', () => {
+    expect(resolveClientMetadataUrl('https://abc.chromiumapp.org/remote-mcp')).toBeUndefined();
+  });
+
+  it('accepts a valid explicit CIMD override even for a non-release redirect', () => {
+    const override = 'https://client.example.com/oauth/extension.json';
+    expect(resolveClientMetadataUrl('https://abc.chromiumapp.org/remote-mcp', override)).toBe(
+      override
+    );
+  });
+
+  it.each([
+    'not a URL',
+    'http://client.example.com/oauth/extension.json',
+    'https://client.example.com/',
+    'https://client.example.com/oauth/extension.json?x=1',
+    'https://client.example.com/oauth/extension.json#x',
+    'https://user@client.example.com/oauth/extension.json',
+    'https://client.example.com:8443/oauth/extension.json',
+    'https://printer/oauth/extension.json',
+    'https://fileserver/oauth/extension.json',
+  ])('fails closed on an invalid explicit override %s', override => {
+    expect(
+      resolveClientMetadataUrl('https://abc.chromiumapp.org/remote-mcp', override)
+    ).toBeUndefined();
   });
 });

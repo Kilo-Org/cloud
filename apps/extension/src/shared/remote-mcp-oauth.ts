@@ -1,4 +1,10 @@
 import type { OAuthClientMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
+import {
+  KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL,
+  KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS,
+  clientIdMetadataUrlProblem,
+} from '@kilocode/uts-contracts';
+import { isNonPublicHostname } from './remote-mcp-url';
 
 /**
  * Pure OAuth helpers for the remote MCP feature. No browser APIs live here so
@@ -70,3 +76,29 @@ export const buildPublicClientMetadata = (redirectUrl: string): OAuthClientMetad
   response_types: ['code'],
   token_endpoint_auth_method: 'none',
 });
+
+const isUsableClientMetadataUrl = (value: string): boolean => {
+  if (clientIdMetadataUrlProblem(value) !== null) {
+    return false;
+  }
+  return !isNonPublicHostname(new URL(value).hostname);
+};
+
+/**
+ * Resolves the Client ID Metadata Document URL for the remote MCP OAuth client.
+ *
+ * A released extension build's redirect URI maps to the hosted extension CIMD document. Unpacked
+ * and development builds keep using dynamic client registration unless the caller supplies a
+ * strictly validated explicit override.
+ */
+export const resolveClientMetadataUrl = (
+  redirectUrl: string,
+  override?: string
+): string | undefined => {
+  if (override !== undefined) {
+    return isUsableClientMetadataUrl(override) ? override : undefined;
+  }
+  return KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS.includes(redirectUrl)
+    ? KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL
+    : undefined;
+};

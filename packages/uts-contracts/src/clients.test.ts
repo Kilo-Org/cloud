@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  KILO_EXTENSION_RELEASE_CHROME_ID,
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+  KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL,
+  KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS,
   KILO_MOBILE_CLIENT_ID,
   clientIdMetadataUrlProblem,
   isClientIdMetadataDocumentUrl,
@@ -83,5 +87,22 @@ describe('orgPendingInteractionsGrant client id validation', () => {
         client_id: KILO_MOBILE_CLIENT_ID,
       })
     ).toMatchObject({ clientId: KILO_MOBILE_CLIENT_ID });
+  });
+});
+
+describe('extension remote MCP client metadata contract', () => {
+  it('uses a canonical CIMD URL and the released browser callbacks', () => {
+    expect(KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL).toBe(
+      'https://app.kilo.ai/.well-known/oauth-client/extension.json'
+    );
+    expect(clientIdMetadataUrlProblem(KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL)).toBeNull();
+    expect(isClientIdMetadataDocumentUrl(KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL)).toBe(true);
+    const expectedRemoteRedirects = KILO_EXTENSION_RELEASE_REDIRECT_URIS.map(uri =>
+      uri.replace('/kilo-account', '/remote-mcp')
+    );
+    expect(KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS).toStrictEqual(expectedRemoteRedirects);
+    expect(KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS[0]).toBe(
+      `https://${KILO_EXTENSION_RELEASE_CHROME_ID}.chromiumapp.org/remote-mcp`
+    );
   });
 });

@@ -126,6 +126,8 @@ export type UtsFirstPartyClient =
 
 export const KILO_EXTENSION_CALLBACK_PATH = 'kilo-account';
 
+const KILO_EXTENSION_REMOTE_MCP_CALLBACK_PATH = 'remote-mcp';
+
 const extensionRedirect = new RegExp(
   `^https://(?:[a-p]{32}\\.chromiumapp\\.org|[a-f0-9]{40}\\.extensions\\.allizom\\.org)/${KILO_EXTENSION_CALLBACK_PATH}$`,
   'u'
@@ -149,6 +151,19 @@ export const KILO_EXTENSION_RELEASE_REDIRECT_URIS: readonly string[] = [
   `https://${KILO_EXTENSION_RELEASE_CHROME_ID}.chromiumapp.org/${KILO_EXTENSION_CALLBACK_PATH}`,
   `https://aa52b06c217a8f9c076b8847f49ce11bed4f885a.extensions.allizom.org/${KILO_EXTENSION_CALLBACK_PATH}`,
 ];
+
+/**
+ * Client ID Metadata Document URL for the released browser extension's remote MCP OAuth client.
+ * A CIMD-capable authorization server fetches the public client metadata from this URL.
+ */
+export const KILO_EXTENSION_REMOTE_MCP_CLIENT_METADATA_URL =
+  'https://app.kilo.ai/.well-known/oauth-client/extension.json';
+
+/** The exact remote MCP callbacks the two released builds receive, derived from the same builds. */
+export const KILO_EXTENSION_REMOTE_MCP_RELEASE_REDIRECT_URIS: readonly string[] =
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS.map(uri =>
+    uri.replace(`/${KILO_EXTENSION_CALLBACK_PATH}`, `/${KILO_EXTENSION_REMOTE_MCP_CALLBACK_PATH}`)
+  );
 
 /** True when `uri` is a released build's callback, which only a hosted environment registers. */
 export function isKiloExtensionReleaseRedirect(uri: string): boolean {

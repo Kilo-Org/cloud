@@ -11,9 +11,9 @@
 -->
 <full-backup-content>
   <include domain="sharedpref" path="."/>
-  <exclude domain="sharedpref" path="SecureStore"/>
+  <exclude domain="sharedpref" path="SecureStore.xml"/>
   <exclude domain="sharedpref" path="SecureStore.xml.bak"/>
-  <exclude domain="sharedpref" path="home-widget-refresh"/>
-  <exclude domain="sharedpref" path="appsflyer-data"/>
-  <exclude domain="sharedpref" path="appsflyer-purchase-data"/>
+  <exclude domain="sharedpref" path="home-widget-refresh.xml"/>
+  <exclude domain="sharedpref" path="appsflyer-data.xml"/>
+  <exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>
 </full-backup-content>

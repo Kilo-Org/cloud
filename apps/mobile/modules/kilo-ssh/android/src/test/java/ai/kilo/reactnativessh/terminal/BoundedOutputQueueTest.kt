@@ -1,0 +1,135 @@
+package ai.kilo.reactnativessh.terminal
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.ArrayDeque
+
+class BoundedOutputQueueTest {
+
+  @Test
+  fun coalescesBurstIntoSingleScheduledDrainAndCapsPendingBytes() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+    var closedCalled = false
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { _, _ -> closedCalled = true },
+    )
+
+    val allInput = ByteArrayOutputStream()
+    for (i in 0 until 200) {
+      val chunk = ByteArray(10) { ((i * 10 + it) and 0xFF).toByte() }
+      allInput.write(chunk)
+      queue.enqueue(chunk)
+      assertTrue(
+        "pending bytes must never exceed maxPendingBytes",
+        queue.currentPendingBytes() <= 128,
+      )
+    }
+
+    // All 200 bursts must coalesce into a single scheduled main-thread runnable.
+    assertEquals(1, scheduled.size)
+    assertEquals(128, queue.currentPendingBytes())
+    assertEquals(2000L - 128L, queue.droppedBytes)
+
+    // First drain delivers one bounded slice (64 bytes) and schedules the next slice.
+    scheduled.removeFirst().invoke()
+    assertEquals(64, delivered.size())
+    assertEquals(1, scheduled.size)
+
+    // Second drain delivers the remaining 64 bytes and does not reschedule.
+    scheduled.removeFirst().invoke()
+    assertEquals(128, delivered.size())
+    assertTrue(scheduled.isEmpty())
+    assertFalse(closedCalled)
+
+    val expectedTail = allInput.toByteArray().copyOfRange(2000 - 128, 2000)
+    assertArrayEquals(expectedTail, delivered.toByteArray())
+  }
+
+  @Test
+  fun singleOversizedChunkRetainsOnlyTrailingMaxPendingBytes() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 32,
+      maxDrainBytes = 32,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { _, _ -> },
+    )
+
+    val huge = ByteArray(100) { it.toByte() }
+    queue.enqueue(huge)
+    assertEquals(32, queue.currentPendingBytes())
+    assertEquals(68L, queue.droppedBytes)
+
+    scheduled.removeFirst().invoke()
+    assertArrayEquals(huge.copyOfRange(68, 100), delivered.toByteArray())
+  }
+
+  @Test
+  fun closeRunsOnlyAfterQueuedBytesFinishDraining() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val events = mutableListOf<String>()
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 4,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count ->
+        events.add("data:${String(bytes, offset, count)}")
+      },
+      deliverClosed = { exitStatus, error ->
+        events.add("closed:$exitStatus:$error")
+      },
+    )
+
+    queue.enqueue("abcdefgh".toByteArray())
+    queue.enqueueClose(0, null)
+    assertEquals(1, scheduled.size)
+
+    scheduled.removeFirst().invoke()
+    assertEquals(listOf("data:abcd"), events)
+    assertEquals(1, scheduled.size)
+
+    scheduled.removeFirst().invoke()
+    assertEquals(listOf("data:abcd", "data:efgh", "closed:0:null"), events)
+    assertTrue(scheduled.isEmpty())
+  }
+
+  @Test
+  fun resetDropsQueuedOutputAndIgnoresStaleScheduledDrains() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+    var closedCalled = false
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { _, _ -> closedCalled = true },
+    )
+
+    queue.enqueue("stale".toByteArray())
+    queue.enqueueClose(1, "old")
+    queue.reset()
+
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+    }
+    assertEquals(0, delivered.size())
+    assertFalse(closedCalled)
+    assertEquals(0, queue.currentPendingBytes())
+  }
+}

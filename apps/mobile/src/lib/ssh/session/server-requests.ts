@@ -76,10 +76,40 @@ function dropOrigin(entry: LiveSession): 'connect' | 'session' {
   return established ? 'session' : 'connect';
 }
 
+const MAX_KEYBOARD_INTERACTIVE_PROMPTS = 16;
+const MAX_KEYBOARD_INTERACTIVE_FIELD_CHARS = 4 * 1024;
+const MAX_KEYBOARD_INTERACTIVE_TOTAL_CHARS = 16 * 1024;
+
+function isOversizedPromptRequest(request: KeyboardInteractiveRequest): boolean {
+  if (request.prompts.length > MAX_KEYBOARD_INTERACTIVE_PROMPTS) {
+    return true;
+  }
+  if (
+    request.name.length > MAX_KEYBOARD_INTERACTIVE_FIELD_CHARS ||
+    request.instructions.length > MAX_KEYBOARD_INTERACTIVE_FIELD_CHARS
+  ) {
+    return true;
+  }
+  let total = request.name.length + request.instructions.length;
+  if (total > MAX_KEYBOARD_INTERACTIVE_TOTAL_CHARS) {
+    return true;
+  }
+  for (const prompt of request.prompts) {
+    if (prompt.text.length > MAX_KEYBOARD_INTERACTIVE_FIELD_CHARS) {
+      return true;
+    }
+    total += prompt.text.length;
+    if (total > MAX_KEYBOARD_INTERACTIVE_TOTAL_CHARS) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** A keyboard-interactive round the server is waiting on. */
 export function handlePrompts(request: KeyboardInteractiveRequest): void {
   const entry = findConnecting(request.attemptId);
-  if (entry?.prompts !== null) {
+  if (entry?.prompts !== null || isOversizedPromptRequest(request)) {
     answerPrompts(request.requestId, null);
     return;
   }

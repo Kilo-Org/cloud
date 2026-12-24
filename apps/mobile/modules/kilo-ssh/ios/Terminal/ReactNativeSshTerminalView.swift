@@ -262,10 +262,14 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
 
     var line = ""
     line.reserveCapacity(cols)
+    var utf16Offset = 0
     for index in 0..<cols {
+      if index == column {
+        utf16Offset = line.utf16.count
+      }
       line.append(terminal.getCharacter(col: index, row: row) ?? " ")
     }
-    return UrlDetector.find(line, column: column)
+    return UrlDetector.find(line, column: utf16Offset)
   }
 
   private func write(_ bytes: Data) {

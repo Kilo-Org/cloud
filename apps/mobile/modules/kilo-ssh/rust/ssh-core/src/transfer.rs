@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use russh_sftp::client::SftpSession;
 use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::error::{SshError, local_io, sftp_error, sftp_io};
 use crate::sftp::{CancelToken, TransferProgress};
@@ -17,6 +17,8 @@ const CHUNK_BYTES: usize = 256 * 1024;
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// Suffix of the staging file a transfer writes before renaming it into place.
 const STAGING_SUFFIX: &str = ".part";
+/// Hard ceiling on bytes written by a single SFTP download into the app sandbox.
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Copies a remote file into the app sandbox.
 pub(crate) async fn download(
@@ -30,6 +32,15 @@ pub(crate) async fn download(
         .metadata(remote.to_string())
         .await
         .map_err(|error| sftp_error(remote, error))?;
+    if let Some(expected) = attributes.size
+        && expected > MAX_DOWNLOAD_BYTES
+    {
+        return Err(download_size_limit_error(
+            remote,
+            expected,
+            MAX_DOWNLOAD_BYTES,
+        ));
+    }
     let staged = staging_path(local);
     let mut target = File::create(&staged)
         .await
@@ -41,40 +52,85 @@ pub(crate) async fn download(
             .await
             .map_err(|error| sftp_error(remote, error))?;
         let mut reporter = Reporter::new(progress, attributes.size);
-        let mut buffer = vec![0u8; CHUNK_BYTES];
-        let mut transferred = 0u64;
-
-        loop {
-            if cancel.is_cancelled() {
-                return Err(SshError::Cancelled);
-            }
-            let read = source
-                .read(&mut buffer)
-                .await
-                .map_err(|error| sftp_io(remote, error))?;
-            if read == 0 {
-                break;
-            }
-            target
-                .write_all(&buffer[..read])
-                .await
-                .map_err(|error| local_io(&staged, error))?;
-            transferred += read as u64;
-            reporter.advance(transferred);
-        }
-
-        validate_download_size(transferred, attributes.size, remote)?;
-        target
-            .flush()
-            .await
-            .map_err(|error| local_io(&staged, error))?;
-        reporter.finish(transferred);
-
-        Ok(transferred)
+        copy_download_bounded(
+            &mut source,
+            &mut target,
+            &staged,
+            remote,
+            attributes.size,
+            MAX_DOWNLOAD_BYTES,
+            &mut reporter,
+            cancel,
+        )
+        .await
     }
     .await;
 
     finish_download(result, &staged, local).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn copy_download_bounded<R, W>(
+    source: &mut R,
+    target: &mut W,
+    staged: &Path,
+    remote: &str,
+    expected: Option<u64>,
+    max_bytes: u64,
+    reporter: &mut Reporter,
+    cancel: &CancelToken,
+) -> Result<u64, SshError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if let Some(expected) = expected
+        && expected > max_bytes
+    {
+        return Err(download_size_limit_error(remote, expected, max_bytes));
+    }
+    let mut buffer = vec![0u8; CHUNK_BYTES];
+    let mut transferred = 0u64;
+
+    loop {
+        if cancel.is_cancelled() {
+            return Err(SshError::Cancelled);
+        }
+        let read = source
+            .read(&mut buffer)
+            .await
+            .map_err(|error| sftp_io(remote, error))?;
+        if read == 0 {
+            break;
+        }
+        let next = transferred.saturating_add(read as u64);
+        if next > max_bytes {
+            return Err(download_size_limit_error(remote, next, max_bytes));
+        }
+        target
+            .write_all(&buffer[..read])
+            .await
+            .map_err(|error| local_io(staged, error))?;
+        transferred = next;
+        reporter.advance(transferred);
+    }
+
+    validate_download_size(transferred, expected, remote)?;
+    target
+        .flush()
+        .await
+        .map_err(|error| local_io(staged, error))?;
+    reporter.finish(transferred);
+
+    Ok(transferred)
+}
+
+fn download_size_limit_error(remote: &str, bytes: u64, max_bytes: u64) -> SshError {
+    SshError::OutputLimit {
+        message: format!(
+            "download for {remote} exceeded {max_bytes} byte limit (at {bytes} bytes)"
+        ),
+    }
 }
 
 fn validate_download_size(
@@ -296,6 +352,70 @@ mod tests {
         assert!(validate_download_size(0, None, "/remote").is_ok());
         assert!(validate_download_size(10, Some(10), "/remote").is_ok());
         assert!(validate_download_size(11, Some(10), "/remote").is_ok());
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_aborts_and_removes_staging_when_stream_exceeds_size_cap() {
+        let directory = std::env::temp_dir().join(format!(
+            "ssh-bounded-download-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        tokio::fs::create_dir(&directory).await.unwrap();
+        let local = directory.join("download");
+        let staged = staging_path(&local);
+        tokio::fs::write(&local, b"original").await.unwrap();
+
+        // Malicious server reports a small size (or None) but streams past max_bytes.
+        let mut target = File::create(&staged).await.unwrap();
+        let mut oversized = std::io::Cursor::new(vec![b'z'; 2048]);
+        let mut reporter = Reporter::new(None, Some(100));
+        let cancel = CancelToken::new();
+
+        let result = copy_download_bounded(
+            &mut oversized,
+            &mut target,
+            &staged,
+            "/remote/huge.bin",
+            Some(100),
+            1024,
+            &mut reporter,
+            &cancel,
+        )
+        .await;
+        drop(target);
+
+        let error = finish_download(result, &staged, &local).await.unwrap_err();
+        assert_eq!(error.category(), "OutputLimit");
+        assert!(!staged.exists(), ".part staging file must be deleted on cap overflow");
+        assert_eq!(tokio::fs::read(&local).await.unwrap(), b"original");
+
+        // Exact-limit stream succeeds and replaces destination.
+        let mut target = File::create(&staged).await.unwrap();
+        let mut exact = std::io::Cursor::new(vec![b'a'; 1024]);
+        let mut reporter = Reporter::new(None, Some(1024));
+        let result = copy_download_bounded(
+            &mut exact,
+            &mut target,
+            &staged,
+            "/remote/exact.bin",
+            Some(1024),
+            1024,
+            &mut reporter,
+            &cancel,
+        )
+        .await;
+        drop(target);
+
+        let written = finish_download(result, &staged, &local).await.unwrap();
+        assert_eq!(written, 1024);
+        assert!(!staged.exists());
+        assert_eq!(tokio::fs::read(&local).await.unwrap().len(), 1024);
+
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 

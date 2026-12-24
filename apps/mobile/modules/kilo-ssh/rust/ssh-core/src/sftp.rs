@@ -10,6 +10,13 @@ use crate::error::{SshError, sftp_error};
 use crate::runtime;
 use crate::transfer;
 
+/// Hard ceiling on entries returned by a single SFTP directory listing.
+const MAX_LIST_ENTRIES: usize = 25_000;
+/// Hard ceiling on a single entry name length in bytes.
+const MAX_ENTRY_NAME_BYTES: usize = 4 * 1024;
+/// Hard ceiling on cumulative entry name bytes across one directory listing.
+const MAX_LIST_NAME_BYTES: usize = 4 * 1024 * 1024;
+
 /// What a directory entry points at, taken from the server's `lstat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum EntryKind {
@@ -89,9 +96,14 @@ impl SftpClient {
                 .await
                 .map_err(|error| sftp_error(&path, error))?;
 
-            Ok(entries
-                .map(|entry| entry_from(&entry.file_name(), &entry.metadata()))
-                .collect())
+            collect_entries_bounded(
+                entries,
+                &path,
+                MAX_LIST_ENTRIES,
+                MAX_ENTRY_NAME_BYTES,
+                MAX_LIST_NAME_BYTES,
+                |entry| entry_from(&entry.file_name(), &entry.metadata()),
+            )
         })
         .await
     }
@@ -217,6 +229,49 @@ impl SftpClient {
     }
 }
 
+fn collect_entries_bounded<T, F>(
+    entries: impl IntoIterator<Item = T>,
+    path: &str,
+    max_entries: usize,
+    max_entry_name_bytes: usize,
+    max_total_name_bytes: usize,
+    mut to_entry: F,
+) -> Result<Vec<Entry>, SshError>
+where
+    F: FnMut(T) -> Entry,
+{
+    let mut collected = Vec::new();
+    let mut total_name_bytes = 0usize;
+
+    for item in entries {
+        if collected.len() >= max_entries {
+            return Err(SshError::OutputLimit {
+                message: format!("directory listing for {path} exceeded {max_entries} entries"),
+            });
+        }
+        let entry = to_entry(item);
+        let name_len = entry.name.len();
+        if name_len > max_entry_name_bytes {
+            return Err(SshError::OutputLimit {
+                message: format!(
+                    "directory entry name in {path} exceeded {max_entry_name_bytes} bytes"
+                ),
+            });
+        }
+        total_name_bytes = total_name_bytes.saturating_add(name_len);
+        if total_name_bytes > max_total_name_bytes {
+            return Err(SshError::OutputLimit {
+                message: format!(
+                    "directory listing names for {path} exceeded {max_total_name_bytes} bytes"
+                ),
+            });
+        }
+        collected.push(entry);
+    }
+
+    Ok(collected)
+}
+
 fn entry_from(name: &str, attributes: &FileAttributes) -> Entry {
     Entry {
         name: name.to_string(),
@@ -273,5 +328,60 @@ mod tests {
         assert!(!token.is_cancelled());
         token.cancel();
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn directory_listing_enforces_entry_count_and_name_byte_caps() {
+        let make = |name: String| Entry {
+            name,
+            kind: EntryKind::File,
+            size: 0,
+            modified_unix: None,
+            permissions: None,
+        };
+
+        let within = collect_entries_bounded(
+            ["a", "bb", "ccc"],
+            "/dir",
+            3,
+            10,
+            6,
+            |name| make(name.to_string()),
+        )
+        .unwrap();
+        assert_eq!(within.len(), 3);
+
+        let too_many = collect_entries_bounded(
+            ["a", "b", "c", "d"],
+            "/dir",
+            3,
+            10,
+            100,
+            |name| make(name.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(too_many.category(), "OutputLimit");
+
+        let oversized_name = collect_entries_bounded(
+            ["01234567890"],
+            "/dir",
+            10,
+            10,
+            100,
+            |name| make(name.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(oversized_name.category(), "OutputLimit");
+
+        let oversized_total = collect_entries_bounded(
+            ["aaaa", "bbbb", "cccc"],
+            "/dir",
+            10,
+            10,
+            10,
+            |name| make(name.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(oversized_total.category(), "OutputLimit");
     }
 }

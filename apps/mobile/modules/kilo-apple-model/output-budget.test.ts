@@ -70,6 +70,9 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(inferSource).toContain('usageSource == "reported"');
   expect(inferSource).toContain('outputTokens >= responseLimit');
   expect(inferSource).toContain('completion.stop = "maxTokens"');
+
+  const toolsSource = swiftFunctionSource('tools');
+  expect(toolsSource).toContain('ToolSchema.decodeBounded');
 });
 
 // The skip decision and the compiler the body receives come from the one probe
@@ -77,6 +80,7 @@ it('uses the counted transcript budget for generation and reported truncation', 
 if (toolchain === undefined) {
   it.skip('executes the native budget boundary checks');
   it.skip('executes bounded native recovery checks');
+  it.skip('executes bounded native tool schema checks');
 } else {
   it('executes the native budget boundary checks', () => {
     runSwiftChecks(toolchain, {
@@ -91,6 +95,14 @@ if (toolchain === undefined) {
       prefix: 'apple-model-retry-',
       binaryName: 'retry-tests',
       sources: ['ios/AppleModelRetry.swift', 'tests/AppleModelRetryTests.swift'],
+    });
+  });
+
+  it('executes bounded native tool schema checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-tool-schema-',
+      binaryName: 'tool-schema-tests',
+      sources: ['ios/AppleModelToolSchema.swift', 'tests/AppleModelToolSchemaTests.swift'],
     });
   });
 }

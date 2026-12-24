@@ -240,6 +240,31 @@ describe('keyboard-interactive rounds', () => {
       expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
     });
   });
+
+  it('cancels rounds exceeding prompt count or byte bounds without rendering them', async () => {
+    const entry = connect('attempt-1');
+    const oversized = 'x'.repeat(4097);
+    const chunk = 'a'.repeat(4096);
+    const single = [{ text: 'Password', echo: false }];
+    const badRounds = [
+      request(Array.from({ length: 17 }, (_, i) => ({ text: `Prompt ${i}`, echo: false }))),
+      { ...request(single), name: oversized },
+      { ...request(single), instructions: oversized },
+      request([{ text: oversized, echo: false }]),
+      request(Array.from({ length: 5 }, () => ({ text: chunk, echo: false }))),
+    ];
+    for (const round of badRounds) {
+      handlePrompts(round);
+    }
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledTimes(badRounds.length);
+    });
+    for (let i = 1; i <= badRounds.length; i += 1) {
+      expect(state.answerPrompts).toHaveBeenNthCalledWith(i, 'prompts-attempt-1', null);
+    }
+    expect(entry.prompts).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
 });
 
 describe('disconnect notices', () => {

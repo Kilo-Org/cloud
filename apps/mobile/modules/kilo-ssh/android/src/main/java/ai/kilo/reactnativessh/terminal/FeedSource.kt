@@ -1,8 +1,6 @@
 package ai.kilo.reactnativessh.terminal
 
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.sharedobjects.SharedObject
 import java.util.UUID
@@ -12,14 +10,14 @@ import java.util.concurrent.atomic.AtomicReference
  * A [TerminalByteSource] whose bytes travel to and from JavaScript, for terminals whose backend is a
  * JavaScript transport such as a WebSocket.
  *
- * The sink is driven on the main thread; [feed] and [close] may be called from any thread.
+ * [feed] and [close] may be called from any thread; the bound [TerminalSink] marshals delivery
+ * onto the main thread through its bounded output queue.
  */
 class FeedSource(appContext: AppContext) : SharedObject(appContext), TerminalByteSource {
 
   val id: String = UUID.randomUUID().toString()
 
   private val sink = AtomicReference<TerminalSink?>(null)
-  private val mainHandler = Handler(Looper.getMainLooper())
 
   init {
     TerminalSourceRegistry.register(id, this)
@@ -41,11 +39,11 @@ class FeedSource(appContext: AppContext) : SharedObject(appContext), TerminalByt
   }
 
   fun feed(bytes: ByteArray) {
-    mainHandler.post { sink.get()?.onData(bytes) }
+    sink.get()?.onData(bytes)
   }
 
   fun close(exitStatus: Int?, error: String?) {
-    mainHandler.post { sink.get()?.onClosed(exitStatus, error) }
+    sink.get()?.onClosed(exitStatus, error)
   }
 
   override fun sharedObjectDidRelease() {

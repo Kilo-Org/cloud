@@ -26,6 +26,11 @@ const KEEPALIVE_MAX: usize = 3;
 /// Unprocessed packets russh buffers per channel before backpressure.
 const CHANNEL_BUFFER_SIZE: usize = 256;
 const EXEC_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+/// Hard bounds on server-supplied keyboard-interactive authentication rounds.
+const MAX_KEYBOARD_INTERACTIVE_ROUNDS: usize = 16;
+const MAX_KEYBOARD_INTERACTIVE_PROMPTS: usize = 16;
+const MAX_KEYBOARD_INTERACTIVE_FIELD_BYTES: usize = 4 * 1024;
+const MAX_KEYBOARD_INTERACTIVE_TOTAL_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, uniffi::Record)]
 pub struct ConnectConfig {
@@ -504,6 +509,7 @@ async fn authenticate(
             let mut response = handle
                 .authenticate_keyboard_interactive_start(config.username.clone(), None)
                 .await?;
+            let mut rounds = 0usize;
 
             loop {
                 match response {
@@ -518,10 +524,24 @@ async fn authenticate(
                         instructions,
                         prompts,
                     } => {
+                        rounds += 1;
+                        if rounds > MAX_KEYBOARD_INTERACTIVE_ROUNDS {
+                            return Err(SshError::Protocol {
+                                message: format!(
+                                    "server exceeded {MAX_KEYBOARD_INTERACTIVE_ROUNDS} keyboard-interactive rounds"
+                                ),
+                            });
+                        }
+                        validate_keyboard_interactive_round(
+                            &name,
+                            &instructions,
+                            prompts.len(),
+                            prompts.iter().map(|prompt| prompt.prompt.as_str()),
+                        )?;
                         let asked = prompts
-                            .iter()
+                            .into_iter()
                             .map(|prompt| Prompt {
-                                text: prompt.prompt.clone(),
+                                text: prompt.prompt,
                                 echo: prompt.echo,
                             })
                             .collect::<Vec<_>>();
@@ -548,6 +568,51 @@ async fn authenticate(
             }
         }
     }
+}
+
+fn validate_keyboard_interactive_round<'a>(
+    name: &str,
+    instructions: &str,
+    prompt_count: usize,
+    prompt_texts: impl IntoIterator<Item = &'a str>,
+) -> Result<(), SshError> {
+    if prompt_count > MAX_KEYBOARD_INTERACTIVE_PROMPTS {
+        return Err(SshError::Protocol {
+            message: format!(
+                "server sent {prompt_count} keyboard-interactive prompts (limit {MAX_KEYBOARD_INTERACTIVE_PROMPTS})"
+            ),
+        });
+    }
+    if name.len() > MAX_KEYBOARD_INTERACTIVE_FIELD_BYTES {
+        return Err(SshError::Protocol {
+            message: "keyboard-interactive name exceeds size limit".to_string(),
+        });
+    }
+    if instructions.len() > MAX_KEYBOARD_INTERACTIVE_FIELD_BYTES {
+        return Err(SshError::Protocol {
+            message: "keyboard-interactive instructions exceed size limit".to_string(),
+        });
+    }
+    let mut total_bytes = name.len().saturating_add(instructions.len());
+    if total_bytes > MAX_KEYBOARD_INTERACTIVE_TOTAL_BYTES {
+        return Err(SshError::Protocol {
+            message: "keyboard-interactive round exceeds total size limit".to_string(),
+        });
+    }
+    for text in prompt_texts {
+        if text.len() > MAX_KEYBOARD_INTERACTIVE_FIELD_BYTES {
+            return Err(SshError::Protocol {
+                message: "keyboard-interactive prompt exceeds size limit".to_string(),
+            });
+        }
+        total_bytes = total_bytes.saturating_add(text.len());
+        if total_bytes > MAX_KEYBOARD_INTERACTIVE_TOTAL_BYTES {
+            return Err(SshError::Protocol {
+                message: "keyboard-interactive round exceeds total size limit".to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn accepted(result: AuthResult, rejected: &str) -> Result<(), SshError> {
@@ -1027,5 +1092,52 @@ mod tests {
 
         assert!(matches!(error, SshError::Timeout { .. }));
         assert!(!asked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn keyboard_interactive_rejects_oversized_prompt_count_and_fields() {
+        assert!(
+            validate_keyboard_interactive_round("PAM", "Enter OTP", 1, ["Code:"]).is_ok()
+        );
+
+        let too_many = vec!["p"; MAX_KEYBOARD_INTERACTIVE_PROMPTS + 1];
+        let count_err = validate_keyboard_interactive_round(
+            "PAM",
+            "",
+            too_many.len(),
+            too_many.iter().copied(),
+        )
+        .unwrap_err();
+        assert_eq!(count_err.category(), "Protocol");
+
+        let huge_field = "x".repeat(MAX_KEYBOARD_INTERACTIVE_FIELD_BYTES + 1);
+        assert_eq!(
+            validate_keyboard_interactive_round(&huge_field, "", 1, ["ok"])
+                .unwrap_err()
+                .category(),
+            "Protocol"
+        );
+        assert_eq!(
+            validate_keyboard_interactive_round("", &huge_field, 1, ["ok"])
+                .unwrap_err()
+                .category(),
+            "Protocol"
+        );
+        assert_eq!(
+            validate_keyboard_interactive_round("", "", 1, [huge_field.as_str()])
+                .unwrap_err()
+                .category(),
+            "Protocol"
+        );
+
+        // Five 4 KiB fields stay under per-field cap individually, but exceed 16 KiB total.
+        let chunk = "a".repeat(MAX_KEYBOARD_INTERACTIVE_FIELD_BYTES);
+        let prompts = vec![chunk.as_str(); 5];
+        assert_eq!(
+            validate_keyboard_interactive_round("", "", prompts.len(), prompts)
+                .unwrap_err()
+                .category(),
+            "Protocol"
+        );
     }
 }

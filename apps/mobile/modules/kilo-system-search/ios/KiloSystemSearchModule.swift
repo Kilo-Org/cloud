@@ -26,14 +26,8 @@ import UniformTypeIdentifiers
 enum KiloSystemSearchStore {
   static let domainIdentifier = "kilo-system-search"
   static let ledgerKey = "kilo-system-search-indexed-fingerprints"
-  static let pendingRouteKey = "kilo-system-search-pending-route"
+  static let pendingRouteKey = KiloSystemSearchPendingRoute.pendingRouteKey
   static let openNotification = Notification.Name("kilo-system-search-open")
-
-  /// Guards the single-shot `pendingRouteKey` slot. The subscriber writes it on
-  /// the main thread while the module reads and clears it on its own queue, so
-  /// the get-then-remove must be atomic: a tap written between the two would be
-  /// deleted without ever being returned and would never navigate.
-  static let pendingRouteLock = NSLock()
 
   /// Serializes every index mutation with the ledger update that follows it, so
   /// an `applyUpdate` and a `clear` can never interleave. Without it a clear's
@@ -99,17 +93,7 @@ public final class KiloSystemSearchModule: Module {
     // both platforms hand JavaScript the same promise shape: the Android module
     // resolves the id against its index before answering.
     AsyncFunction("consumePendingRoute") { () -> String? in
-      let defaults = UserDefaults.standard
-      // Get-and-clear under the same lock the subscriber writes under: a tap
-      // written between the read and the remove would be lost forever.
-      let lock = KiloSystemSearchStore.pendingRouteLock
-      lock.lock()
-      defer { lock.unlock() }
-      guard let identifier = defaults.string(forKey: KiloSystemSearchStore.pendingRouteKey) else {
-        return nil
-      }
-      defaults.removeObject(forKey: KiloSystemSearchStore.pendingRouteKey)
-      return identifier
+      KiloSystemSearchPendingRoute.consume()
     }
 
     OnStartObserving {
@@ -141,6 +125,10 @@ public final class KiloSystemSearchModule: Module {
   }
 
   private func clear(promise: Promise) {
+    // Drop any pending Spotlight route from the departing account immediately,
+    // even if CoreSpotlight times out or rejects, so a stale tap can never open
+    // in a later account's context.
+    KiloSystemSearchPendingRoute.clear()
     let cleared = awaitIndexCall(
       { completion in
         self.index.deleteSearchableItems(
@@ -154,6 +142,7 @@ public final class KiloSystemSearchModule: Module {
       return
     }
     UserDefaults.standard.removeObject(forKey: KiloSystemSearchStore.ledgerKey)
+    KiloSystemSearchPendingRoute.clear()
     promise.resolve()
   }
 

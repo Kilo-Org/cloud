@@ -16,6 +16,7 @@ import android.app.appsearch.SetSchemaRequest
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
@@ -704,9 +705,27 @@ private fun platformSchemaRequest(context: Context?): SetSchemaRequest {
 }
 
 /**
+ * Returns the SHA-256 digest of [signerBytes] only when [applicationFlags]
+ * confirms the package is a preinstalled system app (`FLAG_SYSTEM`, which
+ * Android preserves on Play-Store-updated system apps). A user-installed app
+ * claiming Google Search's package name on a device without genuine Google
+ * Search is refused.
+ */
+internal fun globalSearchSurfaceCertificate(
+  applicationFlags: Int?,
+  signerBytes: ByteArray?,
+): ByteArray? {
+  if (applicationFlags == null || (applicationFlags and ApplicationInfo.FLAG_SYSTEM) == 0) {
+    return null
+  }
+  if (signerBytes == null) return null
+  return MessageDigest.getInstance("SHA-256").digest(signerBytes)
+}
+
+/**
  * The signing certificate of the phone's own search surface, as the SHA-256
- * digest the visibility grant names, or null when the surface is not installed
- * or not visible to this app.
+ * digest the visibility grant names, or null when the surface is not installed,
+ * not a system app, or not visible to this app.
  */
 private fun globalSearchSurfaceCertificate(context: Context?): ByteArray? {
   if (context == null) return null
@@ -715,8 +734,10 @@ private fun globalSearchSurfaceCertificate(context: Context?): ByteArray? {
       GLOBAL_SEARCH_PACKAGE,
       PackageManager.GET_SIGNING_CERTIFICATES
     )
-    val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
-    MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
+    globalSearchSurfaceCertificate(
+      applicationFlags = info.applicationInfo?.flags,
+      signerBytes = info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    )
   } catch (error: Exception) {
     null
   }

@@ -39,16 +39,13 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   internal var cursorStyleValue: Int = TerminalEmulator.DEFAULT_TERMINAL_CURSOR_STYLE
 
-  private val sink = object : TerminalSink {
-    override fun onData(bytes: ByteArray) {
-      mainHandler.post { session.appendOutput(bytes, 0, bytes.size) }
-    }
-
-    override fun onClosed(exitStatus: Int?, error: String?) {
-      mainHandler.post {
-        // One transport closes once: the notice and the event are skipped for
-        // every later close report, and a rebound source starts a new cycle.
-        if (transportClosed) return@post
+  private val outputQueue = BoundedOutputQueue(
+    scheduleDrain = { runnable -> mainHandler.post(runnable) },
+    deliverData = { bytes, offset, count -> session.appendOutput(bytes, offset, count) },
+    deliverClosed = { exitStatus, error ->
+      // One transport closes once: the notice and the event are skipped for
+      // every later close report, and a rebound source starts a new cycle.
+      if (!transportClosed) {
         transportClosed = true
         updateFocus()
         session.notifyTransportClosed(exitStatus ?: 0, error)
@@ -57,6 +54,16 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
           putString("error", error)
         })
       }
+    },
+  )
+
+  private val sink = object : TerminalSink {
+    override fun onData(bytes: ByteArray) {
+      outputQueue.enqueue(bytes)
+    }
+
+    override fun onClosed(exitStatus: Int?, error: String?) {
+      outputQueue.enqueueClose(exitStatus, error)
     }
   }
 
@@ -113,6 +120,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     TerminalSourceRegistry.removeListener(sourceListener)
     source?.setSink(null)
     source = null
+    outputQueue.reset()
     updateFocus()
     super.onDetachedFromWindow()
   }
@@ -269,6 +277,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     if (next === source) return
 
     source?.setSink(null)
+    outputQueue.reset()
     source = next
     next?.setSink(sink)
 

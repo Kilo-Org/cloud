@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type Tool } from '@kilocode/harness-sdk';
 import {
@@ -27,6 +27,7 @@ const world = vi.hoisted(() => ({
     readonly server: RemoteMcpServer;
     readonly deps: RemoteMcpClientDeps;
     readonly options: { readonly tools: readonly string[] };
+    readonly app: { readonly close: ReturnType<typeof vi.fn<() => Promise<void>>> };
   }[],
   listeners: [] as (() => void)[],
   /** Never resolves: these tests answer the stored list as already read. */
@@ -90,8 +91,9 @@ vi.mock('@kilocode/harness-sdk/plugins/remote-mcp', () => ({
     deps: RemoteMcpClientDeps,
     options: { tools: readonly string[] }
   ) => {
-    world.apps.push({ server: held, deps, options });
-    return { marker: 'the bridge' };
+    const app = { close: vi.fn(() => Promise.resolve()) };
+    world.apps.push({ server: held, deps, options, app });
+    return { marker: 'the bridge', close: app.close };
   },
 }));
 
@@ -134,6 +136,10 @@ function answering(text: string, meta: Readonly<Record<string, unknown>> | undef
       _meta: meta,
     });
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   world.servers = [];
@@ -266,7 +272,7 @@ describe('the bridge a view calls back through', () => {
   it('is opened with the names the server calls its tools by', async () => {
     const view = await discoveredWithChart();
 
-    expect(openRemoteMcpApp(view, {})).toEqual({ marker: 'the bridge' });
+    expect(openRemoteMcpApp(view, {})).toMatchObject({ marker: 'the bridge' });
     expect(world.apps[0]?.options.tools).toEqual(['chart']);
     expect(world.apps[0]?.deps.onCallFailure).toBeDefined();
   });
@@ -276,6 +282,44 @@ describe('the bridge a view calls back through', () => {
     world.servers = [];
 
     expect(openRemoteMcpApp(view, {})).toBeUndefined();
+  });
+
+  it('closes its bridge and refuses calls once the server is disabled', async () => {
+    const alpha = server({ id: 'alpha' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    try {
+      const view = await discoveredWithChart();
+      openRemoteMcpApp(view, {});
+      const opened = world.apps[0];
+      if (opened === undefined) {
+        throw new Error('the bridge was not opened');
+      }
+      world.servers = [{ ...alpha, enabled: false }];
+      for (const listener of world.listeners) {
+        listener();
+      }
+
+      await expect(
+        opened.deps.fetch('https://alpha.example/mcp', { method: 'POST' })
+      ).rejects.toMatchObject({ kind: 'unauthorized' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(opened.app.close).toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('closes all bridges when the connection is forgotten', async () => {
+    const view = await discoveredWithChart();
+    openRemoteMcpApp(view, {});
+    const opened = world.apps[0];
+    if (opened === undefined) {
+      throw new Error('the bridge was not opened');
+    }
+
+    forgetRemoteMcp();
+
+    expect(opened.app.close).toHaveBeenCalled();
   });
 });
 

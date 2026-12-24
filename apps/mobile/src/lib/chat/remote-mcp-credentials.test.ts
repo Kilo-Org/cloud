@@ -11,7 +11,9 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  * without the device stores.
  */
 
-const world = vi.hoisted(() => ({ servers: [] as StoredRemoteMcpServer[] }));
+const world = vi.hoisted(() => ({ servers: [] as StoredRemoteMcpServer[], epoch: 0 }));
+
+vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => world.epoch }));
 
 vi.mock('./remote-mcp-store', () => ({ listRemoteMcpServers: () => world.servers }));
 
@@ -42,6 +44,7 @@ function readToken(
 
 beforeEach(() => {
   world.servers = [];
+  world.epoch = 0;
 });
 
 describe('the credential one discovery carries', () => {
@@ -59,6 +62,27 @@ describe('the credential one discovery carries', () => {
     const error = await Effect.runPromise(Effect.flip(readToken()));
 
     expect(error).toBeInstanceOf(RemoteMcpError);
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the value once the stored entry is disabled', async () => {
+    world.servers = [server({ enabled: false })];
+
+    const error = await Effect.runPromise(Effect.flip(readToken()));
+
+    expect(error.kind).toBe('unauthorized');
+  });
+
+  it('refuses the value after the auth epoch changes', async () => {
+    world.servers = [server()];
+    const { token } = credentialDeps(server());
+    if (token === undefined) {
+      throw new Error('the bearer server handed over no token accessor');
+    }
+
+    world.epoch += 1;
+    const error = await Effect.runPromise(Effect.flip(token()));
+
     expect(error.kind).toBe('unauthorized');
   });
 

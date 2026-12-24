@@ -21,6 +21,7 @@ import {
   forgetCache,
   observedConfigs,
   reconcile,
+  revisionOf,
 } from './remote-mcp-cache';
 import { credentialDeps, serverValue } from './remote-mcp-credentials';
 import {
@@ -106,6 +107,9 @@ let scopeKey: string | undefined = undefined;
 /** The discovery already running for one key, so two callers do not both connect. */
 let inFlight: { readonly key: string; readonly promise: Promise<void> } | undefined = undefined;
 
+/** The open MCP App bridges, keyed by server id, so revocation can close them. */
+const openApps = new Map<string, Set<RemoteMcpApp>>();
+
 /**
  * Bumped by `forgetRemoteMcp` and by an account or place change, so a discovery
  * that outlived either cannot publish over the state that now holds. A change
@@ -131,12 +135,45 @@ function depsFor(
   timeoutMs: number,
   attempt: DiscoveryAttempt
 ): RemoteMcpClientDeps {
+  const epoch = currentAuthEpoch();
+  const revision = revisionOf(server.id);
+  const active = (): boolean => {
+    if (
+      currentAuthEpoch() !== epoch ||
+      attempt.generation !== generation ||
+      revisionOf(server.id) !== revision
+    ) {
+      return false;
+    }
+    const current = listRemoteMcpServers().find(entry => entry.id === server.id);
+    return current !== undefined && current.enabled && configOf(current) === attempt.config;
+  };
+  const unavailable = (): RemoteMcpError =>
+    new RemoteMcpError({
+      serverId: server.id,
+      kind: 'unauthorized',
+      cause: 'the server is no longer active',
+    });
+  const marked: RemoteMcpClientDeps['fetch'] = withRemoteMcpFetchMarking(fetch, server.url);
+  const credentials = credentialDeps(server);
+  const read = credentials.token;
+  const token =
+    read === undefined ? undefined : () => (active() ? read() : Effect.fail(unavailable()));
   return {
-    fetch: withRemoteMcpFetchMarking(fetch, server.url),
+    ...credentials,
+    ...(token === undefined ? {} : { token }),
+    fetch: (url, init) => (active() ? marked(url, init) : Promise.reject(unavailable())),
     discoverTimeoutMs: timeoutMs,
-    onCallFailure: lostConnection(server, attempt),
-    onCallResult: rememberCallResult,
-    ...credentialDeps(server),
+    onCallFailure: error => {
+      if (active()) {
+        lostConnection(server, attempt)(error);
+      }
+    },
+    onCallResult: answered => {
+      if (active()) {
+        rememberCallResult(answered);
+      }
+    },
   };
 }
 
@@ -228,6 +265,45 @@ function publish(): void {
 function dropStaleAnswers(): void {
   for (const id of reconcile(listRemoteMcpServers())) {
     discovered.delete(id);
+    closeAppsFor(id);
+  }
+}
+
+async function closeApp(app: RemoteMcpApp): Promise<void> {
+  try {
+    await app.close();
+  } catch {
+    // Closing is best-effort: the bridge is already gone from the tracked set.
+  }
+}
+
+/** Closes one server's open bridges, removing them from the tracked set. */
+function closeAppsFor(id: string): void {
+  const apps = openApps.get(id);
+  if (apps === undefined) {
+    return;
+  }
+  openApps.delete(id);
+  for (const app of apps) {
+    void closeApp(app);
+  }
+}
+
+/** Closes every open bridge, as forgetRemoteMcp and a scope change do. */
+function closeAllApps(): void {
+  for (const id of openApps.keys()) {
+    closeAppsFor(id);
+  }
+}
+
+function unregisterApp(id: string, app: RemoteMcpApp): void {
+  const apps = openApps.get(id);
+  if (apps === undefined) {
+    return;
+  }
+  apps.delete(app);
+  if (apps.size === 0) {
+    openApps.delete(id);
   }
 }
 
@@ -365,6 +441,7 @@ export async function ensureRemoteMcp(
     discovered = new Map();
     forgetCallResults();
     inFlight = undefined;
+    closeAllApps();
     publish();
   }
   dropStaleAnswers();
@@ -432,7 +509,24 @@ export function openRemoteMcpApp(
   options: { readonly context?: RemoteMcpAppContext; readonly openLink?: (uri: string) => void }
 ): RemoteMcpApp | undefined {
   const source = viewSourceOf(view);
-  return source === undefined ? undefined : openViewBridge(source, options);
+  if (source === undefined) {
+    return undefined;
+  }
+  const app = openViewBridge(source, options);
+  const held: RemoteMcpApp = {
+    ...app,
+    close: async () => {
+      unregisterApp(source.server.id, held);
+      await app.close();
+    },
+  };
+  const apps = openApps.get(source.server.id);
+  if (apps === undefined) {
+    openApps.set(source.server.id, new Set([held]));
+  } else {
+    apps.add(held);
+  }
+  return held;
 }
 
 /** Watches the snapshot, the way a screen subscribes to a chat. */
@@ -454,6 +548,7 @@ export function forgetRemoteMcp(): void {
   discovered = new Map();
   forgetCallResults();
   inFlight = undefined;
+  closeAllApps();
   publish();
 }
 

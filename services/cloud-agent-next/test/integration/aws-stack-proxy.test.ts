@@ -147,9 +147,9 @@ describe('AWS stack proxy DO', () => {
         refused
       );
       await expect(instance.status(foreign)).rejects.toThrow(refused);
-      await expect(
-        instance.releaseHealth(stack.accountId, stack.region, foreign)
-      ).rejects.toThrow(refused);
+      await expect(instance.releaseHealth(stack.accountId, stack.region, foreign)).rejects.toThrow(
+        refused
+      );
       await expect(instance.disconnect(foreign)).rejects.toThrow(refused);
       // A refused disconnect leaves the stack configured.
       expect(await instance.configure(stack, ...(await own('configure')))).toBe(true);

@@ -137,9 +137,7 @@ export function classifyNativeRoute(
   return classifyCollectionPath(method, kiloPath);
 }
 
-const questionReplyBodySchema = z
-  .object({ answers: controlPlaneAnswersSchema.max(32) })
-  .strict();
+const questionReplyBodySchema = z.object({ answers: controlPlaneAnswersSchema.max(32) }).strict();
 
 const permissionReplyBodySchema = z
   .object({

@@ -35,12 +35,7 @@ export async function releaseHealth(c: Context<HonoContext>) {
   );
   if (!parsed.success) return new Response('Bad Request', { status: 400 });
   const { installation, account, region } = parsed.data;
-  const capability = await doCapabilityArgs(
-    c.env,
-    'AwsStackProxy',
-    'releaseHealth',
-    installation
-  );
+  const capability = await doCapabilityArgs(c.env, 'AwsStackProxy', 'releaseHealth', installation);
   const deadlineAt = Date.now() + 5000;
   const link = await withCallScope({ deadlineAt }, async () =>
     c.env.AWS_STACK_PROXY.getByName(installation, {

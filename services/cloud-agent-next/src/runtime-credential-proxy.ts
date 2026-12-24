@@ -431,9 +431,7 @@ async function verifyUtsRuntimeHandle(
         handle: value,
         sessionId: claims.data.sessionId,
       });
-      while (
-        utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES
-      ) {
+      while (utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES) {
         const oldest = utsRuntimeHandleVerificationCache.keys().next().value;
         if (oldest === undefined) break;
         utsRuntimeHandleVerificationCache.delete(oldest);

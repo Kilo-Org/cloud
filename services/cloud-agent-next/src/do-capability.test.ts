@@ -85,7 +85,11 @@ describe('Durable Object capabilities', () => {
 
 describe('queue message provenance', () => {
   it('survives queue serialization and refuses changed content or another queue', async () => {
-    const message = { target: { url: 'https://callback.test/' }, note: undefined, attempts: [1, 2] };
+    const message = {
+      target: { url: 'https://callback.test/' },
+      note: undefined,
+      attempts: [1, 2],
+    };
     const provenance = await signQueueMessage(env, 'callback', message);
     const received: unknown = JSON.parse(JSON.stringify(message));
 

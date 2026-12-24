@@ -184,8 +184,7 @@ describe('stream handler replayEvents', () => {
         expect(parseSentMessages(ws).map(message => message.eventId)).toEqual(
           outcome === 'live' ? [1, 2, 3] : [1]
         );
-        if (outcome === 'revoked')
-          expect(ws.close).toHaveBeenCalledWith(1008, 'Session revoked');
+        if (outcome === 'revoked') expect(ws.close).toHaveBeenCalledWith(1008, 'Session revoked');
         else expect(ws.close).not.toHaveBeenCalled();
       } finally {
         clock.mockRestore();

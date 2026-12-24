@@ -2972,12 +2972,10 @@ describe('public event stream bounds', () => {
       nextCursor: null,
     });
     const close = vi.fn();
-    const openNativeTail = vi.fn(
-      async (): Promise<NativeTailOpenResult> => ({
-        kind: 'open',
-        tail: { run: async () => {}, close },
-      })
-    );
+    const openNativeTail = vi.fn(async (): Promise<NativeTailOpenResult> => ({
+      kind: 'open',
+      tail: { run: async () => {}, close },
+    }));
     const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const facade = new UserKiloFacade({ waitUntil } as unknown as DurableObjectState, env);
     const settle = () => Promise.all(waitUntil.mock.calls.map(([promise]) => promise));

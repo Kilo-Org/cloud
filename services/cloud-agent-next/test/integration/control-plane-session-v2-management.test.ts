@@ -19,7 +19,10 @@ import {
   SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from '../../src/session-ingest-runtime-token.js';
-import { cloudWakeups, controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
+import {
+  cloudWakeups,
+  controlPlaneMessages,
+} from '../../src/control-plane/session/sqlite-schema.js';
 import { createCloudWakeups } from '../../src/control-plane/session/wakeups.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';

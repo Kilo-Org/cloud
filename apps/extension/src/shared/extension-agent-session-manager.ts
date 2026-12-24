@@ -50,9 +50,12 @@ const ACTIVE_SESSIONS_CACHE_MAX_ENTRIES = 8;
 /**
  * Safety cap for the running-session history retry. With the bounded
  * exponential backoff below this keeps the original roughly two-minute
- * recovery window while issuing far fewer repeated transcript reads.
+ * recovery window while issuing far fewer repeated transcript reads. Keep it
+ * a multiple of `ACTIVE_HISTORY_RECHECK_INTERVAL` so the final read still
+ * rechecks liveness and runs the end-grace window instead of returning the
+ * raw empty page.
  */
-const ACTIVE_HISTORY_MAX_RETRIES = 16;
+const ACTIVE_HISTORY_MAX_RETRIES = 15;
 /** Re-verify the session is still running every N retry reads. */
 const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
 /**
@@ -302,7 +305,7 @@ async function readPageInEndGraceWindow(
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(snapshotRetryDelayMs(grace), signal);
+    await defaultFetchSessionSleep(SNAPSHOT_RETRY_INITIAL_DELAY_MS, signal);
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
     result = await queryPage();
@@ -480,14 +483,27 @@ async function fetchExtensionSessionSnapshotPage(
       signal === undefined
         ? trpcClient.cliSessionsV2.get.query(input)
         : trpcClient.cliSessionsV2.get.query(input, { signal });
-    return query.then(session => ({
-      sessions: [
-        {
-          id: kiloSessionId,
-          status: session.status ?? 'idle',
-        },
-      ],
-    }));
+    return query.then(session => {
+      /*
+       * `cli_sessions_v2.status` syncs asynchronously and can still read idle
+       * or null while an agent run is open. `activeSessions.list` derives
+       * open-run evidence from a run whose `terminal_at` is null, so use
+       * both the latest run status and terminal timestamp as liveness
+       * evidence instead of declaring the session idle.
+       */
+      const runOpen =
+        (session.latest_run_status === 'queued' || session.latest_run_status === 'accepted') &&
+        (session.latest_run_terminal_at === null || session.latest_run_terminal_at === undefined);
+      const storedStatus = session.status ?? 'idle';
+      return {
+        sessions: [
+          {
+            id: kiloSessionId,
+            status: runOpen ? 'busy' : storedStatus,
+          },
+        ],
+      };
+    });
   };
   const isSessionWorking = (active: ActiveSessionsLiveness): boolean =>
     active.sessions.some(session => session.id === kiloSessionId && session.status !== 'idle');
@@ -626,6 +642,10 @@ class ExtensionSessionLookup {
   private activeEntries: Map<string, CacheEntry<ActiveSessionsResult>> | undefined;
   private readonly metadataInFlight = new Map<string, Promise<SessionWithRuntimeState>>();
   private activeInFlight: Map<string, Promise<ActiveSessionsResult>> | undefined;
+  /** Durable Cloud Agent classification; survives short cache TTL expiry. */
+  private readonly knownCloudAgentSessionIds = new Set<string>();
+  /** Fences async cache writes and in-flight bookkeeping after `clear()`. */
+  private epoch = 0;
   private readonly trpcClient: TrpcClient;
   private readonly organizationId: string | null;
   private readonly apiBaseUrl: string;
@@ -652,11 +672,13 @@ class ExtensionSessionLookup {
   }
 
   clear(): void {
+    this.epoch += 1;
     this.metadataEntries.clear();
     this.kindEntries.clear();
     this.activeEntries?.clear();
     this.metadataInFlight.clear();
     this.activeInFlight?.clear();
+    this.knownCloudAgentSessionIds.clear();
   }
 
   fetchActiveSessions(forceRefresh: boolean, signal?: AbortSignal): Promise<ActiveSessionsResult> {
@@ -667,7 +689,8 @@ class ExtensionSessionLookup {
       }
       const external = this.getCachedActiveSessions?.();
       if (external !== undefined && external !== null) {
-        this.cacheActiveSessionsEntry(external);
+        // Return the host snapshot at its original age; re-stamping it would
+        // extend freshness past the host's window and hide later invalidations.
         return Promise.resolve(external);
       }
       if (signal === undefined) {
@@ -687,8 +710,16 @@ class ExtensionSessionLookup {
         ? this.trpcClient.activeSessions.list.query(input)
         : this.trpcClient.activeSessions.list.query(input, { signal });
     const trackInFlight = !forceRefresh && signal === undefined;
-    const request = this.trackActiveSessionsRequest(query, trackInFlight);
+    const epoch = this.epoch;
+    const pending: { request?: Promise<ActiveSessionsResult> } = {};
+    const request = this.trackActiveSessionsRequest(
+      query,
+      trackInFlight,
+      epoch,
+      () => this.activeInFlight?.get(this.activeSessionsCacheKey) === pending.request
+    );
     if (trackInFlight) {
+      pending.request = request;
       (this.activeInFlight ??= new Map<string, Promise<ActiveSessionsResult>>()).set(
         this.activeSessionsCacheKey,
         request
@@ -724,14 +755,18 @@ class ExtensionSessionLookup {
 
   private async trackActiveSessionsRequest(
     query: Promise<ActiveSessionsResult>,
-    trackInFlight: boolean
+    trackInFlight: boolean,
+    epoch: number,
+    isCurrent: () => boolean
   ): Promise<ActiveSessionsResult> {
     try {
       const result = await query;
-      this.cacheActiveSessionsEntry(result);
+      if (epoch === this.epoch) {
+        this.cacheActiveSessionsEntry(result);
+      }
       return result;
     } finally {
-      if (trackInFlight) {
+      if (trackInFlight && isCurrent()) {
         this.activeInFlight?.delete(this.activeSessionsCacheKey);
       }
     }
@@ -742,22 +777,35 @@ class ExtensionSessionLookup {
     if (inFlight !== undefined) {
       return inFlight;
     }
-    const request = this.queryAndCacheSessionMetadata(kiloSessionId);
+    const epoch = this.epoch;
+    const pending: { request?: Promise<SessionWithRuntimeState> } = {};
+    const request = this.queryAndCacheSessionMetadata(
+      kiloSessionId,
+      epoch,
+      () => this.metadataInFlight.get(kiloSessionId) === pending.request
+    );
+    pending.request = request;
     this.metadataInFlight.set(kiloSessionId, request);
     return request;
   }
 
   private async queryAndCacheSessionMetadata(
-    kiloSessionId: KiloSessionId
+    kiloSessionId: KiloSessionId,
+    epoch: number,
+    isCurrent: () => boolean
   ): Promise<SessionWithRuntimeState> {
     try {
       const result = await this.trpcClient.cliSessionsV2.getWithRuntimeState.query({
         session_id: kiloSessionId,
       });
-      this.cacheMetadataEntry(kiloSessionId, result);
+      if (epoch === this.epoch) {
+        this.cacheMetadataEntry(kiloSessionId, result);
+      }
       return result;
     } finally {
-      this.metadataInFlight.delete(kiloSessionId);
+      if (isCurrent()) {
+        this.metadataInFlight.delete(kiloSessionId);
+      }
     }
   }
 
@@ -823,6 +871,7 @@ class ExtensionSessionLookup {
 
   forgetSessionKind(kiloSessionId: KiloSessionId): void {
     this.kindEntries.delete(kiloSessionId);
+    this.knownCloudAgentSessionIds.delete(kiloSessionId);
   }
 
   rememberCloudAgentKind(kiloSessionId: KiloSessionId, cloudAgentSessionId: string): void {
@@ -832,9 +881,20 @@ class ExtensionSessionLookup {
       kiloSessionId,
       type: 'cloud-agent',
     });
+    this.knownCloudAgentSessionIds.delete(kiloSessionId);
+    if (this.knownCloudAgentSessionIds.size >= SESSION_KIND_CACHE_MAX_ENTRIES) {
+      const oldest = this.knownCloudAgentSessionIds.values().next().value;
+      if (oldest !== undefined) {
+        this.knownCloudAgentSessionIds.delete(oldest);
+      }
+    }
+    this.knownCloudAgentSessionIds.add(kiloSessionId);
   }
 
   isKnownCloudAgentSession(kiloSessionId: KiloSessionId): boolean {
+    if (this.knownCloudAgentSessionIds.has(kiloSessionId)) {
+      return true;
+    }
     if (this.readKindEntry(kiloSessionId)?.type === 'cloud-agent') {
       return true;
     }
@@ -855,6 +915,7 @@ class ExtensionSessionLookup {
   }
 
   private async resolveSessionUncached(kiloSessionId: KiloSessionId): Promise<ResolvedSession> {
+    const epoch = this.epoch;
     const session =
       this.readMetadataEntry(kiloSessionId) ?? (await this.querySessionMetadata(kiloSessionId));
     if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
@@ -864,7 +925,9 @@ class ExtensionSessionLookup {
         kiloSessionId,
         type: 'cloud-agent',
       };
-      this.cacheKindEntry(kiloSessionId, resolved);
+      if (epoch === this.epoch) {
+        this.rememberCloudAgentKind(kiloSessionId, session.cloud_agent_session_id);
+      }
       return resolved;
     }
     const active = await this.fetchActiveSessions(false);
@@ -876,7 +939,10 @@ class ExtensionSessionLookup {
           ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
         }
       : { kiloSessionId, type: 'read-only' };
-    this.cacheKindEntry(kiloSessionId, resolved);
+    if (epoch === this.epoch) {
+      this.cacheKindEntry(kiloSessionId, resolved);
+      this.knownCloudAgentSessionIds.delete(kiloSessionId);
+    }
     return resolved;
   }
   attachManager(manager: SessionManager): void {
@@ -995,19 +1061,22 @@ class ExtensionSessionLookup {
   }
 
   async fetchSession(kiloSessionId: KiloSessionId): Promise<FetchedSessionData> {
+    const epoch = this.epoch;
     const cachedMetadata = this.takeSessionMetadata(kiloSessionId);
     const sessionResult =
       cachedMetadata ??
       (await fetchSessionWithNotFoundRetry(kiloSessionId, {
         query: id => this.querySessionMetadata(id),
       }));
-    if (
-      sessionResult.cloud_agent_session_id !== null &&
-      sessionResult.cloud_agent_session_id !== ''
-    ) {
-      this.rememberCloudAgentKind(kiloSessionId, sessionResult.cloud_agent_session_id);
-    } else {
-      this.forgetSessionKind(kiloSessionId);
+    if (epoch === this.epoch) {
+      if (
+        sessionResult.cloud_agent_session_id !== null &&
+        sessionResult.cloud_agent_session_id !== ''
+      ) {
+        this.rememberCloudAgentKind(kiloSessionId, sessionResult.cloud_agent_session_id);
+      } else {
+        this.forgetSessionKind(kiloSessionId);
+      }
     }
     const rs = sessionResult.runtimeState;
     return {

@@ -65,7 +65,10 @@ test('scoped PR and merge_group web source changes select related web test mode 
     assert.equal(out.test_scripts, 'false', eventName);
     assert.equal(out.web_test_mode, 'related', eventName);
     assert.equal(out.web_test_shards, '[1]', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), ['apps/web/src/routers/user-router.ts']);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/routers/user-router.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 
   const push = evaluateFilters({
@@ -252,7 +255,7 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
-test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under apps/web/src and packages/web-shared/src', () => {
+test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under web, web-shared, and ai-gateway', () => {
   const out = execFileSync(
     'git',
     [
@@ -260,6 +263,7 @@ test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under apps
       '-l',
       'readdirSync(',
       '--',
+      ':(glob)apps/ai-gateway/src/**/*.test.ts*',
       ':(glob)apps/web/src/**/*.test.ts*',
       ':(glob)packages/web-shared/src/**/*.test.ts*',
     ],

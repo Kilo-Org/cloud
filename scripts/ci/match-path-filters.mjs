@@ -22,14 +22,11 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/src/lib/kfactory/migrations/**',
   'apps/web/src/lib/usage-partitions.ts',
   'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
-  'apps/web/src/lib/env.ts',
   'packages/web-shared/package.json',
   'packages/web-shared/src/emails/**',
   'packages/web-shared/src/lib/drizzle.ts',
   'packages/web-shared/src/lib/config.server.ts',
-  'packages/web-shared/src/lib/logger.ts',
   'packages/web-shared/src/lib/redis.ts',
-  'packages/web-shared/src/lib/supabase*.ts',
   'packages/db/**',
   'packages/encryption/**',
   'packages/worker-utils/**',
@@ -53,12 +50,15 @@ const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4];
 // rather than static imports, so Jest --findRelatedTests cannot discover them from a
 // changed source file. Appending them explicitly guarantees they run in related-sharded mode.
 export const WEB_SOURCE_GUARD_TESTS = [
+  'apps/ai-gateway/src/app/api/openapi.json/route.test.ts',
   'apps/web/src/runtime-secrets.test.ts',
   'apps/web/src/app/(app-shell)/app-shell/shell-boundary.test.ts',
   'apps/web/src/app/(app-shell)/app-shell/shell-procedures.test.ts',
   'apps/web/src/app/api/organizations/[id]/route.test.ts',
+  'apps/web/src/lib/cloud-agent-next/websocket-manager.test.ts',
   'apps/web/src/lib/cron-auth.test.ts',
   'apps/web/src/lib/email-literal-guardrail.test.ts',
+  'apps/web/src/lib/kfactory/route-layout.test.ts',
   'apps/web/src/lib/spend-writer-audit.test.ts',
   'apps/web/src/lib/auth/kilo-token-signing-boundary.test.ts',
   'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
@@ -155,10 +155,9 @@ export function evaluateFilters({
     outputs.web_test_shards = needsShardedRelated
       ? JSON.stringify(SHARDED_RELATED_WEB_SHARDS)
       : '[1]';
-    const selectedFiles = needsShardedRelated
-      ? [...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS])]
-      : webSourceFiles;
-    outputs.web_test_files = JSON.stringify(selectedFiles);
+    outputs.web_test_files = JSON.stringify([
+      ...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS]),
+    ]);
   } else {
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);

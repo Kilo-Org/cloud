@@ -1065,6 +1065,43 @@ describe('createSecureStorePreference', () => {
     expect(disk.has('pending-clear-k')).toBe(false);
   });
 
+  it('keeps the newer value when a set() lands during a retried marker read', async () => {
+    const disk = useMemoryDisk({ k: '["old"]', 'pending-clear-k': '1' });
+    let markerFailures = 1;
+    getItemAsync.mockImplementation(async (key: string) => {
+      const value = disk.get(key) ?? null;
+      await Promise.resolve();
+      if (key === 'pending-clear-k' && markerFailures > 0) {
+        markerFailures -= 1;
+        throw new Error('keychain refused');
+      }
+      return value;
+    });
+    const store = createSecureStorePreference<string[]>({
+      key: 'k',
+      defaultValue: [],
+      parse: raw => (raw ? (JSON.parse(raw) as string[]) : []),
+      serialize: value => JSON.stringify(value),
+      mergeOnLoad: (existing, pending) => [...new Set([...existing, ...pending])],
+    });
+
+    vi.useFakeTimers();
+    try {
+      const loading = store.whenLoaded();
+      store.set(['new']);
+      await store.whenPersisted();
+      await vi.runAllTimersAsync();
+      await loading;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(markerFailures).toBe(0);
+    expect(store.get()).toEqual(['new']);
+    expect(disk.get('k')).toBe('["new"]');
+    expect(disk.has('pending-clear-k')).toBe(false);
+  });
+
   it('retries a transient pending-clear marker write when the clear delete fails', async () => {
     const disk = useMemoryDisk({ k: 'true' });
     deleteItemAsync.mockImplementation(async (key: string) => {
@@ -1219,6 +1256,93 @@ describe('createSecureStorePreference', () => {
 
     expect(restarted.get()).toBe(false);
     expect(restarted.getIsConfirmed()).toBe(true);
+    expect(disk.has('k')).toBe(false);
+    expect(disk.has('pending-clear-k')).toBe(false);
+  });
+
+  it('retries a clear deletion when the delete and its marker write both fail while unlocked', async () => {
+    const disk = useMemoryDisk({ k: 'true' });
+    let deleteFailures = 4;
+    deleteItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      if (key === 'k' && deleteFailures > 0) {
+        deleteFailures -= 1;
+        throw new Error('keychain refused');
+      }
+      disk.delete(key);
+    });
+    setItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const cleared = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await cleared;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(deleteFailures).toBe(0);
+    expect(disk.has('k')).toBe(false);
+    expect(disk.has('pending-clear-k')).toBe(false);
+  });
+
+  it('retries a clear deletion when protected data returns while a marker write fails', async () => {
+    const disk = useMemoryDisk({ k: 'true' });
+    const markerWrite = Promise.withResolvers<undefined>();
+    let markerWriteAttempts = 0;
+    setItemAsync.mockImplementation(async (key: string, value: string) => {
+      if (key === 'pending-clear-k') {
+        markerWriteAttempts += 1;
+        if (markerWriteAttempts === 1) {
+          await markerWrite.promise;
+        }
+        throw new Error('keychain refused');
+      }
+      await Promise.resolve();
+      disk.set(key, value);
+    });
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    expect(store.get()).toBe(true);
+
+    setProtectedDataAvailable(false);
+    try {
+      store.clear();
+      const cleared = store.whenCleared();
+      await flushMicrotasks();
+      expect(setItemAsync).toHaveBeenCalledWith('pending-clear-k', '1', {
+        keychainAccessible: 4,
+      });
+
+      vi.useFakeTimers();
+      try {
+        setProtectedDataAvailable(true);
+        markerWrite.resolve(undefined);
+        await vi.runAllTimersAsync();
+        await cleared;
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      markerWrite.resolve(undefined);
+      setProtectedDataAvailable(true);
+    }
+
+    expect(markerWriteAttempts).toBe(4);
     expect(disk.has('k')).toBe(false);
     expect(disk.has('pending-clear-k')).toBe(false);
   });

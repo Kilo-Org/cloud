@@ -453,7 +453,8 @@ export function createSecureStorePreference<T>(options: {
    */
   const retryClearDeletion = (
     clearEpochAtClear: number,
-    mutationEpochAtClear: number
+    mutationEpochAtClear: number,
+    alreadyRetried = false
   ): Promise<boolean> => {
     const retry = (async (): Promise<boolean> => {
       const result = await deleteWithClearMarker(() =>
@@ -468,22 +469,24 @@ export function createSecureStorePreference<T>(options: {
       ) {
         return false;
       }
-      if (result.markerMissing) {
-        // The delete failed and its marker is still unrecorded, so the cleanup
-        // stays pending until a later unlock retry can record it.
-        armClearRetryOnUnlock(clearEpochAtClear, mutationEpochAtClear);
-        return false;
-      }
-      if (!result.needsUnlockRetry) {
-        return false;
-      }
       if (!isProtectedDataAvailable()) {
+        // The keychain is still locked, so wait for the next unlock to finish
+        // the deletion or record its marker.
         armClearRetryOnUnlock(clearEpochAtClear, mutationEpochAtClear);
         return false;
       }
-      // The device unlocked while the marker write was settling: run the
-      // deletion now rather than waiting for another unlock transition.
-      return retryClearDeletion(clearEpochAtClear, mutationEpochAtClear);
+      if (!result.needsUnlockRetry && !result.markerMissing) {
+        return false;
+      }
+      if (!result.needsUnlockRetry && alreadyRetried) {
+        // Both the delete and its marker write were refused while unlocked:
+        // retry once now rather than arming a transition that already passed,
+        // then stop to avoid repeating the same pair of failures forever.
+        return false;
+      }
+      // Protected data is available, so run the deletion now instead of
+      // waiting for an unlock transition that already happened or never comes.
+      return retryClearDeletion(clearEpochAtClear, mutationEpochAtClear, true);
     })();
     clearDeletion = retry;
     return retry;
@@ -576,6 +579,13 @@ export function createSecureStorePreference<T>(options: {
         }
         return;
       }
+      if (marker.retried && mutationEpoch !== loadMutationEpoch) {
+        // The retried marker read may have resolved after a newer write
+        // removed the marker, so its snapshot no longer vouches for the raw
+        // value read before that write. Leave the snapshot unapplied instead
+        // of applying or merging it.
+        return;
+      }
       if (marker.value === PENDING_CLEAR_MARKER_VALUE) {
         // A clear() failed to delete this key. Never expose or merge the stale
         // value; when a newer mutation superseded the clear, that mutation owns
@@ -589,15 +599,17 @@ export function createSecureStorePreference<T>(options: {
           return;
         }
         let cleanup = await deleteWithClearMarker(() => !superseded());
+        let retriedCleanupWhileUnlocked = false;
         while (
           cleanup.status === 'failed' &&
-          cleanup.needsUnlockRetry &&
           isProtectedDataAvailable() &&
-          !superseded()
+          !superseded() &&
+          (cleanup.needsUnlockRetry || (cleanup.markerMissing && !retriedCleanupWhileUnlocked))
         ) {
-          // Protected data returned while the marker write was settling, so
-          // the deletion the clear owed still has to run now.
-          // eslint-disable-next-line no-await-in-loop -- one retry after an unlock during the marker write
+          // Protected data is available, so the deletion the clear owed has to
+          // run now instead of waiting for a transition that already passed.
+          retriedCleanupWhileUnlocked = true;
+          // eslint-disable-next-line no-await-in-loop -- one retry after an unlock or a missing marker
           cleanup = await deleteWithClearMarker(() => !superseded());
         }
         if (superseded()) {
@@ -692,21 +704,18 @@ export function createSecureStorePreference<T>(options: {
     if (result.status !== 'failed' || !clearStillCurrent(clearEpochAtClear, mutationEpochAtClear)) {
       return false;
     }
-    if (result.markerMissing) {
-      // The delete failed and its marker is still unrecorded, so the cleanup
-      // stays pending until a later unlock retry can record it.
-      armClearRetryOnUnlock(clearEpochAtClear, mutationEpochAtClear);
-      return false;
-    }
-    if (!result.needsUnlockRetry) {
-      return false;
-    }
     if (!isProtectedDataAvailable()) {
+      // The keychain is still locked, so wait for the next unlock to finish
+      // the deletion or record its marker.
       armClearRetryOnUnlock(clearEpochAtClear, mutationEpochAtClear);
       return false;
     }
-    // The device unlocked while the marker write was settling: retry now.
-    return retryClearDeletion(clearEpochAtClear, mutationEpochAtClear);
+    if (!result.needsUnlockRetry && !result.markerMissing) {
+      return false;
+    }
+    // Protected data is available, so retry the deletion now rather than
+    // waiting for an unlock transition that already happened or never comes.
+    return retryClearDeletion(clearEpochAtClear, mutationEpochAtClear, true);
   };
 
   // The read starts here, at construction, so a synchronous reader with no

@@ -240,7 +240,9 @@ async function delayMs(ms: number): Promise<void> {
   await promise;
 }
 
-type MarkerAttempt<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
+type MarkerAttempt<T> =
+  | { readonly ok: true; readonly value: T; readonly retried: boolean }
+  | { readonly ok: false };
 
 /**
  * Runs one lock-accessible marker call with the same bounded retry the
@@ -252,22 +254,24 @@ async function withMarkerRetry<T>(
   operation: SecureStoreOperation,
   attempt: () => Promise<T>
 ): Promise<MarkerAttempt<T>> {
+  let retried = false;
   for (const retryDelayMs of RETRY_DELAYS_MS) {
     try {
       // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
       const value = await attempt();
-      return { ok: true, value };
+      return { ok: true, value, retried };
     } catch {
       if (!isProtectedDataAvailable()) {
         return { ok: false };
       }
+      retried = true;
       // eslint-disable-next-line no-await-in-loop -- backoff between attempts
       await delayMs(retryDelayMs);
     }
   }
   try {
     const value = await attempt();
-    return { ok: true, value };
+    return { ok: true, value, retried };
   } catch (error) {
     if (!isProtectedDataAvailable()) {
       return { ok: false };
@@ -277,19 +281,32 @@ async function withMarkerRetry<T>(
   }
 }
 
+/** The outcome of reading a pending-clear marker. `retried` records whether a
+ *  refusal delayed the answer past a backoff, because a later attempt is no
+ *  longer guaranteed to predate a mutation that removed the marker. */
+type PendingClearMarkerRead =
+  | {
+      readonly status: 'value';
+      readonly value: string | null;
+      readonly retried: boolean;
+    }
+  | { readonly status: 'unreadable' };
+
 /**
  * Reads the lock-accessible pending-clear marker for a preference. The marker
  * is written with `widgetStoreOptions()`, so it stays reachable while the
  * device is locked after its first unlock; an unreadable marker stays distinct
  * from an absent one so load() can fail closed. A transient refusal is retried
  * on the same cadence as the stored value read and reported if all attempts
- * fail.
+ * fail. The result records whether a retry delayed it past the first snapshot.
  */
-export async function readPendingClearMarker(key: string): Promise<StoredValueRead> {
+export async function readPendingClearMarker(key: string): Promise<PendingClearMarkerRead> {
   const result = await withMarkerRetry('read', () =>
     SecureStore.getItemAsync(key, ...secureStoreOptionsArgs(widgetStoreOptions()))
   );
-  return result.ok ? { status: 'value', value: result.value ?? null } : { status: 'unreadable' };
+  return result.ok
+    ? { status: 'value', value: result.value ?? null, retried: result.retried }
+    : { status: 'unreadable' };
 }
 
 /** Writes the lock-accessible pending-clear marker with bounded retry.

@@ -361,6 +361,7 @@ export {
   getSecurityNotificationSeverityRankSql,
   meetsSecurityNotificationSeverityMinimumSql,
 } from './security-notification-policy-sql.js';
+export { getSecuritySeverityRankSql } from './security-severity-sql.js';
 
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';

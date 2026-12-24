@@ -19,7 +19,7 @@ const feedbackLabelField = z.string().min(1).max(256);
  * `UNAUTHORIZED` before this procedure runs.
  */
 export const SubmitFeedbackInputSchema = z.object({
-  feedback_text: z.string().max(50_000).optional().default(''),
+  feedback_text: z.string().max(32_000).optional().default(''),
   feedback_for: feedbackLabelField.default(FeedbackFor.Unknown),
   feedback_batch: feedbackLabelField.optional(),
   source: feedbackLabelField.default(FeedbackSource.Web),

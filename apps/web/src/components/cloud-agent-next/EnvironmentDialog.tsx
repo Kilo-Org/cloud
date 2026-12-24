@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -454,7 +454,10 @@ function EnvironmentForm({
   const [networkSecrets, setNetworkSecrets] = useState(initialNetworkSecrets);
   const [networkSecretForm, setNetworkSecretForm] = useState(emptyNetworkSecretForm);
   const pendingNetworkSecret = hasPendingNetworkSecret(networkSecretForm);
-  const networkSecretChanges = buildNetworkSecretChanges(initialNetworkSecrets, networkSecrets);
+  const networkSecretChanges = useMemo(
+    () => buildNetworkSecretChanges(initialNetworkSecrets, networkSecrets),
+    [initialNetworkSecrets, networkSecrets]
+  );
   const hasUnsavedChanges =
     hasEnvironmentFormChanges(
       {
@@ -471,21 +474,37 @@ function EnvironmentForm({
     networkSecretChanges.length > 0 ||
     pendingNetworkSecret;
   const [error, setError] = useState<string | null>(null);
-  let variables: ReturnType<typeof buildEnvironmentVariableChanges> | undefined;
-  let variablesError: string | null = null;
-  try {
-    variables = buildEnvironmentVariableChanges(
-      omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets),
-      savedVariables.plainVars,
-      savedVariables.secretKeys
-    );
-  } catch (caught) {
-    variablesError = caught instanceof Error ? caught.message : 'Check the environment variables.';
-  }
-  const impact = describeEnvironmentProfileImpact(profileQuery.profiles, [
-    ...(variables?.keys ?? []),
-    ...networkSecrets.map(row => row.key),
-  ]);
+  const variableState = useMemo(() => {
+    const text =
+      seededSecrets.seededKeys.length === 0
+        ? variablesText
+        : omitUnresolvedSeededSecrets(variablesText, seededSecrets.seededKeys, skippedSecrets);
+    try {
+      return {
+        variables: buildEnvironmentVariableChanges(
+          text,
+          savedVariables.plainVars,
+          savedVariables.secretKeys
+        ),
+        variablesError: null as string | null,
+      };
+    } catch (caught) {
+      return {
+        variables: undefined as ReturnType<typeof buildEnvironmentVariableChanges> | undefined,
+        variablesError:
+          caught instanceof Error ? caught.message : 'Check the environment variables.',
+      };
+    }
+  }, [variablesText, seededSecrets.seededKeys, skippedSecrets, savedVariables]);
+  const { variables, variablesError } = variableState;
+  const impact = useMemo(
+    () =>
+      describeEnvironmentProfileImpact(profileQuery.profiles, [
+        ...(variables?.keys ?? []),
+        ...networkSecrets.map(row => row.key),
+      ]),
+    [profileQuery.profiles, variableState, networkSecrets]
+  );
   const hasScript = script.trim().length > 0;
   const hasStartScript = startScript.trim().length > 0;
   const isSaving =

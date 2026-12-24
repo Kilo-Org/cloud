@@ -23,6 +23,7 @@ import {
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketOrganizationCredentialLockKey,
+  buildBitbucketOwnerCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
@@ -237,6 +238,21 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(
       buildBitbucketOrganizationCredentialLockKey('123e4567-e89b-12d3-a456-426614174030')
     ).toBe('bitbucket-oauth-owner:org:123e4567-e89b-12d3-a456-426614174030');
+  });
+
+  it('builds owner credential lock keys for user and organization owners', () => {
+    expect(
+      buildBitbucketOwnerCredentialLockKey({
+        type: 'user',
+        id: '00000000-0000-4000-8000-000000000001',
+      })
+    ).toBe('bitbucket-oauth-owner:user:00000000-0000-4000-8000-000000000001');
+    expect(
+      buildBitbucketOwnerCredentialLockKey({
+        type: 'org',
+        id: '00000000-0000-4000-8000-000000000002',
+      })
+    ).toBe(buildBitbucketOrganizationCredentialLockKey('00000000-0000-4000-8000-000000000002'));
   });
 
   it('builds deterministic organization-owned AAD without a Kilo user', () => {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the clear barrier and abandoned-write regression cases extend the cache lifecycle suite */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the in-memory KV fake settles without await */
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -67,6 +68,7 @@ import {
   readToolSummaryTranslations,
   TOOL_SUMMARY_TRANSLATION_CACHE_CAP,
   TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS,
+  waitForToolSummaryTranslationClearBarrier,
   writeToolSummaryTranslation,
 } from './tool-summary-translation-cache';
 /* eslint-enable import/first */
@@ -370,5 +372,175 @@ describe('tool summary translation cache', () => {
       makeEntry({ itemId: 'item-current' }),
     ]);
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('regression: an in-flight write removes itself after a clear without an auth epoch change', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    kvMock.setItem.mockImplementationOnce(async (scope: string, k: string, v: string) => {
+      await gate.promise;
+      kvMock.scopes.set(scope, new Map([[k, { v, updatedAt: 1 }]]));
+    });
+    const epoch = currentAuthEpoch();
+    // Dispatch the write and the clear in the same tick: the write is pre-clear
+    // and must start its store call before the clear begins.
+    const write = writeToolSummaryTranslation(makeEntry({ itemId: 'item-late' }), epoch);
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+
+    // The clear must not wait for the pre-clear write, and the write must
+    // remove its value because the clear generation moved even though the auth
+    // epoch stayed the same.
+    await expect(clearToolSummaryTranslationsForSignOut()).resolves.toBeUndefined();
+    gate.resolve(undefined);
+    await write;
+
+    expect(kvMock.removeItemIfValue).toHaveBeenCalledWith(
+      SCOPE,
+      'tt:de:kilo-auto/small:item-late:Ran the tests',
+      JSON.stringify(makeEntry({ itemId: 'item-late' }))
+    );
+    await expect(readToolSummaryTranslations()).resolves.toEqual([]);
+  });
+
+  it('regression: a read initiated during an active clear waits for the clear to settle', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+    const clear = clearToolSummaryTranslationsForSignOut();
+    await vi.waitFor(() => {
+      expect(kvMock.clearScope).toHaveBeenCalled();
+    });
+
+    const read = readToolSummaryTranslations();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kvMock.listValues).not.toHaveBeenCalled();
+
+    gate.resolve(undefined);
+    await clear;
+    await expect(read).resolves.toEqual([]);
+    expect(kvMock.listValues).toHaveBeenCalledTimes(1);
+  });
+
+  it('regression: waits for every overlapping clear before touching disk', async () => {
+    const slowClear = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async () => {
+      await slowClear.promise;
+    });
+
+    const first = clearToolSummaryTranslationsForSignOut();
+    await vi.waitFor(() => {
+      expect(kvMock.clearScope).toHaveBeenCalledTimes(1);
+    });
+    const second = clearToolSummaryTranslationsForSignOut();
+    await second;
+
+    // The newer clear finished, but the older clear is still in flight: a read
+    // started now must wait for it rather than touch the scope it will wipe.
+    const read = readToolSummaryTranslations();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kvMock.listValues).not.toHaveBeenCalled();
+
+    slowClear.resolve(undefined);
+    await first;
+    await expect(read).resolves.toEqual([]);
+  });
+
+  it('regression: a write initiated during an active clear waits for the clear to settle', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+    const clear = clearToolSummaryTranslationsForSignOut();
+    await vi.waitFor(() => {
+      expect(kvMock.clearScope).toHaveBeenCalled();
+    });
+
+    const write = writeToolSummaryTranslation(makeEntry({ itemId: 'item-new' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+
+    gate.resolve(undefined);
+    await clear;
+    await write;
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    await expect(readToolSummaryTranslations()).resolves.toEqual([
+      makeEntry({ itemId: 'item-new' }),
+    ]);
+  });
+
+  it('regression: discards a write waiting behind clear 1 when clear 2 begins without an auth epoch change', async () => {
+    const firstClearGate = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async () => {
+      await firstClearGate.promise;
+      kvMock.scopes.delete(SCOPE);
+    });
+
+    // Clear 1 (A -> B) is held open.
+    const firstClear = clearToolSummaryTranslationsForSignOut();
+    await vi.waitFor(() => {
+      expect(kvMock.clearScope).toHaveBeenCalledTimes(1);
+    });
+
+    // A write for B enters during clear 1 and waits behind it at the same epoch.
+    const epoch = currentAuthEpoch();
+    const accountBEntry = makeEntry({ itemId: 'item-b', translation: 'Konto B' });
+    const accountBWrite = writeToolSummaryTranslation(accountBEntry, epoch);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+
+    // Clear 2 (B -> C) runs without changing authEpoch while clear 1 is still
+    // open, then a legitimate write for C enters after clear 2 started.
+    const secondClear = clearToolSummaryTranslationsForSignOut();
+    await secondClear;
+    const accountCEntry = makeEntry({ itemId: 'item-c', translation: 'Konto C' });
+    const accountCWrite = writeToolSummaryTranslation(accountCEntry, epoch);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+
+    // Releasing clear 1 must discard B's waiting write (generation moved from
+    // 1 to 2) while allowing C's write (captured generation 2) to persist.
+    firstClearGate.resolve(undefined);
+    await firstClear;
+    await accountBWrite;
+    await accountCWrite;
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItem).toHaveBeenCalledWith(
+      SCOPE,
+      'tt:de:kilo-auto/small:item-c:Ran the tests',
+      JSON.stringify(accountCEntry)
+    );
+    await expect(readToolSummaryTranslations()).resolves.toEqual([accountCEntry]);
+  });
+
+  it('exposes the in-flight clear barrier until active scope clears settle', async () => {
+    const clearGate = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async () => {
+      await clearGate.promise;
+    });
+
+    const clear = clearToolSummaryTranslationsForSignOut();
+    await vi.waitFor(() => {
+      expect(kvMock.clearScope).toHaveBeenCalledTimes(1);
+    });
+
+    let barrierResolved = false;
+    const barrierWait = (async () => {
+      await waitForToolSummaryTranslationClearBarrier();
+      barrierResolved = true;
+    })();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(barrierResolved).toBe(false);
+
+    clearGate.resolve(undefined);
+    await clear;
+    await barrierWait;
+    expect(barrierResolved).toBe(true);
   });
 });

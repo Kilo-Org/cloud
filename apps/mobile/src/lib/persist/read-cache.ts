@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the cold-start restore, allowlist, takeover and cleanup lifecycle keep their shared scope and identity-tracking state together */
 import { type Query, type QueryClient } from '@tanstack/react-query';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import {
@@ -48,6 +49,8 @@ const READ_CACHE_KEY = 'read-cache';
 export function resetReadCacheForTests(): void {
   coldStartGeneration = 0;
   coldStartRestoredScope = null;
+  coldStartHint = { kind: 'none' };
+  activeReadCacheUserId = null;
   setSignOutActive(false);
 }
 
@@ -381,8 +384,32 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
 
 // ── Cold-start restore ─────────────────────────────────────────────────────
 
+export type ColdStartHintLookup =
+  | { kind: 'none' }
+  | { kind: 'resolved'; userId: string }
+  | { kind: 'pending'; promise: Promise<string | null> };
+
+type ColdStartHintControl = {
+  taken: boolean;
+  clearedAll: boolean;
+  clearedUsers: Set<string>;
+};
+
+type ColdStartHintState =
+  | { kind: 'none' }
+  | { kind: 'resolved'; userId: string }
+  | { kind: 'pending'; promise: Promise<string | null>; control: ColdStartHintControl };
+
 let coldStartGeneration = 0;
 let coldStartRestoredScope: string | null = null;
+let coldStartHint: ColdStartHintState = { kind: 'none' };
+let activeReadCacheUserId: string | null = null;
+
+function clearResolvedColdStartHint(userId: string): void {
+  if (coldStartHint.kind === 'resolved' && coldStartHint.userId === userId) {
+    coldStartHint = { kind: 'none' };
+  }
+}
 
 /**
  * Drops restored queries this build would not restore. A blob written by an
@@ -416,12 +443,49 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
   // whole restore, so it can never hydrate (or claim a scope) after the auth
   // epoch moved — including after a logout that cleared the query client.
   const epoch = currentAuthEpoch();
+  // Preserve the identity hint lookup across takeover: if the authenticated
+  // mount takes over while the SecureStore read is still pending, it must
+  // still wait for this lookup to resolve ownership before allowing shared
+  // translation hydration or publishing the new account.
+  const pendingControl: ColdStartHintControl = {
+    taken: false,
+    clearedAll: false,
+    clearedUsers: new Set<string>(),
+  };
+  const hintPromise = (async (): Promise<string | null> => {
+    try {
+      // The identity hint read is retried on a transient keychain rejection: a
+      // rejected read must not abandon the restore, or the profile's cached
+      // identity is never hydrated and the first foreground refetch has nothing
+      // to render.
+      const resolvedHintUserId = await readStoredValueWithRetry(ACTIVE_USER_ID_KEY);
+      if (
+        !resolvedHintUserId ||
+        !isCurrentAuthEpoch(epoch) ||
+        pendingControl.clearedAll ||
+        pendingControl.clearedUsers.has(resolvedHintUserId)
+      ) {
+        if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
+          coldStartHint = { kind: 'none' };
+        }
+        return null;
+      }
+      if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
+        coldStartHint = pendingControl.taken
+          ? { kind: 'none' }
+          : { kind: 'resolved', userId: resolvedHintUserId };
+      }
+      return resolvedHintUserId;
+    } catch {
+      if (coldStartHint.kind === 'pending' && coldStartHint.control === pendingControl) {
+        coldStartHint = { kind: 'none' };
+      }
+      return null;
+    }
+  })();
+  coldStartHint = { kind: 'pending', promise: hintPromise, control: pendingControl };
   try {
-    // The identity hint read is retried on a transient keychain rejection: a
-    // rejected read must not abandon the restore, or the profile's cached
-    // identity is never hydrated and the first foreground refetch has nothing
-    // to render.
-    const hintUserId = await readStoredValueWithRetry(ACTIVE_USER_ID_KEY);
+    const hintUserId = await hintPromise;
     if (generation !== coldStartGeneration || !hintUserId || !isCurrentAuthEpoch(epoch)) {
       return;
     }
@@ -470,6 +534,11 @@ export async function restorePersistedCacheOnColdStart(queryClient: QueryClient)
       queryClient.removeQueries({
         predicate: query => restoredAt.get(query.queryHash) === query.state.dataUpdatedAt,
       });
+      if (generation === coldStartGeneration) {
+        // The auth transition itself owns the departing account's cleanup; a
+        // stale hint must not make the next mount clear the new account's data.
+        clearResolvedColdStartHint(hintUserId);
+      }
       return;
     }
     coldStartRestoredScope = readCacheScope(hintUserId);
@@ -490,7 +559,58 @@ export function takeOverColdStartRestore(): string | null {
   return scope;
 }
 
+/**
+ * Hands over the cold-start identity hint lookup to the authenticated mount.
+ * Returns a resolved user id when the SecureStore read already settled, a
+ * pending lookup promise when the SecureStore read is still in flight at
+ * takeover, or `{ kind: 'none' }` when no lookup is active or it was already
+ * claimed.
+ */
+export function takeOverColdStartHint(): ColdStartHintLookup {
+  if (coldStartHint.kind === 'none') {
+    return { kind: 'none' };
+  }
+  if (coldStartHint.kind === 'resolved') {
+    const { userId } = coldStartHint;
+    coldStartHint = { kind: 'none' };
+    return { kind: 'resolved', userId };
+  }
+  if (coldStartHint.control.taken) {
+    return { kind: 'none' };
+  }
+  coldStartHint.control.taken = true;
+  return { kind: 'pending', promise: coldStartHint.promise };
+}
+
+/**
+ * Records the account the authenticated mount is currently subscribing for and
+ * returns the previously recorded account (or null when unchanged). Kept at
+ * module scope so a remount does not forget which account's read cache and
+ * translations still need clearing on a direct switch.
+ */
+export function recordActiveReadCacheUser(userId: string): string | null {
+  const previous = activeReadCacheUserId;
+  activeReadCacheUserId = userId;
+  return previous;
+}
+
 // ── Sign-out cleanup ───────────────────────────────────────────────────────
+
+/**
+ * Removes every read-cache scope of the given user without touching the
+ * identity tracking. Direct account switches clear the departing account's
+ * scope through this: a queued cleanup for an account the mount has since
+ * switched back to must not forget that account is active.
+ */
+export async function clearCacheScopeForAccount(knownUserId: string | null): Promise<void> {
+  try {
+    await encryptedKv.clearScopePrefix(
+      knownUserId ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:` : READ_CACHE_SCOPE_PREFIX
+    );
+  } catch {
+    // Best effort: query and auth state reset still run after this returns.
+  }
+}
 
 /**
  * Removes every read-cache scope of the signed-out user, or every `cache:`
@@ -502,11 +622,39 @@ export function takeOverColdStartRestore(): string | null {
  * abort sign-out; the stale blob only costs a future warm start.
  */
 export async function clearCacheScopeForSignOut(knownUserId: string | null): Promise<void> {
-  try {
-    await encryptedKv.clearScopePrefix(
-      knownUserId ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:` : READ_CACHE_SCOPE_PREFIX
-    );
-  } catch {
-    // Best effort: query and auth state reset still run after this returns.
+  // The sign-out/sign-in cleanup owns the departing account's cleanup. Drop any
+  // tracked identity for it so a later mount does not run a redundant late
+  // cleanup that could wipe the incoming account's fresh translations.
+  if (knownUserId === null || activeReadCacheUserId === knownUserId) {
+    activeReadCacheUserId = null;
   }
+  let hintCleared = false;
+  if (coldStartHint.kind === 'pending') {
+    if (knownUserId === null) {
+      coldStartHint.control.clearedAll = true;
+      coldStartHint = { kind: 'none' };
+      hintCleared = true;
+    } else {
+      coldStartHint.control.clearedUsers.add(knownUserId);
+    }
+  } else if (
+    coldStartHint.kind === 'resolved' &&
+    (knownUserId === null || coldStartHint.userId === knownUserId)
+  ) {
+    coldStartHint = { kind: 'none' };
+    hintCleared = true;
+  }
+  const restoredScopeCleared =
+    coldStartRestoredScope !== null &&
+    (knownUserId === null ||
+      coldStartRestoredScope.startsWith(`${READ_CACHE_SCOPE_PREFIX}${knownUserId}:`));
+  if (restoredScopeCleared) {
+    coldStartRestoredScope = null;
+  }
+  if (knownUserId === null || restoredScopeCleared || hintCleared) {
+    // Abandon any restore still in flight for the cleared account so a late
+    // result can never claim the scope this cleanup just removed.
+    coldStartGeneration += 1;
+  }
+  await clearCacheScopeForAccount(knownUserId);
 }

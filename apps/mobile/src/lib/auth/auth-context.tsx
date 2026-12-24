@@ -71,7 +71,10 @@ import {
 import { setBlockedAccountExplanation } from '@/lib/auth/blocked-account-state';
 import { clearCacheScopeForSignOut, readCachedUserId } from '@/lib/persist/read-cache';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
-import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import {
+  beginToolSummaryTranslationCleanupBarrier,
+  clearToolSummaryTranslationMemoryForSignOut,
+} from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
@@ -181,10 +184,15 @@ async function clearSessionScopedStateBounded(): Promise<void> {
  * is cleared. Both parts are time-bounded.
  */
 async function clearToolSummaryTranslations(): Promise<void> {
+  const releaseBarrier = beginToolSummaryTranslationCleanupBarrier();
   try {
     await clearToolSummaryTranslationMemoryForSignOut();
   } finally {
-    await clearToolSummaryTranslationsForSignOut();
+    try {
+      await clearToolSummaryTranslationsForSignOut();
+    } finally {
+      releaseBarrier();
+    }
   }
 }
 

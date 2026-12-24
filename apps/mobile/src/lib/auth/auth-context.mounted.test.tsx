@@ -191,6 +191,7 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () => ({
+  beginToolSummaryTranslationCleanupBarrier: vi.fn(() => vi.fn()),
   clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', () => ({

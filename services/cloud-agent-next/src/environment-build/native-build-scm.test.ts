@@ -4,7 +4,7 @@ import { createControlPlaneCredential } from '../sandbox-control/managed-credent
 import type { Env } from '../types.js';
 import type { CheckBuildAuthority } from './build-authority.js';
 import { BuildInactiveError, type BuilderRefusal } from './builder-errors.js';
-import { createNativeBuildScm } from './native-build-scm.js';
+import { createNativeBuildScm, NATIVE_BUILD_SCM_CACHE_TTL_MS } from './native-build-scm.js';
 import { parseProviderState, type BuildRow } from './store.js';
 
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -29,7 +29,7 @@ const INPUT = JSON.stringify({
 
 function harness(
   authority: CheckBuildAuthority,
-  options: { state?: BuildRow['state']; deletedAt?: number | null } = {}
+  options: { state?: BuildRow['state']; deletedAt?: number | null; now?: () => number } = {}
 ) {
   const build = {
     id: BUILD_ID,
@@ -74,7 +74,7 @@ function harness(
     physicalSandboxId: 'sbx-builder',
     authority,
     refuse,
-    now: () => NOW,
+    now: options.now ?? (() => NOW),
   });
   return { scm, store, issue, refuse, build };
 }
@@ -200,6 +200,103 @@ describe('createNativeBuildScm live authority', () => {
         method: 'GET',
       })
     ).resolves.toBeNull();
+    expect(h.store.build).not.toHaveBeenCalled();
+    expect(h.store.providerState).not.toHaveBeenCalled();
+  });
+
+  it('reuses parsed input and state while avoiding extra store reads on unchanged credentials', async () => {
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    h.store.build.mockClear();
+    h.store.providerState.mockClear();
+    h.store.setProviderState.mockClear();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(h.store.build).toHaveBeenCalledTimes(1);
+      expect(h.store.providerState).not.toHaveBeenCalled();
+      expect(h.store.setProviderState).not.toHaveBeenCalled();
+
+      parse.mockClear();
+      h.store.build.mockClear();
+      await expect(h.scm.resolveCredential(request)).resolves.toEqual({
+        credential: 'kgh2.synthetic-build',
+      });
+      expect(parse).not.toHaveBeenCalled();
+      expect(h.store.build).toHaveBeenCalledTimes(1);
+      expect(h.store.providerState).not.toHaveBeenCalled();
+      expect(h.store.setProviderState).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('expires cached parsed state at the injected TTL boundary', async () => {
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    let now = NOW;
+    const h = harness(authority, { now: () => now });
+    const alias = await issuedAlias(h);
+    const request = {
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    };
+    await h.scm.resolveCredential(request);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      now += NATIVE_BUILD_SCM_CACHE_TTL_MS - 1;
+      await h.scm.resolveCredential(request);
+      expect(parse).not.toHaveBeenCalled();
+      now += 1;
+      await h.scm.resolveCredential(request);
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('rejects non-HTTPS and credential-bearing URLs before live authority or store reads', async () => {
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority);
+    const alias = await issuedAlias(h);
+    authority.mockClear();
+    h.store.activeBuild.mockClear();
+    h.store.build.mockClear();
+    h.store.providerState.mockClear();
+    const withUserinfo = new URL(
+      'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack'
+    );
+    withUserinfo.username = 'synthetic-user';
+    withUserinfo.password = 'synthetic-secret';
+    const requests = [
+      'http://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      withUserinfo.href,
+      'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack#fragment',
+      'not a url',
+    ];
+    for (const url of requests) {
+      await expect(
+        h.scm.resolveCredential({
+          credential: alias,
+          outboundContainerId: CONTAINER_ID,
+          url,
+          method: 'GET',
+        })
+      ).resolves.toBeNull();
+    }
+    expect(authority).not.toHaveBeenCalled();
+    expect(h.store.activeBuild).not.toHaveBeenCalled();
     expect(h.store.build).not.toHaveBeenCalled();
     expect(h.store.providerState).not.toHaveBeenCalled();
   });

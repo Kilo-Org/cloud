@@ -81,39 +81,47 @@ export async function resolveContainedScmCredential<G extends ContainedScmGrant>
   now?: number;
   /** Bounds the broker refresh. Without it the refresh is awaited as it is. */
   bound?: <T>(work: Promise<T>) => Promise<T>;
+  /** The caller already validated the grant with `schema`. */
+  grantValidated?: boolean;
 }): Promise<{ grant: G; credential: string } | null> {
   const now = input.now ?? Date.now();
-  const parsed = input.schema.safeParse(input.grant);
+  let current = input.grant;
+  if (!input.grantValidated) {
+    const parsed = input.schema.safeParse(input.grant);
+    if (!parsed.success) return null;
+    current = parsed.data;
+  }
   const alias = parseControlPlaneCredential(input.credential);
   if (
-    !parsed.success ||
-    alias?.sandboxId !== parsed.data.sandboxId ||
-    input.outboundContainerId !== parsed.data.outboundContainerId ||
-    now < parsed.data.preparedAt ||
-    now >= parsed.data.expiresAt
+    alias?.sandboxId !== current.sandboxId ||
+    input.outboundContainerId !== current.outboundContainerId ||
+    now < current.preparedAt ||
+    now >= current.expiresAt
   )
     return null;
   try {
     const url = new URL(input.url);
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
-    const entry = selectScmEntry(parsed.data, input.credential, url);
+    const entry = selectScmEntry(current, input.credential, url);
     if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
       return null;
     const refresh = refreshScmCapability(
       input.env,
-      parsed.data,
+      current,
       entry.repository,
       input.outboundContainerId,
       now,
       entry.scm
     );
     const scm = await (input.bound ? input.bound(refresh) : refresh);
+    if (scm === entry.scm)
+      return scm.capability ? { grant: current, credential: scm.capability.credential } : null;
     const grant = input.schema.parse({
-      ...parsed.data,
+      ...current,
       ...(entry.additionalIndex === undefined
         ? { scm }
         : {
-            additionalRepositories: parsed.data.additionalRepositories?.map((value, index) =>
+            additionalRepositories: current.additionalRepositories?.map((value, index) =>
               index === entry.additionalIndex ? { ...value, scm } : value
             ),
           }),

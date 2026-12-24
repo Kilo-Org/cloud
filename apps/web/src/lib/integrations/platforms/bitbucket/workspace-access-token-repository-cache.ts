@@ -12,7 +12,9 @@ import {
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   hasUniqueBitbucketRepositoryIdentities,
+  parseBitbucketWorkspaceIdentity,
   toCachedBitbucketRepository,
+  type BitbucketWorkspaceIdentity,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
   organization_memberships,
@@ -59,7 +61,6 @@ import {
   type ParsedCachedBitbucketRepositories,
 } from './workspace-access-token-repository-cache-parse';
 
-const WorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS);
 
 export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discriminatedUnion(
@@ -105,10 +106,7 @@ type RefreshRepositoriesForMemberInput = {
   mint?: ForgeBrowserSession;
 };
 
-type WorkspaceIdentity = {
-  uuid: string;
-  slug: string;
-};
+type WorkspaceIdentity = BitbucketWorkspaceIdentity;
 
 type ParsedIntegration = NonNullable<Awaited<ReturnType<typeof loadParsedIntegration>>>;
 type RefreshableParsedIntegration = ParsedIntegration & {
@@ -303,12 +301,10 @@ async function parseIntegration(
 ) {
   const disconnecting = hasBitbucketWorkspaceDisconnectingMetadata(row.metadata);
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
-  const workspaceUuid = z.uuid().safeParse(row.workspaceUuid);
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(row.workspaceSlug);
-  const workspaceIdentity: WorkspaceIdentity | null =
-    workspaceUuid.success && workspaceSlug.success
-      ? { uuid: workspaceUuid.data, slug: workspaceSlug.data }
-      : null;
+  const workspaceIdentity = parseBitbucketWorkspaceIdentity({
+    uuid: row.workspaceUuid,
+    slug: row.workspaceSlug,
+  });
   const workspace =
     metadata.success && workspaceIdentity
       ? { ...workspaceIdentity, displayName: metadata.data.displayName }

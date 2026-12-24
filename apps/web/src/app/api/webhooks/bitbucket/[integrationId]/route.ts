@@ -4,10 +4,15 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { agent_configs, organizations, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import {
+  BitbucketWorkspaceSlugSchema,
   CachedBitbucketRepositoryListSchema,
   CanonicalBitbucketUuidSchema,
   normalizeBitbucketUuid,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  getBitbucketWorkspaceIdentity,
+  isEligibleBitbucketWorkspaceIntegration,
+} from '@/lib/integrations/platforms/bitbucket/workspace-integration-eligibility';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
@@ -59,11 +64,6 @@ const BITBUCKET_TERMINAL_DELIVERY_EVENTS = new Set([
   'pullrequest:rejected',
 ]);
 
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketWebhookPayloadSchema = z
   .object({
     repository: z.object({
@@ -121,7 +121,7 @@ function selectedRepositoryFromParsedConfig(
     repositoryWorkspace !== workspaceSlug ||
     !repositorySlug ||
     extraSegment !== undefined ||
-    !WorkspaceSlugSchema.safeParse(repositorySlug).success
+    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success
   ) {
     return null;
   }
@@ -167,21 +167,13 @@ async function selectedRepositoryFromCurrentLifecycleState(
     .from(platform_integrations)
     .where(eq(platform_integrations.id, input.integrationId))
     .limit(1);
-  const currentWorkspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const currentWorkspaceSlug = WorkspaceSlugSchema.safeParse(integration?.platform_account_login);
+  const currentWorkspace = getBitbucketWorkspaceIdentity(integration);
   if (
     !integration ||
-    integration.owned_by_organization_id !== input.organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    currentWorkspaceUuid !== input.workspaceUuid ||
-    !currentWorkspaceSlug.success ||
-    currentWorkspaceSlug.data !== input.workspaceSlug
+    !currentWorkspace ||
+    !isEligibleBitbucketWorkspaceIntegration(integration, input.organizationId) ||
+    currentWorkspace.uuid !== input.workspaceUuid ||
+    currentWorkspace.slug !== input.workspaceSlug
   ) {
     return null;
   }
@@ -205,7 +197,7 @@ async function selectedRepositoryFromCurrentLifecycleState(
   const selectedRepository = selectedRepositoryFromParsedConfig(
     integration.repositories,
     parsedConfig.data,
-    currentWorkspaceSlug.data,
+    currentWorkspace.slug,
     input.repositoryUuid
   );
   if (selectedRepository?.fullName !== input.repositoryFullName) return null;
@@ -302,17 +294,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   const organizationId = integration.owned_by_organization_id;
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(integration.platform_account_login);
+  const workspace = getBitbucketWorkspaceIdentity(integration);
   if (
     !organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    !workspaceSlug.success
+    !workspace ||
+    !isEligibleBitbucketWorkspaceIntegration(integration, organizationId)
   ) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
@@ -356,7 +342,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const selectedRepository = selectedRepositoryFromConfig(
     integration.repositories,
     agentConfig.config,
-    workspaceSlug.data,
+    workspace.slug,
     repositoryUuid
   );
   if (!selectedRepository) {
@@ -407,7 +393,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       workspace: {
         integrationId: integration.id,
         workspaceUuid,
-        workspaceSlug: workspaceSlug.data,
+        workspaceSlug: workspace.slug,
       },
       repository: {
         repositoryUuid: selectedRepository.uuid,
@@ -469,7 +455,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         organizationId,
         integrationId: integration.id,
         workspaceUuid,
-        workspaceSlug: workspaceSlug.data,
+        workspaceSlug: workspace.slug,
         repositoryUuid: selectedRepository.uuid,
         repositoryFullName: selectedRepository.fullName,
       });

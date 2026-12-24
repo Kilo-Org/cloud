@@ -1201,9 +1201,20 @@ export const controlPlaneEventSchema = z
   })
   .strict();
 
+/**
+ * The most events one wrapper frame carries and one Sandbox DO batch merges: the Session DO runs a
+ * storage transaction per event. The wrapper sends one event per frame. An event's size needs no
+ * bound here: the frame bytes are capped, and persistence slims or drops an oversized event.
+ */
+export const CONTROL_PLANE_MAX_BATCH_EVENTS = 1_000;
+
 export const controlPlaneEventsNotificationSchema = z
   .object({
-    events: z.array(controlPlaneEventSchema).min(1),
+    // Above the merge bound, so a batch that an older Sandbox DO merged still arrives.
+    events: z
+      .array(controlPlaneEventSchema)
+      .min(1)
+      .max(CONTROL_PLANE_MAX_BATCH_EVENTS * 5),
     delivery: z
       .object({ id: z.uuid(), expiresAt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) })
       .strict()
@@ -1321,12 +1332,15 @@ export const controlPlaneCancelWorkspaceResultSchema = z
   })
   .strict();
 
+/** The answers to one question request: per question, the chosen option labels or typed text. */
+export const controlPlaneAnswersSchema = z.array(z.array(z.string().max(10_000)).max(64)).max(50);
+
 export const controlPlaneAnswerReplySchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('answer'),
       questionId: z.string().min(1).max(256),
-      answers: z.array(z.array(z.string())),
+      answers: controlPlaneAnswersSchema,
     })
     .strict(),
   z
@@ -1954,7 +1968,7 @@ const controlPlaneSessionEventsFrameSchema = z
   .object({
     type: z.literal('session.events'),
     sessionId: z.string().min(1),
-    events: z.array(controlPlaneEventSchema).min(1),
+    events: z.array(controlPlaneEventSchema).min(1).max(CONTROL_PLANE_MAX_BATCH_EVENTS),
   })
   .strict();
 

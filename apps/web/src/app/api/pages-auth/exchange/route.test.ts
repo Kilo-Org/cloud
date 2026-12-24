@@ -283,6 +283,14 @@ afterEach(() => {
 });
 
 describe('POST /api/pages-auth/exchange', () => {
+  test('refuses an oversized body before authenticating the caller', async () => {
+    const response = await exchange({ token: 'x'.repeat(64 * 1024), audience: PAGES_DEV });
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+  });
+
   test('answers with who signed in and their verified address, and nothing else', async () => {
     const response = await exchange({
       code: await codeFor(),

@@ -266,7 +266,11 @@ describe('deployed e2e Worker fence', () => {
 
   it('flags every key outside the allowlist and every production queue or secret', () => {
     const found = violations(
-      { ...prepared, secrets_store_secrets: [{ secret_name: 'INTERNAL_API_SECRET_PROD' }] },
+      {
+        ...prepared,
+        workers_dev: true,
+        secrets_store_secrets: [{ secret_name: 'INTERNAL_API_SECRET_PROD' }],
+      },
       production
     );
     for (const expected of [

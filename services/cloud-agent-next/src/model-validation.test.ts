@@ -468,6 +468,68 @@ describe('model validation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each<[string, string, string]>([
+    [' CLI ', '\tCli\n', 'cli'],
+    ['  Cloud-Agent-Web  ', 'CLOUD-AGENT-WEB', 'cloud-agent-web'],
+  ])(
+    'dispatches the normalized feature header and shares cache across variants of %s',
+    async (firstVariant, secondVariant, expectedFeature) => {
+      fetchMock.mockImplementation(() => Response.json({ valid: true }));
+      const input = {
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'start',
+      };
+
+      await assertKiloModelAvailable({ ...input, createdOnPlatform: firstVariant });
+      await assertKiloModelAvailable({ ...input, createdOnPlatform: secondVariant });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect((init.headers as Headers).get('X-KiloCode-Feature')).toBe(expectedFeature);
+    }
+  );
+
+  it('falls back to cloud-agent for whitespace-only platform inputs and shares its cache', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: '   ' });
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cloud-agent' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Headers).get('X-KiloCode-Feature')).toBe('cloud-agent');
+  });
+
+  it('dispatches the normalized feature header on scoped and anonymous fallback requests', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ valid: true }));
+
+    await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      originalOrganizationId: 'stored-org',
+      createdOnPlatform: '  Cloud-Agent-Web  ',
+      procedure: 'send',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const scopedHeaders = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Headers;
+    const fallbackHeaders = (fetchMock.mock.calls[1] as [string, RequestInit])[1]
+      .headers as Headers;
+    expect(scopedHeaders.get('X-KiloCode-Feature')).toBe('cloud-agent-web');
+    expect(fallbackHeaders.get('X-KiloCode-Feature')).toBe('cloud-agent-web');
+  });
+
   it('isolates cached validation results by credential and organization', async () => {
     fetchMock.mockImplementation(() => Response.json({ valid: true }));
 

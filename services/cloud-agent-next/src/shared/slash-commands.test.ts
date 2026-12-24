@@ -14,6 +14,8 @@ import {
   slashCommandCatalogStatus,
   toSlashCommandInfo,
   commandsOrDefault,
+  SLASH_COMMAND_CATALOG_CEILING_COMMANDS,
+  SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES,
   SLASH_COMMAND_CATALOG_MAX_COMMANDS,
   SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
   type SlashCommandInfo,
@@ -391,6 +393,35 @@ describe('boundSlashCommandCatalog', () => {
     expect(result.commands).toEqual(skills);
     expect(result.dropped).toBe(1);
     expect(result.overLimit).toBe(true);
+  });
+
+  it('drops the skill rows past the count ceiling and reports them', () => {
+    const skills: SlashCommandInfo[] = Array.from(
+      { length: SLASH_COMMAND_CATALOG_CEILING_COMMANDS + 5 },
+      (_, index) => ({ name: `skill-${index}`, source: 'skill', hints: [] })
+    );
+
+    const result = boundSlashCommandCatalog(skills);
+
+    expect(result.commands).toEqual(skills.slice(0, SLASH_COMMAND_CATALOG_CEILING_COMMANDS));
+    expect(result.dropped).toBe(5);
+    expect(result.overLimit).toBe(true);
+  });
+
+  it('drops the skill rows past the byte ceiling and keeps the ones that fit', () => {
+    const huge: SlashCommandInfo = {
+      name: 'huge',
+      description: 'x'.repeat(SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES),
+      source: 'skill',
+      hints: [],
+    };
+    const small: SlashCommandInfo = { name: 'small', source: 'skill', hints: [] };
+
+    expect(boundSlashCommandCatalog([huge, small])).toEqual({
+      commands: [small],
+      dropped: 1,
+      overLimit: false,
+    });
   });
 
   it('drops non-skill rows when skills alone exceed the byte bound but keeps skills intact', () => {

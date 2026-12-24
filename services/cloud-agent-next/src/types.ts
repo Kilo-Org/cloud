@@ -28,7 +28,7 @@ import type { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
 // Type-only exception to "no reverse import from production code": erased at
 // build time, so it cannot make the e2e sink reachable or ship e2e code.
 import type { E2eCallbackSink } from './persistence/E2eCallbackSink.js';
-import type { CallbackQueueJob } from './callbacks/types.js';
+import type { CallbackQueueMessage } from './callbacks/types.js';
 import { AGENT_SANDBOX_PROVIDERS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
@@ -249,6 +249,9 @@ export type Env = {
    * callbacks/callback-auth.ts). Absent until the deployment binds it.
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
+  /** Signs this Worker's own Durable Object calls and queue messages; see do-capability.ts. */
+  CLOUD_AGENT_DO_CAPABILITY_KEY?: string;
+  CLOUD_AGENT_DO_CAPABILITY_KEY_PREVIOUS?: string;
   STS?: BundleBinding & MintBinding;
   /**
    * Public Sentry DSN, read synchronously by the Sentry SDK and the egress hostname check.
@@ -304,7 +307,9 @@ export type Env = {
   /** The v2 release for `RUNTIME_KILO2_ORG_IDS`, in the same form as `RUNTIME_RELEASE_DESCRIPTOR`. */
   RUNTIME_RELEASE_DESCRIPTOR_KILO2?: string;
   /** Queue for callback messages (optional - supports incremental rollout) */
-  CALLBACK_QUEUE?: Queue<CallbackQueueJob>;
+  CALLBACK_QUEUE?: Queue<CallbackQueueMessage>;
+  /** Bounds the log objects one sandbox can store; see sandbox-control/log-routes.ts. */
+  CONTROL_LOG_LIMITER?: RateLimit;
   /** Dedicated best-effort Cloud Agent reporting queue. */
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
   /** Service binding for centralized git token generation */

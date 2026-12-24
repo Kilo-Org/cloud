@@ -677,7 +677,7 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
 
       expect(captureException).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
-        'Messages API stream error: JSON error injected into SSE stream',
+        'Messages API stream error: provider_unavailable',
         expect.objectContaining({
           source: 'messages_sse_processing',
           error_type: 'provider_unavailable',
@@ -693,7 +693,7 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
 
       expect(warn).not.toHaveBeenCalled();
       expect(captureException).toHaveBeenCalledWith(
-        new Error('Messages API stream error: invalid x-api-key'),
+        new Error('Messages API stream error: authentication_error'),
         expect.objectContaining({ tags: { source: 'messages_sse_processing' } })
       );
     });

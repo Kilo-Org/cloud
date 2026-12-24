@@ -19,6 +19,20 @@ import type {
 
 export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
 
+/**
+ * The most of one upstream answer the gateway holds in memory at once: a whole non-streamed body,
+ * or one SSE event. It is far above any real completion or embeddings batch and only stops a
+ * broken or hostile upstream from exhausting the function; it is not a logging limit.
+ */
+export const MAX_BUFFERED_UPSTREAM_BYTES = 128 * 1024 * 1024;
+
+export class UpstreamResponseTooLargeError extends Error {
+  constructor() {
+    super(`The upstream sent more than ${MAX_BUFFERED_UPSTREAM_BYTES} bytes at once`);
+    this.name = 'UpstreamResponseTooLargeError';
+  }
+}
+
 /** Limit only the diagnostic text sample. Keep parsing subsequent events for usage. */
 export function appendResponseContent(current: string, addition: string): string {
   if (addition === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
@@ -276,7 +290,7 @@ export function computeOpenRouterCostFields(
 
 function parseUsd(value: string | undefined): number {
   const usd = parseFloat(value ?? '0');
-  return isNaN(usd) ? 0 : usd;
+  return Number.isFinite(usd) && usd > 0 ? usd : 0;
 }
 
 /**
@@ -497,10 +511,18 @@ function isAccountError(error: UpstreamStreamError): boolean {
   );
 }
 
+/** An upstream error identifier that is short and token-shaped, so it is safe to log. */
+function errorToken(value: unknown): string | number | undefined {
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value) ? value : undefined;
+}
+
 /**
- * Reports an error event received inside an upstream SSE stream. Transient
- * upstream failures (timeouts, overloads, dropped streams) are only logged, since
- * they are frequent and not actionable. Authentication, permission, and billing
+ * Reports an error event received inside an upstream SSE stream, named by its code
+ * or type only: the upstream's message can quote prompt content or a credential.
+ *
+ * Transient upstream failures (timeouts, overloads, dropped streams) are only logged,
+ * since they are frequent and not actionable. Authentication, permission, and billing
  * failures on Kilo-owned credentials, including organization custom LLM keys,
  * are sent to Sentry, since Kilo's provider keys or upstream account need
  * attention. On user credentials (BYOK keys, ChatGPT subscriptions) they are
@@ -515,15 +537,20 @@ export function reportUpstreamStreamError(params: {
   sentryExtra: Record<string, unknown>;
 }) {
   const { label, source, error, usesUserCredentials, logContext, sentryExtra } = params;
-  const message = `${label}: ${error.message ?? 'unknown'}`;
+  const code = errorToken(error.code);
+  const errorType =
+    errorToken(error.error_type) ??
+    errorToken(error.metadata?.error_type) ??
+    errorToken(error.type);
+  const message = `${label}: ${code ?? errorType ?? 'unknown'}`;
   if (!usesUserCredentials && isAccountError(error)) {
     captureException(new Error(message), { tags: { source }, extra: sentryExtra });
     return;
   }
   console.warn(message, {
     source,
-    code: error.code,
-    error_type: error.error_type ?? error.metadata?.error_type ?? error.type,
+    code,
+    error_type: errorType,
     uses_user_credentials: usesUserCredentials,
     ...logContext,
   });
@@ -648,8 +675,10 @@ export async function drainSseStream(
   let finalEventAt: number | null = null;
   let malformedEventCount = 0;
   let firstMalformedEventError: unknown;
+  let bytesSinceEvent = 0;
   const sseStreamParser = createParser({
     onEvent(event) {
+      bytesSinceEvent = 0;
       const now = performance.now();
       finalEventAt = now;
       let generatedOutput = false;
@@ -680,6 +709,8 @@ export async function drainSseStream(
         reachedEof = true;
         break;
       }
+      bytesSinceEvent += value.byteLength;
+      if (bytesSinceEvent > MAX_BUFFERED_UPSTREAM_BYTES) throw new UpstreamResponseTooLargeError();
       sseStreamParser.feed(decoder.decode(value, { stream: true }));
     }
   } catch (error) {
@@ -821,7 +852,8 @@ export type ReadResponseBody = { text: string; json: ParsedJson };
 
 /**
  * Reads a non-streamed response body as text, timing its non-whitespace chunks.
- * Rejects with the body's own error when the read fails.
+ * Rejects with the body's own error when the read fails, and with
+ * `UpstreamResponseTooLargeError` for a body too large to hold.
  */
 export async function readResponseText(
   stream: ReadableStream<Uint8Array>,
@@ -832,10 +864,18 @@ export async function readResponseText(
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
+  let totalBytes = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BUFFERED_UPSTREAM_BYTES) {
+        const error = new UpstreamResponseTooLargeError();
+        // A tee's cancellation waits for its sibling; do not wait for it.
+        void reader.cancel(error).catch(() => undefined);
+        throw error;
+      }
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();

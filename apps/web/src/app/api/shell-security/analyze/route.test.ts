@@ -4,10 +4,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { captureException } from '@sentry/nextjs';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { User } from '@kilocode/db/schema';
-import {
-  checkShellSecurityRateLimit,
-  recordShellSecurityScan,
-} from '@/lib/shell-security/rate-limiter';
+import { admitShellSecurityScan } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
 import { RATE_LIMIT_PER_DAY } from '@/lib/shell-security/schemas';
 
@@ -35,8 +32,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockedCheckRateLimit = jest.mocked(checkShellSecurityRateLimit);
-const mockedRecordScan = jest.mocked(recordShellSecurityScan);
+const mockedAdmitScan = jest.mocked(admitShellSecurityScan);
 const mockedTrackScan = jest.mocked(trackShellSecurityScanCompleted);
 
 function setUserAuth(id = 'user-123') {
@@ -57,11 +53,11 @@ function setUtsUserAuth(id: string) {
 }
 
 function setRateLimitAllowed(remaining = RATE_LIMIT_PER_DAY) {
-  mockedCheckRateLimit.mockResolvedValue({ allowed: true, remaining });
+  mockedAdmitScan.mockResolvedValue({ allowed: true, remaining });
 }
 
 function setRateLimitExceeded() {
-  mockedCheckRateLimit.mockResolvedValue({ allowed: false, remaining: 0 });
+  mockedAdmitScan.mockResolvedValue({ allowed: false, remaining: 0 });
 }
 
 async function flushAfterCallbacks() {
@@ -99,10 +95,13 @@ const VALID_BODY = {
   publicIp: '1.2.3.4',
 };
 
-function makeRequest(body: unknown = VALID_BODY) {
+function makeRequest(
+  body: unknown = VALID_BODY,
+  headers: Record<string, string> = { authorization: 'Bearer synthetic-token' }
+) {
   return new Request('http://localhost:3000/api/shell-security/analyze', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -111,7 +110,49 @@ describe('POST /api/shell-security/analyze', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     afterCallbacks = [];
-    mockedRecordScan.mockResolvedValue(undefined);
+  });
+
+  it('refuses a cross-site cookie submission before authenticating it', async () => {
+    const { POST } = await import('./route');
+
+    const response = await POST(
+      makeRequest(VALID_BODY, {
+        'sec-fetch-site': 'cross-site',
+        origin: 'https://evil.example',
+      }) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mockedAdmitScan).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an oversized body', { ...VALID_BODY, pad: 'x'.repeat(1024 * 1024) }, 413],
+    [
+      'an overlong plugin version',
+      {
+        ...VALID_BODY,
+        source: { ...VALID_BODY.source, pluginVersion: `1.0.0-${'x'.repeat(128)}` },
+      },
+      400,
+    ],
+    [
+      'an overlong OpenClaw version',
+      { ...VALID_BODY, source: { ...VALID_BODY.source, openclawVersion: 'x'.repeat(129) } },
+      400,
+    ],
+  ])('refuses %s without logging or recording it', async (_label, body, status) => {
+    setUserAuth();
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const { POST } = await import('./route');
+
+    const response = await POST(makeRequest(body) as never);
+
+    expect(response.status).toBe(status);
+    expect(log).not.toHaveBeenCalled();
+    expect(mockedAdmitScan).not.toHaveBeenCalled();
+    log.mockRestore();
   });
 
   it('returns 401 when not authenticated', async () => {
@@ -132,7 +173,7 @@ describe('POST /api/shell-security/analyze', () => {
 
     const badRequest = new Request('http://localhost:3000/api/shell-security/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', authorization: 'Bearer synthetic-token' },
       body: 'not-json',
     });
 
@@ -228,9 +269,10 @@ describe('POST /api/shell-security/analyze', () => {
     expect(data.report.findings).toEqual([]);
   });
 
-  it('returns 429 when rate limit exceeded', async () => {
+  it('returns 429 when rate limit exceeded, without logging or reporting a scan', async () => {
     setUserAuth();
     setRateLimitExceeded();
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     const { POST } = await import('./route');
 
     const response = await POST(makeRequest() as never);
@@ -238,6 +280,9 @@ describe('POST /api/shell-security/analyze', () => {
 
     const data = await response.json();
     expect(data.error.code).toBe('rate_limited');
+    expect(log).not.toHaveBeenCalled();
+    expect(afterCallbacks).toHaveLength(0);
+    log.mockRestore();
   });
 
   it('offers the signup bonus only to an admitted scan without a UTS bearer', async () => {
@@ -266,7 +311,7 @@ describe('POST /api/shell-security/analyze', () => {
     expect(response.status).toBe(200);
 
     // DB write happens synchronously (before response), not in after()
-    expect(mockedRecordScan).toHaveBeenCalledWith(
+    expect(mockedAdmitScan).toHaveBeenCalledWith(
       'user-123',
       'org-456',
       expect.objectContaining({
@@ -355,8 +400,7 @@ describe('POST /api/shell-security/analyze', () => {
     log.mockRestore();
 
     // The private rate limit and scan ledger still key on the account.
-    expect(mockedCheckRateLimit).toHaveBeenCalledWith(subject);
-    expect(mockedRecordScan).toHaveBeenCalledWith(
+    expect(mockedAdmitScan).toHaveBeenCalledWith(
       subject,
       undefined,
       expect.objectContaining({ publicIp: VALID_BODY.publicIp })
@@ -370,63 +414,47 @@ describe('POST /api/shell-security/analyze', () => {
       `Failed query: insert into "security_advisor_scans" params: ${subject},${VALID_BODY.publicIp}`
     );
 
-    function failPhase(phase: 'rate_limit' | 'record') {
-      if (phase === 'rate_limit') {
-        mockedCheckRateLimit.mockRejectedValue(storeError);
-      } else {
-        setRateLimitAllowed();
-        mockedRecordScan.mockRejectedValue(storeError);
-      }
-    }
+    it('answers a UTS request with the fixed internal_error', async () => {
+      setUtsUserAuth(subject);
+      mockedAdmitScan.mockRejectedValue(storeError);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { POST } = await import('./route');
 
-    it.each(['rate_limit', 'record'] as const)(
-      'answers a UTS request with the fixed internal_error when the %s step fails',
-      async phase => {
-        setUtsUserAuth(subject);
-        failPhase(phase);
-        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
-        const { POST } = await import('./route');
+      const response = await POST(makeRequest() as never);
 
-        const response = await POST(makeRequest() as never);
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        apiVersion: '2026-04-01',
+        status: 'error',
+        error: {
+          code: 'internal_error',
+          message: 'The security checkup is temporarily unavailable.',
+        },
+      });
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('[ShellSecurity] scan store failed');
+      const output = JSON.stringify([text, log.mock.calls, error.mock.calls]);
+      expect(output).not.toContain(subject);
+      expect(output).not.toContain(VALID_BODY.publicIp);
+      log.mockRestore();
+      error.mockRestore();
 
-        expect(response.status).toBe(500);
-        expect(response.headers.get('cache-control')).toBe('no-store');
-        const text = await response.text();
-        expect(JSON.parse(text)).toEqual({
-          apiVersion: '2026-04-01',
-          status: 'error',
-          error: {
-            code: 'internal_error',
-            message: 'The security checkup is temporarily unavailable.',
-          },
-        });
-        expect(error).toHaveBeenCalledTimes(1);
-        expect(error).toHaveBeenCalledWith('[ShellSecurity] scan store failed', { phase });
-        const output = JSON.stringify([text, log.mock.calls, error.mock.calls]);
-        expect(output).not.toContain(subject);
-        expect(output).not.toContain(VALID_BODY.publicIp);
-        log.mockRestore();
-        error.mockRestore();
+      expect(afterCallbacks).toHaveLength(0);
+      expect(mockedTrackScan).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+    });
 
-        expect(afterCallbacks).toHaveLength(0);
-        expect(mockedTrackScan).not.toHaveBeenCalled();
-        expect(captureException).not.toHaveBeenCalled();
-        expect(mockedRecordScan).toHaveBeenCalledTimes(phase === 'rate_limit' ? 0 : 1);
-      }
-    );
+    it('rethrows the error unchanged without a UTS bearer', async () => {
+      setUserAuth(subject);
+      mockedAdmitScan.mockRejectedValue(storeError);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const { POST } = await import('./route');
 
-    it.each(['rate_limit', 'record'] as const)(
-      'rethrows the %s error unchanged without a UTS bearer',
-      async phase => {
-        setUserAuth(subject);
-        failPhase(phase);
-        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-        const { POST } = await import('./route');
-
-        await expect(POST(makeRequest() as never)).rejects.toBe(storeError);
-        log.mockRestore();
-      }
-    );
+      await expect(POST(makeRequest() as never)).rejects.toBe(storeError);
+      log.mockRestore();
+    });
   });
 });

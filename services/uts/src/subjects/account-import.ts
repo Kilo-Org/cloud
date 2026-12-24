@@ -406,6 +406,8 @@ async function coreImport(
       live.kind !== 'ok' ||
       live.appOrganizationId !== orgId ||
       live.workosOrganizationId !== sso.workos_organization_id ||
+      // The organization speaks only for addresses in the domains it verified.
+      !live.verifiedDomains.includes(domain) ||
       [...ssoIds].some(id => !live.workosConnectionIds.includes(id))
     )
       return ssoMismatch;

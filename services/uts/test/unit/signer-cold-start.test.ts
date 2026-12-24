@@ -23,19 +23,36 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-const { UtsSignerDO } = await import('../../src/dos/UtsSignerDO');
+const { UtsSignerDO, SIGNER_ALARM_RETRY_MS } = await import('../../src/dos/UtsSignerDO');
 
 const STATE_KEY = 'signer-state';
 const SIGNER_ID = 'production:signer:00';
 /** Every stored record a cold start reads, in its one read. */
 const STORED_KEYS = [STATE_KEY, FORGOTTEN_KIDS_KEY, OIDC_ES384_STATE_KEY];
 
-function objectId(name: string) {
+type TestObjectId = {
+  name: string | undefined;
+  jurisdiction: string;
+  equals: (other: unknown) => boolean;
+  toString: () => string;
+};
+
+function objectId(name: string, jurisdiction = 'eu'): TestObjectId {
   return {
     name,
-    jurisdiction: 'eu',
+    jurisdiction,
     equals: (other: unknown) => (other as { name?: string } | undefined)?.name === name,
     toString: () => name,
+  };
+}
+
+/** An id opened from its raw hex string, as an alarm does: it carries no object name. */
+function rawObjectId(): TestObjectId {
+  return {
+    name: undefined,
+    jurisdiction: 'eu',
+    equals: (other: unknown) => (other as { name?: string } | undefined)?.name === SIGNER_ID,
+    toString: () => 'raw',
   };
 }
 
@@ -49,22 +66,58 @@ class FakeStorage {
   readonly txnSetAlarms: number[] = [];
   readonly alarmSawPendingKeyRead: boolean[] = [];
   getAlarmCalls = 0;
+  transactionCalls = 0;
+  beforeTransaction: (() => Promise<void>) | null = null;
   #keyReadResolved = false;
+  readonly #getFaults = new Map<string, Error[]>();
+  readonly #transactionFaults: Error[] = [];
+  readonly #getAlarmFaults: Error[] = [];
+  readonly #setAlarmFaults: Error[] = [];
+
+  failNextGet(key: string, times = 1, message = `storage.get(${key}) failed`): void {
+    const queue = this.#getFaults.get(key) ?? [];
+    for (let index = 0; index < times; index += 1) queue.push(new Error(message));
+    this.#getFaults.set(key, queue);
+  }
+
+  failNextTransaction(times = 1, message = 'storage.transaction failed'): void {
+    for (let index = 0; index < times; index += 1) {
+      this.#transactionFaults.push(new Error(message));
+    }
+  }
+
+  failNextGetAlarm(times = 1, message = 'storage.getAlarm failed'): void {
+    for (let index = 0; index < times; index += 1) {
+      this.#getAlarmFaults.push(new Error(message));
+    }
+  }
+
+  failNextSetAlarm(times = 1, message = 'storage.setAlarm failed'): void {
+    for (let index = 0; index < times; index += 1) {
+      this.#setAlarmFaults.push(new Error(message));
+    }
+  }
 
   async get(keys: string | string[]): Promise<unknown> {
     const list = Array.isArray(keys) ? keys : [keys];
     this.getArgs.push(list);
     if (Array.isArray(keys)) {
+      await Promise.resolve();
+      for (const key of keys) {
+        const fault = this.#getFaults.get(key)?.shift();
+        if (fault !== undefined) throw fault;
+      }
       const found = new Map<string, unknown>();
       for (const key of keys) {
         if (this.data.has(key)) found.set(key, this.data.get(key));
       }
-      await Promise.resolve();
       this.#keyReadResolved = true;
       return found;
     }
     const value = this.data.get(keys);
     await Promise.resolve();
+    const fault = this.#getFaults.get(keys)?.shift();
+    if (fault !== undefined) throw fault;
     this.#keyReadResolved = true;
     return value;
   }
@@ -72,10 +125,16 @@ class FakeStorage {
   async getAlarm(): Promise<number | null> {
     this.getAlarmCalls += 1;
     this.alarmSawPendingKeyRead.push(!this.#keyReadResolved);
+    await Promise.resolve();
+    const fault = this.#getAlarmFaults.shift();
+    if (fault !== undefined) throw fault;
     return this.alarm;
   }
 
   async setAlarm(at: number): Promise<void> {
+    await Promise.resolve();
+    const fault = this.#setAlarmFaults.shift();
+    if (fault !== undefined) throw fault;
     this.setAlarms.push(at);
     this.alarm = at;
   }
@@ -88,6 +147,11 @@ class FakeStorage {
       setAlarm: (at: number) => Promise<void>;
     }) => Promise<T>
   ): Promise<T> {
+    this.transactionCalls += 1;
+    if (this.beforeTransaction !== null) await this.beforeTransaction();
+    await Promise.resolve();
+    const fault = this.#transactionFaults.shift();
+    if (fault !== undefined) throw fault;
     return await fn({
       put: async (key, value) => {
         this.data.set(key, value);
@@ -122,12 +186,12 @@ function makeEnv(): Env {
 
 async function start(
   storage: FakeStorage,
-  idName = SIGNER_ID
+  id: string | TestObjectId = SIGNER_ID
 ): Promise<InstanceType<typeof UtsSignerDO>> {
   let loaded: Promise<void> = Promise.resolve();
   const background: Promise<unknown>[] = [];
   const ctx = {
-    id: objectId(idName),
+    id: typeof id === 'string' ? objectId(id) : id,
     storage,
     blockConcurrencyWhile: (fn: () => Promise<void>) => {
       loaded = fn();
@@ -390,6 +454,7 @@ describe('UtsSignerDO cold start', () => {
       status: 'misconfigured',
       reason: "stored state names signer 0, but this is not that signer's production object",
     });
+    await instance.alarm();
     expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.setAlarms).toEqual([]);
@@ -412,8 +477,356 @@ describe('UtsSignerDO cold start', () => {
       status: 'misconfigured',
       reason: 'load failed',
     });
+    await instance.alarm();
     expect(storage.getArgs).toEqual([STORED_KEYS]);
     expect(storage.getAlarmCalls).toBe(1);
     expect(storage.setAlarms).toEqual([]);
+  });
+
+  it('keeps the signer unloaded after transient storage.get failures and loads persisted keys on retry', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const due = nextChangeAt(state);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.alarm = due;
+    storage.failNextGet(STATE_KEY, 2);
+
+    const instance = await start(storage);
+
+    expect(storage.transactionCalls).toBe(0);
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(0);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    expect(storage.alarm).toBe(due);
+    expect(storage.setAlarms).toEqual([]);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.getArgs).toHaveLength(3);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    expect(storage.alarm).toBe(due);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.signer.load_failed"')
+    );
+  });
+
+  it('keeps the signer unloaded after transient storage.getAlarm failures and loads stored keys on retry', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const due = nextChangeAt(state);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.alarm = due;
+    storage.failNextGetAlarm(2);
+
+    const instance = await start(storage);
+
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(0);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    expect(storage.alarm).toBe(due);
+    expect(storage.setAlarms).toEqual([]);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    expect(storage.alarm).toBe(due);
+    expect(storage.setAlarms).toEqual([]);
+  });
+
+  it('stays unloaded until a cold-start alarm write succeeds', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const due = nextChangeAt(state);
+    const storage = new FakeStorage();
+    await seed(storage, state);
+    storage.alarm = null;
+    storage.failNextSetAlarm(2);
+
+    const instance = await start(storage);
+
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.alarm).toBeNull();
+    expect(storage.transactionCalls).toBe(0);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(state));
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.alarm).toBe(due);
+    expect(storage.setAlarms).toEqual([due]);
+    expect(storage.transactionCalls).toBe(0);
+  });
+
+  it('does not cache a ready state when the cold-start bootstrap transaction fails', async () => {
+    const storage = new FakeStorage();
+    storage.failNextTransaction(2);
+
+    const instance = await start(storage);
+
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(STATE_KEY)).toBe(false);
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(2);
+    expect(storage.data.has(STATE_KEY)).toBe(false);
+    expect(storage.alarm).toBeNull();
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(3);
+    const stored = SignerStateSchema.parse(storage.data.get(STATE_KEY));
+    expect(stored.signer).toBe(0);
+    expect(storage.alarm).toBe(nextChangeAt({ ...stored, forgotten: [] }));
+  });
+
+  it('retries a failed rotation transaction from persisted keys without re-keying', async () => {
+    const now = Date.now();
+    const seeded = await stateAt(now);
+    const dueState: SignerState = {
+      ...seeded,
+      next: { ...seeded.next, activatesAt: now - 1_000 },
+    };
+    const storage = new FakeStorage();
+    await seed(storage, dueState);
+    storage.alarm = 1_234;
+    storage.failNextTransaction(2);
+
+    const instance = await start(storage);
+
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(dueState));
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(2);
+    expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(dueState));
+    expect(storage.alarm).toBe(1_234);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(3);
+    const stored = SignerStateSchema.parse(storage.data.get(STATE_KEY));
+    expect(stored.current.kid).toBe(dueState.next.kid);
+    expect(stored.next.kid).not.toBe(dueState.next.kid);
+    expect(stored.retired.map(key => key.kid)).toEqual([dueState.current.kid]);
+    const expectedAlarm = nextChangeAt({ ...stored, forgotten: [] });
+    expect(storage.txnSetAlarms).toEqual([expectedAlarm]);
+    expect(storage.alarm).toBe(expectedAlarm);
+  });
+
+  const recoveryIds: Array<[string, string | TestObjectId]> = [
+    ['named', SIGNER_ID],
+    ['raw', rawObjectId()],
+  ];
+  it.each(recoveryIds)(
+    'recovers through alarm after a one-shot cold-start failure and rotates a due key (%s id)',
+    async (_label, id) => {
+      const now = Date.now();
+      const seeded = await stateAt(now);
+      const dueState: SignerState = {
+        ...seeded,
+        next: { ...seeded.next, activatesAt: now - 1_000 },
+      };
+      const storage = new FakeStorage();
+      await seed(storage, dueState);
+      storage.alarm = 1_234;
+      storage.failNextGet(STATE_KEY, 1);
+
+      const instance = await start(storage, id);
+      expect(storage.data.get(STATE_KEY)).toEqual(storedSignerState(dueState));
+
+      const before = Date.now();
+      await instance.alarm();
+
+      expect(storage.transactionCalls).toBe(1);
+      const stored = SignerStateSchema.parse(storage.data.get(STATE_KEY));
+      expect(stored.current.kid).toBe(dueState.next.kid);
+      expect(stored.retired.map(key => key.kid)).toEqual([dueState.current.kid]);
+      const expectedAlarm = nextChangeAt({ ...stored, forgotten: [] });
+      expect(expectedAlarm).toBeGreaterThanOrEqual(before);
+      expect(storage.alarm).toBe(expectedAlarm);
+      expect(storage.setAlarms).toEqual([]);
+      expect(storage.txnSetAlarms).toEqual([expectedAlarm]);
+      await expect(instance.publicKeys()).resolves.toEqual({
+        status: 'refused',
+        reason: 'unauthorized',
+      });
+    }
+  );
+
+  it('keeps the key-rotation alarm alive during a persistent storage outage', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(STATE_KEY, 100);
+    const instance = await start(storage);
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+
+    const before = Date.now();
+    await instance.alarm();
+    const after = Date.now();
+
+    expect(storage.setAlarms).toHaveLength(1);
+    const retryAt = storage.setAlarms[0] ?? 0;
+    expect(retryAt).toBeGreaterThanOrEqual(before + SIGNER_ALARM_RETRY_MS);
+    expect(retryAt).toBeLessThanOrEqual(after + SIGNER_ALARM_RETRY_MS);
+    expect(storage.alarm).toBe(retryAt);
+    expect(storage.transactionCalls).toBe(0);
+  });
+
+  it('rejects alarm scheduling during an outage so the runtime retries it', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(STATE_KEY, 10);
+    const instance = await start(storage);
+
+    storage.failNextSetAlarm(1, 'alarm storage failed');
+    await expect(instance.alarm()).rejects.toThrow('alarm storage failed');
+    expect(storage.alarm).toBeNull();
+    expect(storage.setAlarms).toEqual([]);
+  });
+
+  it('coalesces a concurrent RPC wave during a transient outage into one load attempt', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(STATE_KEY, 2);
+    const instance = await start(storage);
+    const getsBefore = storage.getArgs.length;
+    const alarmsBefore = storage.getAlarmCalls;
+    const continuation = {
+      key: crypto.getRandomValues(new Uint8Array(32)),
+      expiresAt: Date.now() + 1_000,
+    };
+
+    const results = await Promise.all([
+      instance.publicKeys(),
+      instance.sign({}),
+      instance.signMany([{}]),
+      instance.signManyWithIdToken([{}], {}),
+      instance.signIdToken({}),
+      instance.signLogoutToken({}),
+      instance.signCommittedBatch([{}], continuation),
+      instance.removeKid('uts-token-00-unknown'),
+    ]);
+
+    for (const result of results) {
+      expect(result).toEqual({ status: 'unavailable' });
+    }
+    expect(storage.getArgs).toHaveLength(getsBefore + 1);
+    expect(storage.getAlarmCalls).toBe(alarmsBefore + 1);
+    expect(storage.transactionCalls).toBe(0);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'refused',
+      reason: 'unauthorized',
+    });
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(STATE_KEY)).toBe(true);
+  });
+
+  it('coalesces concurrent cold-start recovery RPCs into one bootstrap transaction', async () => {
+    const storage = new FakeStorage();
+    storage.failNextTransaction(1);
+    const instance = await start(storage);
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(STATE_KEY)).toBe(false);
+    const getsBefore = storage.getArgs.length;
+
+    const gate = Promise.withResolvers<void>();
+    storage.beforeTransaction = async () => await gate.promise;
+    const continuation = {
+      key: crypto.getRandomValues(new Uint8Array(32)),
+      expiresAt: Date.now() + 1_000,
+    };
+    const calls = Promise.all([
+      instance.publicKeys(),
+      instance.sign({}),
+      instance.signMany([{}]),
+      instance.signManyWithIdToken([{}], {}),
+      instance.signIdToken({}),
+      instance.signLogoutToken({}),
+      instance.signCommittedBatch([{}], continuation),
+      instance.removeKid('uts-token-00-unknown'),
+    ]);
+    await vi.waitFor(() => expect(storage.transactionCalls).toBe(2));
+    await Promise.resolve();
+
+    expect(storage.getArgs).toHaveLength(getsBefore + 1);
+    expect(storage.transactionCalls).toBe(2);
+    expect(storage.data.has(STATE_KEY)).toBe(false);
+
+    gate.resolve();
+    const results = await calls;
+    for (const result of results) {
+      expect(result).toEqual({ status: 'refused', reason: 'unauthorized' });
+    }
+    expect(storage.transactionCalls).toBe(2);
+    expect(storage.data.has(STATE_KEY)).toBe(true);
+    expect(storage.getArgs).toHaveLength(getsBefore + 1);
+    storage.beforeTransaction = null;
+  });
+
+  it('latches misconfigured for an unimportable persisted token signing key without retrying storage', async () => {
+    const now = Date.now();
+    const state = await stateAt(now);
+    const broken: SignerState = {
+      ...state,
+      current: {
+        ...state.current,
+        privateJwk:
+          state.current.privateJwk.kty === 'AKP'
+            ? { ...state.current.privateJwk, priv: 'A'.repeat(16) }
+            : { ...state.current.privateJwk, d: 'A'.repeat(16) },
+      },
+    };
+    expect(SignerStateSchema.safeParse(storedSignerState(broken)).success).toBe(true);
+    const storage = new FakeStorage();
+    storage.data.set(STATE_KEY, storedSignerState(broken));
+    storage.data.set(
+      OIDC_ES384_STATE_KEY,
+      await bootstrapState(0, state.current.activatedAt, () => generateEs384OidcKey(0))
+    );
+    storage.alarm = nextChangeAt(state);
+
+    const instance = await start(storage);
+
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'misconfigured',
+      reason: 'load failed',
+    });
+    await instance.alarm();
+    expect(storage.getArgs).toEqual([STORED_KEYS]);
+    expect(storage.getAlarmCalls).toBe(1);
+    expect(storage.setAlarms).toEqual([]);
+    expect(storage.transactionCalls).toBe(0);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.signer.load_failed"')
+    );
+  });
+
+  it('latches misconfigured for a new signer object under the wrong name or jurisdiction', async () => {
+    for (const [id, reason] of [
+      [objectId('development:signer:00'), 'signer object was not created by its signer name'],
+      [objectId(SIGNER_ID, 'none'), 'signer object is in jurisdiction none, not eu'],
+    ] as const) {
+      const storage = new FakeStorage();
+      const instance = await start(storage, id);
+      const refused = { status: 'misconfigured', reason };
+
+      await expect(instance.publicKeys()).resolves.toEqual(refused);
+      await expect(instance.sign({})).resolves.toEqual(refused);
+      await instance.alarm();
+
+      expect(storage.getArgs).toEqual([STORED_KEYS]);
+      expect(storage.getAlarmCalls).toBe(1);
+      expect(storage.setAlarms).toEqual([]);
+      expect(storage.transactionCalls).toBe(0);
+      expect(storage.data.size).toBe(0);
+    }
   });
 });

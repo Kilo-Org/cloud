@@ -16,7 +16,7 @@ export function withResourceTokenRetryAfter<T extends Response>(response: T): T 
 
 export function resourceTokenRefusal(
   error: string,
-  status: 400 | 401 | 403 | 503,
+  status: 400 | 401 | 403 | 413 | 503,
   retryAfterSeconds: number | null = null
 ) {
   const response = NextResponse.json({ error }, { status });

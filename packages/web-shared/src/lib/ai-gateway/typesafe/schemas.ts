@@ -7,6 +7,7 @@ import type {
   SystemOneResult,
 } from '@typesafe-ai/sdk';
 import { z } from 'zod';
+import { isWellFormedModelId } from '../model-utils';
 import { providerPrivacySchema } from '../provider-privacy';
 
 export const TYPESAFE_MODEL = DEFAULT_CLASSIFIER_MODEL;
@@ -66,7 +67,7 @@ export const systemOneRequestSchema = z
     model: z
       .string()
       .trim()
-      .min(1)
+      .refine(isWellFormedModelId, 'Invalid model id')
       .default(TYPESAFE_MODEL)
       .transform(model => SYSTEM_ONE_MODEL_ALIASES.get(model) ?? model),
     state: systemOneEntrySchema,

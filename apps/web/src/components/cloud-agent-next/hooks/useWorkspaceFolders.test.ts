@@ -5,7 +5,9 @@ import { SMART_FOLDER_WORKTREE_ORDER_LIMIT } from '@/lib/cloud-agent/workspace-f
 import { useWorkspaceFolders, type WorkspaceFolderController } from './useWorkspaceFolders';
 
 const mockMutateAsync = jest.fn(async () => ({ success: true }));
-const mockInvalidateQueries = jest.fn(async () => undefined);
+const mockInvalidateQueries = jest.fn(
+  async (_options?: { queryKey?: readonly unknown[] }) => undefined
+);
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: { folders: [] }, isPending: false }),
@@ -23,6 +25,7 @@ jest.mock('@/lib/trpc/utils', () => ({
           'update',
           'delete',
           'moveWorktree',
+          'setWorktreePositions',
           'moveSession',
           'reorder',
           'reorderWorktrees',
@@ -32,6 +35,8 @@ jest.mock('@/lib/trpc/utils', () => ({
     cliSessionsV2: {
       listWorkspaces: { pathFilter: () => ({ queryKey: ['listWorkspaces'] }) },
       workspaceSummaries: { pathFilter: () => ({ queryKey: ['workspaceSummaries'] }) },
+      list: { pathFilter: () => ({ queryKey: ['list'] }) },
+      search: { pathFilter: () => ({ queryKey: ['search'] }) },
     },
   }),
 }));
@@ -82,11 +87,104 @@ describe('smart-folder order dispatch', () => {
       folderId: 'folder',
       worktreeIds: ids,
     });
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
-    expect(mockInvalidateQueries).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ['workspaceSummaries'] })
-    );
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['workspaceFolders', 'list'],
+    });
     expect(toast.success).toHaveBeenCalledWith('Workspace order saved');
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+function invalidatedQueryKeys(): Array<readonly unknown[]> {
+  return mockInvalidateQueries.mock.calls.map(([options]) => options?.queryKey ?? []);
+}
+
+describe('worktree position initialization', () => {
+  it('dispatches one bulk mutation instead of one move per worktree', async () => {
+    const worktreeIds = [
+      `worktree_${crypto.randomUUID()}`,
+      `worktree_${crypto.randomUUID()}`,
+      `worktree_${crypto.randomUUID()}`,
+    ];
+    await expect(
+      folderController().initializeWorktreePositions(worktreeIds, 'folder')
+    ).resolves.toBe(true);
+
+    expect(mockMutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockMutateAsync).toHaveBeenCalledWith({
+      organizationId: null,
+      folderId: 'folder',
+      positions: worktreeIds.map(worktreeId => ({
+        worktreeId,
+        position: expect.any(String),
+      })),
+    });
+    const keys = invalidatedQueryKeys();
+    expect(keys).toHaveLength(3);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        ['workspaceFolders', 'list'],
+        ['listWorkspaces'],
+        ['workspaceSummaries'],
+      ])
+    );
+    expect(toast.success).toHaveBeenCalledWith('Workspace order saved');
+  });
+});
+
+describe('scoped query invalidation', () => {
+  it('invalidates only the folder list for folder metadata mutations', async () => {
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const actions = [
+      () => folderController().saveFolder(null, { name: 'Folder', color: 'default' }),
+      () => folderController().saveFolder('folder', { name: 'Renamed', color: 'blue' }),
+      () => folderController().setFolderColor('folder', 'red'),
+      () => folderController().reorderFolders(['first', 'second']),
+      () => folderController().reorderSmartFolderWorktrees('folder', [worktreeId]),
+    ];
+    for (const action of actions) {
+      mockInvalidateQueries.mockClear();
+      await action();
+      expect(invalidatedQueryKeys()).toEqual([['workspaceFolders', 'list']]);
+    }
+  });
+
+  it('invalidates folder and workspace queries once each for membership changes and refresh', async () => {
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const actions = [
+      () => folderController().deleteFolder('folder'),
+      () => folderController().moveWorktree(worktreeId, 'folder'),
+      () => folderController().refresh(),
+    ];
+    for (const action of actions) {
+      mockInvalidateQueries.mockClear();
+      await action();
+      const keys = invalidatedQueryKeys();
+      expect(keys).toHaveLength(3);
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          ['workspaceFolders', 'list'],
+          ['listWorkspaces'],
+          ['workspaceSummaries'],
+        ])
+      );
+    }
+  });
+
+  it('invalidates each moveSession query exactly once', async () => {
+    const sessionId = `workspace_${crypto.randomUUID()}`;
+    await expect(folderController().moveSession(sessionId, 'folder')).resolves.toBe(true);
+    const keys = invalidatedQueryKeys();
+    expect(keys).toHaveLength(5);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        ['workspaceFolders', 'list'],
+        ['listWorkspaces'],
+        ['workspaceSummaries'],
+        ['list'],
+        ['search'],
+      ])
+    );
   });
 });

@@ -26,7 +26,15 @@ vi.mock('../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.f
 
 const { chatFeedHandlers } = await import('./chat-feed-routes.js');
 
-const owner = { principal: { userId: 'user-1', orgId: null } } as unknown as V1Auth;
+const ownerAuth = (revalidate: V1Auth['revalidate']): V1Auth => ({
+  principal: { userId: 'user-1', orgId: null },
+  credential: 'pat',
+  scope: SANDBOX_V1_SCOPES.use,
+  token: 'worker-internal-bearer',
+  previewCredential: { kind: 'pat', patId: 'pat-1', exp: 1 },
+  revalidate,
+});
+const owner = ownerAuth(async () => true);
 
 function workflowAuth(revalidate: V1Auth['revalidate']): V1Auth {
   return {
@@ -244,6 +252,38 @@ describe('GET /v1/chats/:id/events', () => {
     expect(error.status).toBe(503);
     expect(error.code).toBe('chat_unavailable');
   });
+
+  it.each([false, authenticationUnavailable()])(
+    'withholds the page when an owner credential is no longer valid after the wait: %s',
+    async outcome => {
+      const revalidate = vi.fn(async () => {
+        if (outcome instanceof V1Failure) throw outcome;
+        return outcome;
+      });
+      stub.pollChatEvents.mockResolvedValue({
+        type: 'page',
+        items: [{ entityId: 'message/msg_1', type: 'kilocode', timestamp: 't', data: {} }],
+        cursor: { mutationCursor: 7, prunedThrough: 0, epoch: 'epoch-1' },
+        cursorExpired: false,
+        hasMore: false,
+        chatStatus: 'running',
+      });
+      const error = await failure(
+        events(
+          context(
+            'https://x.test/v1/chats/chat-1/events?wait=25',
+            { id: 'chat-1' },
+            ownerAuth(revalidate)
+          )
+        )
+      );
+      expect(error).toMatchObject(
+        outcome instanceof V1Failure
+          ? { status: 503, code: 'authentication_unavailable' }
+          : { status: 401, code: 'unauthorized' }
+      );
+    }
+  );
 
   it('returns only the unauthorized envelope when workflow access is lost during the wait', async () => {
     const waiting = Promise.withResolvers<void>();

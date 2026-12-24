@@ -68,7 +68,6 @@ describe('captureProxyError', () => {
         model: 'vendor/model',
         responseBodyReadLength: JSON.stringify({ error: 'upstream unavailable' }).length,
       });
-      expect(data.first4kOfResponse).toBe('{"error":"upstream unavailable"}');
       expect(mockedErrorExceptInTest).toHaveBeenCalledWith(
         `openrouter returned error ${status}`,
         expect.anything()
@@ -299,7 +298,7 @@ describe('captureProxyError', () => {
     expect(data).toMatchObject(expected);
   });
 
-  it('sends Sentry no upstream response text and logs only a redacted prefix', async () => {
+  it('sends no upstream response text to Sentry or the server log', async () => {
     const fakeKey = ['sk', '-proj-', 'fake'.repeat(8)].join('');
     const body = {
       error: {
@@ -319,10 +318,9 @@ describe('captureProxyError', () => {
     });
 
     const logged = await capturedErrorData();
-    expect(logged.first4kOfResponse).toBe(
-      '{"error":{"message":"invalid key [Filtered] for user","echo":"Bearer [Filtered]","code":"invalid_api_key"}}'
-    );
+    expect(logged).toMatchObject({ upstreamErrorCode: 'invalid_api_key' });
     expect(JSON.stringify(logged)).not.toContain(fakeKey);
+    expect(JSON.stringify(logged)).not.toContain('invalid key');
 
     expect(captureMessage).toHaveBeenCalledTimes(1);
     const sentExtra = jest.mocked(captureMessage).mock.calls[0]?.[1];
@@ -333,7 +331,6 @@ describe('captureProxyError', () => {
       },
     });
     const sent = JSON.stringify(sentExtra);
-    expect(sent).not.toContain('first4kOfResponse');
     expect(sent).not.toContain(fakeKey);
     expect(sent).not.toContain('invalid key');
   });
@@ -357,7 +354,7 @@ describe('captureProxyError', () => {
     const data = await captureResponsesError({}, response);
     await response.body?.cancel();
 
-    expect(String(data.first4kOfResponse)).toBe(`${'x '.repeat(2048)}[Truncated]`);
+    expect(data).not.toHaveProperty('first4kOfResponse');
     expect(pulledChunks).toBeLessThan(8);
     expect(cancelled).toBe(true);
   });

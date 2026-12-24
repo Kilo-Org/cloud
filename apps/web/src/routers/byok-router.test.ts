@@ -60,6 +60,11 @@ import {
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  customLlmDefinition,
+  deleteCustomLlmForTest,
+  insertCustomLlmForTest,
+} from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -2201,6 +2206,55 @@ describe('BYOK Router', () => {
         await expect(
           caller.byok.previewRouting({ modelId: 'zai-coding/glm-5.2' })
         ).resolves.toEqual({ kind: 'not-catalog-model' });
+      });
+
+      test('reveals a private custom LLM only to the organization that may use it', async () => {
+        const modelId = 'acme/preview-private-model';
+        await insertCustomLlmForTest(
+          modelId,
+          customLlmDefinition({ organization_ids: [organizationA.id] })
+        );
+        try {
+          const member = await createCallerForUser(memberUser.id);
+          await expect(
+            member.byok.previewRouting({ organizationId: organizationA.id, modelId })
+          ).resolves.toEqual({ kind: 'custom-llm' });
+
+          const unknown = await member.byok.previewRouting({ modelId: 'acme/no-such-model' });
+          await expect(member.byok.previewRouting({ modelId })).resolves.toEqual(unknown);
+          const outsider = await createCallerForUser(otherOrgOwner.id);
+          await expect(outsider.byok.previewRouting({ modelId })).resolves.toEqual(unknown);
+        } finally {
+          await deleteCustomLlmForTest(modelId);
+        }
+      });
+
+      test('hides a custom LLM only from a caller in a country on its deny list', async () => {
+        const modelId = 'acme/preview-country-model';
+        await insertCustomLlmForTest(
+          modelId,
+          customLlmDefinition({
+            organization_ids: [organizationA.id],
+            country_deny_list: ['CU'],
+          })
+        );
+        try {
+          const previewFrom = async (headers: Record<string, string>, id: string) => {
+            const caller = await createCallerForUser(memberUser.id, { headers });
+            return caller.byok.previewRouting({ organizationId: organizationA.id, modelId: id });
+          };
+          const denied = { 'x-vercel-ip-country': 'CU' };
+          const unknown = await previewFrom(denied, 'acme/no-such-model');
+
+          expect(await previewFrom(denied, modelId)).toEqual(unknown);
+          expect(await previewFrom({ 'x-vercel-ip-country': 'US' }, modelId)).toEqual({
+            kind: 'custom-llm',
+          });
+          // The model lists show it without a known country, so the preview does too.
+          expect(await previewFrom({}, modelId)).toEqual({ kind: 'custom-llm' });
+        } finally {
+          await deleteCustomLlmForTest(modelId);
+        }
       });
 
       test('previews organization keys for members only', async () => {

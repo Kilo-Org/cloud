@@ -131,7 +131,9 @@ export function runtimeDelegations(
     const [authority, sessionSso] = await Promise.all([
       binding === null
         ? Promise.resolve(null)
-        : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+        : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId, {
+            requireSsoAuthority: binding.requireSsoAuthority === true,
+          }),
       binding === null || binding.orgId === null
         ? Promise.resolve(personal.sessionSso ?? null)
         : binding.ssoConnectionId == null

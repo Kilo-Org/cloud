@@ -83,7 +83,10 @@ const SEED = `
          'wxyz', 'gateway', 'gateway:models.read', id, now() + interval '90 days'
   FROM uts.gate_passes WHERE action = 'bot_key_create';
 
-  ANALYZE uts.accounts, uts.device_sessions,
+  INSERT INTO uts.subject_tombstones (subject, operation, source_version, operation_id)
+  SELECT 'bot-sa-' || n, 'unblock', 1, gen_random_uuid() FROM generate_series(1, 2000) AS n;
+
+  ANALYZE uts.subject_tombstones, uts.accounts, uts.device_sessions,
     uts.refresh_grants, uts.browser_sessions, uts.third_party_clients,
     uts.third_party_grant_families, uts.third_party_refresh_tokens,
     uts.third_party_rotated_tokens, uts.third_party_consents, uts.personal_access_tokens,
@@ -131,7 +134,11 @@ const CASES: [string, () => Promise<string>, Record<string, string>][] = [
   [
     'an org bot key lookup',
     () => functionBody('uts.lookup_bot_key_v2(bytea)'),
-    { org_bot_keys: 'org_bot_keys_token_hash_key' },
+    {
+      org_bot_keys: 'org_bot_keys_token_hash_key',
+      accounts: 'accounts_pkey',
+      subject_tombstones: 'subject_tombstones_subject_idx',
+    },
   ],
   [
     'a web session check',

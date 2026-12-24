@@ -22,6 +22,12 @@ import {
   type BenchmarkAssignmentVerification,
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import {
+  INFERENCE_BODY_LIMIT,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { platformForwardedFor } from '@kilocode/web-shared/lib/http/forwarded-hop';
 import { productionStsRoute } from './production-sts-route';
 
 export { BENCHMARK_CASE_INFERENCE_STS_PATH };
@@ -77,10 +83,11 @@ function stampBenchmarkHeaders(
  * The internal request the normal LLM proxy receives for one signed case call.
  *
  * Exported as the seam the handler uses, so the rebuild is unit-testable without the whole
- * proxy chain. It carries the hop's own transport `x-forwarded-for` and `host` and nothing else
- * from the inbound request: the proxy derives the client IP from `x-forwarded-for` only and
- * refuses before any admission work without it, while every identity fact belongs to the
- * signed assignment. The firewall rate limit check resolves its host from the request, so the
+ * proxy chain. It carries the hop's own transport address and `host` and nothing else from the
+ * inbound request: the proxy derives the client IP from the forwarding headers and refuses before
+ * any admission work without one, while every identity fact belongs to the signed assignment.
+ * `transportForwardedFor` comes from `platformForwardedFor`, so it fills the header the platform
+ * itself sets as well. The firewall rate limit check resolves its host from the request, so the
  * transport `host` is forwarded too; both values are forwarded verbatim and never synthesized —
  * with no header the rebuilt request has none, and the proxy's ordinary missing-IP refusal
  * still applies.
@@ -95,7 +102,12 @@ export function rebuildBenchmarkProxyRequest(
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      ...(transportForwardedFor === null ? {} : { 'x-forwarded-for': transportForwardedFor }),
+      ...(transportForwardedFor === null
+        ? {}
+        : {
+            'x-forwarded-for': transportForwardedFor,
+            'x-vercel-forwarded-for': transportForwardedFor,
+          }),
       ...(transportHost === null ? {} : { host: transportHost }),
     },
     ...(requestBody === undefined ? {} : { body: JSON.stringify(requestBody) }),
@@ -206,10 +218,9 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   if (!verified.ok) return verified.response;
   const { assignment } = verified;
 
-  const body = (await request.json().catch(() => null)) as {
-    api?: unknown;
-    request?: unknown;
-  } | null;
+  const read = await readRequestJson(request, INFERENCE_BODY_LIMIT);
+  if (!read.ok && read.reason === 'too_large') return requestTooLargeResponse();
+  const body = (read.ok ? read.value : null) as { api?: unknown; request?: unknown } | null;
   const api = BenchmarkInferenceApiSchema.safeParse(body?.api);
   if (!api.success) return invalid('A benchmark case request needs an api.');
   // The api is signed, so a caller cannot move the case to another API shape.
@@ -219,13 +230,13 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   }
 
   // The proxy requires a client IP before it does any admission work, and this route is called
-  // server-to-server by the benchmark Worker, so the hop's own `x-forwarded-for` and `host` are
+  // server-to-server by the benchmark Worker, so the hop's own platform address and `host` are
   // the only transport facts carried into the rebuild. Nothing else from the inbound request is
   // copied, so a caller header cannot influence it — the signed assignment is its only identity.
   const rebuilt = rebuildBenchmarkProxyRequest(
     api.data,
     undefined,
-    request.headers.get('x-forwarded-for'),
+    platformForwardedFor(request.headers),
     request.headers.get('host')
   );
 

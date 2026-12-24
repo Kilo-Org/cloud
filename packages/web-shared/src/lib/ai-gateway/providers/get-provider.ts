@@ -85,7 +85,10 @@ import {
   getChatReasoningEffort,
   getReasoningEffort,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
-import { isReasoningExplicitlyDisabled } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  isReasoningExplicitlyDisabled,
+  isReasoningToggleDisabled,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
   ReasoningDetailsTransform,
@@ -94,7 +97,6 @@ import {
   type ModelPricing,
 } from '@kilocode/db/schema-types';
 import {
-  allowsAnonymousCustomLlm,
   findPartnerCustomLlm,
   isPublicCustomLlm,
   type CustomLlm,
@@ -107,8 +109,8 @@ import {
   type DirectUpstreamAuth,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/build-direct-provider';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
-import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
-import { isCustomLlmDeniedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
+import { isCustomLlmServedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import {
   customLlmMayTrainOnPrompts,
@@ -406,21 +408,6 @@ async function resolveDirectByokModel(
   return servedBy(route);
 }
 
-async function isEligibleForCustomLlm(
-  customLlm: CustomLlm,
-  user: User | AnonymousUserContext,
-  organizationId: string | undefined
-) {
-  // An anonymous caller has no balance to bill.
-  if (isAnonymousContext(user))
-    return (
-      allowsAnonymousCustomLlm(customLlm.definition) && (await isFreeModel(customLlm.public_id))
-    );
-  if (isPublicCustomLlm(customLlm.definition)) return true;
-  if (!organizationId) return false;
-  return await userHasCustomLlmAccess(customLlm.definition, organizationId, user.id);
-}
-
 async function resolveCustomLlmAuth(
   credentials: CustomLlmCredentials
 ): Promise<DirectUpstreamAuth> {
@@ -466,7 +453,7 @@ async function resolveCustomLlmProvider(
     decision.step({ step: 'custom-llm', outcome: 'rejected', visibility, reason });
     return { kind: 'custom-llm-unavailable' };
   };
-  if (isCustomLlmDeniedInCountry(definition, countryCode)) return reject('country-denied');
+  if (!isCustomLlmServedInCountry(definition, countryCode)) return reject('country-denied');
   if (!(await isEligibleForCustomLlm(customLlm, user, organizationId))) {
     return reject('not-eligible');
   }
@@ -554,11 +541,7 @@ function getUpstreamReasoningEffort(
     transform === ReasoningDetailsTransform.Reasoning;
   if (replacesReasoningObject && request.kind === 'chat_completions') {
     const effort = getChatReasoningEffort(request.body);
-    if (effort) return effort;
-    // The transform drops the reasoning object, so a disable inside it never reaches the upstream.
-    const disabledOutsideReasoningObject =
-      request.body.enable_thinking === false || request.body.thinking?.type === 'disabled';
-    return disabledOutsideReasoningObject ? 'none' : null;
+    return effort || (isReasoningToggleDisabled(request.body) ? 'none' : null);
   }
   if (isReasoningExplicitlyDisabled(request)) return 'none';
   return getReasoningEffort(request);
@@ -1425,7 +1408,8 @@ async function previewStep(
  * key metadata only: it never decrypts a key or calls KMS. Organization model and provider
  * policies are not applied, so Kilo's gateway and the Vercel AI Gateway key assume no provider
  * restrictions, and no request-time `provider.ignore` or spend ceiling applies. A ChatGPT connection
- * is personal and its state is encrypted, so it is reported as conditional.
+ * is personal and its state is encrypted, so it is reported as conditional. The caller decides
+ * whether the user may learn that a private custom LLM owns the id.
  */
 export async function previewByokRouting({
   fromDb,
@@ -1433,6 +1417,7 @@ export async function previewByokRouting({
   requestedModel,
   apiKind,
   kiloCreditsFallback,
+  canUseCustomLlm,
 }: {
   /** The settings page passes the primary, so the preview matches the key list it explains. */
   fromDb: ByokSourceDb;
@@ -1441,11 +1426,19 @@ export async function previewByokRouting({
   apiKind: GatewayChatApiKind;
   /** The owner's `resolveByokKiloCreditsFallback` setting. */
   kiloCreditsFallback: boolean;
+  /** When supplied, hides private custom LLMs the caller cannot use so preview matches unknown IDs. */
+  canUseCustomLlm?: () => Promise<boolean>;
 }): Promise<ByokRoutingPreview> {
   const loadKeys = () => getByokKeyStates(fromDb, owner);
   const model = await classifyRequestedModel(requestedModel, loadKeys);
-  if (model.kind === 'custom-llm') return { kind: 'custom-llm' };
-  if (model.kind !== 'catalog' || !(await isKiloCatalogModelId(requestedModel))) {
+  if (model.kind === 'custom-llm') {
+    if (!canUseCustomLlm || (await canUseCustomLlm())) {
+      return { kind: 'custom-llm' };
+    }
+    if (!(await isKiloCatalogModelId(requestedModel))) {
+      return { kind: 'not-catalog-model' };
+    }
+  } else if (model.kind !== 'catalog' || !(await isKiloCatalogModelId(requestedModel))) {
     return { kind: 'not-catalog-model' };
   }
 

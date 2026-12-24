@@ -798,17 +798,19 @@ describe('UTS runtime handle verification cache', () => {
     vi.useRealTimers();
   });
 
-  it('reuses positive verification and coalesces concurrent requests within one context', async () => {
+  it('denies the first request after a revocation written by another isolate', async () => {
     const claims = utsHandleClaims();
     const handle = utsOpaqueHandle(claims);
-    const request = vi
-      .spyOn(localCredentials, 'requestUtsLocalCredential')
-      .mockResolvedValue({ status: 'ok', body: claims });
+    vi.spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: claims })
+      .mockResolvedValueOnce({ status: 'denied', error: 'access_denied', description: null });
 
     await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
-    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
-    expect(request).toHaveBeenCalledTimes(1);
+    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
+  });
 
+  it('coalesces concurrent requests within one context', async () => {
+    const request = vi.spyOn(localCredentials, 'requestUtsLocalCredential');
     const ctx = { waitUntil() {} };
     const otherClaims = utsHandleClaims({ sessionId: 'agent_concurrent' });
     const otherHandle = utsOpaqueHandle(otherClaims);
@@ -818,10 +820,10 @@ describe('UTS runtime handle verification cache', () => {
     );
     const first = verifyRuntimeCredentialProxyHandle(env, otherHandle, ctx);
     const second = verifyRuntimeCredentialProxyHandle(env, otherHandle, ctx);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
     resolvers[0]?.({ status: 'ok', body: otherClaims });
     await expect(Promise.all([first, second])).resolves.toEqual([otherClaims, otherClaims]);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('does not coalesce concurrent verifications without a shared execution context', async () => {
@@ -873,40 +875,15 @@ describe('UTS runtime handle verification cache', () => {
     expect(request).toHaveBeenCalledTimes(6);
   });
 
-  it('bounds full verification caching to 2s and clamps to claim expiry while caching expiryOnly for 15s', async () => {
+  it('caches expiryOnly for 15s', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-    const now = Math.floor(Date.now() / 1000);
-    const expiring = utsHandleClaims({ iat: now - 1, exp: now + 1 });
-    const handle = utsOpaqueHandle(expiring);
-    const request = vi
-      .spyOn(localCredentials, 'requestUtsLocalCredential')
-      .mockResolvedValue({ status: 'ok', body: expiring });
-
-    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(expiring);
-    vi.advanceTimersByTime(999);
-    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(expiring);
-    expect(request).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(1);
-    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
-
-    const longLivedNow = Math.floor(Date.now() / 1000);
-    const longLived = utsHandleClaims({ iat: longLivedNow - 1, exp: longLivedNow + 120 });
-    const longHandle = utsOpaqueHandle(longLived);
-    request.mockResolvedValue({ status: 'ok', body: longLived });
-    await expect(verifyRuntimeCredentialProxyHandle(env, longHandle)).resolves.toEqual(longLived);
-    vi.advanceTimersByTime(1_999);
-    await expect(verifyRuntimeCredentialProxyHandle(env, longHandle)).resolves.toEqual(longLived);
-    expect(request).toHaveBeenCalledTimes(3);
-    vi.advanceTimersByTime(1);
-    await expect(verifyRuntimeCredentialProxyHandle(env, longHandle)).resolves.toEqual(longLived);
-    expect(request).toHaveBeenCalledTimes(4);
-
     const expiredNow = Math.floor(Date.now() / 1000);
     const expired = utsHandleClaims({ iat: expiredNow - 120, exp: expiredNow - 1 });
     const expiredHandle = utsOpaqueHandle(expired);
-    request.mockResolvedValue({ status: 'ok', body: expired });
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: expired });
     await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, expiredHandle)).resolves.toBe(
       (expiredNow - 1) * 1000
     );
@@ -914,12 +891,12 @@ describe('UTS runtime handle verification cache', () => {
     await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, expiredHandle)).resolves.toBe(
       (expiredNow - 1) * 1000
     );
-    expect(request).toHaveBeenCalledTimes(5);
+    expect(request).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(2_000);
     await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, expiredHandle)).resolves.toBe(
       (expiredNow - 1) * 1000
     );
-    expect(request).toHaveBeenCalledTimes(6);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('invalidates only the targeted cached handle and keeps unrelated handles cached', async () => {
@@ -938,22 +915,16 @@ describe('UTS runtime handle verification cache', () => {
         return { status: 'ok', body: byHandle.get(credential) };
       });
 
-    await expect(verifyRuntimeCredentialProxyHandle(env, firstHandle)).resolves.toEqual(
-      firstClaims
-    );
-    await expect(verifyRuntimeCredentialProxyHandle(env, secondHandle)).resolves.toEqual(
-      secondClaims
-    );
+    const readExpiry = (handle: string) => verifyRuntimeCredentialProxyHandleExpiresAt(env, handle);
+
+    await expect(readExpiry(firstHandle)).resolves.toBe(firstClaims.exp * 1000);
+    await expect(readExpiry(secondHandle)).resolves.toBe(secondClaims.exp * 1000);
     expect(request).toHaveBeenCalledTimes(2);
 
     invalidateUtsRuntimeHandleVerificationCache({ handle: firstHandle });
-    await expect(verifyRuntimeCredentialProxyHandle(env, firstHandle)).resolves.toEqual(
-      firstClaims
-    );
+    await expect(readExpiry(firstHandle)).resolves.toBe(firstClaims.exp * 1000);
     expect(request).toHaveBeenCalledTimes(3);
-    await expect(verifyRuntimeCredentialProxyHandle(env, secondHandle)).resolves.toEqual(
-      secondClaims
-    );
+    await expect(readExpiry(secondHandle)).resolves.toBe(secondClaims.exp * 1000);
     expect(request).toHaveBeenCalledTimes(3);
   });
 
@@ -1011,21 +982,21 @@ describe('UTS runtime handle verification cache', () => {
       });
 
     for (const index of Array.from({ length: 512 }, (_, i) => i)) {
-      await verifyRuntimeCredentialProxyHandle(env, entries[index]!.handle);
+      await verifyRuntimeCredentialProxyHandleExpiresAt(env, entries[index]!.handle);
     }
     expect(request).toHaveBeenCalledTimes(512);
-    await verifyRuntimeCredentialProxyHandle(env, entries[0]!.handle);
+    await verifyRuntimeCredentialProxyHandleExpiresAt(env, entries[0]!.handle);
     expect(request).toHaveBeenCalledTimes(512);
 
-    await verifyRuntimeCredentialProxyHandle(env, entries[512]!.handle);
+    await verifyRuntimeCredentialProxyHandleExpiresAt(env, entries[512]!.handle);
     expect(request).toHaveBeenCalledTimes(513);
-    await verifyRuntimeCredentialProxyHandle(env, entries[0]!.handle);
+    await verifyRuntimeCredentialProxyHandleExpiresAt(env, entries[0]!.handle);
     expect(request).toHaveBeenCalledTimes(513);
-    await verifyRuntimeCredentialProxyHandle(env, entries[1]!.handle);
+    await verifyRuntimeCredentialProxyHandleExpiresAt(env, entries[1]!.handle);
     expect(request).toHaveBeenCalledTimes(514);
   });
 
-  it('invalidates by handle and session and prevents stale in-flight results repopulating', async () => {
+  it('never joins a verification that started before an invalidation by handle or session', async () => {
     const stale = utsHandleClaims({ sessionId: 'agent_invalidate', userId: 'stale' });
     const fresh = utsHandleClaims({ sessionId: 'agent_invalidate', userId: 'fresh' });
     const handle = utsOpaqueHandle(stale);
@@ -1042,12 +1013,8 @@ describe('UTS runtime handle verification cache', () => {
     expect(request).toHaveBeenCalledTimes(2);
     resolvers[1]?.({ status: 'ok', body: fresh });
     await expect(second).resolves.toEqual(fresh);
-    // Resolve the pre-invalidation request after the fresh one; without the epoch guard it would
-    // overwrite the freshly cached claims.
     resolvers[0]?.({ status: 'ok', body: stale });
     await expect(first).resolves.toEqual(stale);
-    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(fresh);
-    expect(request).toHaveBeenCalledTimes(2);
 
     invalidateUtsRuntimeHandleVerificationCache({ sessionId: 'agent_invalidate' });
     const third = verifyRuntimeCredentialProxyHandle(env, handle, ctx);
@@ -1085,11 +1052,9 @@ describe('UTS runtime handle verification cache', () => {
     await expect(second).resolves.toEqual(fresh);
     resolvers[0]?.({ status: 'ok', body: stale });
     await expect(first).resolves.toEqual(stale);
-    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(fresh);
-    expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it('isolates cached verifications by environment and in-flight coalescing by execution context', async () => {
+  it('isolates cached expiries by environment and in-flight coalescing by execution context', async () => {
     const claims = utsHandleClaims({ sessionId: 'agent_env' });
     const handle = utsOpaqueHandle(claims);
     const request = vi
@@ -1098,10 +1063,11 @@ describe('UTS runtime handle verification cache', () => {
     const production = { ENVIRONMENT: 'production' } as never;
     const development = { ENVIRONMENT: 'development' } as never;
 
-    await expect(verifyRuntimeCredentialProxyHandle(production, handle)).resolves.toEqual(claims);
-    await expect(verifyRuntimeCredentialProxyHandle(development, handle)).resolves.toEqual(claims);
-    await expect(verifyRuntimeCredentialProxyHandle(production, handle)).resolves.toEqual(claims);
-    await expect(verifyRuntimeCredentialProxyHandle(development, handle)).resolves.toEqual(claims);
+    for (const environment of [production, development, production, development]) {
+      await expect(verifyRuntimeCredentialProxyHandleExpiresAt(environment, handle)).resolves.toBe(
+        claims.exp * 1000
+      );
+    }
     expect(request).toHaveBeenCalledTimes(2);
 
     const ctxClaims = utsHandleClaims({ sessionId: 'agent_context' });

@@ -397,23 +397,13 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         const childId = key.slice(CHILD_PREFIX.length);
         entries[`${CHILD_WORKTREE_PREFIX}${entry.data.worktreeId}:${childId}`] = entry.data;
       }
-      const indexKeys = Object.keys(entries);
-      if (indexKeys.length > 0) {
-        if (await this.isDeleted()) return;
-        for (let index = 0; index < indexKeys.length; index += 127) {
-          const batch = Object.fromEntries(
-            indexKeys.slice(index, index + 127).map(indexKey => [indexKey, entries[indexKey]])
-          );
-          await this.ctx.storage.put(batch);
-        }
-      }
+      if (!this.putUnlessDeleted(entries)) return;
       if (page.size < 128) break;
       const lastKey = [...page.keys()].at(-1);
       if (lastKey === undefined || lastKey === cursor) break;
       cursor = lastKey;
     }
-    if (await this.isDeleted()) return;
-    await this.ctx.storage.put(CHILD_WORKTREE_INDEX_READY_KEY, true);
+    this.putUnlessDeleted({ [CHILD_WORKTREE_INDEX_READY_KEY]: true });
   }
 
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
@@ -563,7 +553,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     ) {
       return this.refuseEstablishment('workspace_identity_mismatch');
     }
-    await this.ctx.storage.put(IDENTITY_KEY, identity);
+    if (!this.putUnlessDeleted({ [IDENTITY_KEY]: identity })) {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
     this.lifecycleDiagnostic('workspace_identity_established');
     return 'established';
   }
@@ -611,7 +603,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       authorization: fresh,
       sidebarParent: undefined,
     });
-    await this.ctx.storage.put(RECORD_KEY, next);
+    if (!this.putUnlessDeleted({ [RECORD_KEY]: next })) return { status: 'denied' };
     logger
       .withFields({ workspaceSessionId: current.workspaceSessionId })
       .info('Workspace Cloud Agent authority renewed');
@@ -634,14 +626,15 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
         createdAt: Date.now(),
       });
-      if (entry.worktreeId === undefined) {
-        await this.ctx.storage.put(key, entry);
-      } else {
-        await this.ctx.storage.put({
-          [key]: entry,
-          [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
-        });
-      }
+      const recorded = this.putUnlessDeleted({
+        [key]: entry,
+        ...(entry.worktreeId === undefined
+          ? {}
+          : {
+              [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
+            }),
+      });
+      if (!recorded) throw new Error('Cloud Agent child registry denied');
     }
     return { success: true };
   }
@@ -815,13 +808,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (current?.authorization.id !== authorizationId || current.authorization.state !== 'active') {
       return;
     }
-    await this.ctx.storage.put(
-      RECORD_KEY,
-      WorkspaceAuthorityRecordSchema.parse({
-        ...current,
-        authorization: { ...current.authorization, state: 'revoked' },
-      })
-    );
+    const revoked = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: { ...current.authorization, state: 'revoked' },
+    });
+    if (!this.putUnlessDeleted({ [RECORD_KEY]: revoked })) return;
     this.diagnostic('workspace_authority', 'revocation_persisted');
   }
 
@@ -858,7 +849,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       record.ownerId !== ownerId
     ) {
       this.diagnostic('workspace_authority', 'workspace_unestablished');
-      await this.ctx.storage.put(UNADOPTABLE_UNTIL_KEY, Date.now() + UNADOPTABLE_RECHECK_MS);
+      this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
     if (await this.isDeleted()) return undefined;
@@ -875,7 +866,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         identity.worktreeId !== record.worktreeId)
     ) {
       this.lifecycleDiagnostic('workspace_identity_mismatch');
-      await this.ctx.storage.put(UNADOPTABLE_UNTIL_KEY, Date.now() + UNADOPTABLE_RECHECK_MS);
+      this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
     const entries: Record<string, unknown> = {};
@@ -897,15 +888,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
           entry;
       }
     }
-    const keys = Object.keys(entries);
-    for (let index = 0; index < keys.length; index += 127) {
-      const batch = Object.fromEntries(
-        keys.slice(index, index + 127).map(key => [key, entries[key]])
-      );
-      await this.ctx.storage.put(batch);
-    }
-    await this.ctx.storage.put(RECORD_KEY, record);
-    await this.ctx.storage.put(CHILD_WORKTREE_INDEX_READY_KEY, true);
+    entries[RECORD_KEY] = record;
+    entries[CHILD_WORKTREE_INDEX_READY_KEY] = true;
+    if (!this.putUnlessDeleted(entries)) return undefined;
     await this.ctx.storage.delete(UNADOPTABLE_UNTIL_KEY);
     logger
       .withFields({ workspaceSessionId, children: childCount })
@@ -952,6 +937,18 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     } catch {
       // Logging must not change lifecycle decisions.
     }
+  }
+
+  /**
+   * Writes every entry, or none once the workspace is deleted. The check and
+   * the writes are one synchronous step, so a deletion running at the same time
+   * either refuses them or sweeps them.
+   */
+  private putUnlessDeleted(entries: Record<string, unknown>): boolean {
+    const { kv } = this.ctx.storage;
+    if (kv.get(DELETED_KEY) !== undefined) return false;
+    for (const [key, value] of Object.entries(entries)) kv.put(key, value);
+    return true;
   }
 
   private async isDeleted(): Promise<boolean> {

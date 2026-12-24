@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { type AccessTokenKeys, BEARER, verifyUtsAccessToken } from '../account/bearer';
 import { tokenKidLive } from '../account/credential-reads';
 import {
+  accountError,
   credentialInvalid,
   credentialMissing,
   dependencyUnavailable,
@@ -15,6 +16,9 @@ import { primaryEmailVerified } from '../db/email-verification';
 import { accounts, revocations, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
+import { releaseRefusal, reserveRefusal } from '../signin/limits';
+import { requestNetwork } from '../signin/network';
+import { type Window, windowRetryAfter } from '../windows';
 import { identifyClient } from './clients';
 import { RETRY_AFTER_SECONDS, failureResponse } from './errors';
 
@@ -31,7 +35,21 @@ import { RETRY_AFTER_SECONDS, failureResponse } from './errors';
  * active and unexpired, and the token's signing key is not revoked. `email_verified` is true only
  * when a sign-in method proved the account's primary email; the address is released only for
  * `uts:openid.email`. Profile claims stay with the web app, so none are served.
+ *
+ * Two limits per isolate bound the work: one network address gets a number of refused calls a
+ * minute, reserved before the signature check, and one account gets `READS_PER_MINUTE` reads,
+ * counted before the store statement opens its connection.
  */
+
+/** The verified `/userinfo` reads one account may cause in one isolate a minute. */
+const READS_PER_MINUTE = 120;
+const accountReads = new Map<string, Window>();
+
+function tooManyRequests(retryAfterSeconds: number): Response {
+  return accountError('too_many_requests', 429, 'too many requests; retry later', {
+    'Retry-After': String(retryAfterSeconds),
+  });
+}
 
 export type UserinfoQuery = {
   accountId: string;
@@ -114,6 +132,16 @@ export async function handleUserinfo(request: Request, deps: UserinfoDeps): Prom
   if (token === undefined) {
     return credentialInvalid(deps.config, 'the access token is not valid for this route');
   }
+  const slot = reserveRefusal(requestNetwork(request).clientIp, 'userinfo');
+  if (!slot.allowed) return tooManyRequests(slot.retryAfterSeconds);
+  const response = await answerUserinfo(token, deps);
+  // Only a refused token keeps the slot: relying parties share egress addresses, so served
+  // claims, a throttled account and an outage never spend the address's window.
+  if (response.status !== 401 && response.status !== 403) releaseRefusal(slot.reservation);
+  return response;
+}
+
+async function answerUserinfo(token: string, deps: UserinfoDeps): Promise<Response> {
   const verified = await verifyUtsAccessToken(
     token,
     deps.config,
@@ -131,6 +159,8 @@ export async function handleUserinfo(request: Request, deps: UserinfoDeps): Prom
   if (!familyId.success || identifyClient(claims.client_id).kind !== 'third_party') {
     return credentialInvalid(deps.config, 'the access token is not valid for this route');
   }
+  const retryAfter = windowRetryAfter(accountReads, READS_PER_MINUTE, claims.sub, Date.now());
+  if (retryAfter !== null) return tooManyRequests(retryAfter);
   const includeEmail = oidcClaimsOf(claims.scope).email;
   let account: UserinfoAccount;
   try {

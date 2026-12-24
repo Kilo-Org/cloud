@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
@@ -16,6 +17,7 @@ import {
   captureDeletedUserAuthority,
   primaryEmailAuthorityEvent,
   enqueueUserAuthority,
+  readAuthoritySourceVersion,
   revokeInternalReadProxyForSubjects,
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
@@ -652,6 +654,47 @@ describe('Web lifecycle authority outbox', () => {
         .where(eq(internal_read_proxy_revocations.user_id, user.id));
     }
   });
+
+  it.each(PRODUCT_BOT_TYPES)(
+    'versions and queues only the membership removal of a %s product bot, without a copy marker',
+    async botType => {
+      const orgId = randomUUID();
+      const botId = productBotUserId(orgId, botType);
+      fixtureIds.push(botId);
+      await seedUser({
+        id: botId,
+        google_user_email: `${botId}@service.kilo.ai`,
+        normalized_email: `${botId}@service.kilo.ai`,
+        email_domain: 'service.kilo.ai',
+        is_bot: true,
+      });
+      const version = () => db.transaction(tx => readAuthoritySourceVersion(tx, 'user', botId));
+
+      await withWebAuthorityWriter(tx =>
+        enqueueUserAuthority(tx, botId, { kind: 'revoke', body: { actor, reason: 'access_block' } })
+      );
+      expect(await version()).toBe(0);
+
+      await withWebAuthorityWriter(tx =>
+        enqueueUserAuthority(tx, botId, {
+          kind: 'membership-removed',
+          body: { actor, org_id: orgId, change: 'removed', notify: [] },
+        })
+      );
+      const queued = await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, botId));
+      expect(queued.map(row => row.kind)).toEqual(['membership-removed']);
+      expect(await version()).toBe(queued[0]?.source_version);
+      expect(
+        await db
+          .select()
+          .from(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, botId))
+      ).toEqual([]);
+    }
+  );
 
   it('admits bot-sa-* revoke, unblock, and membership-removed events without creating copy markers', async () => {
     const botId = `bot-sa-${randomUUID()}`;

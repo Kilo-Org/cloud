@@ -1270,9 +1270,32 @@ describe('security notifications bind each scope to its body', () => {
   };
 
   it('admits a lifecycle event under the lifecycle scope', async () => {
-    const response = await post(LIFECYCLE, lifecycleBody);
-    expect(response.status).toBe(200);
-    expect(jest.mocked(dispatchSecurityLifecyclePush)).toHaveBeenCalledTimes(1);
+    const user = await insertTestUser();
+    const [finding] = await db
+      .insert(security_findings)
+      .values({
+        owned_by_user_id: user.id,
+        repo_full_name: 'fixture/lifecycle',
+        source: 'dependabot',
+        source_id: crypto.randomUUID(),
+        severity: 'low',
+        package_name: 'fixture-package',
+        package_ecosystem: 'npm',
+        title: 'Fixture finding',
+        status: 'open',
+      })
+      .returning({ id: security_findings.id });
+    try {
+      const response = await post(LIFECYCLE, {
+        ...lifecycleBody,
+        findingId: finding.id,
+        recipientUserIds: [user.id],
+      });
+      expect(response.status).toBe(200);
+      expect(jest.mocked(dispatchSecurityLifecyclePush)).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.delete(security_findings).where(eq(security_findings.id, finding.id));
+    }
   });
 
   it('refuses a lifecycle event under the dispatch scope and a dispatch under the lifecycle scope', async () => {

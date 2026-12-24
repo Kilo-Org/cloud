@@ -64,7 +64,11 @@ function makeRequest(
   return new NextRequest(url, {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: {
+      'Content-Type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+      ...headers,
+    },
   });
 }
 
@@ -116,6 +120,31 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(response).toBe(authFailedResponse);
   });
 
+  test('refuses a cross-site cookie submission before authenticating it', async () => {
+    const response = await POST(
+      makeRequest({ blob_type: 'task_metadata' }, { 'sec-fetch-site': 'cross-site' })
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('lets a bearer client through without browser headers and bounds its body', async () => {
+    const user = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+    const bearer = (body: string) =>
+      POST(
+        new NextRequest('http://localhost:3000/api/upload-cli-session-blob-v2', {
+          method: 'POST',
+          body,
+          headers: { authorization: 'Bearer synthetic-token' },
+        })
+      );
+
+    expect((await bearer('{}')).status).toBe(400);
+    expect((await bearer(JSON.stringify({ pad: 'x'.repeat(16 * 1024) }))).status).toBe(413);
+  });
+
   test('returns 400 when body is not valid JSON', async () => {
     const user = await insertTestUser();
     mockedGetUserFromAuth.mockResolvedValue({
@@ -127,7 +156,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     const request = new NextRequest(url, {
       method: 'POST',
       body: 'not valid json',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'sec-fetch-site': 'same-origin' },
     });
 
     const response = await POST(request);

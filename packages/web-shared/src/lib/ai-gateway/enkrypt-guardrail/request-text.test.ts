@@ -1859,24 +1859,55 @@ describe('per-tool entries', () => {
       },
       {
         kind: 'tool',
+        name: 'empty',
+        segments: [{ header: 'tool definition: empty', body: 'empty' }],
+      },
+      {
+        kind: 'tool',
         name: 'c',
         segments: [{ header: 'tool definition: c', body: 'Third' }],
       },
     ]);
   });
 
-  it('produces no entry for tools with no model-visible text', () => {
+  it.each([
+    ['chat_completions', { tools: [{ type: 'function', function: { name: 'bare' } }] }],
+    ['messages', { tools: [{ name: 'bare' }], messages: [] }],
+    ['responses', { tools: [{ type: 'function', name: 'bare' }] }],
+    ['generate_content', { tools: [{ functionDeclarations: [{ name: 'bare' }] }] }],
+  ] as const)('scans the client-chosen name of a bare %s tool', (kind, body) => {
+    expect(extractRequestParts(request(kind, { messages: [], ...body })).tools).toEqual([
+      {
+        kind: 'tool',
+        name: 'bare',
+        segments: [{ header: 'tool definition: bare', body: 'bare' }],
+      },
+    ]);
+  });
+
+  it.each([
+    ['chat_completions', { tools: [{ type: 'function', function: { name: 123 } }] }],
+    ['messages', { tools: [{ name: { text: 'bare' } }] }],
+    ['responses', { tools: [{ type: 'function', name: true }] }],
+  ] as const)('does not fail on a bare %s tool whose name is not a string', (kind, body) => {
+    expect(render(request(kind, body)).tools).toBe('');
+  });
+
+  it('scans the client-chosen name of a tool call without input', () => {
+    expect(
+      extractRequestParts(
+        request('responses', {
+          input: [{ type: 'function_call', call_id: 'c', name: 'bare', arguments: '' }],
+        })
+      ).conversation
+    ).toEqual([{ header: 'assistant tool call: bare', body: 'bare' }]);
+  });
+
+  it('produces no entry for built-in tools with no model-visible text', () => {
     expect(
       extractRequestParts(
         request('responses', {
           tools: [{ type: 'web_search' }, { type: 'code_interpreter', container: {} }],
-        })
-      ).tools
-    ).toEqual([]);
-    expect(
-      extractRequestParts(
-        request('chat_completions', {
-          tools: [{ type: 'function', function: { name: 'bare' } }],
         })
       ).tools
     ).toEqual([]);

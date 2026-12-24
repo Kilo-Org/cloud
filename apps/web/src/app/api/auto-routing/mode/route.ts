@@ -3,6 +3,8 @@ import {
   AutoRoutingModeResponseSchema,
   type AutoRoutingModeOwnerQuery,
 } from '@kilocode/auto-routing-contracts';
+import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
@@ -10,6 +12,7 @@ import {
   getAutoRoutingMode,
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   KILO_API_UTS_SCOPES,
@@ -30,6 +33,8 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { User } from '@kilocode/db/schema';
 
+const MAX_MODE_BODY_BYTES = 4 * 1024;
+
 function workerResultResponse(result: { status: number; body: unknown }): NextResponse {
   if (result.status >= 400) {
     return NextResponse.json(result.body, { status: result.status });
@@ -49,7 +54,9 @@ function trpcErrorResponse(error: unknown): NextResponse | null {
         ? 403
         : error.code === 'NOT_FOUND'
           ? 404
-          : 500;
+          : error.code === 'SERVICE_UNAVAILABLE'
+            ? 503
+            : 500;
   return NextResponse.json({ error: error.message }, { status });
 }
 
@@ -111,11 +118,40 @@ async function resolveOwner(
   try {
     // Staff without a membership pass only the shared staff guard, with this
     // request's real credential, method and headers.
-    await ensureOrganizationAccess(
-      organizationRestAccessContext(auth, { headers: request.headers, method: request.method }),
-      trustedOrganizationId,
-      roles
-    );
+    const access = organizationRestAccessContext(auth, {
+      headers: request.headers,
+      method: request.method,
+    });
+    await ensureOrganizationAccess(access, trustedOrganizationId, roles);
+    // Legacy human Kilo API bearer tokens carry neither browser SSO provenance nor a UTS
+    // interactive grant, so ensureOrganizationAccess returns before evaluating the
+    // organization's live SSO policy. Enforce it here, after membership and credential-tenant
+    // checks have passed.
+    const isLegacyHumanBearer =
+      access.browserSso === undefined &&
+      auth.userBearerFamily !== 'uts' &&
+      (auth.credential === undefined || auth.credential === 'human_bearer') &&
+      !auth.user.is_bot &&
+      auth.botId === undefined &&
+      auth.cloudAgentAuthority === undefined &&
+      !auth.internalApiUse;
+    if (isLegacyHumanBearer) {
+      let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
+      try {
+        policy = await resolveEffectiveOrganizationSsoPolicy(trustedOrganizationId.toLowerCase());
+      } catch {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Organization SSO policy is unavailable',
+        });
+      }
+      if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      }
+    }
   } catch (error) {
     const response = trpcErrorResponse(error);
     if (response) return { response };
@@ -168,8 +204,12 @@ async function setMode(
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
-  } catch {
+    rawBody = await readBoundedJson(request, MAX_MODE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+  }
+  if (rawBody === undefined) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 

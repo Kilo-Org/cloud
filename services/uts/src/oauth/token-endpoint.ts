@@ -23,7 +23,7 @@ import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../
 import type { IdTokenSigningAlg } from '../keys/ed25519';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
+import { releaseRefusal, reserveRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import { grantLimitDescription } from '../signin/pages';
 import {
@@ -1209,7 +1209,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   // the first refusal charges. A null address takes the shared `unknown` bucket. The slot is
   // released below on any outcome that is not a refusal; a refusal keeps it.
   const clientIp = requestNetwork(request).clientIp;
-  const reservation = reserveTokenExchangeRefusal(clientIp);
+  const reservation = reserveRefusal(clientIp, 'token_exchange');
   if (!reservation.allowed) {
     return oauthError('temporarily_unavailable', 429, undefined, {
       'Retry-After': String(reservation.retryAfterSeconds),
@@ -1343,7 +1343,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       }
     }
   } catch (error) {
-    releaseTokenExchangeRefusal(reservation.reservation);
+    releaseRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
   // Only a grant refusal keeps the reserved slot: a success, a device poll still pending, and a
@@ -1365,6 +1365,6 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       tokenErrorKeepsRefusalSlot(response.status, error) &&
       (!callerAuthenticated || error === 'invalid_client');
   }
-  if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
+  if (!refusal) releaseRefusal(reservation.reservation);
   return response;
 }

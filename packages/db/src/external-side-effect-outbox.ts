@@ -39,6 +39,7 @@ import {
   type BotIdentityLinkPurgeOutboxPayload,
   type ExternalSideEffectOutboxRow,
   type InviteEmailOutboxPayload,
+  type WebhookTriggerErasureOutboxPayload,
 } from './schema';
 
 // ----- constants -----------------------------------------------------------
@@ -461,6 +462,157 @@ export async function rearmFailedBotIdentityLinkPurges(
         eq(external_side_effect_outbox.status, 'failed'),
         eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
         sql`${external_side_effect_outbox.last_error} is distinct from 'bot_identity_purge_malformed'`
+      )
+    )
+    .returning();
+}
+
+// ----- webhook trigger erasure ------------------------------------------------
+
+const WEBHOOK_TRIGGER_ERASURE_OPERATION = 'purge_webhook_triggers' as const;
+
+/**
+ * Deterministic UUID stored in the unique `invitation_id` column for a webhook
+ * trigger erasure row, so a retried deletion cannot enqueue a second cleanup
+ * for the same user.
+ */
+export function webhookTriggerErasureOutboxId(userId: string): string {
+  const hash = createHash('sha256').update(`webhook-trigger-erasure:${userId}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+/** Enqueues durable worker cleanup for triggers removed from the registry. */
+export async function enqueueWebhookTriggerErasure(
+  database: SideEffectOutboxDatabase,
+  payload: WebhookTriggerErasureOutboxPayload
+): Promise<void> {
+  await database
+    .insert(external_side_effect_outbox)
+    .values({
+      operation: WEBHOOK_TRIGGER_ERASURE_OPERATION,
+      invitation_id: webhookTriggerErasureOutboxId(payload.userId),
+      payload,
+    })
+    .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+}
+
+export async function getWebhookTriggerErasure(
+  database: SideEffectOutboxDatabase,
+  userId: string
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [row] = await database
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** Removes a user's completed webhook trigger erasure marker, if one exists. */
+export async function deleteWebhookTriggerErasure(
+  database: SideEffectOutboxDatabase,
+  userId: string
+): Promise<void> {
+  await database
+    .delete(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+      )
+    );
+}
+
+/** Claims due pending webhook trigger erasure rows with `FOR UPDATE SKIP LOCKED`. */
+export async function claimDueWebhookTriggerErasures(
+  database: SideEffectOutboxDatabase,
+  limit: number
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'sending',
+      claimed_at: sql`now()`,
+    })
+    .where(sql`${external_side_effect_outbox.id} IN (
+      SELECT ${external_side_effect_outbox.id}
+      FROM ${external_side_effect_outbox}
+      WHERE ${external_side_effect_outbox.status} = 'pending'
+        AND ${external_side_effect_outbox.operation} = ${WEBHOOK_TRIGGER_ERASURE_OPERATION}
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )`)
+    .returning();
+}
+
+/** Reclaims stale `sending` webhook trigger erasure claims after a crash. */
+export async function reclaimStaleWebhookTriggerErasures(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  const staleBefore = new Date(
+    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+  ).toISOString();
+  return database
+    .update(external_side_effect_outbox)
+    .set({ status: 'pending', claimed_at: null })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+      )
+    )
+    .returning();
+}
+
+/** Returns a deadline-stopped webhook erasure claim to `pending` without an attempt. */
+export async function releaseWebhookTriggerErasureClaim(
+  database: SideEffectOutboxDatabase,
+  input: { id: string; claimedAt: string }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      next_attempt_at: sql`now()`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.id, input.id),
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
+/** Re-arms terminal `failed` webhook trigger erasure rows after a cooldown. */
+export async function rearmFailedWebhookTriggerErasures(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      attempts: 0,
+      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'failed'),
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+        sql`${external_side_effect_outbox.last_error} is distinct from 'webhook_trigger_erasure_malformed'`
       )
     )
     .returning();

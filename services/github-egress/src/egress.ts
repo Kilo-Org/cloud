@@ -192,16 +192,22 @@ function refusalResponse(
 }
 
 /**
- * A request body that fails once it passes the limit. It stops reading from the caller stream
- * without destroying it, so `server.ts` can flush the 413 refusal with `Connection: close` before
- * tearing down the socket.
+ * A request body that fails once it passes `maxBytes` or disagrees with a declared
+ * `Content-Length`. It stops reading from the caller stream without destroying it, so `server.ts`
+ * can flush the refusal with `Connection: close` before tearing down the socket, and excess bytes
+ * never reach a keep-alive upstream connection.
  */
 function limitedRequestBody(
   source: Readable,
-  maxBytes: number
-): { body: Readable; stop: () => void; exceeded: () => boolean } {
+  maxBytes: number,
+  declaredLength: number | null
+): {
+  body: Readable;
+  stop: () => void;
+  failure: () => 'request_too_large' | 'content_length_mismatch' | null;
+} {
   let sent = 0;
-  let reported = false;
+  let failureReason: 'request_too_large' | 'content_length_mismatch' | null = null;
   const onSourceError = (error: Error): void => {
     counter.destroy(error);
   };
@@ -214,12 +220,26 @@ function limitedRequestBody(
     transform(chunk: Buffer | string, _encoding, done) {
       sent += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
       if (sent > maxBytes) {
-        reported = true;
+        failureReason ??= 'request_too_large';
         stop();
         done(new Error('request_too_large'));
         return;
       }
+      if (declaredLength !== null && sent > declaredLength) {
+        failureReason ??= 'content_length_mismatch';
+        stop();
+        done(new Error('content_length_mismatch'));
+        return;
+      }
       done(null, chunk);
+    },
+    flush(done) {
+      if (declaredLength !== null && sent !== declaredLength) {
+        failureReason ??= 'content_length_mismatch';
+        done(new Error('content_length_mismatch'));
+        return;
+      }
+      done();
     },
   });
   // Guard against an error firing while DNS or setup is pending, before upstream attaches its own
@@ -232,7 +252,7 @@ function limitedRequestBody(
   } else {
     source.pipe(counter);
   }
-  return { body: counter, stop, exceeded: () => reported };
+  return { body: counter, stop, failure: () => failureReason };
 }
 
 /** Releases the in-flight slot when the streamed body ends, fails or is closed. */
@@ -422,13 +442,18 @@ export function createEgress(
 
     const rawContentLength = request.headers.get('content-length');
     let contentLength: string | null = null;
+    let declaredLength: number | null = null;
     if (rawContentLength !== null) {
       const trimmed = rawContentLength.trim();
       if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
         return refuse(400, 'egress_invalid_request', 'content_length_invalid');
       }
-      if (Number(trimmed) > maxRequestBytes) {
+      declaredLength = Number(trimmed);
+      if (declaredLength > maxRequestBytes) {
         return refuse(413, 'egress_invalid_request', 'request_too_large');
+      }
+      if (request.body === null && declaredLength > 0) {
+        return refuse(400, 'egress_invalid_request', 'content_length_mismatch');
       }
       contentLength = trimmed;
     }
@@ -461,7 +486,9 @@ export function createEgress(
     if (contentLength !== null) forwardHeaders.set('content-length', contentLength);
 
     const limitedRequest =
-      request.body === null ? null : limitedRequestBody(request.body, maxRequestBytes);
+      request.body === null
+        ? null
+        : limitedRequestBody(request.body, maxRequestBytes, declaredLength);
     let tooLargeLogged = false;
     let upstream: UpstreamResponse;
     try {
@@ -484,8 +511,12 @@ export function createEgress(
     } catch (error) {
       release();
       limitedRequest?.stop();
-      if (limitedRequest?.exceeded()) {
+      const bodyFailure = limitedRequest?.failure();
+      if (bodyFailure === 'request_too_large') {
         return refuse(413, 'egress_invalid_request', 'request_too_large');
+      }
+      if (bodyFailure === 'content_length_mismatch') {
+        return refuse(400, 'egress_invalid_request', 'content_length_mismatch');
       }
       if (request.signal.aborted) {
         emitRequest(null);

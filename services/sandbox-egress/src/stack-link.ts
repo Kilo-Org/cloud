@@ -286,6 +286,52 @@ async function discardUnreadBody(request: Request): Promise<void> {
   if (body !== null && !body.locked) await body.cancel().catch(() => {});
 }
 
+type TrackedBodyStream = {
+  stream: ReadableStream<Uint8Array>;
+  isInFlight: (request: Request) => boolean;
+};
+
+/**
+ * Streams a buffered decision body upstream in bounded chunks and notifies `onDone` only when the
+ * upstream consumer finishes reading or cancels the upload, so the body-decision slot stays held
+ * even if `input.upstream` resolves early on response headers while the upload is still in flight.
+ */
+function trackedBodyStream(bytes: Uint8Array<ArrayBuffer>, onDone: () => void): TrackedBodyStream {
+  let offset = 0;
+  let started = false;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    onDone();
+  };
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        started = true;
+        if (offset >= bytes.byteLength) {
+          controller.close();
+          finish();
+          return;
+        }
+        const end = Math.min(offset + INITIAL_BODY_BUFFER_BYTES, bytes.byteLength);
+        controller.enqueue(bytes.subarray(offset, end));
+        offset = end;
+      },
+      cancel() {
+        finish();
+      },
+    },
+    // Pull strictly on consumer demand so unconsumed test requests never mark the stream started
+    // and the final chunk stays in flight until the consumer pulls EOF or cancels.
+    { highWaterMark: 0 }
+  );
+  return {
+    stream,
+    isInFlight: request => (started || request.body?.locked === true) && !finished,
+  };
+}
+
 /**
  * Reads the JSON body of a managed GitHub GraphQL POST so the Worker can apply the capability's
  * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
@@ -734,6 +780,17 @@ export function createStackLink(input: {
       await discardUnreadBody(request);
       return new Response(null, { status: 502 });
     }
+    let upstreamSettled = false;
+    let bodyDone = false;
+    let abortCleanup: (() => void) | undefined;
+    let tracked: TrackedBodyStream | undefined;
+    let upstreamRequest: Request | undefined;
+    const releaseIfReady = () => {
+      if (!upstreamSettled || !bodyDone) return;
+      abortCleanup?.();
+      abortCleanup = undefined;
+      release?.();
+    };
     try {
       const reply = await ask(
         'scm_result',
@@ -776,17 +833,42 @@ export function createStackLink(input: {
         else headers.set(name, value);
       }
       for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
+      let forwardBody: ReadableStream<Uint8Array> | null = request.body;
+      if (body.kind === 'body') {
+        headers.set('content-length', String(body.bytes.byteLength));
+        tracked = trackedBodyStream(body.bytes, () => {
+          bodyDone = true;
+          releaseIfReady();
+        });
+        forwardBody = tracked.stream;
+      }
       const options: RequestInit & { duplex: 'half' } = {
         method: request.method,
         headers,
-        body: body.kind === 'body' ? body.bytes : request.body,
+        body: forwardBody,
         duplex: 'half',
         redirect: 'manual',
         signal,
       };
-      return await input.upstream(new Request(target, options));
+      upstreamRequest = new Request(target, options);
+      return await input.upstream(upstreamRequest);
     } finally {
-      release?.();
+      upstreamSettled = true;
+      if (!tracked || !upstreamRequest || !tracked.isInFlight(upstreamRequest)) {
+        bodyDone = true;
+        releaseIfReady();
+      } else {
+        const onAbort = () => {
+          bodyDone = true;
+          releaseIfReady();
+        };
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+          abortCleanup = () => signal.removeEventListener('abort', onAbort);
+        }
+      }
     }
   }
 

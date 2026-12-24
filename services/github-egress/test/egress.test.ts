@@ -848,28 +848,75 @@ describe('request body size limit', () => {
     }
   });
 
-  it('refuses a streamed upload when actual bytes exceed a small Content-Length', async () => {
+  it('refuses a streamed upload when actual bytes exceed declared Content-Length below maxRequestBytes', async () => {
+    const upstreamChunks: Buffer[] = [];
+    const server = createServer((incoming, response) => {
+      incoming.on('data', chunk => upstreamChunks.push(Buffer.from(chunk)));
+      incoming.on('end', () => {
+        response.writeHead(200);
+        response.end('ok');
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false }),
+      upstreamTimeoutMs: 2_000,
+    });
+    const { egress, lines } = setup({ forward, maxRequestBytes: 100 });
+    const body = new PassThrough();
+    try {
+      const pending = egress(
+        request({
+          method: 'POST',
+          target: `/${CALLER}/api.github.com/graphql`,
+          headers: { 'content-type': 'application/json', 'content-length': '5' },
+          body,
+        })
+      );
+      body.write('123');
+      body.write('4567890');
+
+      const response = await pending;
+      expect(response.status).toBe(400);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+      await expect(readJson(response)).resolves.toEqual({ error: 'content_length_mismatch' });
+      expect(lines.at(-1)).toMatchObject({ code: 'content_length_mismatch' });
+      // Excess bytes beyond the declared Content-Length must never reach the upstream connection.
+      expect(Buffer.concat(upstreamChunks).length).toBeLessThanOrEqual(5);
+      expect(body.destroyed).toBe(false);
+    } finally {
+      body.destroy();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('refuses a streamed upload when actual bytes are fewer than declared Content-Length', async () => {
     const forward: Upstream = async upstreamReq => {
       if (upstreamReq.body !== null) {
         for await (const _chunk of upstreamReq.body) {
-          // consume until limit trips
+          // consume until flush detects truncation
         }
       }
       return responseOf('ok');
     };
-    const { egress, lines } = setup({ forward, maxRequestBytes: 10 });
+    const { egress, lines } = setup({ forward, maxRequestBytes: 100 });
     const response = await egress(
       request({
         method: 'POST',
         target: `/${CALLER}/api.github.com/graphql`,
-        headers: { 'content-type': 'application/json', 'content-length': '5' },
-        body: Readable.from([Buffer.from('0123456789overflow')]),
+        headers: { 'content-type': 'application/json', 'content-length': '10' },
+        body: Readable.from([Buffer.from('short')]),
       })
     );
 
-    expect(response.status).toBe(413);
+    expect(response.status).toBe(400);
     expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
-    expect(lines.at(-1)).toMatchObject({ code: 'request_too_large' });
+    await expect(readJson(response)).resolves.toEqual({ error: 'content_length_mismatch' });
+    expect(lines.at(-1)).toMatchObject({ code: 'content_length_mismatch' });
   });
 
   it('returns 413 with Connection: close for a chunked upload over maxRequestBytes through the HTTP server', async () => {

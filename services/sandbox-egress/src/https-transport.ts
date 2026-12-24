@@ -79,13 +79,24 @@ function requestAtAddress(
     });
     const headerDeadline = setTimeout(() => upstream.destroy(new Error('header deadline')), 15_000);
     upstream.setTimeout(120_000, () => upstream.destroy(new Error('idle deadline')));
+    let requestBody: Readable | undefined;
+    const onBodyError = () => upstream.destroy(new Error('request body failed'));
+    const stopRequestBody = () => {
+      if (!requestBody) return;
+      requestBody.removeListener('error', onBodyError);
+      requestBody.unpipe(upstream);
+      if (!requestBody.destroyed) requestBody.destroy();
+    };
     upstream.once('error', () => {
       clearTimeout(headerDeadline);
+      stopRequestBody();
       reject(new EgressTransportError('connection_failed'));
     });
     upstream.once('response', incoming => {
       clearTimeout(headerDeadline);
       try {
+        const uploadIncomplete = requestBody !== undefined && !upstream.writableFinished;
+        if (uploadIncomplete) stopRequestBody();
         const responseHeaders = new Headers();
         for (let i = 0; i < incoming.rawHeaders.length; i += 2)
           responseHeaders.append(incoming.rawHeaders[i], incoming.rawHeaders[i + 1]);
@@ -95,6 +106,22 @@ function requestAtAddress(
             ? null
             : (Readable.toWeb(incoming) as ReadableStream<Uint8Array>);
         if (body === null) incoming.resume();
+        if (uploadIncomplete) {
+          const destroyUpstream = () => {
+            incoming.removeListener('end', destroyUpstream);
+            incoming.removeListener('close', destroyUpstream);
+            incoming.removeListener('error', destroyUpstream);
+            upstream.on('error', () => undefined);
+            if (!upstream.destroyed) upstream.destroy();
+          };
+          if (body === null || incoming.readableEnded || incoming.destroyed) {
+            destroyUpstream();
+          } else {
+            incoming.once('end', destroyUpstream);
+            incoming.once('close', destroyUpstream);
+            incoming.once('error', destroyUpstream);
+          }
+        }
         resolve(new Response(body, { status, headers: responseHeaders }));
       } catch {
         incoming.destroy();
@@ -103,10 +130,10 @@ function requestAtAddress(
       }
     });
     if (request.body) {
-      const body = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
-      body.once('error', () => upstream.destroy(new Error('request body failed')));
-      upstream.once('close', () => body.destroy());
-      body.pipe(upstream);
+      requestBody = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
+      requestBody.once('error', onBodyError);
+      upstream.once('close', stopRequestBody);
+      requestBody.pipe(upstream);
     } else upstream.end();
   });
 }

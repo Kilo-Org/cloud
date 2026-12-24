@@ -1063,6 +1063,69 @@ describe('stack proxy link', () => {
     }
   });
 
+  it('keeps a body-carrying slot held after an early upstream response until the upload stream finishes or cancels', async () => {
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    const f = link({
+      upstream: vi.fn(async (request: Request) => {
+        const reader = request.body?.getReader();
+        if (!reader) throw new Error('Expected streamed request body');
+        // Pull one chunk so the upload is actively streaming, then resolve early (e.g. 429) while
+        // the upload stream has not yet completed or cancelled.
+        await reader.read();
+        readers.push(reader);
+        return new Response('rate-limited', { status: 429 });
+      }),
+    });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = (signal: AbortSignal) => lease.forwardScm(graphqlRequest(), signal);
+    try {
+      const earlyResponses = await Promise.all(
+        Array.from({ length: MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX }, () =>
+          call(new AbortController().signal)
+        )
+      );
+      expect(earlyResponses.map(response => response.status)).toEqual(
+        Array(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX).fill(429)
+      );
+      expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX);
+
+      // Even though `upstream` resolved early, the upload streams are still open so the slots must
+      // remain occupied.
+      const refused = await refusedResponse(call);
+      expect(refused.status).toBe(503);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'aws_stack_proxy_graphql_body_refused', reason: 'in_flight_limit' })
+      );
+
+      // Finishing the first upload stream frees its slot.
+      while (!(await readers[0].read()).done) {
+        // drain remaining chunks
+      }
+      const afterDrain = await call(new AbortController().signal);
+      expect(afterDrain.status).toBe(429);
+      expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 1);
+
+      // Cancelling an in-flight upload stream also frees its slot.
+      await readers[1].cancel();
+      const afterCancel = await call(new AbortController().signal);
+      expect(afterCancel.status).toBe(429);
+      expect(readers).toHaveLength(MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX + 2);
+    } finally {
+      await Promise.allSettled(readers.map(reader => reader.cancel()));
+      lease.release();
+      await f.stop();
+    }
+  });
+
   it('keeps body-carrying slots available for other sandboxes when one stalls GraphQL bodies', async () => {
     const f = link();
     const [socket] = f.sockets;

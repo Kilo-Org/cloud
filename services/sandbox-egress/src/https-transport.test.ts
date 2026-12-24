@@ -97,4 +97,57 @@ describe('actual pinned HTTPS transport', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('cancels an incomplete upload stream when the upstream responds early', async () => {
+    const server = createServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, response) => {
+        incoming.once('data', () => {
+          response.writeHead(413, { 'content-type': 'text/plain' });
+          response.end('payload too large');
+        });
+      }
+    );
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    const cancelled = Promise.withResolvers<void>();
+    let sentFirst = false;
+    const upload = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sentFirst) {
+          sentFirst = true;
+          controller.enqueue(new TextEncoder().encode('first-chunk'));
+        }
+        // Otherwise stay open waiting for backpressure/cancel.
+      },
+      cancel() {
+        cancelled.resolve();
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: upload,
+      duplex: 'half',
+    };
+    try {
+      const response = await fetchAtAddress(
+        new Request('https://api.github.com/graphql', init),
+        '1.1.1.1',
+        options =>
+          request({
+            ...options,
+            hostname: '127.0.0.1',
+            port: address.port,
+            ca: certificates.authority,
+          })
+      );
+      expect(response.status).toBe(413);
+      await expect(response.text()).resolves.toBe('payload too large');
+      await cancelled.promise;
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });

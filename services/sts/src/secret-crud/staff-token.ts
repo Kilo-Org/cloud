@@ -9,6 +9,8 @@ import {
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import {
   createVerifier,
@@ -53,6 +55,23 @@ export const isStaffScope = (v: string): v is StaffScope => STAFF_SCOPES.some(s 
 export const staffScopeRequiresDecisionBinding = (scope: StaffScope): boolean =>
   scope === STS_SECRET_CRUD_APPROVE.scope;
 
+const StaffDecisionBindingSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
+    request_id: z.uuid(),
+    nonce: z
+      .string()
+      .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+      .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+  }),
+  z.strictObject({
+    action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
+    request_id: z.uuid(),
+    value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+  }),
+]);
+export type StaffDecisionBinding = z.infer<typeof StaffDecisionBindingSchema>;
+
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1),
   aud: z.literal(STS_SECRET_CRUD.audience),
@@ -62,16 +81,7 @@ const StaffClaimsSchema = z.looseObject({
   jti: z.string().min(1),
   auth_time: z.number().int().nonnegative(),
   amr: z.array(z.string().min(1)).min(1).max(8),
-  decision_binding: z
-    .strictObject({
-      action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
-      request_id: z.uuid(),
-      nonce: z
-        .string()
-        .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
-        .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
-    })
-    .optional(),
+  decision_binding: StaffDecisionBindingSchema.optional(),
 });
 
 export type StaffIdentity = {
@@ -79,11 +89,7 @@ export type StaffIdentity = {
   jti: string;
   sid: string;
   scope: string;
-  decisionBinding?: {
-    action: (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number];
-    request_id: string;
-    nonce: string;
-  };
+  decisionBinding?: StaffDecisionBinding;
   authTimeSeconds: number;
   amr: readonly string[];
 };
@@ -153,11 +159,14 @@ async function verifyWith(
   }
   const claims = StaffClaimsSchema.safeParse(result.claims);
   if (!claims.success) return { ok: false, kind: 'rejected' };
-  // The approve scope exists only for a bound decision, and the base scope never carries one.
-  if (
-    staffScopeRequiresDecisionBinding(claims.data.scope) !==
-    (claims.data.decision_binding !== undefined)
-  ) {
+  // The approve scope requires an approval decision binding; the base scope allows either no
+  // binding (non-write routes and unbound rollout tokens) or a blind-write digest binding.
+  const binding = claims.data.decision_binding;
+  if (staffScopeRequiresDecisionBinding(claims.data.scope)) {
+    if (binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION) {
+      return { ok: false, kind: 'rejected' };
+    }
+  } else if (binding !== undefined && binding.action !== SECRET_CRUD_EXECUTE_WRITE_ACTION) {
     return { ok: false, kind: 'rejected' };
   }
   return {

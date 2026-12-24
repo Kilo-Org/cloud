@@ -40,6 +40,52 @@ const PREVIEW_SERVICES_CONTROL_TIMEOUT_MS = 6_000;
 
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
 
+export type WrapperFrameValidation = { ok: true; frame: ControlPlaneWrapperFrame } | { ok: false };
+
+/**
+ * One decoded WebSocket frame. Validation is cached on the decoded object so the same frame is
+ * never parsed or validated again when it flows through the data, reply and lifecycle handlers.
+ */
+export type DecodedWrapperMessage =
+  | { ok: false }
+  | { ok: true; value: unknown; validation?: WrapperFrameValidation };
+
+let wrapperTextDecoder: TextDecoder | null = null;
+
+/** Decodes and parses one incoming wrapper frame once, reusing a module-level decoder. */
+export function decodeWrapperMessage(message: string | ArrayBuffer): DecodedWrapperMessage {
+  try {
+    const text =
+      typeof message === 'string'
+        ? message
+        : (wrapperTextDecoder ??= new TextDecoder()).decode(message);
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Accepts either an already-decoded frame or a raw message for backward compatibility. */
+export function toDecodedWrapperMessage(
+  message: DecodedWrapperMessage | string | ArrayBuffer
+): DecodedWrapperMessage {
+  return typeof message === 'string' || message instanceof ArrayBuffer
+    ? decodeWrapperMessage(message)
+    : message;
+}
+
+/** Validates a decoded frame against the control-plane schema at most once. */
+export function validateWrapperFrame(decoded: DecodedWrapperMessage): WrapperFrameValidation {
+  if (!decoded.ok) return { ok: false };
+  if (decoded.validation !== undefined) return decoded.validation;
+  const result = controlPlaneWrapperFrameSchema.safeParse(decoded.value);
+  const validation: WrapperFrameValidation = result.success
+    ? { ok: true, frame: result.data }
+    : { ok: false };
+  decoded.validation = validation;
+  return validation;
+}
+
 function controlRequestFailure(
   code: string,
   message: string,
@@ -253,17 +299,6 @@ export async function beginControlRequest(
   if (socket === null) {
     return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
   }
-  if (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) {
-    const workspace = readWorkspaceSpecState(db);
-    if (workspace?.contract === 'sandbox_v1') {
-      if (workspace.desiredState === 'deleted' || owners.stop.inFlight())
-        return {
-          error: controlRequestFailure('not_ready', 'The workspace is not available', true),
-        };
-      // `requestTerminal` already fences the snapshot with its reason and sessionId.
-      if (frame.type === 'worktree.git') owners.snapshots.fence('workspace_mutation');
-    }
-  }
   const refusal = validateDispatch?.(state, socket);
   if (refusal !== undefined)
     return {
@@ -282,6 +317,17 @@ export async function beginControlRequest(
     return {
       error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
     };
+  }
+  if (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) {
+    const workspace = readWorkspaceSpecState(db);
+    if (workspace?.contract === 'sandbox_v1') {
+      if (workspace.desiredState === 'deleted' || owners.stop.inFlight())
+        return {
+          error: controlRequestFailure('not_ready', 'The workspace is not available', true),
+        };
+      // `requestTerminal` already fences the snapshot with its reason and sessionId.
+      if (frame.type === 'worktree.git') owners.snapshots.fence('workspace_mutation');
+    }
   }
   const promise = owners.pending.register(
     frame.requestId,
@@ -309,23 +355,17 @@ export async function beginControlRequest(
 export function resolveControlReply(
   pending: PendingRequests,
   ws: WebSocket,
-  message: string | ArrayBuffer
+  message: DecodedWrapperMessage | string | ArrayBuffer
 ): void {
-  let parsed: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsed = JSON.parse(text);
-  } catch {
+  const decoded = toDecodedWrapperMessage(message);
+  if (!decoded.ok || !isCorrelatedResultFrame(decoded.value)) {
     return;
   }
-  if (!isCorrelatedResultFrame(parsed)) {
+  const validation = validateWrapperFrame(decoded);
+  if (!validation.ok || !isCorrelatedResultFrame(validation.frame)) {
     return;
   }
-  const result = controlPlaneWrapperFrameSchema.safeParse(parsed);
-  if (!result.success || !isCorrelatedResultFrame(result.data)) {
-    return;
-  }
-  const frame = result.data;
+  const frame = validation.frame;
   pending.reply(
     ws,
     frame.requestId,

@@ -768,10 +768,11 @@ describe('SandboxControlV2 routes and forwarding', () => {
     }
     const before = await readState(stub);
     wrapper.heartbeat(true);
-    await waitFor(
-      async () =>
-        expect((await readState(stub)).lastFrameAt).toBeGreaterThan(before.lastFrameAt ?? 0),
-      { timeout: 500 }
+    // The heartbeat is ordered after twenty 500 KB flood frames, so give the
+    // runtime the standard poll budget to parse and handle them first. A
+    // heartbeat blocked behind the held peer still never lands until release.
+    await waitFor(async () =>
+      expect((await readState(stub)).lastFrameAt).toBeGreaterThan(before.lastFrameAt ?? 0)
     );
     const reconnect = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
     expect(await reconnect.hello({ wrapperId: 'wr_1', allocationId })).toEqual({

@@ -1,6 +1,11 @@
 import * as z from 'zod';
 import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { directByokProviderList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
+import {
+  directByokProviderList,
+  directByokRegistry,
+  resolveDirectByokModelsUrl,
+  type DirectByokModelSyncConfig,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import type { DirectUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { direct_byok_model_lists } from '@kilocode/db/schema';
@@ -231,40 +236,31 @@ function modelsDevFetcher(
   };
 }
 
-const FETCHERS: ReadonlyArray<ProviderFetcher> = [
-  openAICompatibleFetcher({
-    providerId: 'neuralwatt',
-    url: 'https://api.neuralwatt.com/v1/models',
-  }),
-  modelsDevFetcher('nvidia-byok', 'https://integrate.api.nvidia.com/v1/models'),
-  openAICompatibleFetcher({
-    providerId: 'chutes-byok',
-    url: 'https://llm.chutes.ai/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'orcarouter',
-    url: 'https://api.orcarouter.ai/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'inceptron-byok',
-    url: 'https://api.inceptron.io/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'synthetic',
-    url: 'https://api.synthetic.new/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'morph-byok',
-    url: 'https://www.morphllm.com/api/models/json',
-  }),
-  modelsDevFetcher('alibaba-token-plan'),
-  modelsDevFetcher('edenai', 'https://api.edenai.run/v3/models'),
-  modelsDevFetcher('zai-coding'),
-  modelsDevFetcher('ollama-cloud', 'https://ollama.com/v1/models'),
-  modelsDevFetcher('opencode-go', 'https://opencode.ai/zen/go/v1/models'),
-  modelsDevFetcher('xiaomi-token-plan-ams'),
-  modelsDevFetcher('xiaomi-token-plan-sgp'),
-];
+function filtersByAvailableModels(modelSync: DirectByokModelSyncConfig): boolean {
+  return modelSync.source === 'models-dev' && modelSync.fetchAvailableModels === true;
+}
+
+const FETCHERS: ReadonlyArray<ProviderFetcher> = Object.values(directByokRegistry).flatMap(
+  ({ provider, modelSync }): ProviderFetcher[] => {
+    if (modelSync.source === 'static') return [];
+    if (modelSync.source === 'openai-compatible') {
+      return [
+        openAICompatibleFetcher({
+          providerId: provider.id,
+          url: resolveDirectByokModelsUrl(provider, modelSync),
+        }),
+      ];
+    }
+    return [
+      modelsDevFetcher(
+        provider.id,
+        filtersByAvailableModels(modelSync)
+          ? resolveDirectByokModelsUrl(provider, modelSync)
+          : undefined
+      ),
+    ];
+  }
+);
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
   modelsDevPricingSource,

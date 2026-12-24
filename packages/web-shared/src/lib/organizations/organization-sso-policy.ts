@@ -418,6 +418,15 @@ type OrganizationSsoSnapshotRow = OrganizationSsoRow & {
 
 const RETRY_ORGANIZATION_SSO_SNAPSHOT = Symbol('retry-organization-sso-snapshot');
 
+/**
+ * Drizzle's `PgTransaction` extends `PgDatabase` and adds `rollback()`; a database client
+ * (`db`, `readDb`, or any custom client) has no `rollback()`. Only an active transaction must
+ * skip the retry transaction wrapper, because it already reads one snapshot.
+ */
+function isDrizzleTransaction(client: DrizzleConnection): client is DrizzleTransaction {
+  return 'rollback' in client && typeof client.rollback === 'function';
+}
+
 async function loadOrganizationSsoSnapshotRow(
   whereClause: SQL | undefined,
   dbOrTx: DrizzleConnection
@@ -543,9 +552,9 @@ export async function resolveOrganizationSsoSnapshot(
     const row = await loadOrganizationSsoSnapshotRow(whereClause, client);
     return snapshotFromRow(row, requestedId, client, insideTransaction);
   };
-  const snapshot = await read(dbOrTx, dbOrTx !== db);
+  const snapshot = await read(dbOrTx, isDrizzleTransaction(dbOrTx));
   if (snapshot !== RETRY_ORGANIZATION_SSO_SNAPSHOT) return snapshot;
-  return db.transaction(
+  return dbOrTx.transaction(
     async tx => {
       const retried = await read(tx, true);
       if (retried === RETRY_ORGANIZATION_SSO_SNAPSHOT) {
@@ -586,9 +595,9 @@ export async function resolveOrganizationSsoSnapshotByWorkosOrganizationId(
     if (snapshot === RETRY_ORGANIZATION_SSO_SNAPSHOT) return RETRY_ORGANIZATION_SSO_SNAPSHOT;
     return { organizationId: row.id, snapshot };
   };
-  const result = await read(dbOrTx, dbOrTx !== db);
+  const result = await read(dbOrTx, isDrizzleTransaction(dbOrTx));
   if (result !== RETRY_ORGANIZATION_SSO_SNAPSHOT) return result;
-  return db.transaction(
+  return dbOrTx.transaction(
     async tx => {
       const retried = await read(tx, true);
       if (retried === RETRY_ORGANIZATION_SSO_SNAPSHOT) {

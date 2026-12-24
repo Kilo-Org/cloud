@@ -37,6 +37,7 @@ export default function ProfileCommandsRoute() {
   }
   return (
     <ProfileCommandsScreen
+      key={`${organizationId ?? 'personal'}:${profileId}`}
       profileId={profileId}
       organizationId={organizationId}
       backFallback={getProfilesPath()}

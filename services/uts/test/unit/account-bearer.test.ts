@@ -224,6 +224,61 @@ describe('verifyUtsAccessToken key import errors', () => {
   });
 });
 
+describe('checkAccountBearer client allowance', () => {
+  async function bearerToken(clientId: string, scope = 'uts:pats.manage', org?: string) {
+    const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const kid = tokenKid(0, 'G'.repeat(43));
+    const key = UtsPublicJwkSchema.parse({
+      ...(await exportJWK(publicKey)),
+      kid,
+      alg: 'EdDSA',
+      use: 'sig',
+    });
+    const token = await new SignJWT({
+      sub: 'oauth/user-1',
+      client_id: clientId,
+      jti: crypto.randomUUID(),
+      scope,
+      sid: crypto.randomUUID(),
+      ...(org === undefined ? {} : { org }),
+      env: 'production',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .setIssuer(config.endpoints.issuer)
+      .setAudience(UTS_ACCOUNT_AUDIENCE)
+      .setIssuedAt(NOW)
+      .setExpirationTime(NOW + 600)
+      .sign(privateKey);
+    return { token, keys: keysFor(kid, key) };
+  }
+
+  it('allows the web and enrolled first-party clients on an account scope', async () => {
+    for (const clientId of ['kilo-web', 'kilo-cli']) {
+      const { token, keys } = await bearerToken(clientId);
+      await expect(
+        checkAccountBearer(`Bearer ${token}`, 'uts:pats.manage', config, keys, NOW)
+      ).resolves.toMatchObject({ status: 'ok' });
+    }
+  });
+
+  it('refuses an unknown client and the literal third-party marker', async () => {
+    for (const clientId of ['not-a-registered-client', 'third_party']) {
+      const { token, keys } = await bearerToken(clientId);
+      await expect(
+        checkAccountBearer(`Bearer ${token}`, 'uts:pats.manage', config, keys, NOW)
+      ).resolves.toEqual({ status: 'client_not_allowed' });
+    }
+  });
+
+  it('maps a disallowed client on an organization scope to insufficient_scope', async () => {
+    const org = '00000000-0000-4000-8000-000000000001';
+    const { token, keys } = await bearerToken('kilo-cli', 'uts:bot-keys.manage', org);
+    await expect(
+      checkAccountBearer(`Bearer ${token}`, 'uts:bot-keys.manage', config, keys, NOW)
+    ).resolves.toEqual({ status: 'insufficient_scope' });
+  });
+});
+
 describe('clock-skew checks follow TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts', () => {
   it('uses the contract constant for access-token iat and exp tolerance', async () => {
     vi.resetModules();

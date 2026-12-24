@@ -594,7 +594,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
     if (
       accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
-      (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null)
+      orgScopeRefusal(pending.scopes, orgId, undefined, deps.scopes) !== null
     ) {
       return { status: 'denied' };
     }

@@ -1,5 +1,6 @@
 import { isAccessTokenType, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
+  KILO_WEB_CLIENT_ID,
   THIRD_PARTY_CLIENTS,
   UTS_ACCOUNT_AUDIENCE,
   UTS_KEY_SET_COPY_MS,
@@ -25,6 +26,7 @@ import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 import type { UtsConfig } from '../env';
 import { isUtsSigningAlg } from '../keys/ed25519';
 import { identifyClient } from '../oauth/clients';
+import { type MintClient, clientAllowsScope } from '../scopes/policy';
 
 /**
  * The account API's check of a UTS access token (design 7, the rows that apply to a UTS token
@@ -408,6 +410,16 @@ export async function verifyUtsAccessToken(
   return { status: 'ok', claims: claims.data, kid: kid.data };
 }
 
+/** Resolves a token's `client_id` to the registry's typed mint client, or null when unknown. */
+function mintClientOf(clientId: string): MintClient | null {
+  if (clientId === KILO_WEB_CLIENT_ID) return { kind: 'confidential_web', clientId };
+  if (clientId === THIRD_PARTY_CLIENTS) return null;
+  const identity = identifyClient(clientId);
+  if (identity.kind === 'first_party') return { kind: 'first_party', clientId };
+  if (identity.kind === 'third_party') return { kind: 'third_party', clientId };
+  return null;
+}
+
 export async function checkAccountBearer(
   authorization: string | null,
   requiredScope: string,
@@ -466,14 +478,8 @@ export async function checkAccountBearer(
   // An organization scope acts for the organization its token names; a token without one cannot
   // reach the route at all, so the request fails before any store statement runs.
   if (entry.requiresOrgClaim && claims.org === undefined) return { status: 'invalid_scope' };
-  const clientId = claims.client_id;
-  if (
-    !entry.allowedClients.includes(clientId) &&
-    !(
-      entry.allowedClients.includes(THIRD_PARTY_CLIENTS) &&
-      identifyClient(clientId).kind === 'third_party'
-    )
-  ) {
+  const client = mintClientOf(claims.client_id);
+  if (client === null || !clientAllowsScope(entry, requiredScope, client)) {
     // An organization scope is mintable only by the web BFF, so a token of another client cannot
     // validly carry it: its scope is what the route refuses, not the client alone.
     return entry.requiresOrgClaim

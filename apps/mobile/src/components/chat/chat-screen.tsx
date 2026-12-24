@@ -1,7 +1,8 @@
+/* eslint-disable max-lines -- the screen keeps its chat state, actions, and transcript memoization together. */
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -207,7 +208,32 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // question and the row above the composer reach it through this one action.
   const addCredits = useChatAddCredits(place);
 
-  const messages = asMessages(state);
+  const {
+    sessionId,
+    turns,
+    answering,
+    asked,
+    askedImages,
+    askedFrom,
+    askedAnswer,
+    displaced,
+    waiting,
+  } = state;
+  const messages = useMemo(
+    () =>
+      asMessages({
+        sessionId,
+        turns,
+        answering,
+        asked,
+        askedImages,
+        askedFrom,
+        askedAnswer,
+        displaced,
+        waiting,
+      }),
+    [sessionId, turns, answering, asked, askedImages, askedFrom, askedAnswer, displaced, waiting]
+  );
   const actions = useChatMessageActions(state, messages, { retry, addCredits });
   const { actionsFor } = actions;
   const details = useChatDetails({

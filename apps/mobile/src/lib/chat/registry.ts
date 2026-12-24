@@ -74,6 +74,7 @@ import {
   replaceKept,
 } from './pending';
 import { chatToolNames, chatToolNamesStarting } from './tools';
+import { invalidateTranscriptCache } from './turns';
 import {
   forgetWebSearchEnabled,
   moveWebSearchEnabled,
@@ -1655,6 +1656,8 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
        map does not hold. */
     moveChat(database, { from: sessionId, to: handle.id, at: Date.now() });
     chats.delete(sessionId);
+    invalidateTranscriptCache(sessionId);
+    invalidateTranscriptCache(handle.id);
     chats.set(
       handle.id,
       chat === undefined
@@ -2225,6 +2228,7 @@ async function halt(sessionId: string, chat: Chat): Promise<readonly Part[] | nu
 async function endChat(sessionId: string, chat: Chat): Promise<void> {
   chat.closing = true;
   chats.delete(sessionId);
+  invalidateTranscriptCache(sessionId);
   /* A move queued behind this close would wait for the turn this close holds,
      so its gate is opened first: it resolves without running, the answer's
      settle finishes, and the interrupt returns. Without this the close waits on
@@ -2262,6 +2266,7 @@ export async function releaseChat(sessionId: string): Promise<void> {
          the row that was tapped, so it is forgotten here too. */
       forgetTurn(current);
       forgetState(current);
+      invalidateTranscriptCache(current);
       return;
     }
     await endChat(current, chat);
@@ -2327,6 +2332,7 @@ export async function releaseEveryChat(): Promise<void> {
   try {
     await releasingChats;
   } finally {
+    invalidateTranscriptCache();
     flagAccount = new AbortController();
     releasingChats = undefined;
   }

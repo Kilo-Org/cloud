@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the transcript cache, its compiled turns, and the drawing rules stay together so a cached entry cannot drift from the output it stands for. */
 import {
   type FilePart,
   type MessageInfo,
@@ -200,7 +201,7 @@ function questionMessage(turn: Pick<Turn, 'id' | 'sessionId'>, question: Questio
  * reads above an earlier one. Only a question the transcript does not hold is
  * drawn from the slot.
  */
-export function asMessages(input: {
+type TranscriptInput = {
   readonly sessionId: string;
   readonly turns: readonly Turn[];
   readonly answering: readonly Part[];
@@ -215,10 +216,109 @@ export function asMessages(input: {
   readonly displaced?: readonly Displaced[];
   /** Questions typed while an answer was arriving, in the order they go. */
   readonly waiting: readonly Question[];
-}): StoredMessage[] {
+};
+
+/**
+ * A cheap fingerprint of an array that catches replacements, length changes
+ * and boundary changes without walking its entries. Empty arrays compare by
+ * shape alone so a fresh `[]` matches the cached one.
+ */
+type ListSignature<T> = {
+  readonly length: number;
+  readonly ref: readonly T[] | null;
+  readonly first: T | undefined;
+  readonly last: T | undefined;
+};
+
+function listSignature<T>(list: readonly T[]): ListSignature<T> {
+  const length = list.length;
+  if (length === 0) {
+    return { length, ref: null, first: undefined, last: undefined };
+  }
+  return { length, ref: list, first: list[0], last: list[length - 1] };
+}
+
+function sameList<T>(a: ListSignature<T>, b: ListSignature<T>): boolean {
+  return a.length === b.length && a.ref === b.ref && a.first === b.first && a.last === b.last;
+}
+
+type CompiledTurns = {
+  readonly signature: ListSignature<Turn>;
+  /** One entry per stored turn, or null when the turn draws no bubble. */
+  readonly perTurn: readonly (StoredMessage | null)[];
+};
+
+type PrefixKey = {
+  readonly asked: string | null;
+  readonly askedFrom: string | null;
+  readonly askedAnswer: string | null;
+  readonly askedImages: ListSignature<LocalImage>;
+  readonly displaced: ListSignature<Displaced>;
+};
+
+type PrefixCache = {
+  readonly key: PrefixKey;
+  readonly messages: readonly StoredMessage[];
+  readonly heldKept: ReadonlySet<string>;
+};
+
+type TailKey = {
+  readonly waiting: ListSignature<Question>;
+  readonly displaced: ListSignature<Displaced>;
+};
+
+type TailCache = {
+  readonly key: TailKey;
+  readonly messages: readonly StoredMessage[];
+};
+
+type SessionCache = {
+  readonly cachedAt: number;
+  compiled: CompiledTurns | null;
+  prefix: PrefixCache | null;
+  tail: TailCache | null;
+};
+
+const TRANSCRIPT_CACHE_MAX = 32;
+const TRANSCRIPT_CACHE_TTL_MS = 5 * 60_000;
+const transcriptCaches = new Map<string, SessionCache>();
+
+/** Drops cached transcripts, for one session or for every session on sign-out. */
+export function invalidateTranscriptCache(sessionId?: string): void {
+  if (sessionId === undefined) {
+    transcriptCaches.clear();
+  } else {
+    transcriptCaches.delete(sessionId);
+  }
+}
+
+function cacheFor(sessionId: string, now: number): SessionCache {
+  const existing = transcriptCaches.get(sessionId);
+  if (existing !== undefined) {
+    if (now - existing.cachedAt < TRANSCRIPT_CACHE_TTL_MS) {
+      /* Re-insert so the map's insertion order is the LRU order. */
+      transcriptCaches.delete(sessionId);
+      transcriptCaches.set(sessionId, existing);
+      return existing;
+    }
+    transcriptCaches.delete(sessionId);
+  }
+  const created: SessionCache = { cachedAt: now, compiled: null, prefix: null, tail: null };
+  transcriptCaches.set(sessionId, created);
+  while (transcriptCaches.size > TRANSCRIPT_CACHE_MAX) {
+    const oldest = transcriptCaches.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    transcriptCaches.delete(oldest);
+  }
+  return created;
+}
+
+function compileTurns(turns: readonly Turn[], signature: ListSignature<Turn>): CompiledTurns {
   const calls = new Map<string, string>();
   const results = new Map<string, Extract<TurnPart, { kind: 'toolResult' }>>();
-  for (const turn of input.turns) {
+  for (const turn of turns) {
     for (const part of turn.parts) {
       if (part.kind === 'toolCall') {
         calls.set(part.callId, part.id);
@@ -232,12 +332,54 @@ export function asMessages(input: {
       }
     }
   }
+  const perTurn: (StoredMessage | null)[] = [];
+  for (const turn of turns) {
+    const message = asMessage(turn, results);
+    perTurn.push(message.parts.some(part => part.type !== 'reasoning') ? message : null);
+  }
+  return { signature, perTurn };
+}
+
+function compiledFor(cache: SessionCache, turns: readonly Turn[]): CompiledTurns {
+  const signature = listSignature(turns);
+  if (cache.compiled !== null && sameList(signature, cache.compiled.signature)) {
+    return cache.compiled;
+  }
+  const compiled = compileTurns(turns, signature);
+  cache.compiled = compiled;
+  cache.prefix = null;
+  cache.tail = null;
+  return compiled;
+}
+
+function prefixKeyOf(input: TranscriptInput): PrefixKey {
+  return {
+    asked: input.asked,
+    askedFrom: input.askedFrom ?? null,
+    askedAnswer: input.askedAnswer ?? null,
+    askedImages: listSignature(input.askedImages),
+    displaced: listSignature(input.displaced ?? []),
+  };
+}
+
+function samePrefixKey(a: PrefixKey, b: PrefixKey): boolean {
+  return (
+    a.asked === b.asked &&
+    a.askedFrom === b.askedFrom &&
+    a.askedAnswer === b.askedAnswer &&
+    sameList(a.askedImages, b.askedImages) &&
+    sameList(a.displaced, b.displaced)
+  );
+}
+
+function buildPrefix(input: TranscriptInput, compiled: CompiledTurns, key: PrefixKey): PrefixCache {
+  const displaced = input.displaced ?? [];
   /* Where each kept question goes: the count of turns before it is an index
      into the stored ones, and a count the store has since shrunk below — a
      compacted conversation — puts it after all of them rather than nowhere. */
   const keptAfter = new Map<number, Displaced[]>();
-  for (const question of input.displaced ?? []) {
-    const at = Math.min(question.afterTurns, input.turns.length);
+  for (const question of displaced) {
+    const at = Math.min(question.afterTurns, compiled.perTurn.length);
     const held = keptAfter.get(at);
     if (held === undefined) {
       keptAfter.set(at, [question]);
@@ -261,14 +403,13 @@ export function asMessages(input: {
       }
     }
   };
-  for (const [index, turn] of input.turns.entries()) {
+  for (const [index, message] of compiled.perTurn.entries()) {
     drawKept(index);
-    const message = asMessage(turn, results);
-    if (message.parts.some(part => part.type !== 'reasoning')) {
+    if (message !== null) {
       drawn.push(message);
     }
   }
-  drawKept(input.turns.length);
+  drawKept(compiled.perTurn.length);
   /* The slot's question is drawn on its own only when the transcript does not
      already hold it. A retry of a kept question names it, and that bubble — at
      the place it was said — is the attempt on screen. */
@@ -284,17 +425,25 @@ export function asMessages(input: {
       drawn.push(partialAnswerMessage(id, input.sessionId, input.askedAnswer));
     }
   }
-  if (input.answering.some(part => part.type !== 'reasoning')) {
-    drawn.push({
-      info: infoFor({
-        id: `${input.sessionId}:answering`,
-        sessionId: input.sessionId,
-        role: 'assistant',
-        parts: [],
-      }),
-      parts: [...input.answering],
-    });
-  }
+  return { key, messages: drawn, heldKept };
+}
+
+function tailKeyOf(input: TranscriptInput): TailKey {
+  return {
+    waiting: listSignature(input.waiting),
+    displaced: listSignature(input.displaced ?? []),
+  };
+}
+
+function sameTailKey(a: TailKey, b: TailKey): boolean {
+  return sameList(a.waiting, b.waiting) && sameList(a.displaced, b.displaced);
+}
+
+function buildTail(
+  input: TranscriptInput,
+  heldKept: ReadonlySet<string>
+): readonly StoredMessage[] {
+  const drawn: StoredMessage[] = [];
   for (const [index, question] of input.waiting.entries()) {
     /* A question waiting to be asked again is already in the transcript: a
        second bubble under it would say the same thing twice. */
@@ -307,6 +456,44 @@ export function asMessages(input: {
         )
       );
     }
+  }
+  return drawn;
+}
+
+export function asMessages(input: TranscriptInput): StoredMessage[] {
+  const cache = cacheFor(input.sessionId, Date.now());
+  const compiled = compiledFor(cache, input.turns);
+
+  const prefixKey = prefixKeyOf(input);
+  let prefix = cache.prefix;
+  if (prefix === null || !samePrefixKey(prefix.key, prefixKey)) {
+    prefix = buildPrefix(input, compiled, prefixKey);
+    cache.prefix = prefix;
+  }
+
+  const tailKey = tailKeyOf(input);
+  let tail = cache.tail;
+  if (tail === null || !sameTailKey(tail.key, tailKey)) {
+    tail = { key: tailKey, messages: buildTail(input, prefix.heldKept) };
+    cache.tail = tail;
+  }
+
+  /* Always hand back a fresh array: a caller may sort or splice the transcript
+     it was given without touching the cached prefix or tail. */
+  const drawn = [...prefix.messages];
+  if (input.answering.some(part => part.type !== 'reasoning')) {
+    drawn.push({
+      info: infoFor({
+        id: `${input.sessionId}:answering`,
+        sessionId: input.sessionId,
+        role: 'assistant',
+        parts: [],
+      }),
+      parts: [...input.answering],
+    });
+  }
+  for (const message of tail.messages) {
+    drawn.push(message);
   }
   return drawn;
 }

@@ -473,6 +473,56 @@ test('provider permission errors name the status and permission only', () => {
   }
 });
 
+test('known nested values in after_unknown are not reported as changed', () => {
+  const value = { name: 'x', labels: { a: 'b' }, rules: [{ id: 1 }], etag: 'old' };
+  const fixture = setup({
+    planObject: plan([
+      resourceChange('cloudflare_queue.jobs', ['update'], {
+        before: value,
+        after: { ...value, etag: null },
+        afterUnknown: { labels: {}, rules: [{ id: false }], etag: true },
+      }),
+    ]),
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root], { FAKE_PLAN_EXIT: '2' });
+    assert.match(result.stdout, /^cloudflare_queue\.jobs: update \[etag\]$/m);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('a plan with unknown actions or output names is refused without printing them', () => {
+  const cases = [
+    plan([resourceChange('cloudflare_queue.jobs', ['update', CANARY])]),
+    plan([], { output_changes: { url: { actions: ['create', CANARY] } } }),
+    plan([], { output_changes: { [`${CANARY} x`]: { actions: ['create'] } } }),
+  ];
+  for (const planObject of cases) {
+    const fixture = setup({ planObject });
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root], { FAKE_PLAN_EXIT: '2' });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /^error: malformed_plan$/m);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
+test('every TF_LOG variable is refused', () => {
+  for (const name of ['TF_LOG_PROVIDER', 'TF_LOG_PROVIDER_CLOUDFLARE', 'TF_LOG_SDK']) {
+    const fixture = setup();
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root], { [name]: 'TRACE' });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /^error: config_failed$/m);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
 test('a warning on stdout never replaces the failing resource', () => {
   const fixture = setup();
   try {
@@ -605,6 +655,7 @@ test('apply prints summary counts from the saved plan and masks apply failures',
     assert.equal(statSync(fixture.planDir).mode & 0o077, 0);
     assert.equal(statSync(join(fixture.planDir, 'tfplan')).mode & 0o077, 0);
     assert.equal(statSync(join(fixture.planDir, 'tfplan.json')).mode & 0o077, 0);
+    assert.deepEqual(readdirSync(fixture.planDir).sort(), ['tfplan', 'tfplan.json']);
     assertNoLogsLeft(fixture);
 
     const applied = run(fixture, ['apply', '--root', fixture.root, '--plan-dir', fixture.planDir]);

@@ -119,12 +119,39 @@ test('CLI never quotes plan content when the plan is malformed', () => {
     const malformed = [
       'secret-value {',
       JSON.stringify({ resource_changes: [{ address: 'x.y["secret-value"]', change: {} }] }),
+      JSON.stringify({
+        resource_changes: [{ address: ['secret'], change: { actions: ['delete'] } }],
+      }),
+      JSON.stringify({
+        resource_changes: [{ address: 'x.y', change: { actions: ['delete', 'secret'] } }],
+      }),
     ];
     for (const text of malformed) {
       writeFileSync(planPath, text);
       const result = spawnSync(process.execPath, [script, planPath], { encoding: 'utf8' });
       assert.equal(result.status, 1);
       assert.equal(`${result.stdout}${result.stderr}`.includes('secret'), false);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI rejects a --root option without a value instead of dropping --import-only', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-args-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({ resource_changes: [{ address: 'x.y', change: { actions: ['create'] } }] })
+    );
+    for (const args of [
+      ['--root', '--import-only'],
+      ['--import-only', '--root'],
+    ]) {
+      const result = spawnSync(process.execPath, [script, planPath, ...args]);
+      assert.equal(result.status, 2);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

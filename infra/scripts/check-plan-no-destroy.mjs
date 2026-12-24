@@ -61,6 +61,13 @@ export function sanitizeAddress(address, allowedKeys = new Set()) {
   });
 }
 
+const ACTIONS = new Set(['no-op', 'read', 'create', 'update', 'delete', 'forget']);
+
+/** Unknown actions are never printed, so a malformed plan cannot place text in the log. */
+export function areKnownActions(actions) {
+  return Array.isArray(actions) && actions.every(action => ACTIONS.has(action));
+}
+
 export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     return {
@@ -82,17 +89,17 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
   const violations = [];
   for (const rc of changes ?? []) {
     const actions = rc?.change?.actions;
-    if (!Array.isArray(actions)) {
+    if (typeof rc?.address !== 'string' || !areKnownActions(actions)) {
       return {
         ok: false,
         violations: [],
-        error: 'Invalid plan JSON: missing change.actions',
+        error: 'Invalid plan JSON: a resource change has no valid address or actions',
       };
     }
     const harmless = actions.length === 1 && (actions[0] === 'no-op' || actions[0] === 'read');
     if (importOnly ? !harmless : actions.includes('delete')) {
       violations.push({
-        address: String(rc.address ?? 'unknown'),
+        address: rc.address,
         actions,
       });
     }
@@ -111,6 +118,13 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
   return { ok: true, violations: [], error: null };
 }
 
+function usage() {
+  console.error(
+    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only] [--root <dir>]'
+  );
+  process.exit(2);
+}
+
 function main() {
   const args = process.argv.slice(2);
   let importOnly = false;
@@ -119,20 +133,13 @@ function main() {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--import-only') importOnly = true;
-    else if (arg === '--root') root = args[++index] ?? root;
-    else if (arg.startsWith('--') || planPath) {
-      console.error(
-        'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only]'
-      );
-      process.exit(2);
-    } else planPath = arg;
+    else if (arg === '--root') {
+      root = args[++index];
+      if (!root || root.startsWith('--')) usage();
+    } else if (arg.startsWith('--') || planPath) usage();
+    else planPath = arg;
   }
-  if (!planPath) {
-    console.error(
-      'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only]'
-    );
-    process.exit(2);
-  }
+  if (!planPath) usage();
 
   let parsed;
   try {

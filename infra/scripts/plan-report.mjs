@@ -5,7 +5,12 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkPlanNoDestroy, collectHclKeys, sanitizeAddress } from './check-plan-no-destroy.mjs';
+import {
+  areKnownActions,
+  checkPlanNoDestroy,
+  collectHclKeys,
+  sanitizeAddress,
+} from './check-plan-no-destroy.mjs';
 
 const CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
 // Exit code 2 means "the plan has changes" and nothing else, so failures must never use it.
@@ -33,8 +38,7 @@ function parseArgs(argv) {
   return { command, options };
 }
 
-function privateDir(prefix) {
-  const base = process.env.RUNNER_TEMP || tmpdir();
+function privateDir(prefix, base = process.env.RUNNER_TEMP || tmpdir()) {
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
   const dir = fs.mkdtempSync(join(base, prefix));
   fs.chmodSync(dir, 0o700);
@@ -139,6 +143,11 @@ function printReport({ root, state, counts, lines }) {
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+/** Known objects and lists appear in `after_unknown` as containers, so only a `true` leaf counts. */
+function hasUnknown(value) {
+  return value === true || (Boolean(value) && Object.values(value).some(hasUnknown));
+}
+
 function changedAttributeNames(change) {
   const before = isObject(change.before) ? change.before : {};
   const after = isObject(change.after) ? change.after : {};
@@ -154,7 +163,7 @@ function changedAttributeNames(change) {
     .filter(
       name =>
         JSON.stringify(before[name]) !== JSON.stringify(after[name]) ||
-        Boolean(bu[name]) !== Boolean(au[name])
+        hasUnknown(bu[name]) !== hasUnknown(au[name])
     )
     .sort();
 }
@@ -169,9 +178,6 @@ function summarizePlan(plan, keys) {
   const lines = [];
   for (const resource of plan.resource_changes ?? []) {
     const change = resource?.change;
-    if (typeof resource?.address !== 'string' || !Array.isArray(change?.actions)) {
-      throw new Error('malformed plan');
-    }
     const labels = [];
     if (change.importing || resource.importing) {
       counts.import += 1;
@@ -201,7 +207,9 @@ function summarizePlan(plan, keys) {
   if (plan.output_changes != null && !isObject(plan.output_changes))
     throw new Error('malformed plan');
   for (const [name, change] of Object.entries(plan.output_changes ?? {}).sort()) {
-    if (!isObject(change) || !Array.isArray(change.actions)) throw new Error('malformed plan');
+    if (!/^[\w-]+$/.test(name) || !areKnownActions(change?.actions)) {
+      throw new Error('malformed plan');
+    }
     const pair = change.actions.includes('delete') && change.actions.includes('create');
     const labels = pair ? ['replace'] : change.actions.filter(a => a !== 'no-op' && a !== 'read');
     if (labels.length === 0) continue;
@@ -212,7 +220,7 @@ function summarizePlan(plan, keys) {
 }
 
 function rejectTfLog(root) {
-  if (['TF_LOG', 'TF_LOG_CORE', 'TF_LOG_PATH'].some(name => Object.hasOwn(process.env, name))) {
+  if (Object.keys(process.env).some(name => name.startsWith('TF_LOG'))) {
     printFailure({ root, stage: 'config', failures: [{ error: 'config_failed' }] });
     return true;
   }
@@ -236,7 +244,8 @@ function planCommand({ root, 'plan-dir': planDirArg }) {
     fs.mkdirSync(planDir, { recursive: true, mode: 0o700 });
     fs.chmodSync(planDir, 0o700);
   }
-  const logDir = privateDir('infra-plan-logs-');
+  // Logs live in the plan directory, so the workflow cleanup removes them even after a hard kill.
+  const logDir = privateDir('logs-', planDir);
   const planFile = join(planDir, 'tfplan');
   const planJson = join(planDir, 'tfplan.json');
   try {
@@ -295,7 +304,7 @@ function applyCommand({ root, 'plan-dir': planDirArg }) {
     printFailure({ root, stage: 'apply', failures: [{ error: 'apply_failed' }] });
     return 1;
   }
-  const logDir = privateDir('infra-plan-logs-');
+  const logDir = privateDir('logs-', planDir);
   try {
     const result = runTofu(
       root,

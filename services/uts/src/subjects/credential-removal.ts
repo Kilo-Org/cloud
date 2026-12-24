@@ -284,6 +284,8 @@ export async function removeMirroredCredentials(
     provider: string;
     providerSubject: string;
     legacyRef: Buffer | null;
+    workosConnectionId: string | null;
+    verifiedEmail: string | null;
   };
   let deletedMethods: DeletedMethod[] = [];
   if (input.methods.length !== 0) {
@@ -316,7 +318,9 @@ export async function removeMirroredCredentials(
         )
       RETURNING method.provider::text AS provider,
         method.provider_subject AS "providerSubject",
-        method.legacy_credential_ref::bytea AS "legacyRef"
+        method.legacy_credential_ref::bytea AS "legacyRef",
+        method.workos_connection_id AS "workosConnectionId",
+        method.verified_email::text AS "verifiedEmail"
     `);
     deletedMethods = rows;
   }
@@ -340,6 +344,7 @@ export async function removeMirroredCredentials(
     const aliases = new Set(providerSubjectKeys(method.provider, method.providerSubject));
     let removed = false;
     let effectiveRef: Buffer | null = null;
+    const matched: DeletedMethod[] = [];
     for (const row of unclaimed) {
       if (row.claimed) continue;
       const matches =
@@ -349,6 +354,7 @@ export async function removeMirroredCredentials(
       if (!matches) continue;
       row.claimed = true;
       removed = true;
+      matched.push(row);
       const removedRef = identityRef(row.provider, row.providerSubject);
       if (effectiveRef === null || !removedRef.equals(method.legacyCredentialRef)) {
         effectiveRef = removedRef;
@@ -362,20 +368,28 @@ export async function removeMirroredCredentials(
       ref: method.legacyCredentialRef,
       effectiveRef,
       removed,
+      matched,
     };
   });
-  const passkeyRemovals = input.keys.map(key => ({
-    kind: 'passkey' as const,
-    provider: null,
-    method: 'passkey',
-    providerSubject: null,
-    ref: passkeyRef(key.credentialId),
-    effectiveRef: null as Buffer | null,
-    removed: deletedPasskeyIds.has(key.credentialId.toString('hex')),
-  }));
+  const claimedPasskeys = new Set<string>();
+  const passkeyRemovals = input.keys.map(key => {
+    const id = key.credentialId.toString('hex');
+    const removed = deletedPasskeyIds.has(id) && !claimedPasskeys.has(id);
+    if (removed) claimedPasskeys.add(id);
+    return {
+      kind: 'passkey' as const,
+      provider: null,
+      method: 'passkey',
+      providerSubject: null,
+      ref: passkeyRef(key.credentialId),
+      effectiveRef: null as Buffer | null,
+      removed,
+      matched: [] as DeletedMethod[],
+    };
+  });
   const removals = [...identityRemovals, ...passkeyRemovals];
   const remaining = await remainingMethods(tx, subject, email, required, unmirrored);
-  const quarantine = !remaining.usable;
+  const recoveryRequired = !remaining.usable;
 
   // Fences are deduplicated by target ref; a later duplicate may fill an unresolved effective ref
   // but never replaces one already recorded, matching the per-row upsert.
@@ -415,7 +429,7 @@ export async function removeMirroredCredentials(
   }
 
   const anyRemoved = removals.some(removal => removal.removed);
-  if (quarantine)
+  if (recoveryRequired)
     await containCredentialRecovery(tx, subject, 'credential_change', environment, feedMode);
   else if (anyRemoved)
     await revokeEverything(
@@ -427,27 +441,69 @@ export async function removeMirroredCredentials(
       feedMode
     );
 
-  const operations = removals.map(removal => ({ removal, operationId: randomUUID() }));
-  const audited = operations.flatMap(({ removal, operationId }) =>
-    removal.removed || quarantine
-      ? [
-          {
-            removal,
-            operationId,
-            strongestClassLost:
-              removal.kind === 'identity' &&
-              removal.provider === 'workos' &&
-              remaining.ssoRequired &&
-              !remaining.sso
-                ? 'sso'
-                : null,
-          },
-        ]
-      : []
+  // The per-removal audit and receipt state the replaced syncCredentialRemoval loop recorded is
+  // reconstructed from the post-batch snapshot plus the rows each removal deleted: sources still
+  // present after a removal are the post-batch rows plus those a later removal will delete.
+  const workosSso = (row: DeletedMethod) => {
+    if (row.provider !== 'workos' || row.workosConnectionId === null) return false;
+    const domain = mailboxDomain(row.verifiedEmail ?? email);
+    const authority = unmirrored.get(row.workosConnectionId);
+    return (
+      authority?.kind === 'ok' &&
+      domain !== '' &&
+      authority.verifiedDomains.has(domain) &&
+      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+    );
+  };
+  const remainingAfter = (counts: readonly number[]) => {
+    const after = new Array<number>(counts.length).fill(0);
+    let running = 0;
+    for (let index = counts.length - 1; index >= 0; index -= 1) {
+      after[index] = running;
+      running += counts[index] ?? 0;
+    }
+    return after;
+  };
+  const passkeysAfter = remainingAfter(
+    removals.map(removal => (removal.kind === 'passkey' && removal.removed ? 1 : 0))
+  );
+  const localMethodsAfter = remainingAfter(
+    removals.map(removal => removal.matched.filter(row => row.provider !== 'workos').length)
+  );
+  const ssoMethodsAfter = remainingAfter(
+    removals.map(removal => removal.matched.filter(workosSso).length)
+  );
+  let recoveryStarted = false;
+  const operations = removals.map((removal, index) => {
+    const passkeyAfter = remaining.passkey || (passkeysAfter[index] ?? 0) > 0;
+    const localMethodAfter = remaining.method || (localMethodsAfter[index] ?? 0) > 0;
+    const ssoAfter = remaining.sso || (ssoMethodsAfter[index] ?? 0) > 0;
+    const usableAfter = ssoAfter || (!remaining.ssoRequired && (passkeyAfter || localMethodAfter));
+    const recoveryBefore = recoveryStarted;
+    const quarantined = !recoveryBefore && !usableAfter;
+    const strongestClassLost =
+      !recoveryBefore &&
+      removal.kind === 'identity' &&
+      removal.provider === 'workos' &&
+      remaining.ssoRequired &&
+      !ssoAfter
+        ? 'sso'
+        : null;
+    if (quarantined) recoveryStarted = true;
+    return {
+      removal,
+      operationId: randomUUID(),
+      quarantined,
+      recoveryRequired: recoveryStarted,
+      strongestClassLost,
+    };
+  });
+  const audited = operations.flatMap(entry =>
+    entry.removal.removed || entry.quarantined ? [entry] : []
   );
   const eventIds = await writeAuditEvents(
     tx,
-    audited.map(({ removal, operationId, strongestClassLost }) => ({
+    audited.map(({ removal, operationId, quarantined, strongestClassLost }) => ({
       environment,
       accountId: subject,
       type: 'ai.kilo.uts.credential_removal.synced',
@@ -461,7 +517,7 @@ export async function removeMirroredCredentials(
         sourceVersion,
         method: removal.method,
         removed: removal.removed,
-        recoveryRequired: quarantine,
+        recoveryRequired: quarantined,
         strongestClassLost,
         downgradeAssurance: 'not_attested',
       },
@@ -500,16 +556,15 @@ export async function removeMirroredCredentials(
     expires_at: entry.expiresAt,
   }));
   const version = sourceVersion;
-  const recoveryRequired = quarantine;
   await tx.execute(sql`
     INSERT INTO ${subjectOperations} (operation_id, operation, target, source_version, feed_entries,
       expires_at, credential_target_ref, credential_recovery_required)
     VALUES ${sql.join(
       operations.map(
-        ({ removal, operationId }) =>
+        ({ removal, operationId, recoveryRequired: operationRecoveryRequired }) =>
           sql`(${operationId}, 'credential_removal_sync', ${subject}, ${version},
           ${JSON.stringify(storedEntries)}::jsonb, now() + interval '7 days',
-          ${removal.ref}, ${recoveryRequired})`
+          ${removal.ref}, ${operationRecoveryRequired})`
       ),
       sql`, `
     )}

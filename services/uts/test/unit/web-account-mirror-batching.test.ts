@@ -14,6 +14,7 @@ import {
   webAccountMirrors,
 } from '../../src/db/schema';
 import { identityRef } from '../../src/subjects/credential-authority';
+import { removeMirroredCredentials } from '../../src/subjects/credential-removal';
 import type * as RevokeStore from '../../src/subjects/revoke-store';
 import { type MirrorAuthority, reconcileWebAccount } from '../../src/subjects/web-account-mirror';
 
@@ -66,7 +67,13 @@ type Fixture = {
   version: number;
   methods: MethodRow[];
   keys?: KeyRow[];
-  deletedMethods?: { provider: string; providerSubject: string; legacyRef: Buffer | null }[];
+  deletedMethods?: {
+    provider: string;
+    providerSubject: string;
+    legacyRef: Buffer | null;
+    workosConnectionId?: string | null;
+    verifiedEmail?: string | null;
+  }[];
   deletedKeys?: Buffer[];
   remaining?: { passkey: boolean; method: boolean };
 };
@@ -303,6 +310,22 @@ function fixture(options: Fixture) {
           }
           return events;
         }),
+    subjectOperations: () =>
+      executedQueries
+        .filter(
+          query =>
+            /^INSERT INTO/i.test(query.text) && query.text.includes('"uts"."subject_operations"')
+        )
+        .flatMap(query => {
+          const rows: { operationId: string; recoveryRequired: boolean }[] = [];
+          for (let index = 0; index + 5 < query.params.length; index += 6) {
+            rows.push({
+              operationId: query.params[index] as string,
+              recoveryRequired: query.params[index + 5] as boolean,
+            });
+          }
+          return rows;
+        }),
   };
 }
 
@@ -465,5 +488,114 @@ describe('web account mirror batching', () => {
     expect(
       removalAudits.filter(event => event.data?.attributes?.method === 'passkey')
     ).toHaveLength(6);
+  });
+
+  it('attributes recovery only to the removal that empties the usable methods', async () => {
+    const credentialId = randomBytes(32);
+    const first = identityRef('github', 'first');
+    const second = identityRef('github', 'second');
+    const result = fixture({
+      version: 100,
+      methods: [],
+      deletedMethods: [
+        { provider: 'github', providerSubject: 'first', legacyRef: first },
+        { provider: 'github', providerSubject: 'second', legacyRef: second },
+      ],
+      deletedKeys: [credentialId],
+      remaining: { passkey: false, method: false },
+    });
+    const recovery = await removeMirroredCredentials(result.tx, {
+      environment: 'development',
+      subject: SUBJECT,
+      actor: 'system:web',
+      email: EMAIL,
+      sourceVersion: 100,
+      required: { kind: 'not_required' },
+      unmirrored: new Map(),
+      feedMode: 'credential',
+      methods: [
+        { provider: 'github', providerSubject: 'first', legacyCredentialRef: first },
+        { provider: 'github', providerSubject: 'second', legacyCredentialRef: second },
+      ],
+      keys: [{ credentialId }],
+    });
+    expect(recovery).toBe(true);
+    const audits = result
+      .auditEvents()
+      .filter(event => event.type === 'ai.kilo.uts.credential_removal.synced');
+    expect(audits).toHaveLength(3);
+    expect(audits.map(event => event.data?.attributes?.recoveryRequired ?? false)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    const operations = result.subjectOperations();
+    expect(operations.map(operation => operation.recoveryRequired)).toEqual([false, false, true]);
+  });
+
+  it('attributes strongestClassLost only to the WorkOS removal that ends SSO', async () => {
+    const first = identityRef('workos', 'first');
+    const second = identityRef('workos', 'second');
+    const result = fixture({
+      version: 100,
+      methods: [],
+      deletedMethods: [
+        {
+          provider: 'workos',
+          providerSubject: 'first',
+          legacyRef: first,
+          workosConnectionId: 'connection-1',
+          verifiedEmail: EMAIL,
+        },
+        {
+          provider: 'workos',
+          providerSubject: 'second',
+          legacyRef: second,
+          workosConnectionId: 'connection-1',
+          verifiedEmail: EMAIL,
+        },
+      ],
+      remaining: { passkey: false, method: false },
+    });
+    const recovery = await removeMirroredCredentials(result.tx, {
+      environment: 'development',
+      subject: SUBJECT,
+      actor: 'system:web',
+      email: EMAIL,
+      sourceVersion: 100,
+      required: { kind: 'required', orgId: 'org-1', workosOrganizationId: 'org-workos-1' },
+      unmirrored: new Map([
+        [
+          'connection-1',
+          {
+            kind: 'ok',
+            appOrganizationId: 'org-1',
+            workosOrganizationId: 'org-workos-1',
+            verifiedDomains: new Set(['example.test']),
+          },
+        ],
+      ]),
+      feedMode: 'credential',
+      methods: [
+        { provider: 'workos', providerSubject: 'first', legacyCredentialRef: first },
+        { provider: 'workos', providerSubject: 'second', legacyCredentialRef: second },
+      ],
+      keys: [],
+    });
+    expect(recovery).toBe(true);
+    const audits = result
+      .auditEvents()
+      .filter(event => event.type === 'ai.kilo.uts.credential_removal.synced');
+    expect(audits).toHaveLength(2);
+    expect(audits.map(event => event.data?.attributes?.strongestClassLost ?? null)).toEqual([
+      null,
+      'sso',
+    ]);
+    expect(audits.map(event => event.data?.attributes?.recoveryRequired ?? false)).toEqual([
+      false,
+      true,
+    ]);
+    const operations = result.subjectOperations();
+    expect(operations.map(operation => operation.recoveryRequired)).toEqual([false, true]);
   });
 });

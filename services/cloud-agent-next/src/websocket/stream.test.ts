@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createStreamHandler, formatStreamEvent } from './stream.js';
+import { createStreamHandler, formatStreamEvent, type StreamHandler } from './stream.js';
 import { parseStreamFilters } from './filters.js';
 import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
 import type { StoredEvent, StreamFilters } from './types.js';
@@ -191,6 +191,90 @@ describe('stream handler replayEvents', () => {
       }
     }
   );
+
+  describe('live events between replay batches', () => {
+    const filters: StreamFilters = { sessionId: SESSION_ID, afterCursor: 0 };
+
+    /** Runs `during` while the replay yields after its first batch. */
+    function replaying(
+      rows: StoredEvent[],
+      cursor: () => number,
+      during: (live: StreamHandler) => Promise<void>
+    ) {
+      const ws = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({ filters, connectedAt: 0 }),
+      });
+      const state = makeFakeState();
+      vi.spyOn(state, 'getWebSockets').mockReturnValue([ws]);
+      const handler = createStreamHandler(state, makeFakeEventQueries(rows), SESSION_ID, {
+        getUpdateCursor: cursor,
+      });
+      // The Session DO creates a new handler for each broadcast.
+      const live = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementationOnce(message => {
+        send(message);
+        queueMicrotask(() => void during(live));
+      });
+      return { ws, handler, live };
+    }
+
+    it('sends every stored row first, then only the changes the rows do not contain', async () => {
+      const delta = (cursor: number, text: string) => ({
+        ...makeKiloEvent(2, 'message.part.delta', { delta: text }),
+        mutation_cursor: cursor,
+      });
+      const base = (cursor: number, text: string) => ({
+        ...makeKiloEvent(2, 'message.part.updated', { part: { text } }),
+        mutation_cursor: cursor,
+      });
+      const rows: StoredEvent[] = [
+        { ...makeEvent(1, makePayload(1024 * 1024)), mutation_cursor: 10 },
+        base(11, 'a'),
+        { ...makeEvent(3), mutation_cursor: 12 },
+      ];
+      let updateCursor = 12;
+      const { ws, handler, live } = replaying(
+        rows,
+        () => updateCursor,
+        async broadcaster => {
+          await broadcaster.broadcastEvent(delta(20, 'b'));
+          // The text flush rewrites the row under a new cursor and broadcasts nothing.
+          rows.splice(1, 1);
+          rows.push(base(21, 'ab'));
+          await broadcaster.broadcastEvent(delta(22, 'c'));
+          updateCursor = 22;
+        }
+      );
+
+      await expect(handler.replayEvents(ws, filters)).resolves.toBe(true);
+      const cursors = () =>
+        ws.sentMessages.map(message => (JSON.parse(message) as { cursor: number }).cursor);
+      expect(cursors()).toEqual([10, 12, 21, 22]);
+
+      await live.broadcastEvent(delta(23, 'd'));
+      expect(cursors()).toEqual([10, 12, 21, 22, 23]);
+    });
+
+    it('closes a socket for retry when held live events pass the limit', async () => {
+      const rows = [
+        { ...makeEvent(1, makePayload(1024 * 1024)), mutation_cursor: 1 },
+        { ...makeEvent(2), mutation_cursor: 2 },
+      ];
+      const { ws, handler } = replaying(
+        rows,
+        () => 2,
+        broadcaster =>
+          broadcaster.broadcastEvent({
+            ...makeEvent(3, makePayload(5 * 1024 * 1024)),
+            mutation_cursor: 3,
+          })
+      );
+      await handler.replayEvents(ws, filters);
+      expect(ws.close).toHaveBeenCalledWith(1013, 'Live events outpaced replay');
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1, 2]);
+    });
+  });
 
   it('preserves legacy fromId replay on cursor-enabled sessions', async () => {
     const rows = [

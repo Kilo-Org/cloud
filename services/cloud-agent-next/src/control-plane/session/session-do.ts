@@ -7661,9 +7661,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const statusUrl = new URL(statusRequest.url);
         if (utsSocket !== null) {
           setUtsSocketHeaders(headers, utsSocket);
-        } else {
-          // Without a UTS session nothing can recheck this viewer, so its socket ends here and
-          // the viewer reopens it with a freshly authorized ticket.
+        } else if (url.searchParams.has('ticket')) {
+          // The public route requires a ticket. Without a UTS session nothing can recheck this
+          // viewer, so its socket ends here and the viewer reopens it with a new ticket. The Kilo
+          // facade opens this stream with no ticket and rechecks its own caller.
           statusUrl.searchParams.set(
             'viewerExpiresAt',
             String(Date.now() + UTS_SOCKET_MAX_UNCHECKED_MS)

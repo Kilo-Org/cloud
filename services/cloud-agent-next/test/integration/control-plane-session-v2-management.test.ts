@@ -560,7 +560,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
     const response = await stub.fetch(
       new Request(
-        'https://worker.test/stream?sandboxStatus=true&ownerId=attacker&sandboxId=other',
+        'https://worker.test/stream?sandboxStatus=true&ownerId=attacker&sandboxId=other&ticket=redeemed',
         { headers: { Upgrade: 'websocket' } }
       )
     );
@@ -571,8 +571,17 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(url.pathname).toBe('/status-stream');
     expect(url.searchParams.get('ownerId')).toBe(USER_ID);
     expect(url.searchParams.get('sessionId')).toBe(sessionId);
-    // This viewer has no UTS session to recheck, so its socket gets an end.
+    // This ticket viewer has no UTS session to recheck, so its socket gets an end.
     expect(Number(url.searchParams.get('viewerExpiresAt'))).toBeGreaterThan(Date.now());
+    expect(url.searchParams.has('ticket')).toBe(false);
+    // The Kilo facade opens the same stream without a ticket and rechecks its own caller.
+    await stub.fetch(
+      new Request('https://session.internal/stream?sandboxStatus=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(peer.fetchCalls).toHaveLength(2);
+    expect(new URL(peer.fetchCalls[1].url).searchParams.has('viewerExpiresAt')).toBe(false);
     expect(
       (await stub.fetch(new Request('https://worker.test/stream?sandboxStatus=true'))).status
     ).toBe(426);

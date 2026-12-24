@@ -18,6 +18,11 @@ const MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_CAPABILITY_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_CAPABILITY_CACHE_TTL_MS = 60_000;
 
+// Capability claims historically trimmed surrounding whitespace before
+// validating the repository path segment; keep that normalization so existing
+// sealed capabilities decode unchanged while sharing the segment rules.
+const GitHubPathPartSchema = z.string().trim().pipe(githubRepositoryPathSegmentSchema);
+
 const GitAuthorSchema = z
   .object({
     name: z.string().min(1),
@@ -48,8 +53,8 @@ const GitHubSessionCapabilityClaimsBaseSchema = z.object({
   orgId: z.string().uuid().optional(),
   integrationId: z.string().uuid().optional(),
   accessPurpose: z.enum(['workflow', 'agent']).optional(),
-  owner: githubRepositoryPathSegmentSchema,
-  repo: githubRepositoryPathSegmentSchema,
+  owner: GitHubPathPartSchema,
+  repo: GitHubPathPartSchema,
   /** Immutable repository ID; when present every redemption mints a token restricted to it. */
   repositoryId: z.number().int().positive().safe().optional(),
   source: z.enum(['user', 'installation']),

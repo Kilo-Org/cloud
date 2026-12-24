@@ -159,6 +159,25 @@ describe('GitHubSessionCapabilityCodec', () => {
     }
   });
 
+  it('preserves whitespace normalization for repository claims', () => {
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+    const decoded = codec.decode(codec.issue({ ...claims, owner: ' acme ', repo: ' widgets ' }));
+    expect(decoded).toMatchObject({ owner: 'acme', repo: 'widgets' });
+
+    const issuedAt = Date.now();
+    const serializedClaims = JSON.stringify({
+      purpose: 'github_scm_session',
+      version: 2,
+      ...claims,
+      owner: ' acme ',
+      repo: ' widgets ',
+      issuedAt,
+      expiresAt: issuedAt + 60_000,
+    });
+    const capability = `kgh2.${encryptWithSymmetricKey(serializedClaims, encryptionKey)}`;
+    expect(codec.decode(capability)).toMatchObject({ owner: 'acme', repo: 'widgets' });
+  });
+
   it('rejects dot repository path segments when normalizing repositories', () => {
     expect(normalizeGitHubRepository('./widgets')).toBeNull();
     expect(normalizeGitHubRepository('acme/..')).toBeNull();

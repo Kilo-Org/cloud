@@ -159,9 +159,27 @@ function tableRows(context: ConvertContext, table: HtmlElement): TableRow[] | nu
  * escape of its own.
  */
 function escapeCellPipes(content: string): string {
-  return content.replaceAll(/(\\*)\|/g, (run: string, slashes: string) =>
-    slashes.length % 2 === 0 ? `${slashes}\\|` : run
-  );
+  const parts: string[] = [];
+  let cursor = 0;
+  let pipe = content.indexOf('|');
+  while (pipe !== -1) {
+    let runStart = pipe;
+    while (runStart > cursor && content[runStart - 1] === '\\') {
+      runStart -= 1;
+    }
+    parts.push(content.slice(cursor, pipe));
+    if ((pipe - runStart) % 2 === 0) {
+      parts.push('\\');
+    }
+    parts.push('|');
+    cursor = pipe + 1;
+    pipe = content.indexOf('|', cursor);
+  }
+  if (parts.length === 0) {
+    return content;
+  }
+  parts.push(content.slice(cursor));
+  return parts.join('');
 }
 
 function cellMarkdown(context: ConvertContext, cell: HtmlElement): string | null {
@@ -171,6 +189,8 @@ function cellMarkdown(context: ConvertContext, cell: HtmlElement): string | null
       : inlineContent(context, cell.children, SINGLE_LINE);
   return content === null ? null : escapeCellPipes(content.trim());
 }
+
+const MAX_TABLE_PADDED_CELLS = 4096;
 
 /** A GFM table for a table of plain rows; null for spans, attributes, or block cells. */
 function tableLines(context: ConvertContext, table: HtmlElement): string[] | null {
@@ -191,6 +211,13 @@ function tableLines(context: ConvertContext, table: HtmlElement): string[] | nul
   );
   if (!headerValid || !bodyValid || header.cells.length === 0) {
     return null;
+  }
+  let paddedCells = 0;
+  for (const row of rows) {
+    paddedCells += header.cells.length - row.cells.length;
+    if (paddedCells > MAX_TABLE_PADDED_CELLS) {
+      return null;
+    }
   }
   const lines: string[] = [];
   for (const row of rows) {

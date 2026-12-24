@@ -22,6 +22,31 @@ describe('convertHtmlToMarkdown literal text', () => {
     expect(convertHtmlToMarkdown('<h1>C *draft* #</h1>')).toBe(String.raw`# C \*draft\* \#`);
   });
 
+  it('keeps a pipe inside a table cell, escaped once', () => {
+    expect(convertHtmlToMarkdown('<table><tr><th>A</th></tr><tr><td>a|b</td></tr></table>')).toBe(
+      '| A |\n| --- |\n| a\\|b |'
+    );
+    expect(
+      convertHtmlToMarkdown(String.raw`<table><tr><th>A</th></tr><tr><td>a\|b</td></tr></table>`)
+    ).toBe(String.raw`| A |
+| --- |
+| a\\\|b |`);
+    expect(
+      convertHtmlToMarkdown(String.raw`<table><tr><th>A</th></tr><tr><td>a\\|b</td></tr></table>`)
+    ).toBe(String.raw`| A |
+| --- |
+| a\\\\\|b |`);
+  });
+
+  it('converts a cell with a long run of backslashes in linear time', () => {
+    const slashes = '\\'.repeat(50_000);
+    const markdown = convertHtmlToMarkdown(
+      `<table><tr><th>A</th></tr><tr><td>${slashes}</td></tr></table>`
+    );
+    expect(markdown.startsWith('| A |\n| --- |\n| ')).toBe(true);
+    expect(markdown.endsWith(' |')).toBe(true);
+  });
+
   it('keeps a code span the source already wrote in markdown', () => {
     expect(convertHtmlToMarkdown('<p>run `pnpm build` now</p>')).toBe('run `pnpm build` now');
   });

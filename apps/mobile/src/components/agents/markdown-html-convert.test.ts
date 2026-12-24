@@ -193,20 +193,12 @@ describe('convertHtmlToMarkdown block tags', () => {
     );
   });
 
-  it('keeps a pipe inside a table cell, escaped once', () => {
-    expect(convertHtmlToMarkdown('<table><tr><th>A</th></tr><tr><td>a|b</td></tr></table>')).toBe(
-      '| A |\n| --- |\n| a\\|b |'
-    );
-    expect(
-      convertHtmlToMarkdown(String.raw`<table><tr><th>A</th></tr><tr><td>a\|b</td></tr></table>`)
-    ).toBe(String.raw`| A |
-| --- |
-| a\\\|b |`);
-    expect(
-      convertHtmlToMarkdown(String.raw`<table><tr><th>A</th></tr><tr><td>a\\|b</td></tr></table>`)
-    ).toBe(String.raw`| A |
-| --- |
-| a\\\\\|b |`);
+  it('keeps a sparse table above the padding budget as HTML', () => {
+    const columns = 64;
+    const head = `<tr>${'<th>h</th>'.repeat(columns)}</tr>`;
+    const rows = '<tr></tr>'.repeat(65);
+    const html = `<table>${head}${rows}</table>`;
+    expect(convertHtmlToMarkdown(html)).toBe(html);
   });
 
   it('keeps tables markdown cannot express as HTML', () => {

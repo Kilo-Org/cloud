@@ -70,6 +70,7 @@ locals {
       account_id   = "supabase-postgres"
       display_name = "supabase-postgres"
       description  = null
+      disabled     = true
     }
     vscode_stats_bigquery = {
       account_id   = "vscode-stats-bigquery"
@@ -96,6 +97,7 @@ resource "google_service_account" "unowned" {
   account_id   = each.value.account_id
   display_name = each.value.display_name
   description  = each.value.description
+  disabled     = try(each.value.disabled, false)
 
   lifecycle {
     prevent_destroy = true

@@ -16,6 +16,48 @@ import { humanizeToken, parseHistoricalDeletionUserIds } from './deletion-queue-
 
 type HistoricalResults =
   inferRouterOutputs<RootRouter>['admin']['userDeletionQueue']['previewHistoricalUsers'];
+export type HistoricalResult = HistoricalResults[number];
+
+const PREVIEW_CACHE_MAX_ENTRIES = 500;
+const PREVIEW_CACHE_TTL_MS = 60_000;
+
+export class HistoricalPreviewCache {
+  private entries = new Map<string, { result: HistoricalResult; expiresAt: number }>();
+
+  get(userId: string, now = Date.now()): HistoricalResult | undefined {
+    const entry = this.entries.get(userId);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) {
+      this.entries.delete(userId);
+      return undefined;
+    }
+    this.entries.delete(userId);
+    this.entries.set(userId, entry);
+    return entry.result;
+  }
+
+  set(userId: string, result: HistoricalResult, now = Date.now()): void {
+    if (result.status === 'failed') {
+      this.entries.delete(userId);
+      return;
+    }
+    this.entries.delete(userId);
+    this.entries.set(userId, { result, expiresAt: now + PREVIEW_CACHE_TTL_MS });
+    while (this.entries.size > PREVIEW_CACHE_MAX_ENTRIES) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
+function sameUserIds(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((userId, index) => userId === right[index]);
+}
 
 const REFUSAL_LABELS: Record<string, string> = {
   active_admin_required: 'An active administrator is required.',
@@ -55,6 +97,9 @@ export function HistoricalUserIdsForm({
   const [previewRetry, setPreviewRetry] = useState(0);
   const previewVersion = useRef(0);
   const userIds = useMemo(() => parseHistoricalDeletionUserIds(text), [text]);
+  const userIdsKey = JSON.stringify(userIds);
+  const previewCache = useRef<HistoricalPreviewCache | null>(null);
+  if (!previewCache.current) previewCache.current = new HistoricalPreviewCache();
   const preview = useMutation(
     trpc.admin.userDeletionQueue.previewHistoricalUsers.mutationOptions()
   );
@@ -75,13 +120,53 @@ export function HistoricalUserIdsForm({
 
   useEffect(() => {
     if (userIds.length === 0 || inputError) return;
+    const initialCache = previewCache.current;
+    if (!initialCache) return;
+    const cachedImmediately: HistoricalResult[] = [];
+    for (const userId of userIds) {
+      const cached = initialCache.get(userId);
+      if (!cached) break;
+      cachedImmediately.push(cached);
+    }
+    if (cachedImmediately.length === userIds.length) {
+      setResults(cachedImmediately);
+      return;
+    }
     let cancelled = false;
     const version = previewVersion.current;
     const handle = window.setTimeout(() => {
       if (cancelled || version !== previewVersion.current) return;
-      void previewMutateAsync({ userIds })
-        .then(result => {
-          if (!cancelled && version === previewVersion.current) setResults(result);
+      const cache = previewCache.current;
+      if (!cache) return;
+      const cachedResults = new Map<string, HistoricalResult>();
+      const missingUserIds: string[] = [];
+      const missingSeen = new Set<string>();
+      for (const userId of userIds) {
+        const cached = cache.get(userId);
+        if (cached) {
+          cachedResults.set(userId, cached);
+        } else if (!missingSeen.has(userId)) {
+          missingSeen.add(userId);
+          missingUserIds.push(userId);
+        }
+      }
+      if (missingUserIds.length === 0) {
+        setResults(
+          userIds.map(userId => cachedResults.get(userId) ?? { userId, status: 'failed' as const })
+        );
+        return;
+      }
+      void previewMutateAsync({ userIds: missingUserIds })
+        .then(freshResults => {
+          if (cancelled || version !== previewVersion.current) return;
+          const freshByUserId = new Map(freshResults.map(result => [result.userId, result]));
+          for (const result of freshResults) cache.set(result.userId, result);
+          const mergedResults = userIds.map(userId => {
+            const fresh = freshByUserId.get(userId);
+            if (fresh) return fresh;
+            return cachedResults.get(userId) ?? { userId, status: 'failed' as const };
+          });
+          setResults(mergedResults);
         })
         .catch(() => {
           if (!cancelled && version === previewVersion.current) setResults(null);
@@ -91,7 +176,7 @@ export function HistoricalUserIdsForm({
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [inputError, previewMutateAsync, previewRetry, userIds]);
+  }, [inputError, previewMutateAsync, previewRetry, userIdsKey]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -110,8 +195,13 @@ export function HistoricalUserIdsForm({
           id="historical-deletion-user-ids"
           value={text}
           onChange={event => {
+            const nextText = event.target.value;
+            if (sameUserIds(parseHistoricalDeletionUserIds(nextText), userIds)) {
+              setText(nextText);
+              return;
+            }
             previewVersion.current += 1;
-            setText(event.target.value);
+            setText(nextText);
             setResults(null);
             preview.reset();
             submit.reset();
@@ -184,6 +274,7 @@ export function HistoricalUserIdsForm({
             variant="secondary"
             disabled={busy || userIds.length === 0 || Boolean(inputError)}
             onClick={() => {
+              previewCache.current?.clear();
               previewVersion.current += 1;
               setResults(null);
               preview.reset();
@@ -198,6 +289,7 @@ export function HistoricalUserIdsForm({
           type="button"
           disabled={busy || eligibleIds.length === 0 || Boolean(inputError)}
           onClick={async () => {
+            previewCache.current?.clear();
             previewVersion.current += 1;
             onSubmittingChange(true);
             try {

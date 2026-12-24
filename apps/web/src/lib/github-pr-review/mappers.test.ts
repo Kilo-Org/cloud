@@ -7,7 +7,17 @@ import {
   buildReviewThreadsResult,
   sliceFileLines,
 } from './mappers';
-import { FILE_LINES_MAX, FILES_MAX_PAGES, GitHubPrReviewReviewThreadSchema } from './dtos';
+import {
+  FILE_LINES_MAX,
+  FILES_MAX_PAGES,
+  GITHUB_PR_REVIEW_OVERVIEW_STATES,
+  GITHUB_PR_REVIEW_REVIEWER_STATES,
+  GITHUB_PR_REVIEW_REVIEW_DECISIONS,
+  GitHubPrReviewOverviewStateSchema,
+  GitHubPrReviewReviewDecisionSchema,
+  GitHubPrReviewReviewThreadSchema,
+  GitHubPrReviewReviewerStateSchema,
+} from './dtos';
 
 describe('buildOverviewDto', () => {
   const basePr = {
@@ -190,6 +200,66 @@ describe('buildOverviewDto', () => {
       { login: 'grace', avatarUrl: null, state: 'CHANGES_REQUESTED' },
       { login: 'ken', avatarUrl: null, state: 'PENDING' },
     ]);
+  });
+
+  it('maps every exported reviewer state and rejects unrecognized values in both schema and mapper', () => {
+    const dto = buildOverviewDto({
+      pr: basePr,
+      repo: {},
+      graphQl: {
+        repository: {
+          pullRequest: {
+            reviewDecision: null,
+            latestReviews: {
+              nodes: GITHUB_PR_REVIEW_REVIEWER_STATES.map((state, index) => ({
+                state,
+                author: { login: `reviewer-${index}`, avatarUrl: null },
+              })),
+            },
+          },
+        },
+        viewer: null,
+      },
+      viewer: null,
+    });
+    expect(dto.reviewers.map(reviewer => reviewer.state)).toEqual([
+      ...GITHUB_PR_REVIEW_REVIEWER_STATES,
+    ]);
+    for (const state of GITHUB_PR_REVIEW_REVIEWER_STATES) {
+      expect(GitHubPrReviewReviewerStateSchema.safeParse(state).success).toBe(true);
+    }
+    expect(GitHubPrReviewReviewerStateSchema.safeParse('UNRECOGNIZED').success).toBe(false);
+    for (const state of GITHUB_PR_REVIEW_OVERVIEW_STATES) {
+      expect(GitHubPrReviewOverviewStateSchema.safeParse(state).success).toBe(true);
+    }
+  });
+
+  it('normalizes every exported review decision and returns null for unrecognized or empty input', () => {
+    for (const reviewDecision of GITHUB_PR_REVIEW_REVIEW_DECISIONS) {
+      expect(GitHubPrReviewReviewDecisionSchema.safeParse(reviewDecision).success).toBe(true);
+      const dto = buildOverviewDto({
+        pr: basePr,
+        repo: {},
+        graphQl: {
+          repository: { pullRequest: { reviewDecision } },
+          viewer: null,
+        },
+        viewer: null,
+      });
+      expect(dto.reviewDecision).toBe(reviewDecision);
+    }
+    for (const reviewDecision of ['UNRECOGNIZED', '', null]) {
+      const dto = buildOverviewDto({
+        pr: basePr,
+        repo: {},
+        graphQl: {
+          repository: { pullRequest: { reviewDecision } },
+          viewer: null,
+        },
+        viewer: null,
+      });
+      expect(dto.reviewDecision).toBeNull();
+    }
   });
 
   it('maps the issues the PR closes', () => {

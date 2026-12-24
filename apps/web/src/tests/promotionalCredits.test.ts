@@ -2,6 +2,7 @@ import { describe, it, expect, jest, afterEach } from '@jest/globals';
 import {
   GRANT_MSG_CAP_REACHED,
   GRANT_MSG_UNEXPECTED_FAILURE,
+  grantBulkPersonalCreditsForCategoryConfig,
   grantCreditForCategory,
   grantCreditForCategoryConfig,
   invalidatePromoCapCache,
@@ -864,6 +865,109 @@ describe('grantCreditForCategory', () => {
       .from(credit_transactions)
       .where(eq(credit_transactions.credit_category, 'CALLER_TX_CAP_TEST'));
     expect(rows.length).toBe(cap);
+  });
+
+  it('batch-grants users while reconciling expired lots and refund debt in one transaction', async () => {
+    const expiredAt = new Date(Date.now() - millisecondsInDay).toISOString();
+    const plainUser = await insertTestUser();
+    const debtUser = await insertTestUser({
+      total_microdollars_acquired: 5_000_000,
+      microdollars_used: 10_000_000,
+      next_credit_expiration_at: expiredAt,
+    });
+    const sourceId = crypto.randomUUID();
+    const refundId = crypto.randomUUID();
+    const expiredId = crypto.randomUUID();
+    await db.insert(credit_transactions).values([
+      {
+        id: sourceId,
+        kilo_user_id: debtUser.id,
+        amount_microdollars: 10_000_000,
+        consumed_microdollars: 10_000_000,
+        is_free: false,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      },
+      {
+        id: refundId,
+        kilo_user_id: debtUser.id,
+        source_transaction_id: sourceId,
+        amount_microdollars: -10_000_000,
+        refund_principal_microdollars: -10_000_000,
+        is_free: false,
+      },
+      {
+        id: expiredId,
+        kilo_user_id: debtUser.id,
+        amount_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: expiredAt,
+        expiration_baseline_microdollars_used: 10_000_000,
+        original_baseline_microdollars_used: 10_000_000,
+      },
+    ]);
+    const category = `BATCH_REFUND_REPAYMENT_${crypto.randomUUID()}`;
+    const promotion: PromoCreditCategoryConfig = {
+      credit_category: category,
+      amount_usd: 10,
+    };
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      const results = await grantBulkPersonalCreditsForCategoryConfig(
+        [plainUser, debtUser],
+        {
+          credit_category: category,
+          counts_as_selfservice: false,
+          amount_usd: 10,
+        },
+        promotion
+      );
+      expect(results.every(result => result.success)).toBe(true);
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+    }
+
+    const debtRows = await db
+      .select()
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, debtUser.id));
+    expect(debtRows.filter(row => row.original_transaction_id === expiredId)).toEqual([
+      expect.objectContaining({ amount_microdollars: -5_000_000 }),
+    ]);
+    const debtGrant = debtRows.find(row => row.credit_category === category);
+    expect(debtGrant).toMatchObject({
+      expiration_baseline_microdollars_used: 0,
+      original_baseline_microdollars_used: 10_000_000,
+    });
+    expect(
+      debtRows.filter(row => row.credit_category === `refund_debt_absorbed:${refundId}`)
+    ).toEqual([
+      expect.objectContaining({
+        source_transaction_id: debtGrant!.id,
+        amount_microdollars: 0,
+        consumed_microdollars: 10_000_000,
+      }),
+    ]);
+    const [debtState] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, debtUser.id));
+    expect(debtState).toMatchObject({
+      total_microdollars_acquired: 10_000_000,
+      microdollars_used: 10_000_000,
+      next_credit_expiration_at: null,
+    });
+    const [plainState] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, plainUser.id));
+    expect(plainState).toMatchObject({ total_microdollars_acquired: 10_000_000 });
+    const plainRows = await db
+      .select()
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, plainUser.id));
+    expect(plainRows.filter(row => row.credit_category === category)).toHaveLength(1);
   });
 
   it('returns a failure result when the redemption count is unavailable', async () => {

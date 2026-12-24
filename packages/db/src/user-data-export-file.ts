@@ -160,12 +160,20 @@
  *
  *      One entry for the three, because they ship in the same change. None has an
  *      organization reading, so all are personal exports only.
+ *  13  a new source for retained API request logs:
+ *        `api_request_log_2`      request metadata (`created_at`, `generation_id`,
+ *                                 `session_id`, `requested_model`) and the request,
+ *                                 response, truncation flag, error and guardrail payload
+ *                                 read from R2 under `YYYY/MM/DD/<id>.json`. Both personal
+ *                                 and organization exports include their scoped rows; a
+ *                                 missing or unparseable R2 object leaves the payload
+ *                                 fields null rather than failing the export
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 12;
+export const EXPORT_FILE_SCHEMA_VERSION = 13;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

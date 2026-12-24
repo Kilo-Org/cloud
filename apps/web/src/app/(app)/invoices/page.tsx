@@ -1,5 +1,8 @@
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  getStripeClient,
+  isMissingStripeCustomerError,
+} from '@kilocode/web-shared/lib/stripe-client';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { InvoicesErrorState, InvoicesPageClient } from './InvoicesPageClient';
 import { captureException } from '@sentry/nextjs';
@@ -11,25 +14,6 @@ import type { UnifiedInvoice } from '@/types/billing';
 // the guided empty state instead of surfacing a connection error.
 function isLocalStripeSkipped(): boolean {
   return process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
-}
-
-function isMissingStripeCustomerError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const { type, code, message } = error as {
-    type?: unknown;
-    code?: unknown;
-    message?: unknown;
-  };
-  if (code === 'resource_missing') {
-    return true;
-  }
-  return (
-    type === 'StripeInvalidRequestError' &&
-    typeof message === 'string' &&
-    message.toLowerCase().includes('no such customer')
-  );
 }
 
 async function getInvoicesForUser(user: {

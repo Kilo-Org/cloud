@@ -2,9 +2,10 @@ import {
   isSecuritySeverity,
   SECURITY_SEVERITIES,
   SecuritySeverity,
+  SecuritySeveritySchema,
 } from '@kilocode/app-shared/security-agent';
 
-export { SECURITY_SEVERITIES, isSecuritySeverity };
+export { SECURITY_SEVERITIES, SecuritySeveritySchema, isSecuritySeverity };
 
 export type SecuritySeverityRank = 0 | 1 | 2 | 3;
 

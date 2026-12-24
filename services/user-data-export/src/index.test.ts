@@ -63,6 +63,13 @@ function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
       send: unexpectedBindingCall,
       sendBatch: unexpectedBindingCall,
     },
+    API_REQUEST_LOG_BUCKET: {
+      get: unexpectedBindingCall,
+      head: unexpectedBindingCall,
+      put: unexpectedBindingCall,
+      delete: unexpectedBindingCall,
+      list: unexpectedBindingCall,
+    } as unknown as R2Bucket,
     R2_ACCOUNT_ID: 'synthetic-export',
     R2_BUCKET_NAME: 'fixture-export',
     ...overrides,

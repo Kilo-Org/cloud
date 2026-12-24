@@ -16,11 +16,16 @@ import {
   type Organization,
   type User,
 } from '@kilocode/db/schema';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 
-import { demoOrganizationSettings } from './sales-demo-settings';
+import {
+  defaultOrganizationOrderBy,
+  demoOrganizationSettings,
+  isSalesDemoOrganizationSettings,
+  isSalesDemoSettings,
+} from './sales-demo-settings';
 import { populateSalesDemoUsage } from './sales-demo-usage';
 
 export const SALES_DEMO_MEMBER_COUNT = 25;
@@ -149,7 +154,7 @@ export async function findLiveSalesDemoOwnedBy(
       and(
         eq(organizations.created_by_kilo_user_id, userId),
         isNull(organizations.deleted_at),
-        sql`${organizations.settings}->>'is_sales_demo' = 'true'`
+        isSalesDemoSettings(sql`${organizations.settings}`)
       )
     )
     .limit(1);
@@ -172,10 +177,10 @@ export async function findLiveSalesDemoForUser(
       and(
         eq(organization_memberships.kilo_user_id, userId),
         isNull(organizations.deleted_at),
-        sql`${organizations.settings}->>'is_sales_demo' = 'true'`
+        isSalesDemoSettings(sql`${organizations.settings}`)
       )
     )
-    .orderBy(asc(organizations.created_at), asc(organizations.id))
+    .orderBy(...defaultOrganizationOrderBy())
     .limit(1);
   return rows[0]?.org ?? null;
 }
@@ -263,7 +268,7 @@ export async function restoreSalesDemoOrganization(args: {
     .for('update')
     .limit(1);
 
-  if (!org || org.settings.is_sales_demo !== true) {
+  if (!org || !isSalesDemoOrganizationSettings(org.settings)) {
     throw new Error(NOT_LIVE_SALES_DEMO);
   }
 

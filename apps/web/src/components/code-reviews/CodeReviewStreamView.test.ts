@@ -16,7 +16,12 @@ import type { RootRouter } from '@/routers/root-router';
 import type { CodeReviewStreamView as CodeReviewStreamViewComponent } from './CodeReviewStreamView';
 import type { fetchStreamTicket } from './fetch-stream-ticket';
 
-type ReviewInput = { reviewId: string; attemptId?: string; cursor?: string };
+type ReviewInput = {
+  reviewId: string;
+  attemptId?: string;
+  cursor?: string;
+  includeStreamInfo?: boolean;
+};
 type ReviewOutputs = inferRouterOutputs<RootRouter>['codeReviews'];
 type StreamInfo = ReviewOutputs['getReviewStreamInfo'];
 type SessionMessages = ReviewOutputs['getSessionMessages'];
@@ -200,7 +205,7 @@ function streamInfo(overrides: Partial<Extract<StreamInfo, { success: true }>> =
   };
 }
 
-function transcript(...messages: string[]): SessionMessages {
+function transcript(...messages: string[]): Extract<SessionMessages, { success: true }> {
   return {
     success: true,
     entries: messages.map((message, index) => ({
@@ -210,6 +215,36 @@ function transcript(...messages: string[]): SessionMessages {
       eventType: 'text',
     })),
   };
+}
+
+type StreamMetadata = {
+  cloudAgentSessionId: string | null;
+  organizationId?: string;
+  status: string;
+  agentVersion: string;
+};
+
+function streamMetadata(
+  overrides: Partial<Omit<Extract<StreamInfo, { success: true }>, 'success'>> = {}
+): StreamMetadata {
+  return {
+    cloudAgentSessionId: runtimeId,
+    organizationId,
+    status: 'running',
+    agentVersion: 'v2',
+    ...overrides,
+  };
+}
+
+type SessionMessagesWithStreamInfo = Extract<SessionMessages, { success: true }> & {
+  streamInfo?: StreamMetadata;
+};
+
+function orgTranscript(
+  metadata: Partial<Omit<Extract<StreamInfo, { success: true }>, 'success'>>,
+  ...messages: string[]
+): SessionMessagesWithStreamInfo {
+  return { ...transcript(...messages), streamInfo: streamMetadata(metadata) };
 }
 
 let eventId = 0;
@@ -450,12 +485,17 @@ describe('CodeReviewStreamView', () => {
 
     await renderView();
     expect(text()).toContain('Initial progress.');
-    expect(mockGetMessages).toHaveBeenLastCalledWith({ reviewId, attemptId: undefined });
+    expect(mockGetMessages).toHaveBeenLastCalledWith({
+      reviewId,
+      attemptId: undefined,
+      includeStreamInfo: true,
+    });
 
     await advanceTime(2000);
     expect(mockGetMessages).toHaveBeenLastCalledWith({
       reviewId,
       attemptId: undefined,
+      includeStreamInfo: true,
       cursor: 'v1:1:initial',
     });
     expect(text()).toContain('Initial progress.');
@@ -464,6 +504,7 @@ describe('CodeReviewStreamView', () => {
       mockTrpc.codeReviews.getSessionMessages.queryOptions({
         reviewId,
         attemptId: undefined,
+        includeStreamInfo: true,
       }).queryKey
     );
     expect(cached).toMatchObject({
@@ -491,7 +532,8 @@ describe('CodeReviewStreamView', () => {
     expect(text()).not.toContain('Inspecting changed files.');
     expect(text()).not.toContain('Temporary progress row.');
     expect(mockGetMessages).toHaveBeenCalledTimes(2);
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(2);
+    // Active organization reviews receive stream metadata from the transcript poll.
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
 
     snapshot = transcript();
     await advanceTime(2000);
@@ -502,18 +544,21 @@ describe('CodeReviewStreamView', () => {
     await advanceTime(2000);
     expect(text()).toContain('Checking the remaining files.');
     expect(status()).toBe('Running');
-    expect(mockGetMessages).toHaveBeenCalledWith({ reviewId, attemptId: undefined });
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(4);
+    expect(mockGetMessages).toHaveBeenCalledWith({
+      reviewId,
+      attemptId: undefined,
+      includeStreamInfo: true,
+    });
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
     expect(mockFetchStreamTicket).not.toHaveBeenCalled();
     expect(mockCreateWebSocketManager).not.toHaveBeenCalled();
     expect(mockOnComplete).not.toHaveBeenCalled();
   });
 
   it('refetches persisted history after partial organization progress and stops terminal polling', async () => {
-    const terminalStatus = Promise.withResolvers<StreamInfo>();
-    mockGetMessages.mockResolvedValue(transcript('Partial organization progress.'));
-    mockGetStreamInfo
-      .mockResolvedValueOnce(streamInfo())
+    const terminalStatus = Promise.withResolvers<SessionMessages>();
+    mockGetMessages
+      .mockResolvedValueOnce(orgTranscript({}, 'Partial organization progress.'))
       .mockReturnValueOnce(terminalStatus.promise);
     await renderView();
     expect(text()).toContain('Partial organization progress.');
@@ -521,9 +566,8 @@ describe('CodeReviewStreamView', () => {
     expect(status()).toBe('Running');
     const liveRequests = mockGetMessages.mock.calls.length;
 
-    const completed = streamInfo({ status: 'completed' });
-    mockGetStreamInfo.mockResolvedValue(completed);
-    mockGetMessages.mockResolvedValue(transcript());
+    const completed = orgTranscript({ status: 'completed' });
+    mockGetMessages.mockResolvedValue(completed);
     await settle(() => terminalStatus.resolve(completed));
     expect(status()).toBe('Complete');
     expect(text()).toContain('Session Log');
@@ -532,20 +576,27 @@ describe('CodeReviewStreamView', () => {
     expect(text()).not.toContain('Final verdict.');
     expect(text()).not.toContain('Live');
     expect(mockGetMessages.mock.calls.length).toBeGreaterThan(liveRequests);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
     expect(mockOnComplete).toHaveBeenCalledTimes(1);
 
-    mockGetMessages.mockResolvedValueOnce({ success: false, error: 'Transcript is syncing.' });
+    mockGetMessages.mockResolvedValueOnce({
+      success: false,
+      error: 'Transcript is syncing.',
+      streamInfo: streamMetadata({ status: 'completed' }),
+    });
     await advanceTime(2000);
     expect(text()).toContain('Transcript is syncing.');
     mockGetMessages.mockResolvedValue(
-      transcript('Persisted organization assessment.', 'Final verdict.')
+      orgTranscript({ status: 'completed' }, 'Persisted organization assessment.', 'Final verdict.')
     );
     await advanceTime(2000);
     expect(text()).toContain('Final verdict.');
     expect(text()).not.toContain('Transcript is syncing.');
     await advanceTime(8000);
     const requests = [mockGetStreamInfo.mock.calls.length, mockGetMessages.mock.calls.length];
-    mockGetMessages.mockResolvedValue(transcript('Unexpected post-terminal update.'));
+    mockGetMessages.mockResolvedValue(
+      orgTranscript({ status: 'completed' }, 'Unexpected post-terminal update.')
+    );
     await advanceTime(6000);
     expect([mockGetStreamInfo.mock.calls.length, mockGetMessages.mock.calls.length]).toEqual(
       requests
@@ -647,19 +698,11 @@ describe('CodeReviewStreamView', () => {
     }
   );
 
-  it('shows running metadata and transcript errors, then hides revoked data and stops polling', async () => {
+  it('shows transcript errors, then hides revoked data and stops polling', async () => {
     mockGetMessages.mockResolvedValue(transcript('Organization-only transcript.'));
     await renderView();
     expect(text()).toContain('Organization-only transcript.');
     expect(status()).toBe('Running');
-
-    mockGetStreamInfo.mockResolvedValueOnce({
-      success: false,
-      error: 'Review metadata unavailable.',
-    });
-    await advanceTime(2000);
-    expect(text()).toContain('Review metadata unavailable.');
-    expect(mockOnComplete).not.toHaveBeenCalled();
 
     mockGetMessages.mockResolvedValueOnce({
       success: false,
@@ -667,7 +710,6 @@ describe('CodeReviewStreamView', () => {
     });
     await advanceTime(2000);
     expect(text()).toContain('Review transcript unavailable.');
-    expect(text()).not.toContain('Review metadata unavailable.');
     expect(mockOnComplete).not.toHaveBeenCalled();
 
     await advanceTime(2000);
@@ -696,6 +738,7 @@ describe('CodeReviewStreamView', () => {
     expect([mockGetStreamInfo.mock.calls.length, mockGetMessages.mock.calls.length]).toEqual(
       requests
     );
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
     expect(text()).not.toContain('Organization-only transcript.');
     expect(mockFetchStreamTicket).not.toHaveBeenCalled();
     expect(mockOnComplete).not.toHaveBeenCalled();
@@ -739,7 +782,6 @@ describe('CodeReviewStreamView', () => {
 
   it('resets organization attempts and ignores late transcript and status responses', async () => {
     const lateMessages = Promise.withResolvers<SessionMessages>();
-    const lateStatus = Promise.withResolvers<StreamInfo>();
     const history = Promise.withResolvers<SessionMessages>();
     mockSearchParams = new URLSearchParams({ attemptId: currentAttemptId });
     mockGetStreamInfo.mockImplementation(async input =>
@@ -751,26 +793,30 @@ describe('CodeReviewStreamView', () => {
     mockGetMessages.mockImplementation(input =>
       input.attemptId === previousAttemptId
         ? history.promise
-        : Promise.resolve(transcript('Current attempt progress.'))
+        : Promise.resolve(orgTranscript({}, 'Current attempt progress.'))
     );
     await renderView({ attempts });
     expect(text()).toContain('Current attempt progress.');
     mockGetMessages.mockReturnValueOnce(lateMessages.promise);
-    mockGetStreamInfo.mockReturnValueOnce(lateStatus.promise);
     await advanceTime(2000);
 
     await navigateToAttempt(previousAttemptId);
     expect(text()).not.toContain('Current attempt progress.');
     await settle(() => {
-      lateMessages.resolve(transcript('Late unselected transcript.'));
-      lateStatus.resolve(streamInfo({ status: 'failed' }));
+      lateMessages.resolve(orgTranscript({ status: 'failed' }, 'Late unselected transcript.'));
     });
     expect(text()).not.toContain('Late unselected transcript.');
     expect(status()).toBe('Complete');
-    await settle(() => history.resolve(transcript('Selected attempt history.')));
+    await settle(() =>
+      history.resolve(orgTranscript({ status: 'completed' }, 'Selected attempt history.'))
+    );
     expect(text()).toContain('Selected attempt history.');
     expect(text()).not.toContain('Current attempt progress.');
-    expect(mockGetMessages).toHaveBeenCalledWith({ reviewId, attemptId: previousAttemptId });
+    expect(mockGetMessages).toHaveBeenCalledWith({
+      reviewId,
+      attemptId: previousAttemptId,
+      includeStreamInfo: true,
+    });
 
     await navigateToAttempt(currentAttemptId);
     expect(status()).toBe('Running');
@@ -805,7 +851,10 @@ describe('CodeReviewStreamView', () => {
         streamInfo()
       );
       queryClient.setQueryData(
-        mockTrpc.codeReviews.getSessionMessages.queryOptions(input).queryKey,
+        mockTrpc.codeReviews.getSessionMessages.queryOptions({
+          ...input,
+          includeStreamInfo: true,
+        }).queryKey,
         transcript()
       );
       committedText.length = 0;
@@ -825,16 +874,15 @@ describe('CodeReviewStreamView', () => {
       queries: { retry: false, gcTime: Infinity, staleTime: 60_000 },
     });
     mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
-    let completed = false;
-    let currentTranscript = transcript('Current cached progress.');
+    let currentTranscript = orgTranscript({}, 'Current cached progress.');
     mockGetStreamInfo.mockImplementation(async input =>
       streamInfo({
-        status: input.attemptId === currentAttemptId && completed ? 'completed' : 'running',
+        status: input.attemptId === previousAttemptId ? 'completed' : 'running',
       })
     );
     mockGetMessages.mockImplementation(async input =>
       input.attemptId === previousAttemptId
-        ? transcript('Previous cached progress.')
+        ? orgTranscript({ status: 'completed' }, 'Previous cached progress.')
         : currentTranscript
     );
     for (const attempt of attempts) {
@@ -844,9 +892,12 @@ describe('CodeReviewStreamView', () => {
         streamInfo()
       );
       queryClient.setQueryData(
-        mockTrpc.codeReviews.getSessionMessages.queryOptions(input).queryKey,
+        mockTrpc.codeReviews.getSessionMessages.queryOptions({
+          ...input,
+          includeStreamInfo: true,
+        }).queryKey,
         attempt.id === previousAttemptId
-          ? transcript('Previous cached progress.')
+          ? orgTranscript({ status: 'completed' }, 'Previous cached progress.')
           : currentTranscript
       );
     }
@@ -856,10 +907,13 @@ describe('CodeReviewStreamView', () => {
     expect(text()).toContain('Current cached progress.');
     expect(text()).not.toContain('Previous cached progress.');
 
-    completed = true;
+    currentTranscript = orgTranscript({ status: 'completed' }, 'Current cached progress.');
     await advanceTime(2000);
     expect(status()).toBe('Complete');
-    currentTranscript = transcript('Final result from the selected attempt.');
+    currentTranscript = orgTranscript(
+      { status: 'completed' },
+      'Final result from the selected attempt.'
+    );
     await advanceTime(2000);
     expect(text()).toContain('Final result from the selected attempt.');
     expect(text()).not.toContain('Current cached progress.');
@@ -921,23 +975,28 @@ describe('CodeReviewStreamView', () => {
   });
 
   it('reports latest-attempt status changes and terminal transitions once', async () => {
-    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'queued' }));
+    let currentStatus = 'queued';
+    mockGetStreamInfo.mockImplementation(async () => streamInfo({ status: currentStatus }));
+    mockGetMessages.mockImplementation(async () => orgTranscript({ status: currentStatus }));
     await renderView({ onStatusChange: mockOnStatusChange });
     expect(mockOnStatusChange.mock.calls).toEqual([['queued']]);
 
-    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'running' }));
+    currentStatus = 'running';
     await advanceTime(2000);
     expect(mockOnStatusChange.mock.calls).toEqual([['queued'], ['running']]);
     expect(mockOnComplete).not.toHaveBeenCalled();
 
-    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'failed' }));
+    currentStatus = 'failed';
     await advanceTime(2000);
     expect(mockOnStatusChange.mock.calls).toEqual([['queued'], ['running'], ['failed']]);
     expect(mockOnComplete).toHaveBeenCalledTimes(1);
-    const requests = mockGetStreamInfo.mock.calls.length;
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
 
+    await advanceTime(12_000);
+    const requests = mockGetMessages.mock.calls.length;
     await advanceTime(6000);
-    expect(mockGetStreamInfo).toHaveBeenCalledTimes(requests);
+    expect(mockGetMessages).toHaveBeenCalledTimes(requests);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
     expect(mockOnStatusChange).toHaveBeenCalledTimes(3);
     expect(mockOnComplete).toHaveBeenCalledTimes(1);
   });
@@ -945,14 +1004,17 @@ describe('CodeReviewStreamView', () => {
   it.each(['completed', 'failed', 'cancelled', 'interrupted'])(
     'notifies onComplete for %s terminal transitions',
     async terminalStatus => {
-      mockGetStreamInfo.mockResolvedValue(streamInfo());
+      let currentStatus = 'running';
+      mockGetStreamInfo.mockImplementation(async () => streamInfo({ status: currentStatus }));
+      mockGetMessages.mockImplementation(async () => orgTranscript({ status: currentStatus }));
       await renderView({ onStatusChange: mockOnStatusChange });
       expect(mockOnStatusChange).toHaveBeenLastCalledWith('running');
 
-      mockGetStreamInfo.mockResolvedValue(streamInfo({ status: terminalStatus }));
+      currentStatus = terminalStatus;
       await advanceTime(2000);
       expect(mockOnStatusChange).toHaveBeenLastCalledWith(terminalStatus);
       expect(mockOnComplete).toHaveBeenCalledTimes(1);
+      expect(mockGetStreamInfo).toHaveBeenCalledTimes(1);
 
       await advanceTime(6000);
       expect(mockOnStatusChange).toHaveBeenCalledTimes(2);
@@ -969,6 +1031,15 @@ describe('CodeReviewStreamView', () => {
         status: input.attemptId === previousAttemptId ? previousStatus : latestStatus,
         cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
       })
+    );
+    mockGetMessages.mockImplementation(async input =>
+      orgTranscript(
+        {
+          status: input.attemptId === previousAttemptId ? previousStatus : latestStatus,
+          cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
+        },
+        'Attempt transcript.'
+      )
     );
     await renderView({ attempts, onStatusChange: mockOnStatusChange });
     expect(mockOnStatusChange.mock.calls).toEqual([['running']]);

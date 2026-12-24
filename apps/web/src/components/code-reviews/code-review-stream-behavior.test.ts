@@ -48,7 +48,7 @@ describe('getCodeReviewDisplayBehavior', () => {
         isTerminal: false,
         shouldLoadMessages: true,
         shouldPollMessages: true,
-        shouldPollStatus: true,
+        shouldPollStatus: false,
       });
     }
   );

@@ -51,6 +51,13 @@ type CodeReviewAttemptSummary = {
 
 type DisplayEvent = CodeReviewDisplayEvent;
 
+type StreamInfoData = {
+  cloudAgentSessionId: string | null;
+  organizationId?: string;
+  status: string;
+  agentVersion: string;
+};
+
 type SessionMessagesData =
   | {
       success: true;
@@ -58,14 +65,18 @@ type SessionMessagesData =
       nextCursor?: string;
       incremental?: boolean;
       fromIndex?: number;
+      streamInfo?: StreamInfoData;
     }
-  | { success: false; error: string };
+  | { success: false; error: string; streamInfo?: StreamInfoData };
 
 function mergeSessionMessages(
   previous: SessionMessagesData | undefined,
   incoming: SessionMessagesData
 ): SessionMessagesData {
-  if (!incoming.success) return incoming;
+  const streamInfo = incoming.streamInfo ?? previous?.streamInfo;
+  const preserveStreamInfo = <T extends SessionMessagesData>(result: T): T =>
+    streamInfo && result.streamInfo !== streamInfo ? ({ ...result, streamInfo } as T) : result;
+  if (!incoming.success) return preserveStreamInfo(incoming);
   if (incoming.incremental === true) {
     const base = previous?.success ? previous.entries : [];
     const fromIndex = Math.max(0, Math.min(incoming.fromIndex ?? base.length, base.length));
@@ -75,14 +86,17 @@ function mergeSessionMessages(
       previous.entries.length === fromIndex &&
       previous.nextCursor === incoming.nextCursor
     ) {
-      return previous;
+      return preserveStreamInfo(previous);
     }
-    return { ...incoming, entries: base.slice(0, fromIndex).concat(incoming.entries) };
+    return preserveStreamInfo({
+      ...incoming,
+      entries: base.slice(0, fromIndex).concat(incoming.entries),
+    });
   }
   if (incoming.entries.length === 0 && previous?.success && previous.entries.length > 0) {
-    return previous;
+    return preserveStreamInfo(previous);
   }
-  return incoming;
+  return preserveStreamInfo(incoming);
 }
 
 const TranscriptRow = memo(function TranscriptRow({ event }: { event: DisplayEvent }) {
@@ -254,20 +268,82 @@ export function CodeReviewStreamView({
       const data = query.state.data;
       if (!data?.success) return 2000;
 
-      return getCodeReviewDisplayBehavior(data).shouldPollStatus ? 2000 : false;
+      // The selected attempt may be historical while the latest attempt is
+      // still running; keep tracking the latest attempt status independently.
+      return isInFlightReviewStatus(data.status) ? 2000 : false;
     },
     retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
     enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
   });
 
-  const cloudAgentSessionId = streamInfo?.success ? streamInfo.cloudAgentSessionId : null;
-  const organizationId = streamInfo?.success ? streamInfo.organizationId : undefined;
-  const reviewStatus = streamInfo?.success ? streamInfo.status : undefined;
-  const displayBehavior = streamInfo?.success ? getCodeReviewDisplayBehavior(streamInfo) : null;
+  const initialStreamInfo = streamInfo?.success ? streamInfo : undefined;
+  const initialOrganizationId = initialStreamInfo?.organizationId;
+  const initialDisplayBehavior = initialStreamInfo
+    ? getCodeReviewDisplayBehavior(initialStreamInfo)
+    : null;
+  const sessionMessagesOptions = trpc.codeReviews.getSessionMessages.queryOptions({
+    reviewId,
+    attemptId: effectiveAttemptId,
+    ...(initialOrganizationId ? { includeStreamInfo: true } : {}),
+  });
+  const {
+    data: sessionMessages,
+    error: sessionMessagesError,
+    isLoading: isLoadingMessages,
+    refetch: refetchSessionMessages,
+  } = useQuery({
+    ...sessionMessagesOptions,
+    queryFn: async context => {
+      const cached = queryClient.getQueryData<SessionMessagesData>(sessionMessagesOptions.queryKey);
+      const cursor = cached?.success ? cached.nextCursor : undefined;
+      const requestOptions = cursor
+        ? trpc.codeReviews.getSessionMessages.queryOptions({
+            reviewId,
+            attemptId: effectiveAttemptId,
+            ...(initialOrganizationId ? { includeStreamInfo: true } : {}),
+            cursor,
+          })
+        : sessionMessagesOptions;
+      if (!requestOptions.queryFn) {
+        throw new Error('Session messages query is unavailable');
+      }
+      const result = (await requestOptions.queryFn({
+        ...context,
+        queryKey: requestOptions.queryKey,
+      } as never)) as SessionMessagesData;
+      return mergeSessionMessages(cached, result);
+    },
+    enabled: !!reviewId && (initialDisplayBehavior?.shouldLoadMessages ?? false) && !accessDenied,
+    refetchInterval: query => {
+      if (isAccessDeniedError(query.state.error)) return false;
+      const queryStreamInfo =
+        query.state.data && 'streamInfo' in query.state.data
+          ? query.state.data.streamInfo
+          : undefined;
+      const queryStreamSource = queryStreamInfo ?? initialStreamInfo;
+      const queryBehavior = queryStreamSource
+        ? getCodeReviewDisplayBehavior(queryStreamSource)
+        : null;
+      return (queryBehavior?.shouldPollMessages ?? false) ||
+        ((queryBehavior?.isTerminal ?? false) && Date.now() < reconcileUntilRef.current)
+        ? 2000
+        : false;
+    },
+    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
+  });
+
+  const sessionStreamInfo =
+    sessionMessages && 'streamInfo' in sessionMessages ? sessionMessages.streamInfo : undefined;
+  const selectedStreamInfo = sessionStreamInfo ?? initialStreamInfo;
+  const cloudAgentSessionId = selectedStreamInfo?.cloudAgentSessionId ?? null;
+  const organizationId = selectedStreamInfo?.organizationId;
+  const reviewStatus = selectedStreamInfo?.status;
+  const displayBehavior = selectedStreamInfo
+    ? getCodeReviewDisplayBehavior(selectedStreamInfo)
+    : null;
   const isHistoricalReview = displayBehavior?.isHistorical ?? false;
   const isComplete = displayBehavior?.isTerminal ?? false;
   const shouldLoadMessages = displayBehavior?.shouldLoadMessages ?? false;
-  const shouldPollMessages = displayBehavior?.shouldPollMessages ?? false;
   const useWebSocket =
     !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDenied;
   const reportedStatus = isSelectedLatestAttempt
@@ -390,46 +466,6 @@ export function CodeReviewStreamView({
     handleWsError,
   ]);
 
-  const sessionMessagesOptions = trpc.codeReviews.getSessionMessages.queryOptions({
-    reviewId,
-    attemptId: effectiveAttemptId,
-  });
-  const {
-    data: sessionMessages,
-    error: sessionMessagesError,
-    isLoading: isLoadingMessages,
-    refetch: refetchSessionMessages,
-  } = useQuery({
-    ...sessionMessagesOptions,
-    queryFn: async context => {
-      const cached = queryClient.getQueryData<SessionMessagesData>(sessionMessagesOptions.queryKey);
-      const cursor = cached?.success ? cached.nextCursor : undefined;
-      const requestOptions = cursor
-        ? trpc.codeReviews.getSessionMessages.queryOptions({
-            reviewId,
-            attemptId: effectiveAttemptId,
-            cursor,
-          })
-        : sessionMessagesOptions;
-      if (!requestOptions.queryFn) {
-        throw new Error('Session messages query is unavailable');
-      }
-      const result = (await requestOptions.queryFn({
-        ...context,
-        queryKey: requestOptions.queryKey,
-      } as never)) as SessionMessagesData;
-      return mergeSessionMessages(cached, result);
-    },
-    enabled: !!reviewId && shouldLoadMessages && !accessDenied,
-    refetchInterval: query => {
-      if (isAccessDeniedError(query.state.error)) return false;
-      return shouldPollMessages || (isComplete && Date.now() < reconcileUntilRef.current)
-        ? 2000
-        : false;
-    },
-    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
-  });
-
   useEffect(() => {
     if (shouldLoadMessages && sessionMessages?.success && sessionMessages.entries.length > 0) {
       if (flushTimerRef.current !== null) {
@@ -441,8 +477,11 @@ export function CodeReviewStreamView({
     }
   }, [reviewId, effectiveAttemptId, shouldLoadMessages, sessionMessages]);
 
+  const isTrackingLiveReview =
+    (displayBehavior?.shouldPollStatus ?? false) || (displayBehavior?.shouldPollMessages ?? false);
+
   useEffect(() => {
-    if (displayBehavior?.shouldPollStatus) {
+    if (isTrackingLiveReview) {
       wasRunningRef.current = true;
     } else if (isComplete && wasRunningRef.current && !accessDenied) {
       wasRunningRef.current = false;
@@ -452,7 +491,7 @@ export function CodeReviewStreamView({
   }, [
     reviewId,
     effectiveAttemptId,
-    displayBehavior?.shouldPollStatus,
+    isTrackingLiveReview,
     isComplete,
     accessDenied,
     refetchSessionMessages,

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one cohesive suite: the fake dispatcher, the parked-request gates and the refusal paths share the same harness */
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +17,7 @@ import {
   takePendingAppAction,
 } from '@/lib/app-actions/pending-app-action';
 import { usePendingAppAction } from '@/lib/app-actions/use-pending-app-action';
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 
 type DispatchAppAction = typeof AppActionDispatchModule.dispatchAppActionRequest;
@@ -104,6 +105,42 @@ const SETTLED: HarnessProps = {
 function Harness(props: HarnessProps): null {
   usePendingAppAction(props);
   return null;
+}
+
+type LockHarnessProps = HarnessProps & { lockStatus: AppLockStatus };
+
+function LockHarness({ lockStatus, ...props }: LockHarnessProps): ReactElement {
+  return createElement(
+    AppUnlockStatusContext.Provider,
+    { value: lockStatus },
+    createElement(Harness, props)
+  );
+}
+
+function mountWithLock(
+  props: HarnessProps,
+  lockStatus: AppLockStatus
+): TestRenderer.ReactTestRenderer {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  act(() => {
+    ref.current = TestRenderer.create(createElement(LockHarness, { ...props, lockStatus }));
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  return renderer;
+}
+
+async function updateLock(
+  renderer: TestRenderer.ReactTestRenderer,
+  props: HarnessProps,
+  lockStatus: AppLockStatus
+): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    renderer.update(createElement(LockHarness, { ...props, lockStatus }));
+  });
 }
 
 function mount(props: HarnessProps): TestRenderer.ReactTestRenderer {
@@ -336,6 +373,81 @@ describe('usePendingAppAction', () => {
     const renderer = mount(SETTLED);
     await update(renderer, SETTLED);
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/(app)/agent-chat/ses_7');
+    renderer.unmount();
+  });
+
+  it.each([
+    { lockStatus: 'locked' as const, name: 'locked' },
+    { lockStatus: 'preference-loading' as const, name: 'still reading preferences' },
+  ])('holds a parked StartAgent while $name and runs it once unlocked', async ({ lockStatus }) => {
+    mocks.dispatch.mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_11',
+      message: '',
+    });
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mountWithLock(SETTLED, lockStatus);
+
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
+
+    await updateLock(renderer, SETTLED, 'unlocked');
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
+      action: 'StartAgent',
+      prompt: 'fix the build',
+    });
+    expect(getPendingAppAction()).toBeNull();
+    renderer.unmount();
+  });
+
+  it('holds an open action and its refusal while locked', async () => {
+    setPendingAppAction({
+      action: 'OpenPullRequest',
+      pullRequest: 'https://github.com/o/r/pull/7',
+    });
+    const renderer = mountWithLock(SETTLED, 'locked');
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).not.toBeNull();
+
+    await updateLock(renderer, SETTLED, 'unlocked');
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/(app)/pr-review/o/r/7');
+    renderer.unmount();
+
+    setPendingAppAction({ action: 'OpenPullRequest', pullRequest: 'https://example.com/x' });
+    const refusalRenderer = mountWithLock(SETTLED, 'locked');
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).not.toBeNull();
+
+    await updateLock(refusalRenderer, SETTLED, 'unlocked');
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+      i18n.t('prReview.linkPasteNotAPullRequest')
+    );
+    refusalRenderer.unmount();
+  });
+
+  it('does not announce a StartAgent failure that settles after the app re-locks', async () => {
+    const result = Promise.withResolvers<AppActionResult>();
+    mocks.dispatch.mockReturnValue(result.promise);
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mountWithLock(SETTLED, 'unlocked');
+    expect(mocks.dispatch).toHaveBeenCalledOnce();
+
+    await updateLock(renderer, SETTLED, 'locked');
+    await act(async () => {
+      result.resolve({
+        ok: false,
+        action: 'StartAgent',
+        retryable: true,
+        code: 'start-failed',
+        message: i18n.t('agentChat.session.serviceUnavailable'),
+      });
+      await Promise.resolve();
+    });
+    expect(mocks.toastError).not.toHaveBeenCalled();
     renderer.unmount();
   });
 

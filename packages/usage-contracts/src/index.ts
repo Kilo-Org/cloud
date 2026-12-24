@@ -11,6 +11,23 @@ import type { ExaUsageQueueMessage } from './exa';
 
 export const USAGE_CLASS_LIMIT_HEADER = 'x-usage-class-limit';
 
+/** Canonical primary LLM usage-write endpoint path (POST). */
+export const LLM_USAGE_WRITE_PATH = '/api/internal/usage/record';
+
+/** Header carrying the writer source used for grants, queue admission, and telemetry. */
+export const USAGE_WRITE_SOURCE_HEADER = 'x-usage-write-source';
+
+export const USAGE_WRITE_SOURCES = {
+  QUEUE: 'queue',
+  REGION_HANDOFF: 'region_handoff',
+} as const;
+
+export type UsageWriteSource = (typeof USAGE_WRITE_SOURCES)[keyof typeof USAGE_WRITE_SOURCES];
+
+export function isUsageWriteSource(value: string | null | undefined): value is UsageWriteSource {
+  return value === USAGE_WRITE_SOURCES.QUEUE || value === USAGE_WRITE_SOURCES.REGION_HANDOFF;
+}
+
 export {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,

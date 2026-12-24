@@ -1,6 +1,8 @@
 import {
   ENKRYPT_USAGE_WRITE_PATH,
   EXA_USAGE_WRITE_PATH,
+  LLM_USAGE_WRITE_PATH,
+  USAGE_WRITE_SOURCES,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
   type LlmUsageQueueMessage,
@@ -27,8 +29,6 @@ import { createWriterCredentials, type WriterCredential } from './writer-auth';
 const INVOCATION_BUDGET_MS = 840_000;
 const MIN_LAUNCH_REMAINING_MS = 180_000;
 const PROCESSING_SLOTS = 2;
-
-const LLM_WRITER_PATH = '/api/internal/usage/record';
 
 /** The three writer endpoints of one batch, all siblings of the validated origin. */
 type WriterEndpoints = { llm: string; enkrypt: string; exa: string };
@@ -141,13 +141,13 @@ function writerEndpoints(env: Env): WriterEndpoints | null {
     env.STS_ENVIRONMENT === undefined ? undefined : CANONICAL_WEB_ORIGINS[env.STS_ENVIRONMENT];
   const origin = pinnedOrigin(
     env.USAGE_WRITER_URL,
-    LLM_WRITER_PATH,
+    LLM_USAGE_WRITE_PATH,
     canonical,
     env.STS_ENVIRONMENT
   );
   if (origin === null) return null;
   return {
-    llm: `${origin}${LLM_WRITER_PATH}`,
+    llm: `${origin}${LLM_USAGE_WRITE_PATH}`,
     enkrypt: `${origin}${ENKRYPT_USAGE_WRITE_PATH}`,
     exa: `${origin}${EXA_USAGE_WRITE_PATH}`,
   };
@@ -170,7 +170,7 @@ function recordQueuedUsage(
   const config = {
     ...credential,
     protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
-    source: 'queue' as const,
+    source: USAGE_WRITE_SOURCES.QUEUE,
   };
   if (usage.kind === 'llm') {
     return recordLlmUsage(usage.usage, { url: endpoints.llm, ...config });
@@ -228,7 +228,7 @@ async function recordEnkryptUsageBatchWithFallback(
     ...credential,
     url: writer.endpoints.enkrypt,
     protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
-    source: 'queue',
+    source: USAGE_WRITE_SOURCES.QUEUE,
   };
   const outcome = await recordEnkryptUsageBatch(records, config);
   if (outcome.kind !== 'unavailable' || outcome.reason !== 'http_error' || outcome.status !== 400) {
@@ -258,7 +258,7 @@ async function recordEnkryptUsageBatchWithFallback(
       url: writer.endpoints.enkrypt,
       ...credential,
       protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
-      source: 'queue',
+      source: USAGE_WRITE_SOURCES.QUEUE,
     });
     if (result.kind === 'unavailable') {
       if (!failure || unavailableUsagePriority(result) > unavailableUsagePriority(failure)) {

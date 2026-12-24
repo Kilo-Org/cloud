@@ -201,6 +201,57 @@ describe('organization SSO policy', () => {
     }
   });
 
+  test('refuses legacy human bearers and unwrapped personal UTS bearers on SSO-required organizations', async () => {
+    const organization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+
+    for (const ctx of [
+      {},
+      { credential: 'human_bearer' as const },
+      { userBearerFamily: 'uts' },
+      { userBearerFamily: 'uts', signedOrganizationId: null },
+    ]) {
+      await expect(assertOrganizationSso(ctx, organization.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+  });
+
+  test('refuses legacy credentials on misconfigured organizations', async () => {
+    const missingOrganizationId = randomUUID();
+    await expect(assertOrganizationSso({}, missingOrganizationId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('admits legacy credentials to organizations without an SSO policy', async () => {
+    const organization = await createOrganization({ name: 'No SSO Organization' });
+
+    for (const ctx of [{}, { credential: 'human_bearer' as const }, { userBearerFamily: 'uts' }]) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
+  test('keeps grant-based admission for org-bound UTS and workload credentials', async () => {
+    const organization = await createOrganization({ name: 'Grant SSO Organization' }, [
+      'grant-sso.example',
+    ]);
+
+    for (const ctx of [
+      { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+      { credential: 'delegated_workload' as const },
+      { credential: 'service_assertion' as const },
+      { internalApiUse: true },
+      { delegatedWorkload: true },
+      { cloudAgentAuthority: { ownerId: 'user' } },
+      { user: { is_bot: true } },
+      { botId: 'organization-bot' },
+    ]) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

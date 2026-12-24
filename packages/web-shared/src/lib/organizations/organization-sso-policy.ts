@@ -15,6 +15,7 @@ import {
   browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
+  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
@@ -650,7 +651,81 @@ export type InteractiveOrganizationSsoContext = {
    * WorkOS organization a UTS browser session attests.
    */
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  /** Credential provenance for non-interactive workload, service, and bot admission. */
+  credential?:
+    | 'session'
+    | 'uts_session'
+    | 'human_bearer'
+    | 'delegated_workload'
+    | 'service_assertion';
+  internalApiUse?: boolean;
+  delegatedWorkload?: boolean;
+  cloudAgentAuthority?: unknown;
+  user?: { id?: string; is_bot?: boolean };
+  botId?: string;
 };
+
+export type OrganizationSsoCredentialAdmission =
+  | { kind: 'grant' }
+  | {
+      kind: 'interactive';
+      sso: NonNullable<InteractiveOrganizationSsoContext['utsInteractiveSso']>;
+    }
+  | { kind: 'proof'; proof: ReturnType<typeof browserSsoProof> };
+
+function isNonInteractiveServiceCredential(ctx: InteractiveOrganizationSsoContext): boolean {
+  return (
+    ctx.credential === 'delegated_workload' ||
+    ctx.credential === 'service_assertion' ||
+    ctx.internalApiUse === true ||
+    ctx.delegatedWorkload === true ||
+    ctx.cloudAgentAuthority !== undefined ||
+    ctx.user?.is_bot === true ||
+    ctx.botId !== undefined
+  );
+}
+
+/**
+ * Resolves how a credential answers an organization's live SSO policy. Shared by the single and
+ * batched assertions so both enforce the same admission rules:
+ *
+ * - An interactive UTS bearer answers with its interactive SSO proof.
+ * - An org-bound non-interactive UTS bearer keeps grant-based admission.
+ * - A browser session answers with its verified browser SSO provenance.
+ * - Non-UTS workload, service, and bot credentials keep grant-based admission.
+ * - Every other credential (legacy human bearers, unwrapped personal non-interactive UTS
+ *   bearers, non-UTS sessions without browser provenance) answers with no SSO proof, failing
+ *   closed on SSO-required or misconfigured organizations and admitting non-SSO organizations.
+ */
+export function resolveOrganizationSsoCredentialAdmission(
+  ctx: InteractiveOrganizationSsoContext
+): OrganizationSsoCredentialAdmission {
+  if (ctx.userBearerFamily === 'uts') {
+    if (ctx.utsInteractiveSso !== undefined) {
+      return { kind: 'interactive', sso: ctx.utsInteractiveSso };
+    }
+    if (typeof ctx.signedOrganizationId === 'string') {
+      return { kind: 'grant' };
+    }
+    if (isNonInteractiveServiceCredential(ctx)) {
+      return { kind: 'grant' };
+    }
+    return { kind: 'proof', proof: NO_SSO_PROOF };
+  }
+  if (ctx.browserSso !== undefined) {
+    return {
+      kind: 'proof',
+      proof: browserSsoProof({
+        kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+        workosOrganizationId: ctx.browserSso.workosOrganizationId,
+      }),
+    };
+  }
+  if (isNonInteractiveServiceCredential(ctx)) {
+    return { kind: 'grant' };
+  }
+  return { kind: 'proof', proof: NO_SSO_PROOF };
+}
 
 /**
  * The SSO context of a personal UTS user bearer (no signed organization) that names an
@@ -683,12 +758,11 @@ export async function assertOrganizationSso(
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
-    // Browser credentials carry verified SSO provenance instead of a bearer
-    // `amr`: enforce the target organization's live policy against it. A
-    // non-SSO organization admits every browser credential.
-    if (ctx.browserSso === undefined) return;
+  const admission = resolveOrganizationSsoCredentialAdmission(ctx);
+  if (admission.kind === 'grant') return;
+  if (admission.kind === 'proof') {
+    // Browser credentials and credentials without verified SSO provenance answer to the target
+    // organization's live policy; a non-SSO organization admits every credential.
     let policy: EffectiveOrganizationSsoPolicy;
     try {
       policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
@@ -698,15 +772,7 @@ export async function assertOrganizationSso(
         message: 'Organization SSO policy is unavailable',
       });
     }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
+    if (!admitsSsoPolicy(policy, admission.proof)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization requires SSO sign-in',
@@ -714,6 +780,7 @@ export async function assertOrganizationSso(
     }
     return;
   }
+  const sso = admission.sso;
   let admitted: boolean;
   try {
     admitted = await admitsInteractiveOrganizationCredential(fromDb, {

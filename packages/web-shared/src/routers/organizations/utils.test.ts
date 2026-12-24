@@ -2562,6 +2562,83 @@ describe('organization credential binding', () => {
       )
     ).resolves.toBe('owner');
   });
+
+  test('enforces SSO on single and batched access for legacy human bearers', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const ssoOrganization = await ownedOrganization(user.id);
+    await requireSso(ssoOrganization.id);
+    const openOrganization = await ownedOrganization(user.id);
+    const legacyCtx = (organizationId?: string): TRPCContext => ({
+      user,
+      authViaToken: true,
+      credential: 'human_bearer',
+      tokenSource: null,
+      ...(organizationId === undefined ? {} : { signedOrganizationId: organizationId }),
+    });
+
+    await expect(ensureOrganizationAccess(legacyCtx(), ssoOrganization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      ensureOrganizationsAccess(legacyCtx(), [ssoOrganization.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(legacyCtx(ssoOrganization.id), [ssoOrganization.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ensureOrganizationAccess(legacyCtx(), openOrganization.id)).resolves.toBe('owner');
+    await expect(
+      ensureOrganizationsAccess(legacyCtx(), [openOrganization.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('enforces SSO on single and batched access for unwrapped personal UTS bearers', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const ssoOrganization = await ownedOrganization(user.id);
+    await requireSso(ssoOrganization.id);
+    const openOrganization = await ownedOrganization(user.id);
+
+    await expect(ensureOrganizationAccess(utsCtx(user), ssoOrganization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user), [ssoOrganization.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ensureOrganizationAccess(utsCtx(user), openOrganization.id)).resolves.toBe(
+      'owner'
+    );
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user), [openOrganization.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for org-bound UTS and workload credentials in batches', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    for (const extra of [
+      { signedOrganizationId: organization.id },
+      { credential: 'delegated_workload' as const },
+      { credential: 'service_assertion' as const },
+      { internalApiUse: true },
+      { delegatedWorkload: true },
+      {
+        cloudAgentAuthority: {
+          version: 1 as const,
+          ownerId: user.id,
+          parentSessionId: 'session-1',
+          organizationId: organization.id,
+          authorizationId: 'authorization-1',
+          expiresAt: Date.now() + 60_000,
+        },
+      },
+      { user: { ...user, is_bot: true } },
+    ]) {
+      await expect(
+        ensureOrganizationsAccess(utsCtx(user, extra), [organization.id])
+      ).resolves.toBeUndefined();
+    }
+  });
 });
 
 /**

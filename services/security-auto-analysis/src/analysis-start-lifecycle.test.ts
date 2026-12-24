@@ -94,7 +94,8 @@ function createFakeDb(rowsByCall: unknown[][]) {
 }
 
 function expectNoJsonPayloadProjection(sqlText: string) {
-  const withoutWrite = sqlText.replace(/analysis\s*=\s*\$[^,\s]+::jsonb/g, '');
+  const withoutScalarReads = sqlText.replace(/analysis->>'[^']*'/g, '');
+  const withoutWrite = withoutScalarReads.replace(/analysis\s*=\s*\$[^,\s]+::jsonb/g, '');
   expect(withoutWrite).not.toMatch(/\banalysis\b/);
   expect(withoutWrite).not.toMatch(/\braw_data\b/);
   expect(sqlText).not.toMatch(/\bSELECT\s+\*/i);
@@ -140,8 +141,8 @@ beforeEach(() => {
 });
 
 describe('analysis lifecycle transition query shape', () => {
-  it('treats already-terminal callbacks as a pure read-only no-op', async () => {
-    const fake = createFakeDb([]);
+  it('settles already-terminal callbacks with one guarded UPDATE and no transaction', async () => {
+    const fake = createFakeDb([[{ id: 'queue-1' }]]);
 
     await expect(
       transitionAnalysisCallbackLifecycle(fake.db, {
@@ -157,8 +158,28 @@ describe('analysis lifecycle transition query shape', () => {
     ).resolves.toEqual({ status: 'already-terminal' });
 
     expect(fake.transaction).not.toHaveBeenCalled();
-    expect(fake.execute).not.toHaveBeenCalled();
-    expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
+    expect(fake.execute).toHaveBeenCalledTimes(1);
+    expect(fake.statements[0]).toMatch(/^\s*UPDATE security_analysis_queue/);
+    expect(fake.statements[0]).not.toMatch(/SELECT/i);
+  });
+
+  it('reports stale attempts when the guarded queue UPDATE matches no row', async () => {
+    const fake = createFakeDb([[]]);
+
+    await expect(
+      transitionAnalysisCallbackLifecycle(fake.db, {
+        findingId: FINDING_ID,
+        attemptToken: 'stale-attempt',
+        outcome: {
+          type: 'already-terminal',
+          findingStatus: 'failed',
+          failureCode: 'UPSTREAM_5XX',
+          errorMessage: 'upstream failed',
+        },
+      })
+    ).resolves.toEqual({ status: 'stale-attempt' });
+
+    expect(fake.execute).toHaveBeenCalledTimes(1);
   });
 
   it('settles superseded callbacks with one CTE statement and no transaction', async () => {
@@ -430,6 +451,23 @@ describe('canonical queue lifecycle helpers', () => {
     expectNoJsonPayloadProjection(sqlText);
   });
 
+  it('clears a pending projection only when it was pinned by the settled claim', async () => {
+    const fake = createFakeDb([[{ attempt_count: 0, finding_id: FINDING_ID }]]);
+
+    await transitionPendingAnalysisClaim(fake.db, {
+      queueWhere: sql`id = ${'queue-1'}::uuid`,
+      queueSet: sql`queue_status = ${'queued'}`,
+      targetQueueStatus: 'queued',
+    });
+
+    const sqlText = fake.statements[0]!;
+    expect(sqlText).toContain('queue_lock');
+    expect(sqlText).toContain('claim_token');
+    expect(sqlText).toContain("analysis->>'resultReadAttempt'");
+    expect(sqlText).toContain('sha256');
+    expect(sqlText).toContain("(analysis_status IS DISTINCT FROM 'pending'");
+  });
+
   it('preserves active finding runs on skipped-already-in-progress outcomes', async () => {
     const fake = createFakeDb([[{ attempt_count: 0, finding_id: FINDING_ID }]]);
 
@@ -443,6 +481,21 @@ describe('canonical queue lifecycle helpers', () => {
     const sqlText = fake.statements[0]!;
     expect(sqlText).toContain('analysis_status = analysis_status');
     expect(sqlText).not.toContain("WHEN analysis_status = 'pending'");
+  });
+
+  it('restricts launch superseded cleanup to active finding projections', async () => {
+    const fake = createFakeDb([[{ updated_count: 0 }]]);
+
+    await expect(
+      settleSupersededAnalysisAttempt(fake.db, {
+        findingId: FINDING_ID,
+        claimToken: 'attempt-1',
+        requireSupersededReason: true,
+      })
+    ).resolves.toEqual({ updated: false });
+
+    const sqlText = fake.statements[0]!;
+    expect(sqlText).toContain("analysis_status IN ('pending', 'running')");
   });
 
   it('settles superseded attempts and clears finding state in one queue-first statement', async () => {

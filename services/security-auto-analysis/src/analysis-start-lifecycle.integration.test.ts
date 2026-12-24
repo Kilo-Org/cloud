@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
   kilocode_users,
@@ -15,11 +15,12 @@ import {
   deriveSecurityFindingAuditEventKey,
   SECURITY_FINDING_AUDIT_SCHEMA_VERSION,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   transitionAnalysisCallbackLifecycle,
   transitionAnalysisStartLifecycle,
 } from './analysis-start-lifecycle.js';
+import { updateQueueFromPending } from './db/queries.js';
 import type { SecurityFindingAnalysis } from './types.js';
 
 const connectionString =
@@ -382,7 +383,7 @@ describe('analysis start lifecycle durable transitions', () => {
     expect(queueRows).toEqual([{ status: 'completed', failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE' }]);
   });
 
-  it('leaves canonical queue state untouched on already-terminal callback retries', async () => {
+  it('heals stale running queue state on retried already-terminal completed callbacks', async () => {
     const findingId = await insertFinding('callback-partial-completion', 'running');
     await client.db
       .update(security_findings)
@@ -421,7 +422,7 @@ describe('analysis start lifecycle durable transitions', () => {
       })
       .from(security_analysis_queue)
       .where(eq(security_analysis_queue.finding_id, findingId));
-    expect(queueRows).toEqual([{ status: 'running', failureCode: null }]);
+    expect(queueRows).toEqual([{ status: 'completed', failureCode: null }]);
   });
 
   it('captures terminal audit state from canonical queue status despite finding drift', async () => {
@@ -623,6 +624,107 @@ describe('analysis start lifecycle durable transitions', () => {
       },
     ]);
     expect(await getFindingAuditRows(findingId)).toEqual([]);
+  });
+
+  it('clears a pending projection pinned by the settled claim while preserving concurrent reservations', async () => {
+    const claimToken = 'release-claim-token';
+    const otherToken = 'concurrent-manual-token';
+    const pinFor = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
+
+    const pinnedFinding = await insertFinding('release-pinned');
+    const pinnedRowId = await insertQueueClaim({
+      findingId: pinnedFinding,
+      claimToken,
+      jobId: 'release-pinned-job',
+    });
+    await client.db
+      .update(security_findings)
+      .set({
+        analysis: sql`${JSON.stringify({ resultReadAttempt: pinFor(claimToken) })}::jsonb`,
+      })
+      .where(eq(security_findings.id, pinnedFinding));
+
+    const foreignFinding = await insertFinding('release-foreign-pin');
+    const foreignRowId = await insertQueueClaim({
+      findingId: foreignFinding,
+      claimToken,
+      jobId: 'release-foreign-job',
+    });
+    await client.db
+      .update(security_findings)
+      .set({
+        analysis: sql`${JSON.stringify({ resultReadAttempt: pinFor(otherToken) })}::jsonb`,
+      })
+      .where(eq(security_findings.id, foreignFinding));
+
+    const unpinnedFinding = await insertFinding('release-unpinned');
+    const unpinnedRowId = await insertQueueClaim({
+      findingId: unpinnedFinding,
+      claimToken,
+      jobId: 'release-unpinned-job',
+    });
+
+    for (const rowId of [pinnedRowId, foreignRowId, unpinnedRowId]) {
+      await expect(
+        updateQueueFromPending(client.db as never, {
+          rowId,
+          claimToken,
+          status: 'queued',
+          failureCode: null,
+          errorMessage: null,
+          incrementAttempt: false,
+          nextRetryAt: null,
+          preserveUnconfirmedRegistrationMarker: true,
+        })
+      ).resolves.toEqual({ updated: true, attemptCount: 0 });
+    }
+
+    const findings = await client.db
+      .select({
+        id: security_findings.id,
+        analysisStatus: security_findings.analysis_status,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, pinnedFinding));
+    expect(findings).toEqual([{ id: pinnedFinding, analysisStatus: null }]);
+
+    const preserved = await client.db
+      .select({
+        id: security_findings.id,
+        analysisStatus: security_findings.analysis_status,
+      })
+      .from(security_findings)
+      .where(inArray(security_findings.id, [foreignFinding, unpinnedFinding]));
+    expect(preserved).toEqual(
+      expect.arrayContaining([
+        { id: foreignFinding, analysisStatus: 'pending' },
+        { id: unpinnedFinding, analysisStatus: 'pending' },
+      ])
+    );
+
+    const queueRows = await client.db
+      .select({
+        findingId: security_analysis_queue.finding_id,
+        status: security_analysis_queue.queue_status,
+        claimToken: security_analysis_queue.claim_token,
+      })
+      .from(security_analysis_queue)
+      .where(
+        inArray(security_analysis_queue.finding_id, [
+          pinnedFinding,
+          foreignFinding,
+          unpinnedFinding,
+        ])
+      );
+    expect(queueRows).toEqual(
+      expect.arrayContaining(
+        [pinnedFinding, foreignFinding, unpinnedFinding].map(findingId => ({
+          findingId,
+          status: 'queued',
+          claimToken: null,
+        }))
+      )
+    );
   });
 
   it('requeues a manual start failure that declares a temporary precondition', async () => {

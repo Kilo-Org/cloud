@@ -164,6 +164,9 @@ export function projectedFindingAnalysisStatus(
 /**
  * Applies a fenced pending-claim queue transition and projects the matching finding read-model
  * state in the same statement. The queue row is updated (and locked) before its finding row.
+ * A `pending` finding projection is only cleared when this queue claim owns it
+ * (`analysis->>'resultReadAttempt'` matches that row's claim token hash), so settling one claim
+ * cannot erase a concurrent admission's reservation.
  */
 export async function transitionPendingAnalysisClaim(
   db: WorkerDb,
@@ -177,12 +180,32 @@ export async function transitionPendingAnalysisClaim(
   const projected = projectedFindingAnalysisStatus(params.targetQueueStatus, {
     preserveActiveAnalysisRun: params.preserveActiveAnalysisRun,
   });
+  const clearsPending = !params.preserveActiveAnalysisRun && params.targetQueueStatus !== 'running';
+  const findingGuard = clearsPending
+    ? sql`(analysis_status IS DISTINCT FROM 'pending'
+        OR EXISTS (
+          SELECT 1
+          FROM queue_lock AS pending_claim
+          WHERE pending_claim.finding_id = security_findings.id
+            AND pending_claim.claim_token IS NOT NULL
+            AND analysis->>'resultReadAttempt' = encode(
+              sha256(convert_to(pending_claim.claim_token, 'UTF8')),
+              'hex'
+            )
+        ))`
+    : sql`true`;
   const result = await db.execute<{ attempt_count: number; finding_id: string }>(sql`
-    WITH queue_update AS (
+    WITH queue_lock AS MATERIALIZED (
+      SELECT id, finding_id, attempt_count, claim_token
+      FROM security_analysis_queue
+      WHERE ${params.queueWhere}
+      FOR UPDATE
+    ),
+    queue_update AS (
       UPDATE security_analysis_queue
       SET ${params.queueSet},
           updated_at = now()
-      WHERE ${params.queueWhere}
+      WHERE id IN (SELECT id FROM queue_lock)
       RETURNING id, finding_id, attempt_count
     ),
     finding_update AS (
@@ -190,6 +213,7 @@ export async function transitionPendingAnalysisClaim(
       SET analysis_status = ${projected},
           updated_at = now()
       WHERE id IN (SELECT finding_id FROM queue_update)
+        AND ${findingGuard}
       RETURNING id
     )
     SELECT attempt_count, finding_id
@@ -211,15 +235,17 @@ export async function settleSupersededAnalysisAttempt(
   }
 ): Promise<{ updated: boolean }> {
   const supersededReason = sql`ignored_reason LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}`;
+  const activeSupersededFinding = sql`${supersededReason}
+    AND analysis_status IN ('pending', 'running')`;
   const queueGuard = params.requireSupersededReason
     ? sql`EXISTS (
         SELECT 1
         FROM security_findings
         WHERE id = ${params.findingId}::uuid
-          AND ${supersededReason}
+          AND ${activeSupersededFinding}
       )`
     : sql`true`;
-  const findingGuard = params.requireSupersededReason ? supersededReason : sql`true`;
+  const findingGuard = params.requireSupersededReason ? activeSupersededFinding : sql`true`;
   const result = await db.execute<{ updated_count: number }>(sql`
     WITH queue_update AS (
       UPDATE security_analysis_queue
@@ -329,7 +355,22 @@ export async function transitionAnalysisCallbackLifecycle(
   status: 'completed' | 'failed' | 'superseded' | 'already-terminal' | 'stale-attempt';
 }> {
   if (params.outcome.type === 'already-terminal') {
-    return { status: 'already-terminal' };
+    const failureCode =
+      params.outcome.findingStatus === 'completed' ? null : params.outcome.failureCode;
+    const errorMessage =
+      params.outcome.findingStatus === 'completed' ? null : params.outcome.errorMessage;
+    const result = await db.execute<{ id: string }>(sql`
+      UPDATE security_analysis_queue
+      SET queue_status = ${params.outcome.findingStatus},
+          failure_code = ${failureCode},
+          last_error_redacted = ${errorMessage},
+          updated_at = now()
+      WHERE finding_id = ${params.findingId}::uuid
+        AND claim_token = ${params.attemptToken}
+        AND queue_status IN ('pending', 'running')
+      RETURNING id
+    `);
+    return result.rows.length > 0 ? { status: 'already-terminal' } : { status: 'stale-attempt' };
   }
 
   if (params.outcome.type === 'superseded') {

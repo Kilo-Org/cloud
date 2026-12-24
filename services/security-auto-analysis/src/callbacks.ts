@@ -65,8 +65,13 @@ type CallbackFindingState = Pick<
   queue_status?: string | null;
 };
 
-function callbackLifecycleStatus(finding: CallbackFindingState): string | null {
-  return finding.queue_status ?? finding.analysis_status;
+function callbackIsTerminal(finding: CallbackFindingState): boolean {
+  return (
+    finding.queue_status === 'completed' ||
+    finding.queue_status === 'failed' ||
+    finding.analysis_status === 'completed' ||
+    finding.analysis_status === 'failed'
+  );
 }
 
 export type CallbackDisposition =
@@ -89,11 +94,21 @@ export function classifyAnalysisCallback(
   payload: SecurityAnalysisCallbackPayload,
   attempt?: { expected: string; active: string | null | undefined }
 ): CallbackDisposition {
-  const lifecycleStatus = callbackLifecycleStatus(finding);
+  const queueStatus = finding.queue_status ?? null;
+  if (queueStatus === 'queued') return 'stale-attempt';
+  const terminal = callbackIsTerminal(finding);
+  const queueRunningProjectionMismatch =
+    queueStatus === 'running' && !terminal && finding.analysis_status !== 'running';
+  const activeForStaleAttempt =
+    queueStatus === 'pending' || queueStatus === 'running'
+      ? true
+      : queueStatus === null &&
+        !terminal &&
+        (finding.analysis_status === 'pending' || finding.analysis_status === 'running');
   if (
     attempt &&
-    attempt.active !== attempt.expected &&
-    (lifecycleStatus === 'pending' || lifecycleStatus === 'running')
+    (queueRunningProjectionMismatch ||
+      (attempt.active !== attempt.expected && activeForStaleAttempt))
   ) {
     return 'stale-attempt';
   }
@@ -106,9 +121,7 @@ export function classifyAnalysisCallback(
       payload.kiloSessionId !== finding.cli_session_id);
   if (sessionMismatch) return 'stale-session';
   if (hasSupersededFindingIgnoredReason(finding.ignored_reason)) return 'superseded';
-  if (lifecycleStatus === 'completed' || lifecycleStatus === 'failed') {
-    return 'already-terminal';
-  }
+  if (terminal) return 'already-terminal';
   return 'process';
 }
 
@@ -510,6 +523,11 @@ export async function resolveAnalysisCallbackPrelude(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   preloaded?: PreloadedAnalysisCallbackState;
+  resolveAlreadyTerminal?: (finding: SecurityFindingRecord) => {
+    findingStatus: 'completed' | 'failed';
+    failureCode: AutoAnalysisFailureCode | null;
+    errorMessage: string | null;
+  };
 }): Promise<AnalysisCallbackPreludeResult> {
   const finding = params.preloaded
     ? params.preloaded.finding
@@ -531,12 +549,16 @@ export async function resolveAnalysisCallbackPrelude(params: {
         ? queueState.claimToken
         : null;
   }
-  const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
+  const explicitAttemptToken = params.attemptToken;
+  const attemptToken = explicitAttemptToken ?? activeAttemptToken ?? undefined;
   const classifiedFinding: CallbackFindingState = queueStatus
     ? { ...finding, queue_status: queueStatus }
     : finding;
   const lifecycleStatus = queueStatus ?? finding.analysis_status;
-  if (!attemptToken && (lifecycleStatus === 'pending' || lifecycleStatus === 'running')) {
+  if (
+    !attemptToken &&
+    (lifecycleStatus === 'pending' || lifecycleStatus === 'running' || lifecycleStatus === 'queued')
+  ) {
     return { status: 'stale-attempt' };
   }
 
@@ -550,6 +572,25 @@ export async function resolveAnalysisCallbackPrelude(params: {
     return { status: disposition };
   }
   if (disposition === 'already-terminal') {
+    const resolveAlreadyTerminal = params.resolveAlreadyTerminal;
+    // Only heal an active queue claim that this callback explicitly names. Falling back to a
+    // newly claimed active token must not settle a fresh re-analysis for an older terminal
+    // finding, and a terminal queue row needs no repair write.
+    if (
+      explicitAttemptToken !== undefined &&
+      activeAttemptToken === explicitAttemptToken &&
+      (queueStatus === 'pending' || queueStatus === 'running') &&
+      resolveAlreadyTerminal
+    ) {
+      await transitionAnalysisCallbackLifecycle(params.db, {
+        findingId: params.findingId,
+        attemptToken: explicitAttemptToken,
+        outcome: {
+          type: 'already-terminal',
+          ...resolveAlreadyTerminal(finding),
+        },
+      });
+    }
     return { status: disposition };
   }
   if (disposition === 'superseded') {
@@ -592,6 +633,17 @@ export async function finalizeCompletedAnalysisCallback(params: {
     attemptToken: params.attemptToken,
     payload: params.payload,
     preloaded: params.preloaded,
+    resolveAlreadyTerminal: finding => {
+      const findingStatus = finding.analysis_status === 'failed' ? 'failed' : 'completed';
+      return {
+        findingStatus,
+        failureCode: findingStatus === 'failed' ? 'START_CALL_AMBIGUOUS' : null,
+        errorMessage:
+          findingStatus === 'failed'
+            ? 'Analysis completed but callback result text was missing'
+            : null,
+      };
+    },
   });
   if (prelude.status !== 'process') return { status: prelude.status };
   const { finding, attemptToken } = prelude;
@@ -712,6 +764,22 @@ export async function finalizeFailedAnalysisCallback(params: {
     attemptToken: params.attemptToken,
     payload: params.payload,
     preloaded: params.preloaded,
+    resolveAlreadyTerminal: finding => {
+      const findingStatus = finding.analysis_status === 'completed' ? 'completed' : 'failed';
+      const failure =
+        findingStatus === 'failed'
+          ? mapAnalysisCallbackFailure({
+              status: params.payload.status === 'interrupted' ? 'interrupted' : 'failed',
+              errorMessage: params.payload.errorMessage,
+              failure: params.payload.failure,
+            })
+          : null;
+      return {
+        findingStatus,
+        failureCode: failure?.failureCode ?? null,
+        errorMessage: failure?.errorMessage ?? null,
+      };
+    },
   });
   if (prelude.status !== 'process') return { status: prelude.status };
   const { attemptToken } = prelude;

@@ -76,7 +76,7 @@ describe('classifyAnalysisCallback', () => {
     ).toBe('already-terminal');
   });
 
-  it('classifies from canonical queue status over a lagging finding projection', () => {
+  it('classifies a terminal queue or finding projection as already terminal', () => {
     expect(
       classifyAnalysisCallback(
         {
@@ -99,9 +99,83 @@ describe('classifyAnalysisCallback', () => {
           analysis_status: 'failed',
           queue_status: 'running',
         },
+        failedPayload,
+        { expected: ATTEMPT_TOKEN, active: ATTEMPT_TOKEN }
+      )
+    ).toBe('already-terminal');
+  });
+
+  it('rejects a stale attempt against an active queue even when the finding is terminal', () => {
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'completed',
+          queue_status: 'running',
+        },
+        failedPayload,
+        { expected: 'old-attempt', active: ATTEMPT_TOKEN }
+      )
+    ).toBe('stale-attempt');
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'failed',
+          queue_status: 'pending',
+        },
+        failedPayload,
+        { expected: 'old-attempt', active: ATTEMPT_TOKEN }
+      )
+    ).toBe('stale-attempt');
+  });
+
+  it('rejects a running queue callback while the finding projection lags', () => {
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'pending',
+          queue_status: 'running',
+        },
+        failedPayload,
+        { expected: ATTEMPT_TOKEN, active: ATTEMPT_TOKEN }
+      )
+    ).toBe('stale-attempt');
+  });
+
+  it('rejects callbacks for a queued attempt as stale', () => {
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'completed',
+          queue_status: 'queued',
+        },
+        failedPayload,
+        { expected: ATTEMPT_TOKEN, active: null }
+      )
+    ).toBe('stale-attempt');
+    expect(
+      classifyAnalysisCallback(
+        {
+          session_id: 'agent-123',
+          cli_session_id: null,
+          ignored_reason: null,
+          analysis_status: 'running',
+          queue_status: 'queued',
+        },
         failedPayload
       )
-    ).toBe('process');
+    ).toBe('stale-attempt');
   });
 
   it('marks superseded callbacks for queue release', () => {
@@ -307,7 +381,7 @@ describe('finalizeCompletedAnalysisCallback', () => {
     expect(analyticsCalls).toHaveLength(1);
   });
 
-  it('treats duplicate completed callbacks as read-only no-ops', async () => {
+  it('delegates already-terminal completed callback retries for queue healing', async () => {
     const db = {
       select: () => ({
         from: () => ({
@@ -318,6 +392,8 @@ describe('finalizeCompletedAnalysisCallback', () => {
                 cli_session_id: 'ses-123',
                 ignored_reason: null,
                 analysis_status: 'completed',
+                queueStatus: 'running',
+                claimToken: ATTEMPT_TOKEN,
               },
             ],
           }),
@@ -344,7 +420,16 @@ describe('finalizeCompletedAnalysisCallback', () => {
     ).resolves.toEqual({ status: 'already-terminal' });
 
     expect(extractSandboxAnalysis).not.toHaveBeenCalled();
-    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: {
+        type: 'already-terminal',
+        findingStatus: 'completed',
+        failureCode: null,
+        errorMessage: null,
+      },
+    });
   });
 
   it('delegates superseded completed callbacks to lifecycle settlement', async () => {
@@ -1361,7 +1446,7 @@ describe('classifyAnalysisCallbackError', () => {
 });
 
 describe('finalizeFailedAnalysisCallback', () => {
-  it('treats duplicate failed callbacks as read-only no-ops', async () => {
+  it('delegates already-terminal failed callback retries for queue healing', async () => {
     const db = {
       select: () => ({
         from: () => ({
@@ -1373,6 +1458,8 @@ describe('finalizeFailedAnalysisCallback', () => {
                 ignored_reason: null,
                 analysis_status: 'failed',
                 analysis_error: 'upstream 503',
+                queueStatus: 'running',
+                claimToken: ATTEMPT_TOKEN,
               },
             ],
           }),
@@ -1389,7 +1476,16 @@ describe('finalizeFailedAnalysisCallback', () => {
       })
     ).resolves.toEqual({ status: 'already-terminal' });
 
-    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: {
+        type: 'already-terminal',
+        findingStatus: 'failed',
+        failureCode: 'UPSTREAM_5XX',
+        errorMessage: 'upstream 503',
+      },
+    });
   });
 
   it('delegates superseded failed callbacks to lifecycle settlement', async () => {
@@ -1720,7 +1816,13 @@ describe('resolveAnalysisCallbackPrelude', () => {
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
-  it('returns already-terminal from canonical queue state without any repair write', async () => {
+  it('settles an explicitly named active queue claim when the finding is already terminal', async () => {
+    const terminalMapper = vi.fn(() => ({
+      findingStatus: 'completed' as const,
+      failureCode: null,
+      errorMessage: null,
+    }));
+
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
@@ -1728,12 +1830,81 @@ describe('resolveAnalysisCallbackPrelude', () => {
         attemptToken: ATTEMPT_TOKEN,
         payload: failedPayload,
         preloaded: {
-          finding: { ...baseFinding, analysis_status: 'running' } as never,
+          finding: { ...baseFinding, analysis_status: 'completed' } as never,
           activeAttemptToken: ATTEMPT_TOKEN,
-          queueStatus: 'completed',
+          queueStatus: 'running',
         },
+        resolveAlreadyTerminal: terminalMapper,
       })
     ).resolves.toEqual({ status: 'already-terminal' });
+    expect(terminalMapper).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
+      findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: {
+        type: 'already-terminal',
+        findingStatus: 'completed',
+        failureCode: null,
+        errorMessage: null,
+      },
+    });
+  });
+
+  it('does not repair terminal queue rows or settle a new pending claim from a fallback token', async () => {
+    const terminalMapper = vi.fn(() => ({
+      findingStatus: 'failed' as const,
+      failureCode: 'UPSTREAM_5XX' as const,
+      errorMessage: 'upstream 503',
+    }));
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded: {
+          finding: baseFinding as never,
+          activeAttemptToken: null,
+          queueStatus: 'completed',
+        },
+        resolveAlreadyTerminal: terminalMapper,
+      })
+    ).resolves.toEqual({ status: 'already-terminal' });
+    expect(terminalMapper).not.toHaveBeenCalled();
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, analysis_status: 'completed' } as never,
+          activeAttemptToken: 'new-claim-token',
+          queueStatus: 'pending',
+        },
+        resolveAlreadyTerminal: terminalMapper,
+      })
+    ).resolves.toEqual({ status: 'already-terminal' });
+    expect(terminalMapper).not.toHaveBeenCalled();
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        attemptToken: 'stale-claim-token',
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, analysis_status: 'completed' } as never,
+          activeAttemptToken: 'new-claim-token',
+          queueStatus: 'pending',
+        },
+        resolveAlreadyTerminal: terminalMapper,
+      })
+    ).resolves.toEqual({ status: 'stale-attempt' });
+    expect(terminalMapper).not.toHaveBeenCalled();
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
 
     await expect(
@@ -1746,13 +1917,20 @@ describe('resolveAnalysisCallbackPrelude', () => {
           activeAttemptToken: null,
           queueStatus: 'failed',
         },
+        resolveAlreadyTerminal: terminalMapper,
       })
     ).resolves.toEqual({ status: 'already-terminal' });
+    expect(terminalMapper).not.toHaveBeenCalled();
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
   it('settles superseded dispositions only when an attempt token exists', async () => {
-    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    const terminalMapper = vi.fn(() => ({
+      findingStatus: 'completed' as const,
+      failureCode: null,
+      errorMessage: null,
+    }));
+
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
@@ -1764,6 +1942,7 @@ describe('resolveAnalysisCallbackPrelude', () => {
           activeAttemptToken: ATTEMPT_TOKEN,
           queueStatus: 'running',
         },
+        resolveAlreadyTerminal: terminalMapper,
       })
     ).resolves.toEqual({ status: 'superseded' });
     expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
@@ -1773,6 +1952,7 @@ describe('resolveAnalysisCallbackPrelude', () => {
     });
 
     vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    terminalMapper.mockClear();
     await expect(
       resolveAnalysisCallbackPrelude({
         db: { select: vi.fn() } as never,
@@ -1787,8 +1967,25 @@ describe('resolveAnalysisCallbackPrelude', () => {
           activeAttemptToken: null,
           queueStatus: 'completed',
         },
+        resolveAlreadyTerminal: terminalMapper,
       })
     ).resolves.toEqual({ status: 'superseded' });
     expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+    expect(terminalMapper).not.toHaveBeenCalled();
+  });
+
+  it('returns stale-attempt for a queued attempt without an attempt token', async () => {
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: baseFinding as never,
+          activeAttemptToken: null,
+          queueStatus: 'queued',
+        },
+      })
+    ).resolves.toEqual({ status: 'stale-attempt' });
   });
 });

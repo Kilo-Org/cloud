@@ -78,6 +78,31 @@ describe('clearSupersededAnalysisStatus', () => {
       claimToken: 'clear-newer-claim-token',
     });
   });
+
+  it('preserves a terminal finding projection when this attempt claim is still active', async () => {
+    const findingId = await insertFinding('clear-terminal-status');
+    await client.db
+      .update(security_findings)
+      .set({ analysis_status: 'completed' })
+      .where(eq(security_findings.id, findingId));
+    await insertQueueClaim({
+      findingId,
+      claimToken: 'clear-terminal-status-token',
+      jobId: 'clear-terminal-status-job',
+    });
+
+    await clearSupersededAnalysisStatus(client.db as never, {
+      findingId,
+      claimToken: 'clear-terminal-status-token',
+    });
+
+    await expect(readAnalysisStatus(findingId)).resolves.toBe('completed');
+    await expect(readQueueState(findingId)).resolves.toEqual({
+      queueStatus: 'running',
+      failureCode: null,
+      claimToken: 'clear-terminal-status-token',
+    });
+  });
 });
 
 async function readAnalysisStatus(findingId: string) {

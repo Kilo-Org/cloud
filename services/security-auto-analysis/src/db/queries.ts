@@ -1024,6 +1024,28 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
   requeuedPendingCount: number;
   failedRunningCount: number;
 }> {
+  // A pending claim whose launch already advanced the finding reconciles the queue to the
+  // durable projection instead of returning it to the launch queue.
+  await db.execute(sql`
+    UPDATE security_analysis_queue
+    SET
+      queue_status = security_findings.analysis_status,
+      failure_code = CASE
+        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        ELSE security_analysis_queue.failure_code
+      END,
+      last_error_redacted = CASE
+        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        ELSE security_analysis_queue.last_error_redacted
+      END,
+      updated_at = now()
+    FROM security_findings
+    WHERE security_analysis_queue.finding_id = security_findings.id
+      AND security_analysis_queue.queue_status = 'pending'
+      AND security_analysis_queue.claimed_at <= now() - interval '15 minutes'
+      AND security_findings.analysis_status IN ('completed', 'failed', 'running')
+  `);
+
   // A pending claim that reached prepare must be settled, not sent again.
   await db.execute(sql`
     WITH unconfirmed_rows AS (
@@ -1085,6 +1107,28 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     SELECT id FROM requeued_rows
   `);
 
+  // A stale running claim whose finding already reached a terminal state reconciles the queue
+  // row to that state so callback ingress and readers see a consistent terminal record.
+  await db.execute(sql`
+    UPDATE security_analysis_queue
+    SET
+      queue_status = security_findings.analysis_status,
+      failure_code = CASE
+        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        ELSE security_analysis_queue.failure_code
+      END,
+      last_error_redacted = CASE
+        WHEN security_findings.analysis_status = 'completed' THEN NULL
+        ELSE security_analysis_queue.last_error_redacted
+      END,
+      updated_at = now()
+    FROM security_findings
+    WHERE security_analysis_queue.finding_id = security_findings.id
+      AND security_analysis_queue.queue_status = 'running'
+      AND security_analysis_queue.updated_at <= now() - interval '2 hours'
+      AND security_findings.analysis_status IN ('completed', 'failed')
+  `);
+
   const failedRunning = await db.execute<{ id: string }>(sql`
     WITH failed_rows AS (
       UPDATE security_analysis_queue
@@ -1093,9 +1137,12 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
         failure_code = 'RUN_LOST',
         last_error_redacted = 'Automated stale running reconciliation',
         updated_at = now()
-      WHERE queue_status = 'running'
-        AND updated_at <= now() - interval '2 hours'
-      RETURNING id, finding_id
+      FROM security_findings
+      WHERE security_analysis_queue.finding_id = security_findings.id
+        AND security_analysis_queue.queue_status = 'running'
+        AND security_analysis_queue.updated_at <= now() - interval '2 hours'
+        AND security_findings.analysis_status = 'running'
+      RETURNING security_analysis_queue.id, security_analysis_queue.finding_id
     ),
     finding_update AS (
       UPDATE security_findings

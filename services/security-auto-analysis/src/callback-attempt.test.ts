@@ -34,7 +34,6 @@ function database(rows: unknown[]): Reads {
 function expectOneLiveRead({ selections, limit }: Reads) {
   expect(limit).toHaveBeenCalledTimes(1);
   expect(selections).toHaveLength(1);
-  expect(selections[0]).not.toHaveProperty('findingStatus');
   expect(new PgDialect().sqlToQuery(selections[0]!.liveRead as SQL).sql).toBe('clock_timestamp()');
 }
 
@@ -43,13 +42,12 @@ beforeEach(() => vi.clearAllMocks());
 describe('analysisAttemptState', () => {
   it.each([
     ['running', 'running', PROOF, 'running'],
-    ['running', 'pending', PROOF, 'running'],
-    ['running', 'completed', PROOF, 'running'],
-    ['running', 'failed', PROOF, 'running'],
     ['running', 'running', OTHER_PROOF, 'inactive'],
     ['running', 'running', null, 'inactive'],
+    ['running', 'pending', PROOF, 'inactive'],
+    ['running', 'completed', PROOF, 'inactive'],
+    ['running', 'failed', PROOF, 'inactive'],
     ['pending', 'pending', PROOF, 'not-yet-running'],
-    ['pending', 'running', PROOF, 'not-yet-running'],
     ['pending', 'pending', OTHER_PROOF, 'inactive'],
     ['pending', 'pending', null, 'inactive'],
   ])('queue %s, finding %s, claim %s -> %s', async (queueStatus, findingStatus, claim, state) => {
@@ -94,17 +92,22 @@ describe('verifyAnalysisCallbackAttempt', () => {
     expectOneLiveRead(db);
   });
 
-  it('trusts the canonical queue running status when the finding projection lags', async () => {
-    const laggingFinding = { ...finding, analysis_status: 'pending' };
-    const db = database([{ queueStatus: 'running', claimToken: PROOF, finding: laggingFinding }]);
-    await expect(verifyAnalysisCallbackAttempt(env, ID, PROOF)).resolves.toEqual({
-      status: 'running',
-      db: expect.anything(),
-      finding: laggingFinding,
-      activeAttemptToken: PROOF,
-    });
-    expectOneLiveRead(db);
-  });
+  it.each(['pending', 'completed', 'failed'] as const)(
+    'does not expose finding or claim token when the finding projection is %s',
+    async analysisStatus => {
+      const db = database([
+        {
+          queueStatus: 'running',
+          claimToken: PROOF,
+          finding: { ...finding, analysis_status: analysisStatus },
+        },
+      ]);
+      await expect(verifyAnalysisCallbackAttempt(env, ID, PROOF)).resolves.toEqual({
+        status: 'inactive',
+      });
+      expectOneLiveRead(db);
+    }
+  );
 
   it('does not expose finding or claim token for a non-running attempt', async () => {
     const db = database([{ queueStatus: 'pending', claimToken: PROOF, finding }]);

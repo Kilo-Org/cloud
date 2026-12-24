@@ -493,7 +493,10 @@ describe('updateQueueFromPending', () => {
     expect(query.sql).toContain(
       "analysis_status = CASE WHEN analysis_status = 'pending' THEN NULL ELSE analysis_status END"
     );
+    expect(query.sql).toContain("analysis->>'resultReadAttempt'");
+    expect(query.sql).toContain('sha256');
     expect(query.params).toContain(true);
+    expect(query.params).toContain('claim-token');
     expect(query.params).toContain(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
   });
 
@@ -516,6 +519,7 @@ describe('updateQueueFromPending', () => {
     expect(query.sql).toContain(
       "analysis_status = CASE WHEN analysis_status = 'pending' THEN NULL ELSE analysis_status END"
     );
+    expect(query.sql).toContain("analysis->>'resultReadAttempt'");
     expect(query.params).toContain(false);
   });
 
@@ -578,6 +582,8 @@ describe('pending manual queue settlements', () => {
     expect(query.sql).toContain(
       "analysis_status = CASE WHEN analysis_status = 'pending' THEN NULL ELSE analysis_status END"
     );
+    expect(query.sql).toContain("analysis->>'resultReadAttempt'");
+    expect(query.sql).toContain('sha256');
   });
 
   it('settles a superseded claim and clears its finding projection in one statement', async () => {
@@ -589,6 +595,7 @@ describe('pending manual queue settlements', () => {
     expect(query.sql).toContain("queue_status = 'completed'");
     expect(query.sql).toContain("failure_code = 'SKIPPED_NO_LONGER_ELIGIBLE'");
     expect(query.sql).toContain('analysis_status = NULL');
+    expect(query.sql).toContain("analysis_status IN ('pending', 'running')");
     expect(query.sql.indexOf('UPDATE security_analysis_queue')).toBeLessThan(
       query.sql.indexOf('UPDATE security_findings')
     );
@@ -659,33 +666,39 @@ describe('getSecurityFindingsByIds', () => {
 });
 
 describe('reconcileStaleAnalysisQueueRows', () => {
-  it('runs three canonical queue-driven statements and projects finding state atomically', async () => {
+  it('heals settled projections and requeues or fails only stale active rows', async () => {
     const execute = vi
       .fn()
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 'pending-row' }] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 'running-row' }, { id: 'running-row-2' }] });
 
     await expect(reconcileStaleAnalysisQueueRows({ execute } as never)).resolves.toEqual({
       requeuedPendingCount: 1,
       failedRunningCount: 2,
     });
-    expect(execute).toHaveBeenCalledTimes(3);
-    const statements = [0, 1, 2].map(
+    expect(execute).toHaveBeenCalledTimes(5);
+    const statements = [0, 1, 2, 3, 4].map(
       index => dialect.sqlToQuery(execute.mock.calls[index]![0]).sql
     );
-    expect(statements[0]).toContain('START_CALL_AMBIGUOUS');
-    expect(statements[1]).toContain("queue_status = 'queued'");
-    expect(statements[2]).toContain("failure_code = 'RUN_LOST'");
-    for (const statement of statements) {
-      expect(statement).toContain('UPDATE security_findings');
-      expect(statement).not.toMatch(/queue_status\s*=\s*security_findings\.analysis_status/i);
-    }
+    expect(statements[0]).toMatch(/queue_status\s*=\s*security_findings\.analysis_status/i);
+    expect(statements[0]).toContain("analysis_status IN ('completed', 'failed', 'running')");
+    expect(statements[1]).toContain('START_CALL_AMBIGUOUS');
+    expect(statements[2]).toContain("queue_status = 'queued'");
+    expect(statements[3]).toMatch(/queue_status\s*=\s*security_findings\.analysis_status/i);
+    expect(statements[3]).toContain("analysis_status IN ('completed', 'failed')");
+    expect(statements[4]).toContain("failure_code = 'RUN_LOST'");
+    expect(statements[4]).toContain("analysis_status = 'running'");
+    expect(statements[4]).toContain('UPDATE security_findings');
   });
 
   it('leaves fresh rows untouched when reconciliation queries return no stale rows', async () => {
     const execute = vi
       .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] });
@@ -694,7 +707,7 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       requeuedPendingCount: 0,
       failedRunningCount: 0,
     });
-    expect(execute).toHaveBeenCalledTimes(3);
+    expect(execute).toHaveBeenCalledTimes(5);
   });
 });
 

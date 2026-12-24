@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { DECIDER_CASES } from './datasets/decider-cases';
-import { MAX_RUNNING_RUNS_PER_QUEUE } from './db';
+import { MAX_RUNNING_RUNS_PER_USER_QUEUE } from './db';
 import { dispatchScheduler, type BenchmarkJobMessage } from './run';
 import {
   acquireInitializationLease,
@@ -492,9 +492,9 @@ describe('scheduler initialization across dispatch ticks (production migrations 
     ]);
   });
 
-  it('finalizes every settled run of the four queues at their run cap in one dispatch pass', async () => {
+  it('finalizes every settled run of the four queues in one dispatch pass', async () => {
     const runIds = Array.from(
-      { length: MAX_RUNNING_RUNS_PER_QUEUE * 4 },
+      { length: MAX_RUNNING_RUNS_PER_USER_QUEUE * 4 },
       (_, index) => `settled-${String(index).padStart(2, '0')}`
     );
     for (const runId of runIds) {

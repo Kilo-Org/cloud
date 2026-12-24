@@ -16,7 +16,7 @@ import {
   listRuns,
   replaceConfig,
   insertRun,
-  MAX_RUNNING_RUNS_PER_QUEUE,
+  MAX_RUNNING_RUNS_PER_USER_QUEUE,
 } from './db';
 
 function capturingDatabase() {
@@ -302,10 +302,10 @@ describe('atomic run lifecycle admission (production migrations)', () => {
     }
   });
 
-  it('admits initialized decider runs up to the queue cap and refuses the next without rows', async () => {
+  it('admits initialized user runs up to their cap, single-flights platform runs, and refuses without rows', async () => {
     const { sqlite, db, initialize, rowsOf } = admissionHarness();
     try {
-      for (let index = 0; index < MAX_RUNNING_RUNS_PER_QUEUE; index++) {
+      for (let index = 0; index < MAX_RUNNING_RUNS_PER_USER_QUEUE; index++) {
         const id = `user-${index}`;
         expect(
           await insertRun(db, { ...run, id, purpose: 'user', max_concurrency: 0 }, models(id), [])
@@ -321,12 +321,25 @@ describe('atomic run lifecycle admission (production migrations)', () => {
 
       expect(refused).toEqual({
         admitted: false,
-        occupancy: { activeRuns: MAX_RUNNING_RUNS_PER_QUEUE, startingRunId: null },
+        occupancy: { activeRuns: MAX_RUNNING_RUNS_PER_USER_QUEUE, startingRunId: null },
       });
       expect(rowsOf('user-over-cap')).toEqual({ runs: { n: 0 }, models: { n: 0 } });
       expect(
         await insertRun(db, { ...run, id: 'platform', max_concurrency: 0 }, models('platform'), [])
       ).toEqual({ admitted: true });
+      initialize('platform');
+      expect(
+        await insertRun(
+          db,
+          { ...run, id: 'platform-second', max_concurrency: 0 },
+          models('platform-second'),
+          []
+        )
+      ).toEqual({
+        admitted: false,
+        occupancy: { activeRuns: 1, startingRunId: null },
+      });
+      expect(rowsOf('platform-second')).toEqual({ runs: { n: 0 }, models: { n: 0 } });
     } finally {
       sqlite.close();
     }

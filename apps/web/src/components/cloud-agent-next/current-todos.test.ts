@@ -1,6 +1,11 @@
 import type { AssistantMessage } from '@/types/opencode';
 import type { Part, StoredMessage, ToolPart } from './types';
-import { getCurrentTodos } from './current-todos';
+import {
+  CURRENT_TODOS_CACHE_MAX_ENTRIES,
+  CURRENT_TODOS_CACHE_TTL_MS,
+  getCurrentTodos,
+  invalidateCurrentTodosCache,
+} from './current-todos';
 
 function toolPart(id: string, state: ToolPart['state'], tool = 'todowrite'): ToolPart {
   return {
@@ -33,6 +38,16 @@ function runningPart(id: string, todos: unknown) {
   });
 }
 
+function textPart(id: string, text = 'working'): Part {
+  return {
+    id,
+    sessionID: 'ses-1',
+    messageID: 'message-1',
+    type: 'text',
+    text,
+  };
+}
+
 function message(id: string, parts: Part[]): StoredMessage {
   const info: AssistantMessage = {
     id,
@@ -51,11 +66,42 @@ function message(id: string, parts: Part[]): StoredMessage {
   return { info, parts };
 }
 
+function countingPart<T extends Part>(part: T, onAccess: () => void): T {
+  return new Proxy(part, {
+    get(target, property, receiver) {
+      onAccess();
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
+function countingMessage<T extends StoredMessage>(value: T, onAccess: () => void): T {
+  return new Proxy(value, {
+    get(target, property, receiver) {
+      onAccess();
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
+function countingPartsArray(parts: Part[], onAccess: () => void): Part[] {
+  return new Proxy(parts, {
+    get(target, property, receiver) {
+      onAccess();
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 const pending = { content: 'Pending task', status: 'pending', priority: 'medium' };
 const active = { content: 'Active task', status: 'in_progress', priority: 'high' };
 const done = { content: 'Finished task', status: 'completed', priority: 'low' };
 
 describe('getCurrentTodos', () => {
+  beforeEach(() => {
+    invalidateCurrentTodosCache();
+  });
+
   it('returns the latest native todowrite list from chat history', () => {
     const messages = [
       message('m1', [completedPart('p1', [pending, active])]),
@@ -75,7 +121,7 @@ describe('getCurrentTodos', () => {
   it('replays the latest todowrite inside a multi-part assistant message', () => {
     const messages = [
       message('m1', [
-        { id: 'text-1', sessionID: 'ses-1', messageID: 'm1', type: 'text', text: 'working' },
+        textPart('text-1', 'working'),
         completedPart('p1', [pending]),
         completedPart('p2', [active]),
       ]),
@@ -136,6 +182,8 @@ describe('getCurrentTodos', () => {
 
     expect(getCurrentTodos(chatA)?.shown).toEqual([pending]);
     expect(getCurrentTodos(chatB)?.shown).toEqual([done]);
+    expect(getCurrentTodos(chatA)?.shown).toEqual([pending]);
+    expect(getCurrentTodos(chatB)?.shown).toEqual([done]);
   });
 
   it('returns null without a native todowrite list or with malformed input', () => {
@@ -162,5 +210,397 @@ describe('getCurrentTodos', () => {
         ]),
       ])
     ).toBeNull();
+  });
+
+  it('does not rescan unchanged prefix messages or parts on streaming deltas', () => {
+    let messageAccesses = 0;
+    let partAccesses = 0;
+    let partSlotAccesses = 0;
+    let payloadAccesses = 0;
+    const todos = new Proxy([pending, active], {
+      get(target, property, receiver) {
+        payloadAccesses++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const todoPart = countingPart(completedPart('p1', todos), () => {
+      partAccesses++;
+    });
+    const countPartSlots = () => {
+      partSlotAccesses++;
+    };
+    const prefix = [
+      countingMessage(message('m1', countingPartsArray([todoPart], countPartSlots)), () => {
+        messageAccesses++;
+      }),
+      ...Array.from({ length: 8 }, (_, index) =>
+        countingMessage(
+          message(
+            `m${index + 2}`,
+            countingPartsArray(
+              [
+                countingPart(textPart(`t${index}`), () => {
+                  partAccesses++;
+                }),
+              ],
+              countPartSlots
+            )
+          ),
+          () => {
+            messageAccesses++;
+          }
+        )
+      ),
+    ];
+
+    const first = getCurrentTodos(prefix);
+    expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
+    messageAccesses = 0;
+    partAccesses = 0;
+    partSlotAccesses = 0;
+    payloadAccesses = 0;
+
+    const updatedTail = message('m10', [textPart('streamed', 'more text')]);
+    const second = getCurrentTodos([...prefix.slice(0, -1), updatedTail]);
+
+    expect(second).toBe(first);
+    expect(messageAccesses).toBe(0);
+    expect(partAccesses).toBe(0);
+    expect(partSlotAccesses).toBe(0);
+    expect(payloadAccesses).toBe(0);
+  });
+
+  it('reuses unchanged prefix messages and parts beyond cache capacity during streaming', () => {
+    let messageAccesses = 0;
+    let partAccesses = 0;
+    let partSlotAccesses = 0;
+    let payloadAccesses = 0;
+    const countPartSlots = () => {
+      partSlotAccesses++;
+    };
+    const todos = new Proxy([pending, active], {
+      get(target, property, receiver) {
+        payloadAccesses++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const todoPart = countingPart(completedPart('p1', todos), () => {
+      partAccesses++;
+    });
+    const prefix: StoredMessage[] = [
+      countingMessage(message('m0', countingPartsArray([todoPart], countPartSlots)), () => {
+        messageAccesses++;
+      }),
+    ];
+    for (let index = 1; index <= CURRENT_TODOS_CACHE_MAX_ENTRIES + 32; index++) {
+      const parts = Array.from({ length: 3 }, (_, partIndex) =>
+        countingPart(textPart(`t-${index}-${partIndex}`), () => {
+          partAccesses++;
+        })
+      );
+      prefix.push(
+        countingMessage(message(`m${index}`, countingPartsArray(parts, countPartSlots)), () => {
+          messageAccesses++;
+        })
+      );
+    }
+
+    const first = getCurrentTodos(prefix);
+    expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
+    messageAccesses = 0;
+    partAccesses = 0;
+    partSlotAccesses = 0;
+    payloadAccesses = 0;
+
+    const transcript = [...prefix];
+    for (let delta = 0; delta < 5; delta++) {
+      transcript[transcript.length - 1] = message(`tail-${delta}`, [
+        textPart(`stream-${delta}`, `delta ${delta}`),
+      ]);
+      const next = getCurrentTodos(transcript);
+      expect(next).toBe(first);
+      expect(messageAccesses).toBe(0);
+      expect(partAccesses).toBe(0);
+      expect(partSlotAccesses).toBe(0);
+      expect(payloadAccesses).toBe(0);
+    }
+  });
+
+  it('does not rescan unchanged parts in a long streaming message', () => {
+    let todoPartAccesses = 0;
+    let textPartAccesses = 0;
+    const todoPart = countingPart(completedPart('p1', [pending, active]), () => {
+      todoPartAccesses++;
+    });
+    const parts: Part[] = [todoPart];
+    for (let index = 0; index < CURRENT_TODOS_CACHE_MAX_ENTRIES + 32; index++) {
+      parts.push(
+        countingPart(textPart(`t-${index}`), () => {
+          textPartAccesses++;
+        })
+      );
+    }
+
+    const first = getCurrentTodos([message('m1', parts)]);
+    expect(first).toMatchObject({ sourcePartId: 'p1', shown: [pending, active] });
+    todoPartAccesses = 0;
+    textPartAccesses = 0;
+
+    let currentParts = parts;
+    for (let delta = 0; delta < 5; delta++) {
+      currentParts = [...currentParts.slice(0, -1), textPart(`stream-${delta}`)];
+      const next = getCurrentTodos([message('m1', currentParts)]);
+      expect(next).toBe(first);
+    }
+
+    expect(todoPartAccesses).toBe(0);
+    expect(textPartAccesses).toBe(0);
+  });
+
+  it('detects in-place interior part replacements and splices in a cached message', () => {
+    const base = message('m1', [completedPart('p1', [pending])]);
+    const parts: Part[] = [textPart('first'), textPart('middle'), textPart('last')];
+    const transcript = message('m2', parts);
+    const messages = [base, transcript];
+
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [pending] });
+
+    parts[1] = completedPart('p2', [done]);
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p2', shown: [done] });
+
+    parts[1] = toolPart('p2', {
+      status: 'error',
+      input: { todos: [done] },
+      error: 'boom',
+      time: { start: 1, end: 2 },
+    });
+    expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p1', shown: [pending] });
+
+    const splicedParts: Part[] = [textPart('a'), textPart('b'), textPart('c')];
+    const spliced = message('m2', splicedParts);
+    const splicedMessages = [base, spliced];
+    expect(getCurrentTodos(splicedMessages)).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    splicedParts.splice(1, 1, completedPart('p3', [active]));
+    expect(getCurrentTodos(splicedMessages)).toMatchObject({
+      sourcePartId: 'p3',
+      shown: [active],
+    });
+  });
+
+  it('detects message.parts reassignment on a cached message', () => {
+    const base = message('m1', [completedPart('p1', [pending])]);
+    const target = message('m2', [textPart('t1')]);
+    const messages = [base, target];
+    expect(getCurrentTodos(messages)).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    target.parts = [...target.parts, completedPart('p2', [done])];
+    expect(getCurrentTodos(messages)).toMatchObject({
+      sourcePartId: 'p2',
+      shown: [done],
+    });
+
+    target.parts = [];
+    expect(getCurrentTodos(messages)).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    target.parts = undefined as unknown as Part[];
+    expect(getCurrentTodos(messages)).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+  });
+
+  it('reuses unchanged todo parts within an updated tail message', () => {
+    let todoPartAccesses = 0;
+    const todoPart = countingPart(completedPart('p1', [pending, active]), () => {
+      todoPartAccesses++;
+    });
+    const messages = [message('m1', [todoPart, textPart('t1', 'first')])];
+
+    const first = getCurrentTodos(messages);
+    todoPartAccesses = 0;
+
+    const updated = [message('m1', [todoPart, textPart('t1', 'second')])];
+    const second = getCurrentTodos(updated);
+
+    expect(second).toBe(first);
+    expect(todoPartAccesses).toBe(0);
+  });
+
+  it('falls back when the latest todowrite becomes an error or is removed', () => {
+    const base = message('m1', [completedPart('p1', [pending])]);
+    const good = message('m2', [completedPart('p2', [done])]);
+    expect(getCurrentTodos([base, good])?.sourcePartId).toBe('p2');
+
+    const errored = message('m2', [
+      toolPart('p2', {
+        status: 'error',
+        input: { todos: [done] },
+        error: 'boom',
+        time: { start: 1, end: 2 },
+      }),
+    ]);
+    expect(getCurrentTodos([base, errored])).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    const removed = message('m2', [textPart('t2')]);
+    expect(getCurrentTodos([base, removed])).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    const mutable = message('m3', [completedPart('p3', [active]), completedPart('p4', [done])]);
+    expect(getCurrentTodos([base, mutable])?.sourcePartId).toBe('p4');
+    mutable.parts.pop();
+    expect(getCurrentTodos([base, mutable])?.sourcePartId).toBe('p3');
+  });
+
+  it('keeps the latest result when older messages are prepended', () => {
+    const current = message('m2', [completedPart('p2', [done])]);
+    const messages = [current];
+    const first = getCurrentTodos(messages);
+    expect(first?.sourcePartId).toBe('p2');
+
+    const older = message('m1', [completedPart('p1', [pending])]);
+    const prepended = [older, current];
+
+    expect(getCurrentTodos(prepended)).toBe(first);
+    expect(getCurrentTodos(prepended)?.shown).toEqual([done]);
+
+    const emptyTail = [message('m3', [textPart('t3')])];
+    expect(getCurrentTodos(emptyTail)).toBeNull();
+    const withOlder = [older, ...emptyTail];
+    expect(getCurrentTodos(withOlder)?.sourcePartId).toBe('p1');
+  });
+
+  it('scans every newly appended message when multiple rows are added at once', () => {
+    const plain = message('m0', [textPart('t0')]);
+    expect(getCurrentTodos([plain])).toBeNull();
+    const appended = [
+      plain,
+      message('m1', [completedPart('p1', [pending])]),
+      message('m2', [textPart('t2')]),
+    ];
+    expect(getCurrentTodos(appended)).toMatchObject({
+      sourcePartId: 'p1',
+      shown: [pending],
+    });
+
+    const older = message('a0', [completedPart('p0', [done])]);
+    expect(getCurrentTodos([older])?.sourcePartId).toBe('p0');
+    const grown = [
+      older,
+      message('a1', [completedPart('p1', [active])]),
+      message('a2', [textPart('t2')]),
+    ];
+    expect(getCurrentTodos(grown)?.sourcePartId).toBe('p1');
+    const streamed = [...grown.slice(0, -1), message('a2', [textPart('t2', 'more')])];
+    expect(getCurrentTodos(streamed)?.sourcePartId).toBe('p1');
+  });
+
+  it('finds older todos when a cached transcript shrinks past the previous source', () => {
+    const base = message('m0', [completedPart('p0', [pending])]);
+    const middle = message('m1', [textPart('t1')]);
+    const tail = message('m2', [completedPart('p2', [done])]);
+
+    expect(getCurrentTodos([base, middle, tail])?.sourcePartId).toBe('p2');
+    expect(getCurrentTodos([base, middle])).toMatchObject({
+      sourcePartId: 'p0',
+      shown: [pending],
+    });
+
+    const cachedBase = message('n0', [completedPart('n1', [active])]);
+    const cachedMiddle = message('n1', [textPart('tn1')]);
+    expect(getCurrentTodos([cachedBase, cachedMiddle])?.sourcePartId).toBe('n1');
+    expect(
+      getCurrentTodos([cachedBase, cachedMiddle, message('n2', [completedPart('n2', [done])])])
+        ?.sourcePartId
+    ).toBe('n2');
+    expect(getCurrentTodos([cachedBase, cachedMiddle])?.sourcePartId).toBe('n1');
+  });
+
+  it('composes split static and dynamic transcript lookups', () => {
+    const staticMessages = [message('m1', [completedPart('p1', [pending])])];
+    const dynamicMessages = [message('m2', [completedPart('p2', [done])])];
+    const combined = [...staticMessages, ...dynamicMessages];
+
+    const split = getCurrentTodos(dynamicMessages) ?? getCurrentTodos(staticMessages);
+    const fallbackEmpty = getCurrentTodos([]) ?? getCurrentTodos(staticMessages);
+    const fallbackNoTodos =
+      getCurrentTodos([message('m2', [textPart('t2')])]) ?? getCurrentTodos(staticMessages);
+    expect(split).toEqual(getCurrentTodos(combined));
+    expect(fallbackEmpty).toEqual(getCurrentTodos(staticMessages));
+    expect(fallbackNoTodos).toEqual(getCurrentTodos(staticMessages));
+  });
+
+  it('bounds cache entries and evicts the oldest entry', () => {
+    const messagesAndResults = [] as { messages: StoredMessage[]; result: unknown }[];
+    for (let index = 0; index < CURRENT_TODOS_CACHE_MAX_ENTRIES + 1; index++) {
+      const messages = [
+        message(`m${index}`, [completedPart(`p${index}`, [index === 0 ? pending : done])]),
+      ];
+      messagesAndResults.push({ messages, result: getCurrentTodos(messages) });
+    }
+
+    const first = messagesAndResults[0]!;
+    const second = messagesAndResults[1]!;
+    expect(getCurrentTodos(second.messages)).toBe(second.result);
+    const refreshedFirst = getCurrentTodos(first.messages);
+    expect(refreshedFirst).toEqual(first.result);
+    expect(refreshedFirst).not.toBe(first.result);
+  });
+
+  it('expires cached entries after the TTL', () => {
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const messages = [message('m1', [completedPart('p1', [pending])])];
+      const first = getCurrentTodos(messages);
+      expect(getCurrentTodos(messages)).toBe(first);
+
+      now += CURRENT_TODOS_CACHE_TTL_MS;
+      const expired = getCurrentTodos(messages);
+      expect(expired).toEqual(first);
+      expect(expired).not.toBe(first);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('recomputes results after explicit invalidation', () => {
+    const messages = [message('m1', [completedPart('p1', [pending])])];
+    const first = getCurrentTodos(messages);
+    expect(getCurrentTodos(messages)).toBe(first);
+
+    invalidateCurrentTodosCache();
+    const invalidated = getCurrentTodos(messages);
+    expect(invalidated).toEqual(first);
+    expect(invalidated).not.toBe(first);
+  });
+
+  it('isolates interleaved chats sharing a sessionID', () => {
+    const chatA = [message('same', [completedPart('p1', [pending])])];
+    const chatB = [message('same', [completedPart('p2', [done])])];
+
+    const firstA = getCurrentTodos(chatA);
+    const firstB = getCurrentTodos(chatB);
+    expect(firstA?.shown).toEqual([pending]);
+    expect(firstB?.shown).toEqual([done]);
+
+    expect(getCurrentTodos(chatA)).toBe(firstA);
+    expect(getCurrentTodos(chatB)).toBe(firstB);
+    expect(getCurrentTodos(chatA)?.sourcePartId).toBe('p1');
+    expect(getCurrentTodos(chatB)?.sourcePartId).toBe('p2');
   });
 });

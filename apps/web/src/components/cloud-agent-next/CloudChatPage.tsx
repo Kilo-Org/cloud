@@ -618,9 +618,13 @@ export default function CloudChatPage({
       value: commitsAfterMessage,
     });
   }
+  const staticTodos = useMemo(
+    () => (isCurrentSession ? getCurrentTodos(staticMessages) : null),
+    [isCurrentSession, staticMessages]
+  );
   const currentTodos = useMemo(
-    () => (isCurrentSession ? getCurrentTodos([...staticMessages, ...dynamicMessages]) : null),
-    [dynamicMessages, isCurrentSession, staticMessages]
+    () => (isCurrentSession ? (getCurrentTodos(dynamicMessages) ?? staticTodos) : null),
+    [dynamicMessages, isCurrentSession, staticTodos]
   );
   const activeWorkspaceTabId =
     !filesVisible && workspaceTabs.activeTabId.startsWith('file:')

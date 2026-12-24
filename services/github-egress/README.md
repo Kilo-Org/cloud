@@ -65,6 +65,7 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 | Per organization | 600 requests/minute | User decision of 2026-12-04, replacing the design's guessed 60 |
 | Per caller, all its organizations | 6000 requests/minute | The design's original 10:1 caller-to-organization ratio |
 | In-flight per caller | 32 | The approved design's bound, the same as the GitHub relay's |
+| Streamed request | 8 MiB | The approved design's bound; configurable |
 | Streamed response | 64 MiB | The approved design's bound; configurable |
 | Setup / upload idle | 10 s | Agent queueing, TCP connect, TLS and an idle upload; the approved design's connect bound |
 | Response headers after upload | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
@@ -108,6 +109,7 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
 | `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Setup (queueing, connect, TLS) and upload idle bound |
 | `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, after the upload |
+| `GITHUB_EGRESS_MAX_REQUEST_BYTES` | `8388608` | Streamed and declared request body bound |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 
 ## Checks
@@ -124,8 +126,8 @@ pnpm --filter @kilocode/github-egress build   # dist/server.mjs, the one file th
 - The counts are per process. With two instances the effective per-organization and per-caller
   limits are up to twice the configured numbers; a shared counter would need a store the instance
   role does not have.
-- The approved design's 8 MiB request-body cap is not enforced here. GitHub enforces its own body
-  limit; an authenticated caller can stream more than 8 MiB. Add the cap when a caller needs it.
+- The 8 MiB request-body cap breaks a git push whose packfile is larger. Raise
+  `GITHUB_EGRESS_MAX_REQUEST_BYTES` per deployment if that flow is enabled.
 - The 64 MiB response cap breaks a git clone or fetch whose packfile is larger. Raise it per
   deployment if that flow is enabled.
 - The service terminates no TLS and has no public address; it is reachable only from the load

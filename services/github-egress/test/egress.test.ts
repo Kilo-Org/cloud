@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
@@ -20,7 +20,7 @@ import {
   type EgressResponse,
   type EgressVerifier,
 } from '../src/egress';
-import type { LimitConfig } from '../src/limits';
+import { createLimits, type LimitConfig } from '../src/limits';
 import { createEgressServer } from '../src/server';
 import {
   UpstreamError,
@@ -71,6 +71,7 @@ function setup(
     limits?: LimitConfig;
     verifiers?: readonly EgressVerifier[];
     requestId?: () => string;
+    maxRequestBytes?: number;
   } = {}
 ): Setup {
   const lines: EgressLogLine[] = [];
@@ -96,6 +97,7 @@ function setup(
       verifiers: options.verifiers ?? verifiersFor(issuer),
       forward,
       limits: options.limits ?? DEFAULT_LIMITS,
+      maxRequestBytes: options.maxRequestBytes,
       log: line => lines.push(line),
       waitUntil: () => undefined,
       now: () => now,
@@ -737,6 +739,317 @@ describe('limits', () => {
     upstreamBody.end('done');
     await expect(readAll(first.body)).resolves.toBe('done');
     expect((await egress(request())).status).toBe(200);
+  });
+
+  it('sweeps expired windows before evicting a refreshed active organization at capacity', () => {
+    let now = 1_700_000_000_000;
+    const limits = createLimits(
+      { orgPerMinute: 1, callerPerMinute: 100_000, maxInFlightPerCaller: 32 },
+      () => now
+    );
+    expect(limits.takeOrg(ORG).allowed).toBe(true);
+    for (let index = 0; index < 9_999; index += 1) {
+      expect(limits.takeOrg(`expired-org-${index}`).allowed).toBe(true);
+    }
+    // Advance past the first window, refresh ORG, and insert new keys past MAX_KEYS.
+    now += 60_000;
+    expect(limits.takeOrg(ORG).allowed).toBe(true);
+    expect(limits.takeOrg('fresh-org-1').allowed).toBe(true);
+    expect(limits.takeOrg('fresh-org-2').allowed).toBe(true);
+    // ORG's refreshed window must still be enforced, not evicted ahead of expired keys.
+    expect(limits.takeOrg(ORG).allowed).toBe(false);
+  });
+});
+
+describe('request body size limit', () => {
+  it('refuses a declared Content-Length above maxRequestBytes before forwarding', async () => {
+    const { egress, calls, lines } = setup({ maxRequestBytes: 16 });
+    const response = await egress(
+      request({
+        method: 'POST',
+        target: `/${CALLER}/api.github.com/graphql`,
+        headers: { 'content-type': 'application/json', 'content-length': '17' },
+        body: Readable.from([Buffer.from('0123456789abcdefX')]),
+      })
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+    await expect(readJson(response)).resolves.toEqual({ error: 'request_too_large' });
+    expect(calls).toEqual([]);
+    expect(lines[1]).toMatchObject({
+      event: GITHUB_EGRESS_DENIED_EVENT,
+      reason: 'egress_invalid_request',
+      code: 'request_too_large',
+      caller: CALLER,
+      org: ORG,
+    });
+  });
+
+  it.each(['-1', 'abc', '10, 10'])('refuses malformed Content-Length %s', async value => {
+    const { egress, calls, lines } = setup({ maxRequestBytes: 16 });
+    const response = await egress(
+      request({
+        method: 'POST',
+        target: `/${CALLER}/api.github.com/graphql`,
+        headers: { 'content-type': 'application/json', 'content-length': value },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+    await expect(readJson(response)).resolves.toEqual({ error: 'content_length_invalid' });
+    expect(calls).toEqual([]);
+    expect(lines[1]).toMatchObject({ code: 'content_length_invalid' });
+  });
+
+  it('allows a request body of exact size maxRequestBytes', async () => {
+    const payload = 'a'.repeat(16);
+    const { egress, calls } = setup({ maxRequestBytes: 16 });
+    const response = await egress(
+      request({
+        method: 'POST',
+        target: `/${CALLER}/api.github.com/graphql`,
+        headers: { 'content-type': 'application/json', 'content-length': '16' },
+        body: Readable.from([Buffer.from(payload)]),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    await expect(readAll(calls[0].request.body)).resolves.toBe(payload);
+  });
+
+  it('refuses a streamed upload exceeding maxRequestBytes and releases the caller slot', async () => {
+    const upstreamChunks: Buffer[] = [];
+    const server = createServer((incoming, response) => {
+      incoming.on('data', chunk => upstreamChunks.push(Buffer.from(chunk)));
+      incoming.on('end', () => {
+        response.writeHead(200);
+        response.end('accepted');
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false }),
+      upstreamTimeoutMs: 2_000,
+    });
+    const { egress, lines } = setup({
+      forward,
+      maxRequestBytes: 16,
+      limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
+    });
+    const body = new PassThrough();
+    try {
+      const pending = egress(
+        request({
+          method: 'POST',
+          target: `/${CALLER}/api.github.com/graphql`,
+          headers: { 'content-type': 'application/json' },
+          body,
+        })
+      );
+      body.write('0123456789');
+      body.write('abcdef-overflow');
+
+      const response = await pending;
+      expect(response.status).toBe(413);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+      await expect(readJson(response)).resolves.toEqual({ error: 'request_too_large' });
+      expect(lines.at(-1)).toMatchObject({
+        event: GITHUB_EGRESS_DENIED_EVENT,
+        reason: 'egress_invalid_request',
+        code: 'request_too_large',
+      });
+      expect(Buffer.concat(upstreamChunks).length).toBeLessThanOrEqual(16);
+      expect(body.destroyed).toBe(false);
+
+      // Slot was released cleanly; a valid request within the cap succeeds.
+      const ok = await egress(
+        request({
+          method: 'POST',
+          target: `/${CALLER}/api.github.com/graphql`,
+          headers: { 'content-type': 'application/json', 'content-length': '4' },
+          body: Readable.from([Buffer.from('good')]),
+        })
+      );
+      expect(ok.status).toBe(200);
+    } finally {
+      body.destroy();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('refuses a streamed upload when actual bytes exceed declared Content-Length below maxRequestBytes', async () => {
+    const rawChunks: Buffer[] = [];
+    const sockets = new Set<Socket>();
+    const prefixReceived = Promise.withResolvers<void>();
+    const connectionClosed = Promise.withResolvers<void>();
+    const server = createTcpServer(socket => {
+      sockets.add(socket);
+      socket.on('data', chunk => {
+        rawChunks.push(Buffer.from(chunk));
+        const raw = Buffer.concat(rawChunks).toString('utf8');
+        const sep = raw.indexOf('\r\n\r\n');
+        if (sep !== -1 && raw.slice(sep + 4).includes('123')) {
+          prefixReceived.resolve();
+        }
+      });
+      socket.on('close', () => {
+        sockets.delete(socket);
+        connectionClosed.resolve();
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false }),
+      upstreamTimeoutMs: 2_000,
+    });
+    const { egress, lines } = setup({ forward, maxRequestBytes: 100 });
+    const body = new PassThrough();
+    try {
+      const pending = egress(
+        request({
+          method: 'POST',
+          target: `/${CALLER}/api.github.com/graphql`,
+          headers: { 'content-type': 'application/json', 'content-length': '5' },
+          body,
+        })
+      );
+      body.write('123');
+      // Wait for the valid 3-byte prefix to reach the raw TCP upstream before sending overflow bytes.
+      await prefixReceived.promise;
+      body.write('4567890');
+
+      const response = await pending;
+      await connectionClosed.promise;
+      expect(response.status).toBe(400);
+      expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+      await expect(readJson(response)).resolves.toEqual({ error: 'content_length_mismatch' });
+      expect(lines.at(-1)).toMatchObject({ code: 'content_length_mismatch' });
+      // Raw TCP wire capture proves the overflowing chunk never reached the upstream socket.
+      const raw = Buffer.concat(rawChunks).toString('utf8');
+      const sep = raw.indexOf('\r\n\r\n');
+      expect(sep).toBeGreaterThan(0);
+      expect(raw.slice(sep + 4)).toBe('123');
+      expect(body.destroyed).toBe(false);
+    } finally {
+      body.destroy();
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('refuses a streamed upload when actual bytes are fewer than declared Content-Length', async () => {
+    const forward: Upstream = async upstreamReq => {
+      if (upstreamReq.body !== null) {
+        for await (const _chunk of upstreamReq.body) {
+          // consume until flush detects truncation
+        }
+      }
+      return responseOf('ok');
+    };
+    const { egress, lines } = setup({ forward, maxRequestBytes: 100 });
+    const response = await egress(
+      request({
+        method: 'POST',
+        target: `/${CALLER}/api.github.com/graphql`,
+        headers: { 'content-type': 'application/json', 'content-length': '10' },
+        body: Readable.from([Buffer.from('short')]),
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
+    await expect(readJson(response)).resolves.toEqual({ error: 'content_length_mismatch' });
+    expect(lines.at(-1)).toMatchObject({ code: 'content_length_mismatch' });
+  });
+
+  it('returns 413 with Connection: close for a chunked upload over maxRequestBytes through the HTTP server', async () => {
+    const upstreamServer = createServer((incoming, response) => {
+      incoming.resume();
+      incoming.on('end', () => {
+        response.writeHead(200);
+        response.end('ok');
+      });
+    });
+    upstreamServer.listen(0, '127.0.0.1');
+    await once(upstreamServer, 'listening');
+    const upstreamPort = (upstreamServer.address() as AddressInfo).port;
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options =>
+        httpRequest({ ...options, hostname: '127.0.0.1', port: upstreamPort, agent: false }),
+      upstreamTimeoutMs: 2_000,
+    });
+    const { egress } = setup({ forward, maxRequestBytes: 16 });
+    const server = createEgressServer(egress);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const result = await new Promise<{
+        status: number | undefined;
+        refusal: string | string[] | undefined;
+        connection: string | undefined;
+        body: string;
+      }>((resolve, reject) => {
+        const clientReq = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: `/${CALLER}/api.github.com/graphql`,
+            headers: {
+              [GITHUB_EGRESS_AUTHORIZATION_HEADER]: `Bearer ${restToken}`,
+              [GITHUB_EGRESS_ORGANIZATION_HEADER]: ORG,
+              [GITHUB_EGRESS_REQUEST_ID_HEADER]: REQUEST_ID,
+              authorization: GITHUB_AUTHORIZATION,
+              'content-type': 'application/json',
+              'transfer-encoding': 'chunked',
+            },
+            agent: false,
+          },
+          async res => {
+            try {
+              const chunks: Buffer[] = [];
+              for await (const chunk of res) chunks.push(Buffer.from(chunk));
+              resolve({
+                status: res.statusCode,
+                refusal: res.headers[GITHUB_EGRESS_REFUSAL_HEADER],
+                connection: res.headers.connection,
+                body: Buffer.concat(chunks).toString(),
+              });
+            } catch (error) {
+              reject(error);
+            } finally {
+              clientReq.destroy();
+            }
+          }
+        );
+        clientReq.on('error', () => undefined);
+        clientReq.write('0123456789');
+        clientReq.write('abcdef-too-large');
+      });
+
+      expect(result.status).toBe(413);
+      expect(result.refusal).toBe('egress_invalid_request');
+      expect(result.connection).toBe('close');
+      expect(JSON.parse(result.body)).toEqual({ error: 'request_too_large' });
+    } finally {
+      server.closeAllConnections();
+      upstreamServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>(resolve => server.close(() => resolve())),
+        new Promise<void>(resolve => upstreamServer.close(() => resolve())),
+      ]);
+    }
   });
 });
 

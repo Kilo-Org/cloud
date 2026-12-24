@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
@@ -20,6 +20,9 @@ import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream'
 const CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 /** The organization and the request id are UUIDs; a bad organization is refused, a bad id replaced. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Default streamed and declared request body bound (design section 7.6). */
+export const DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 
 /** The request headers that reach GitHub; every other caller header is dropped. */
 const FORWARDED_REQUEST_HEADERS = [
@@ -95,6 +98,8 @@ export type EgressDeps = {
   log: (line: EgressLogLine) => void;
   waitUntil: (promise: Promise<unknown>) => void;
   limits: LimitConfig;
+  /** Bounds one forwarded request body; defaults to `DEFAULT_MAX_REQUEST_BYTES`. */
+  maxRequestBytes?: number;
   now?: () => number;
   requestId?: () => string;
 };
@@ -186,6 +191,70 @@ function refusalResponse(
   return jsonResponse(status, { error: code }, headers);
 }
 
+/**
+ * A request body that fails once it passes `maxBytes` or disagrees with a declared
+ * `Content-Length`. It stops reading from the caller stream without destroying it, so `server.ts`
+ * can flush the refusal with `Connection: close` before tearing down the socket, and excess bytes
+ * never reach a keep-alive upstream connection.
+ */
+function limitedRequestBody(
+  source: Readable,
+  maxBytes: number,
+  declaredLength: number | null
+): {
+  body: Readable;
+  stop: () => void;
+  failure: () => 'request_too_large' | 'content_length_mismatch' | null;
+} {
+  let sent = 0;
+  let failureReason: 'request_too_large' | 'content_length_mismatch' | null = null;
+  const onSourceError = (error: Error): void => {
+    counter.destroy(error);
+  };
+  const stop = (): void => {
+    source.unpipe(counter);
+    source.removeListener('error', onSourceError);
+    if (!source.readableEnded) source.pause();
+  };
+  const counter = new Transform({
+    transform(chunk: Buffer | string, _encoding, done) {
+      sent += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+      if (sent > maxBytes) {
+        failureReason ??= 'request_too_large';
+        stop();
+        done(new Error('request_too_large'));
+        return;
+      }
+      if (declaredLength !== null && sent > declaredLength) {
+        failureReason ??= 'content_length_mismatch';
+        stop();
+        done(new Error('content_length_mismatch'));
+        return;
+      }
+      done(null, chunk);
+    },
+    flush(done) {
+      if (declaredLength !== null && sent !== declaredLength) {
+        failureReason ??= 'content_length_mismatch';
+        done(new Error('content_length_mismatch'));
+        return;
+      }
+      done();
+    },
+  });
+  // Guard against an error firing while DNS or setup is pending, before upstream attaches its own
+  // listener; upstream inspects `body.destroyed || body.errored` before starting the request.
+  counter.on('error', () => undefined);
+  source.once('error', onSourceError);
+  counter.once('close', stop);
+  if (source.destroyed) {
+    counter.destroy(source.errored ?? new Error('request_body_destroyed'));
+  } else {
+    source.pipe(counter);
+  }
+  return { body: counter, stop, failure: () => failureReason };
+}
+
 /** Releases the in-flight slot when the streamed body ends, fails or is closed. */
 function releaseOnEnd(
   body: Readable,
@@ -255,6 +324,7 @@ export function createEgress(
   const now = deps.now ?? Date.now;
   const requestIdOf = deps.requestId ?? (() => randomUUID());
   const limits: Limits = createLimits(deps.limits, now);
+  const maxRequestBytes = deps.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
 
   return async request => {
     const startedAt = now();
@@ -370,6 +440,24 @@ export function createEgress(
     line.org = organizationId;
     line.environment = verifier.environment;
 
+    const rawContentLength = request.headers.get('content-length');
+    let contentLength: string | null = null;
+    let declaredLength: number | null = null;
+    if (rawContentLength !== null) {
+      const trimmed = rawContentLength.trim();
+      if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
+        return refuse(400, 'egress_invalid_request', 'content_length_invalid');
+      }
+      declaredLength = Number(trimmed);
+      if (declaredLength > maxRequestBytes) {
+        return refuse(413, 'egress_invalid_request', 'request_too_large');
+      }
+      if (request.body === null && declaredLength > 0) {
+        return refuse(400, 'egress_invalid_request', 'content_length_mismatch');
+      }
+      contentLength = trimmed;
+    }
+
     const callerDecision = limits.takeCaller(target.caller);
     if (!callerDecision.allowed) {
       return refuse(
@@ -395,9 +483,12 @@ export function createEgress(
       const value = request.headers.get(name);
       if (value !== null) forwardHeaders.set(name, value);
     }
-    const contentLength = request.headers.get('content-length');
     if (contentLength !== null) forwardHeaders.set('content-length', contentLength);
 
+    const limitedRequest =
+      request.body === null
+        ? null
+        : limitedRequestBody(request.body, maxRequestBytes, declaredLength);
     let tooLargeLogged = false;
     let upstream: UpstreamResponse;
     try {
@@ -407,7 +498,7 @@ export function createEgress(
           path: target.path,
           method: request.method,
           headers: forwardHeaders,
-          body: request.body,
+          body: limitedRequest === null ? null : limitedRequest.body,
           signal: request.signal,
         },
         {
@@ -419,6 +510,14 @@ export function createEgress(
       );
     } catch (error) {
       release();
+      limitedRequest?.stop();
+      const bodyFailure = limitedRequest?.failure();
+      if (bodyFailure === 'request_too_large') {
+        return refuse(413, 'egress_invalid_request', 'request_too_large');
+      }
+      if (bodyFailure === 'content_length_mismatch') {
+        return refuse(400, 'egress_invalid_request', 'content_length_mismatch');
+      }
       if (request.signal.aborted) {
         emitRequest(null);
         emitDenied('egress_unavailable', 'caller_aborted');

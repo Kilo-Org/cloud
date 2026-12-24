@@ -307,6 +307,12 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
   });
 
+  it('forwards the cached retiring account to the delivery teardown', async () => {
+    await unregisterActivityTokensAndTombstone();
+
+    expect(deliveryMock.unregisterTokens).toHaveBeenCalledWith('scope', undefined, 'u1');
+  });
+
   it('records the failed activity tokens when the unregister fails', async () => {
     deliveryMock.unregisterTokens.mockResolvedValue({
       ok: false,

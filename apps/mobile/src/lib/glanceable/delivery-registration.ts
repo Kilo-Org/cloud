@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one stateful delivery teardown module: scope, session, and activity token lifecycle stay together */
 import { Platform } from 'react-native';
 
 import { addPushToStartTokenListener } from 'expo-widgets';
@@ -11,6 +12,7 @@ import {
   hasPendingActivityUnregister,
 } from '@/lib/auth/logout-reconciliation';
 import { readStoredValueSafe } from '@/lib/auth/secure-store-value';
+import { chainSave } from '@/lib/hooks/save-chain';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
@@ -194,8 +196,25 @@ async function registerAndroidToken(target: Registration): Promise<void> {
  * attributing them to the wrong account.
  */
 async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
-  const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
+  const userId = await chainSave(ACTIVE_USER_ID_KEY, () => readStoredValueSafe(ACTIVE_USER_ID_KEY));
   return userId === null || userId.length === 0 ? null : { userId };
+}
+
+function resolveRetiringAccount(
+  includeScope: boolean,
+  retiringUserId: string | null | undefined
+): Promise<SessionTokenAccount | null> | null {
+  if (!includeScope) {
+    return null;
+  }
+  const scopeUserId = scopeRegistration?.userId;
+  if (scopeUserId !== undefined && scopeUserId !== null && scopeUserId.length > 0) {
+    return Promise.resolve({ userId: scopeUserId });
+  }
+  if (retiringUserId !== undefined && retiringUserId !== null && retiringUserId.length > 0) {
+    return Promise.resolve({ userId: retiringUserId });
+  }
+  return readRetiringAccount();
 }
 
 const delivery: GlanceableDelivery = {
@@ -239,13 +258,16 @@ const delivery: GlanceableDelivery = {
     void unregisterActivityTokensAndTombstone(lifetime, activityToken);
   },
 
-  async unregisterTokens(lifetime, activityToken) {
+  async unregisterTokens(lifetime, activityToken, retiringUserId) {
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
     }
     const includeScope = lifetime !== 'activity';
-    const retiringAccountRead = includeScope ? readRetiringAccount() : null;
+    // Capture the in-memory scope owner synchronously before clearing it, and
+    // prefer the caller's cached id over the account-boundary key, which
+    // sign-out or account switch may already have cleared or overwritten.
+    const retiringAccountRead = resolveRetiringAccount(includeScope, retiringUserId);
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {
       try {

@@ -53,13 +53,18 @@ userDataExportApi.post('/internal/user-data-export/session-transcript', async c 
   }
 
   try {
-    const result = await getSessionExportForDataExport(c.env, {
-      sessionId: parsed.data.sessionId,
-      kiloUserId: parsed.data.kiloUserId,
-      ...(parsed.data.organizationId === undefined
-        ? {}
-        : { organizationId: parsed.data.organizationId }),
-    });
+    const result = await getSessionExportForDataExport(
+      c.env,
+      {
+        sessionId: parsed.data.sessionId,
+        kiloUserId: parsed.data.kiloUserId,
+        ...(parsed.data.organizationId === undefined
+          ? {}
+          : { organizationId: parsed.data.organizationId }),
+      },
+      requestContext(c),
+      c.req.raw.signal
+    );
     if (result.status !== 'ok') {
       return c.json({ error: 'session_transcript_not_found' }, 404, {
         'cache-control': 'no-store',

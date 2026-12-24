@@ -3467,11 +3467,29 @@ describe('v2 sessions and closed turns export', () => {
     expect(fields).toContain('transcript');
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
+    expect(userPage?.records.every(record => record.id === 'ses_alpha.owner-user')).toBe(true);
     expect(userPage?.records.find(record => record.field === 'transcript')?.value).toBe(
       '{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}'
     );
     expect(userPage?.nextCursor).toEqual({ key: ['ses_alpha', 'owner-user'] });
     expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('keeps cli_sessions_v2 records distinct when owners share a session id', async () => {
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...SESSION_ROW, kilo_user_id: 'owner-a', title: 'first' },
+        { ...SESSION_ROW, kilo_user_id: 'owner-b', title: 'second' },
+      ],
+      transcript: async () => null,
+    });
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(new Set(page?.records.map(record => record.id))).toEqual(
+      new Set(['ses_alpha.owner-a', 'ses_alpha.owner-b'])
+    );
+    expect(page?.records.find(record => record.field === 'title')?.id).toBe('ses_alpha.owner-a');
   });
 
   it('emits null for a missing or retired transcript and rejects on a read error', async () => {
@@ -3524,11 +3542,34 @@ describe('v2 sessions and closed turns export', () => {
     expect(fields).toContain('continuation_message_ids');
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
+    expect(userPage?.records.every(record => record.id === 'owner-user.ses_alpha.msg_turn_1')).toBe(
+      true
+    );
     expect(
       userPage?.records.find(record => record.field === 'continuation_message_ids')?.value
     ).toBe('["msg_follow_1"]');
     expect(userPage?.nextCursor).toEqual({ key: ['owner-user', 'ses_alpha', 'msg_turn_1'] });
     expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('keeps session_closed_turns records distinct across owners', async () => {
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...CLOSED_TURN_ROW, kilo_user_id: 'owner-a', reason: 'first' },
+        { ...CLOSED_TURN_ROW, kilo_user_id: 'owner-b', reason: 'second' },
+      ],
+    });
+
+    const page = await requireAdapter(adapters, 'session_closed_turns').readPage?.(
+      ORG_READ_PAGE_INPUT
+    );
+
+    expect(new Set(page?.records.map(record => record.id))).toEqual(
+      new Set(['owner-a.ses_alpha.msg_turn_1', 'owner-b.ses_alpha.msg_turn_1'])
+    );
+    expect(page?.records.find(record => record.field === 'reason')?.id).toBe(
+      'owner-a.ses_alpha.msg_turn_1'
+    );
   });
 
   it('probes organization_id only for organization subjects and kilo_user_id for both', () => {

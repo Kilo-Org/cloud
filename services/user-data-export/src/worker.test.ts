@@ -2124,6 +2124,51 @@ describe('v2 session transcript export', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('passes a timeout signal to the transcript request', async () => {
+    const { env, requests } = transcriptEnvironment(async () => Response.json({ ok: true }));
+
+    await transcriptAdapter(env).readPage?.(readInput);
+
+    expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(requests[0]?.signal.aborted).toBe(false);
+  });
+
+  it('bounds the transcript response body and cancels an oversized stream', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { env } = transcriptEnvironment(async () => new Response(body, { status: 200 }));
+
+    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toThrow(
+      'session transcript response exceeded the size limit'
+    );
+    await expect.poll(() => cancelled).toBe(true);
+  });
+
+  it('fails the source when the transcript request aborts during the body read', async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const body = new ReadableStream<Uint8Array>({
+      pull(readController) {
+        controller.abort();
+        readController.enqueue(new TextEncoder().encode('CANARY_ABORTED_TRANSCRIPT_PII'));
+      },
+    });
+    const { env } = transcriptEnvironment(async () => new Response(body, { status: 200 }));
+
+    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toThrow(
+      'session transcript request timed out'
+    );
+    expect(timeout).toHaveBeenCalled();
+  });
+
   it('fails the cli_sessions_v2 source when the session-ingest binding is absent', async () => {
     const { env, requests } = transcriptEnvironment(async () => Response.json({}), {
       sessionIngest: false,

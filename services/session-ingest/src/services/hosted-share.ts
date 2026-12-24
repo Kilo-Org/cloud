@@ -448,6 +448,81 @@ export async function readHostedShareTranscript(
   }
 }
 
+export type SessionSyncExportTranscript =
+  | { kind: 'transcript'; body: string }
+  | { kind: 'deleted' }
+  | { kind: 'missing' }
+  | { kind: 'unavailable' };
+
+function transcriptErrorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+}
+
+/**
+ * Read a session's full current native transcript from Session Sync for a user-data export.
+ *
+ * Unlike the public share reader this is not frozen to a publication revision and never exposes
+ * a cumulative whole-session diff. A missing, deleted, or unreadable Session Sync session is
+ * reported distinctly so the caller can decide whether the legacy ingest object is still the
+ * right source or the export source must fail instead of recording an empty transcript.
+ */
+export async function readSessionSyncExportTranscript(
+  env: HostedShareEnv,
+  identity: HostedShareIdentity,
+  ctx?: SecretsExecutionContext,
+  signal?: AbortSignal
+): Promise<SessionSyncExportTranscript> {
+  if (env.SESSION_SYNC === undefined) return { kind: 'unavailable' };
+  const token = await transcriptToken(env, identity, ctx);
+  if (token === null) return { kind: 'unavailable' };
+
+  try {
+    const budgetController = new AbortController();
+    const budget = new TranscriptReadBudget(() => budgetController.abort());
+    const sessionSyncFetch = transcriptFetch(env.SESSION_SYNC, token, budget);
+    const deadline = AbortSignal.timeout(TRANSCRIPT_SNAPSHOT_DEADLINE_MS);
+    const readSignal =
+      signal === undefined
+        ? AbortSignal.any([deadline, budgetController.signal])
+        : AbortSignal.any([signal, deadline, budgetController.signal]);
+    const snapshot = await fetchNativeSnapshot(
+      transcriptRequest(sessionSyncFetch, budget),
+      identity.sessionId,
+      readSignal,
+      transcriptAssetReader(sessionSyncFetch, budget)
+    );
+    if (snapshot.session === undefined) return { kind: 'missing' };
+    let projected;
+    try {
+      projected = projectNativeSnapshot(snapshot);
+    } catch (error) {
+      if (transcriptErrorCode(error) === 'session_metadata_missing') {
+        return { kind: 'missing' };
+      }
+      throw error;
+    }
+    return {
+      kind: 'transcript',
+      body: JSON.stringify({
+        info: {
+          id: projected.session.id,
+          ...(projected.session.parentID ? { parentID: projected.session.parentID } : {}),
+          ...(projected.session.model ? { model: projected.session.model } : {}),
+        },
+        messages: projected.messages,
+        sessionDiff: [],
+      }),
+    };
+  } catch (error) {
+    const code = transcriptErrorCode(error);
+    if (code === 'session_deleted') return { kind: 'deleted' };
+    if (code === 'session_not_found' || code === 'not_found') return { kind: 'missing' };
+    return { kind: 'unavailable' };
+  }
+}
+
 /** The effective hosted title from Session Sync's summary index; `null` when unavailable. */
 export async function readHostedShareTitle(
   env: HostedShareEnv,

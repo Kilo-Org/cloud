@@ -2135,10 +2135,13 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         );
         const records: ExportRecord[] = [];
         for (const row of rows) {
+          // `session_id` is only unique per owner; include the owner so an organization export
+          // keeps distinct rows' fields and transcripts apart.
+          const id = `${row.session_id}.${row.kilo_user_id}`;
           for (const field of row.fields) {
             records.push({
               source: 'cli_sessions_v2',
-              id: row.session_id,
+              id,
               field: field.field,
               value: field.value,
             });
@@ -2154,7 +2157,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             : null;
           records.push({
             source: 'cli_sessions_v2',
-            id: row.session_id,
+            id,
             field: 'transcript',
             value: transcript ?? null,
           });
@@ -2186,7 +2189,9 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         );
         return {
           records: rows.flatMap(row => {
-            const id = `${row.session_id}.${row.turn_message_id}`;
+            // `(kilo_user_id, session_id, turn_message_id)` is the table primary key; two owners
+            // can share both ids, so include the owner to keep organization records distinct.
+            const id = `${row.kilo_user_id}.${row.session_id}.${row.turn_message_id}`;
             return row.fields.map(field => ({
               source: 'session_closed_turns',
               id,

@@ -9,6 +9,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSessionExportForDataExport } from '../services/session-export';
+import { testSts } from '../sts-test-fixture';
 import { userDataExportApi } from './user-data-export';
 
 const mocks = vi.hoisted(() => ({
@@ -40,7 +41,13 @@ let signer: TestSigner;
 
 type DbWhereCall = { where: SQL; limit: number };
 const dbCalls: DbWhereCall[] = [];
-let dbRows: Array<{ sessionId: string }> = [];
+type DbRow = {
+  sessionId: string;
+  version?: number;
+  cloudAgentSessionId?: string | null;
+  organizationId?: string | null;
+};
+let dbRows: DbRow[] = [];
 let dbError: Error | null = null;
 
 function installDbMock() {
@@ -61,11 +68,16 @@ function installDbMock() {
 }
 
 function installDoStub(
-  options: { deleted?: boolean; stream?: ReadableStream<Uint8Array> | null } = {}
+  options: {
+    deleted?: boolean;
+    empty?: boolean;
+    stream?: ReadableStream<Uint8Array> | null;
+  } = {}
 ) {
   const stub = {
     isDeleted: vi.fn(async () => options.deleted ?? false),
-    getAllStream: vi.fn(async () =>
+    isEmpty: vi.fn(async () => options.empty ?? false),
+    getStoredExportStream: vi.fn(async () =>
       options.stream === undefined
         ? new Blob(['{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}']).stream()
         : options.stream
@@ -73,6 +85,71 @@ function installDoStub(
   };
   mocks.getSessionIngestDO.mockReturnValue(stub);
   return stub;
+}
+
+function nativeSessionSyncBinding(): Fetcher {
+  const entity = (kind: string, id: string, revision: number, value: unknown) => ({
+    kind,
+    id,
+    revision,
+    value,
+  });
+  return {
+    fetch: async (input: RequestInfo | URL) => {
+      const href = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const url = new URL(href);
+      if (url.pathname === `/v1/sessions/${fixture.sessionId}`) {
+        return Response.json({
+          version: 1,
+          sessionID: fixture.sessionId,
+          deleted: false,
+          position: 2,
+          revision: 2,
+        });
+      }
+      if (url.pathname === `/v1/sessions/${fixture.sessionId}/entities`) {
+        return Response.json({
+          version: 1,
+          sessionID: fixture.sessionId,
+          revision: 2,
+          position: 2,
+          next: null,
+          entities: [
+            entity('session', fixture.sessionId, 1, {
+              id: fixture.sessionId,
+              origin: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            }),
+            entity('message', 'msg_native_1', 2, {
+              seq: 0,
+              message: {
+                id: 'msg_native_1',
+                type: 'user',
+                time: { created: 10 },
+                text: 'CANARY_TRANSCRIPT_PII',
+              },
+            }),
+            entity('message-part', 'msg_native_1/0', 2, {
+              messageID: 'msg_native_1',
+              ordinal: 0,
+              position: 1,
+              part: { type: 'text', text: 'CANARY_TRANSCRIPT_PII' },
+            }),
+          ],
+        });
+      }
+      return Response.json({ error: { code: 'not_found', message: 'not found' } }, { status: 404 });
+    },
+  } as unknown as Fetcher;
+}
+
+function nativeSessionSyncEnv(): typeof routeEnv {
+  return {
+    ...routeEnv,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: testSts({ NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes' }),
+    SESSION_SYNC: nativeSessionSyncBinding(),
+  } as unknown as typeof routeEnv;
 }
 
 let activeStub: ReturnType<typeof installDoStub>;
@@ -101,7 +178,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function readTranscript(workload = 'user-data-export', body: unknown = fixture) {
+async function readTranscript(
+  workload = 'user-data-export',
+  body: unknown = fixture,
+  env: typeof routeEnv = routeEnv
+) {
   const token = await signToken(
     signer,
     serviceClaims({ issuer, workload, audience: 'session-ingest', scope })
@@ -113,7 +194,7 @@ async function readTranscript(workload = 'user-data-export', body: unknown = fix
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     },
-    routeEnv
+    env
   );
 }
 
@@ -140,7 +221,84 @@ describe('user data export session transcript read', () => {
       sessionId: fixture.sessionId,
     });
     expect(activeStub.isDeleted).toHaveBeenCalledOnce();
-    expect(activeStub.getAllStream).toHaveBeenCalledOnce();
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+  });
+
+  it('reads a native v2 transcript from Session Sync instead of the legacy object', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 2,
+        cloudAgentSessionId: null,
+        organizationId: fixture.organizationId,
+      },
+    ];
+
+    const response = await readTranscript('user-data-export', fixture, nativeSessionSyncEnv());
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      info: unknown;
+      sessionDiff: unknown;
+      messages: unknown;
+    };
+    expect(body.info).toMatchObject({ id: fixture.sessionId });
+    expect(body.sessionDiff).toEqual([]);
+    expect(JSON.stringify(body.messages)).toContain('CANARY_TRANSCRIPT_PII');
+    expect(mocks.getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('fails a native v2 transcript read when Session Sync is unavailable', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 2,
+        cloudAgentSessionId: null,
+        organizationId: null,
+      },
+    ];
+
+    const response = await readTranscript();
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'session_transcript_unavailable' });
+    expect(mocks.getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('fails a hosted transcript read rather than returning an empty legacy object', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 1,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: null,
+      },
+    ];
+    activeStub = installDoStub({ stream: null });
+
+    const response = await readTranscript();
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'session_transcript_unavailable' });
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
+  });
+
+  it('fails a hosted transcript read when the legacy object is stored empty', async () => {
+    dbRows = [
+      {
+        sessionId: fixture.sessionId,
+        version: 1,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: null,
+      },
+    ];
+    activeStub = installDoStub({ empty: true });
+
+    const response = await readTranscript();
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'session_transcript_unavailable' });
+    expect(activeStub.getStoredExportStream).not.toHaveBeenCalled();
   });
 
   it('does not pin organization_id for a personal export', async () => {
@@ -189,7 +347,7 @@ describe('user data export session transcript read', () => {
     const response = await readTranscript();
 
     expect(response.status).toBe(404);
-    expect(activeStub.getAllStream).not.toHaveBeenCalled();
+    expect(activeStub.getStoredExportStream).not.toHaveBeenCalled();
   });
 
   it('answers not found when the DO has no stored transcript', async () => {
@@ -198,6 +356,7 @@ describe('user data export session transcript read', () => {
     const response = await readTranscript();
 
     expect(response.status).toBe(404);
+    expect(activeStub.getStoredExportStream).toHaveBeenCalledOnce();
   });
 
   it('rejects invalid requests without reading the transcript', async () => {
@@ -225,7 +384,7 @@ describe('user data export session transcript read', () => {
 
   it('keeps DO read error messages out of logs', async () => {
     const canary = 'CANARY_DO_TRANSCRIPT_READ_PII';
-    activeStub.getAllStream.mockRejectedValue(new Error(canary));
+    activeStub.getStoredExportStream.mockRejectedValue(new Error(canary));
 
     const response = await readTranscript();
 
@@ -260,7 +419,7 @@ describe('getSessionExportForDataExport', () => {
 
   it('propagates Durable Object transcript read failures', async () => {
     const failure = new Error('CANARY_DO_READ_PII');
-    activeStub.getAllStream.mockRejectedValue(failure);
+    activeStub.getStoredExportStream.mockRejectedValue(failure);
 
     await expect(getSessionExportForDataExport(env, input)).rejects.toBe(failure);
   });
@@ -271,6 +430,14 @@ describe('getSessionExportForDataExport', () => {
     await expect(getSessionExportForDataExport(env, input)).resolves.toEqual({
       status: 'not_found',
     });
-    expect(activeStub.getAllStream).not.toHaveBeenCalled();
+    expect(activeStub.getStoredExportStream).not.toHaveBeenCalled();
+  });
+
+  it('treats a Durable Object with no stored schema as not found', async () => {
+    activeStub = installDoStub({ stream: null });
+
+    await expect(getSessionExportForDataExport(env, input)).resolves.toEqual({
+      status: 'not_found',
+    });
   });
 });

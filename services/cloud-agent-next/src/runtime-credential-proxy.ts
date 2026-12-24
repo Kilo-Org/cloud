@@ -145,13 +145,11 @@ export class RuntimeHandleVerificationUnavailable extends Error {}
 
 const UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES = 512;
 /**
- * Full verification enforces live authorization at UTS (account, sandbox grant, organization
- * membership, SSO and authority fencing). The positive cache is module-local, so another
- * isolate's revocation cannot clear it; keep the window short enough that a revocation written
- * elsewhere reaches every isolate promptly.
+ * `expiryOnly` bypasses liveness by contract and only diagnoses handle expiry, so only it is
+ * cached. Full verification enforces live authorization at UTS (account, sandbox grant,
+ * organization membership, SSO and authority fencing); another isolate's revocation cannot clear
+ * a module-local entry, so every request asks UTS.
  */
-const UTS_RUNTIME_HANDLE_VERIFY_FULL_CACHE_TTL_MS = 2_000;
-/** `expiryOnly` bypasses liveness by contract and only diagnoses handle expiry. */
 const UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS = 15_000;
 const UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_MAX_ENTRIES = 512;
 /** Above the longest legitimate STS mint plus UTS fetch, so a cancelled caller cannot leak. */
@@ -377,9 +375,9 @@ async function verifyUtsRuntimeHandle(
   const environment = utsRuntimeHandleEnvironmentKey(env);
   const key = utsRuntimeHandleVerificationKey(environment, expiryOnly, value);
   const now = Date.now();
-  const cached = utsRuntimeHandleVerificationCache.get(key);
+  const cached = expiryOnly ? utsRuntimeHandleVerificationCache.get(key) : undefined;
   if (cached) {
-    if (cached.expiresAt > now && (expiryOnly || cached.claims.exp * 1000 > now)) {
+    if (cached.expiresAt > now) {
       // Refresh recency for LRU eviction.
       utsRuntimeHandleVerificationCache.delete(key);
       utsRuntimeHandleVerificationCache.set(key, cached);
@@ -425,28 +423,18 @@ async function verifyUtsRuntimeHandle(
     }
     const verifiedAt = Date.now();
     if (!expiryOnly && claims.data.exp * 1000 <= verifiedAt) return null;
-    if (utsRuntimeHandleVerificationInvalidationEpoch === epoch) {
-      const expiresAt = expiryOnly
-        ? verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS
-        : Math.min(
-            verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_FULL_CACHE_TTL_MS,
-            claims.data.exp * 1000
-          );
-      if (expiresAt > verifiedAt) {
-        utsRuntimeHandleVerificationCache.delete(key);
-        utsRuntimeHandleVerificationCache.set(key, {
-          claims: claims.data,
-          expiresAt,
-          handle: value,
-          sessionId: claims.data.sessionId,
-        });
-        while (
-          utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES
-        ) {
-          const oldest = utsRuntimeHandleVerificationCache.keys().next().value;
-          if (oldest === undefined) break;
-          utsRuntimeHandleVerificationCache.delete(oldest);
-        }
+    if (expiryOnly && utsRuntimeHandleVerificationInvalidationEpoch === epoch) {
+      utsRuntimeHandleVerificationCache.delete(key);
+      utsRuntimeHandleVerificationCache.set(key, {
+        claims: claims.data,
+        expiresAt: verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS,
+        handle: value,
+        sessionId: claims.data.sessionId,
+      });
+      while (utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES) {
+        const oldest = utsRuntimeHandleVerificationCache.keys().next().value;
+        if (oldest === undefined) break;
+        utsRuntimeHandleVerificationCache.delete(oldest);
       }
     }
     return claims.data;

@@ -192,4 +192,70 @@ describe('readHostedSessionCandidates', () => {
       candidates: [],
     });
   });
+
+  it('starts the run read while the pull request read is still pending', async () => {
+    listHostedSessionSummaries.mockResolvedValue({ ok: true, value: [organizationSummary] });
+    const { promise: prsPromise, resolve: resolvePrs } =
+      Promise.withResolvers<Map<string, unknown>>();
+    readWorkspacePullRequests.mockReturnValue(prsPromise);
+    const run = {
+      latestRunStatus: 'completed',
+      latestRunFailureKind: null,
+      latestRunTerminalAt: '2026-01-01T00:00:00.000Z',
+      queuedAt: null,
+    };
+    readLatestSessionRuns.mockResolvedValue(new Map([[ORG_CLOUD, run]]));
+
+    const pending = readHostedSessionCandidates({} as never, {
+      userId: USER_ID,
+      organizationId: ORGANIZATION_ID,
+      limit: 200,
+    });
+
+    for (let i = 0; i < 10 && readWorkspacePullRequests.mock.calls.length === 0; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(readWorkspacePullRequests).toHaveBeenCalledTimes(1);
+    expect(readLatestSessionRuns).toHaveBeenCalledWith(expect.anything(), [ORG_CLOUD]);
+
+    const pr = {
+      gitUrl: GIT_URL,
+      gitBranch: ORG_BRANCH,
+      prUrl: 'https://github.com/o/r/pull/7',
+      prNumber: 7,
+      prState: 'OPEN',
+      prTitle: 'Overlap the reads',
+    };
+    resolvePrs(new Map([[`${GIT_URL}\u0000${ORG_BRANCH}`, pr]]));
+
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]!.pr).toMatchObject({ prNumber: 7, prTitle: 'Overlap the reads' });
+    expect(result.candidates[0]!.run).toEqual(run);
+  });
+
+  it('derives the runtime id from the registry when the summary has none', async () => {
+    const unadopted = { ...organizationSummary, cloudAgentSessionId: null };
+    listHostedSessionSummaries.mockResolvedValue({ ok: true, value: [unadopted] });
+    const run = {
+      latestRunStatus: 'failed',
+      latestRunFailureKind: 'timeout',
+      latestRunTerminalAt: '2026-01-01T00:00:00.000Z',
+      queuedAt: null,
+    };
+    readLatestSessionRuns.mockResolvedValue(new Map([[ORG_CLOUD, run]]));
+
+    const result = await readHostedSessionCandidates({} as never, {
+      userId: USER_ID,
+      organizationId: ORGANIZATION_ID,
+      limit: 200,
+    });
+
+    expect(readLatestSessionRuns).toHaveBeenCalledWith(expect.anything(), [ORG_CLOUD]);
+    expect(result.ok).toBe(true);
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]!.run).toEqual(run);
+    expect(result.candidates[0]!.worktreeId).toBe('worktree_11111111-1111-4111-8111-111111111111');
+  });
 });

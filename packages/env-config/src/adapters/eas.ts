@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
 import type { TargetDefinition } from '../schema';
-import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
+import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
 
 const EXPO_GRAPHQL_URL = 'https://api.expo.dev/graphql';
 const EXPO_USER_AGENT = 'kilo-env-config';
@@ -202,7 +202,7 @@ async function callExpoGraphql(
       response.status === 429 || response.status === 503
     );
   }
-  return await response.json();
+  return await readJsonBody(response);
 }
 
 async function listTargetVariables(

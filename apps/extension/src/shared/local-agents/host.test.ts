@@ -1572,7 +1572,7 @@ const openFrom = (socket: FakeSocket, controllerId: string, id: number) => {
 };
 
 describe('disconnecting one CLI', () => {
-  it('refuses the disconnected controller until its CLI connection ends', async () => {
+  it('refuses the disconnected controller even after it announces its own disconnect', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);
     const host = startHost(harness);
@@ -1610,7 +1610,10 @@ describe('disconnecting one CLI', () => {
     });
     expect(harness.bridge.callTool).not.toHaveBeenCalled();
 
-    // The hub announces the same CLI again after a reconnect, and its next conversation asks for a session.
+    // The refused side announces a disconnect, then the same CLI again, and its next conversation asks for a session.
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.disconnected' })
+    );
     socket.handlers.onText(
       JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
     );

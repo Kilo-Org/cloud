@@ -157,11 +157,15 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
     const payload = parsePayload(result, framePayloadSchema);
 
     if (payload !== undefined) {
-      const declared =
-        payload.origin === '' || payload.origin === 'null' ? 'opaque:null' : payload.origin;
+      const opaque = payload.origin === '' || payload.origin === 'null';
+      const fromUrl = toBrowserOrigin(payload.url);
       const frame = {
         id: String(frameId),
-        origin: toBrowserOrigin(payload.url) ?? declared,
+        // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
+        origin:
+          opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
+            ? 'opaque:null'
+            : (fromUrl ?? payload.origin),
         url: payload.url,
       };
 

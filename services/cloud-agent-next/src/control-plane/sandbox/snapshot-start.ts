@@ -890,6 +890,7 @@ export async function environmentSnapshotLaunch(
     namespace: platform.env().ENVIRONMENT_BUILD,
     candidate,
     provider: snapshots.provider,
+    ...(specOwned ? { admission: 'sandbox_v1' as const } : {}),
     launchDeadlineAt,
   });
   if (lookup.kind === 'resolved' && lookup.resolution.reason === 'provider_mismatch') {

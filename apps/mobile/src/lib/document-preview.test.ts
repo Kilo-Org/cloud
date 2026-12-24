@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- cohesive suite: the materialization, viewer, and account-fence cases share one mock harness */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import * as ShareRemoteFileModule from '@/lib/share-remote-file';
 
 import {
@@ -137,6 +138,11 @@ beforeEach(() => {
   downloadRemoteFile.mockReset();
   registerTempFile.mockReset();
   authEpoch.value = 0;
+  setSignOutActive(false);
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 describe('getDocumentPreviewTarget', () => {
@@ -427,6 +433,26 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).not.toHaveBeenCalled();
   });
 
+  it('drops the copy and skips the viewer while a sign-out is pending', async () => {
+    const copy = ownedCopy('file:///cache/session-file-parts/part-10b-report.pdf');
+    downloadRemoteFile.mockImplementation(() => {
+      setSignOutActive(true);
+      return Promise.resolve(copy);
+    });
+
+    const outcome = await previewRemoteDocument({
+      key: 'part-10b',
+      url: 'https://r2.example.com/report.pdf',
+      mimeType: 'application/pdf',
+      filename: 'report.pdf',
+    });
+
+    expect(outcome).toBe('account-changed');
+    expect(copy.deleteFile).toHaveBeenCalledTimes(1);
+    expect(fileSystem.instances).toHaveLength(0);
+    expect(registerTempFile).not.toHaveBeenCalled();
+  });
+
   it('drops the copy and skips the viewer when the account changes during the download', async () => {
     const copy = ownedCopy('file:///cache/session-file-parts/part-10-report.pdf');
     downloadRemoteFile.mockImplementation(() => {
@@ -476,6 +502,38 @@ describe('previewRemoteDocument', () => {
 
     expect(outcome).toBe('account-changed');
     expect(copy.deleteFile).toHaveBeenCalledTimes(1);
+    expect(registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the presented copy when the account changes during the handoff', async () => {
+    const copy = ownedCopy('file:///cache/session-file-parts/part-17-report.pdf');
+    downloadRemoteFile.mockResolvedValue(copy);
+
+    fileSystem.File.mockImplementationOnce(function FileAccountChangeOnPreview() {
+      return {
+        uri: copy.uri,
+        exists: true,
+        extension: '.pdf',
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => {
+          authEpoch.value += 1;
+          return Promise.resolve();
+        }),
+        write: vi.fn(),
+        copy: vi.fn(),
+        delete: vi.fn(),
+      };
+    });
+
+    const outcome = await previewRemoteDocument({
+      key: 'part-17',
+      url: 'https://r2.example.com/report.pdf',
+      mimeType: 'application/pdf',
+      filename: 'report.pdf',
+    });
+
+    expect(outcome).toBe('account-changed');
+    expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(registerTempFile).not.toHaveBeenCalled();
   });
 

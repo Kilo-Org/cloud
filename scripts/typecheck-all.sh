@@ -12,8 +12,7 @@ set -euo pipefail
 #   web         apps/web and dev
 #   storybook   apps/storybook (runs in parallel with web at full CPU concurrency)
 #   trpc        the tRPC build and the apps that compile against it
-#   packages-1  one half of the other workspace packages
-#   packages-2  the other half
+#   packages-1..4  four balanced shards of the other workspace packages
 #   packages    every other workspace package (local convenience)
 #
 # The incremental run and the groups read one selection document from
@@ -43,7 +42,7 @@ changes_only=false
 group=""
 case "${1:-}" in
   --changes-only) changes_only=true ;;
-  --group) group="${2:?--group needs web, storybook, trpc, packages-1, packages-2 or packages}" ;;
+  --group) group="${2:?--group needs web, storybook, trpc, packages-1..4 or packages}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -214,17 +213,22 @@ if [ -n "$group" ]; then
         pnpm -r --no-sort --workspace-concurrency=4 "${filters[@]}" run typecheck
       fi
       ;;
-    packages-1 | packages-2)
+    packages-1 | packages-2 | packages-3 | packages-4)
       # The partition comes from the same rule the detector and the cache key
-      # read: sorted package names dealt alternately across the two groups.
+      # read: sorted package names dealt round-robin across the four groups.
       package_group_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$group")
-      other_group="packages-2"
-      [ "$group" = "packages-2" ] && other_group="packages-1"
-      other_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$other_group")
+      other_members=""
+      for candidate in packages-1 packages-2 packages-3 packages-4; do
+        [ "$candidate" = "$group" ] && continue
+        chunk=$(node "$script_dir/affected-workspaces.mjs" --package-group "$candidate")
+        if [ -n "$chunk" ]; then
+          other_members="${other_members:+${other_members}$'\n'}${chunk}"
+        fi
+      done
       filters=()
       if [ "$full" = true ]; then
         if [ "$group" = "packages-1" ]; then
-          # Run every non-excluded workspace except packages-2 so any workspace
+          # Run every non-excluded workspace except packages-2..4 so any workspace
           # missed by static partition enumeration still typechecks in full mode.
           filters+=(
             "${workspace_typecheck_filters[@]}"

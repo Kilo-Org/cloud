@@ -851,7 +851,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('offers reasoning options for reasoning models, falling back to the upstream id', async () => {
+  it('offers no reasoning options for a reasoning model that declares none', async () => {
     const base = definition();
     const model = await modelOf(
       definition({
@@ -859,10 +859,10 @@ describe('createByokPrivateProviderDirectProvider', () => {
       })
     );
 
-    expect(model.reasoning_options?.length).toBeGreaterThan(0);
+    expect(model.reasoning_options).toBeUndefined();
   });
 
-  it("uses a model's declared reasoning options instead of the guess", async () => {
+  it("offers a model's declared reasoning options", async () => {
     const base = definition();
     const reasoning_options = [
       { type: 'effort' as const, values: ['low' as const, 'high' as const] },

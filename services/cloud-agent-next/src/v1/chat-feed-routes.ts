@@ -44,12 +44,14 @@ function requestAborted(): V1Failure {
 /**
  * A Session DO call that exceeds its Worker-side deadline or fails in transport, such as an
  * eviction mid-wait, is retryable. A request the client already cancelled is not.
+ * A long-poll can outlive its credential, so a read that waited checks it again before answering.
  */
 async function readSession<T>(
   route: ChatFeedRouteId,
   auth: V1Auth,
   scope: { deadlineAt: number; signal: AbortSignal },
-  read: () => Promise<T>
+  read: () => Promise<T>,
+  waited = false
 ): Promise<T> {
   let result: T;
   try {
@@ -64,7 +66,9 @@ async function readSession<T>(
     );
     throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
   }
-  if (auth.factory && !(await auth.revalidate())) throw unauthorized('Workflow access expired');
+  if ((auth.factory || waited) && !(await auth.revalidate())) {
+    throw unauthorized(auth.factory ? 'Workflow access expired' : 'Access expired');
+  }
   return result;
 }
 
@@ -100,7 +104,8 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
       route,
       auth,
       { deadlineAt: Date.now() + waitMs + CHAT_READ_TIMEOUT_MS, signal: c.req.raw.signal },
-      () => readChatEvents(chat.stub, { cursor, waitMs, limit: query.limit })
+      () => readChatEvents(chat.stub, { cursor, waitMs, limit: query.limit }),
+      waitMs > 0
     );
     if (result.type === 'not-found') throw refused(route, 'chat_not_found');
     return json(

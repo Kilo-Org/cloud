@@ -1,4 +1,13 @@
-import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@jest/globals';
+import {
+  describe,
+  expect,
+  it,
+  jest,
+  beforeAll,
+  beforeEach,
+  afterAll,
+  afterEach,
+} from '@jest/globals';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
@@ -248,8 +257,13 @@ const mockCreateControlTokenForRequest = jest.fn<
   (...args: Parameters<typeof createControlTokenForRequest>) => Promise<{ token: string }>
 >(async () => ({ token: 'cloud-agent-token' }));
 
+const mockVerifiedBrowserReadToken = jest.fn<(ctx: unknown) => Promise<string | null>>(
+  async () => null
+);
+
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: mockCreateControlTokenForRequest,
+  createVerifiedBrowserReadControlToken: mockVerifiedBrowserReadToken,
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
@@ -2112,6 +2126,99 @@ describe('cloudAgentNextRouter attachment forwarding', () => {
       })
     ).rejects.toThrow();
     expect(mockGenerateCloudAgentAttachmentDownloadUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('cloudAgentNextRouter personal read control token', () => {
+  const user = { id: 'user-verified-read', is_admin: false } as User;
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const readRoutes = [
+    ['getWorktreeChanges', () => mockGetWorktreeChanges],
+    ['getBackgroundActivity', () => mockGetBackgroundActivity],
+    ['getAgentBoard', () => mockGetAgentBoard],
+  ] as const;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockVerifiedBrowserReadToken.mockReset().mockResolvedValue(null);
+    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    mockComputeCloudAgentNextBalanceCheckEligibility.mockResolvedValue({
+      isFree: false,
+      hasUserByokAvailable: false,
+    });
+    mockGetSession.mockResolvedValue({ model: 'kilo/paid-model' });
+    mockGetWorktreeChanges.mockResolvedValue({ snapshot: null });
+    mockRefreshWorktreeChanges.mockResolvedValue({ status: 'offline', snapshot: null });
+    mockGetWorktreeFile.mockResolvedValue({ status: 'not_captured' });
+    mockGetBackgroundActivity.mockResolvedValue(null);
+    mockGetAgentBoard.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    mockVerifiedBrowserReadToken.mockReset().mockResolvedValue(null);
+  });
+
+  it.each(readRoutes)(
+    '%s reads with the verified browser-session token and skips the fresh mint',
+    async (procedure, readMock) => {
+      mockVerifiedBrowserReadToken.mockResolvedValue('verified-read-token');
+      const headersList = new Headers();
+
+      await createCaller({ user, headersList })[procedure]({ cloudAgentSessionId });
+
+      expect(mockVerifiedBrowserReadToken).toHaveBeenCalledWith(
+        expect.objectContaining({ user, headersList })
+      );
+      expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('verified-read-token');
+      expect(readMock()).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(readRoutes)(
+    '%s falls back to the fresh mint when the verified token is unavailable',
+    async (procedure, readMock) => {
+      const headersList = new Headers();
+
+      await createCaller({ user, headersList })[procedure]({ cloudAgentSessionId });
+
+      expect(mockVerifiedBrowserReadToken).toHaveBeenCalledTimes(1);
+      expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(user, 'cloud-agent-next', {
+        headers: headersList,
+        tokenSource: 'cloud-agent',
+      });
+      expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('cloud-agent-token');
+      expect(readMock()).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  const caller = () => createCaller({ user, headersList: new Headers() });
+
+  it.each([
+    ['refreshWorktreeChanges', () => caller().refreshWorktreeChanges({ cloudAgentSessionId })],
+    [
+      'getWorktreeFile',
+      () => caller().getWorktreeFile({ cloudAgentSessionId, path: 'file.ts', expectedRevision: 1 }),
+    ],
+    [
+      'sendMessage',
+      () =>
+        caller().sendMessage({
+          cloudAgentSessionId,
+          messageId: SEND_MESSAGE_ID,
+          payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: 'test' },
+        }),
+    ],
+  ] as const)('%s keeps the fresh control token', async (_procedure, call) => {
+    mockVerifiedBrowserReadToken.mockResolvedValue('verified-read-token');
+
+    await call();
+
+    expect(mockVerifiedBrowserReadToken).not.toHaveBeenCalled();
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalledWith('verified-read-token');
   });
 });
 

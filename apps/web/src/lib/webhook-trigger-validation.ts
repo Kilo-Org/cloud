@@ -2,7 +2,7 @@ import * as z from 'zod';
 import {
   AGENT_MODE_MAX_LENGTH,
   AGENT_MODE_PATTERN,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  MIN_WEBHOOK_SECRET_LENGTH,
   RESERVED_TRIGGER_IDS,
   TRIGGER_ID_MAX_LENGTH,
   TRIGGER_ID_MIN_CREATE_LENGTH,
@@ -11,7 +11,7 @@ import {
   normalizeTriggerId,
 } from '@kilocode/app-shared/utils';
 
-export { MIN_CREATOR_WEBHOOK_SECRET_LENGTH, RESERVED_TRIGGER_IDS, normalizeTriggerId };
+export { MIN_WEBHOOK_SECRET_LENGTH, RESERVED_TRIGGER_IDS, normalizeTriggerId };
 
 export const webhookTriggerModeSchema = z
   .string()
@@ -42,6 +42,6 @@ export const triggerIdCreateSchema = triggerIdSchema.refine(
   `Trigger ID must be at least ${TRIGGER_ID_MIN_CREATE_LENGTH} characters`
 );
 
-export const CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE = `Webhook auth secret must be at least ${MIN_CREATOR_WEBHOOK_SECRET_LENGTH} characters when running as the creator`;
+export const WEBHOOK_SECRET_LENGTH_MESSAGE = `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`;
 
 export type WebhookTriggerEditRestriction = 'creator_run' | 'role' | null;

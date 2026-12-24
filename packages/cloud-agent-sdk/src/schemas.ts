@@ -575,19 +575,21 @@ export type CreateSessionResponseV1 = z.infer<typeof createSessionResponseV1Sche
 const REMOTE_DIRECTORY_MAX_ENTRIES = 256;
 const REMOTE_DIRECTORY_MAX_STRING_LENGTH = 2_000;
 
+/**
+ * Whether a path stays below the CLI's launch directory. A CLI on Windows may separate
+ * segments with `\`, so both separators count: a leading one is a filesystem or UNC root, a
+ * drive letter is absolute, and a `..` segment climbs above the launch directory.
+ */
+function isBelowLaunchDirectory(path: string): boolean {
+  return !/^(?:[\\/]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).includes('..');
+}
+
 const remoteDirectoryEntrySchema = z
   .object({
     name: z.string().min(1).max(REMOTE_DIRECTORY_MAX_STRING_LENGTH),
-    path: z
-      .string()
-      .min(1)
-      .max(REMOTE_DIRECTORY_MAX_STRING_LENGTH)
-      // The CLI emits entry paths relative to its launch directory, so a
-      // leading `/` (filesystem root) or a `..` segment (above the launch
-      // directory) is never a valid entry.
-      .refine(value => !value.startsWith('/') && !value.split('/').includes('..'), {
-        message: 'directory path must be relative to the launch directory',
-      }),
+    path: z.string().min(1).max(REMOTE_DIRECTORY_MAX_STRING_LENGTH).refine(isBelowLaunchDirectory, {
+      message: 'directory path must be relative to the launch directory',
+    }),
   })
   .strict();
 
@@ -602,7 +604,9 @@ const remoteDirectoryEntrySchema = z
 export const listDirectoriesV1Schema = z
   .object({
     protocolVersion: z.literal(1),
-    path: z.string(),
+    path: z.string().max(REMOTE_DIRECTORY_MAX_STRING_LENGTH).refine(isBelowLaunchDirectory, {
+      message: 'listing path must be relative to the launch directory',
+    }),
     directories: z.array(remoteDirectoryEntrySchema).max(REMOTE_DIRECTORY_MAX_ENTRIES),
   })
   .strict();
@@ -957,6 +961,16 @@ export const questionRejectedDataSchema = z.object({
 });
 export type QuestionRejectedData = z.infer<typeof questionRejectedDataSchema>;
 
+// Far above what a real request carries: a pattern can be a whole shell script, and the
+// metadata of an edit holds its diff.
+const PERMISSION_MAX_NAME_LENGTH = 1_024;
+const PERMISSION_MAX_PATTERNS = 1_024;
+const PERMISSION_MAX_PATTERN_LENGTH = 256 * 1024;
+const PERMISSION_MAX_METADATA_LENGTH = 4 * 1024 * 1024;
+const permissionPatternsSchema = z
+  .array(z.string().max(PERMISSION_MAX_PATTERN_LENGTH))
+  .max(PERMISSION_MAX_PATTERNS);
+
 /**
  * A permission request as it arrives from the wire or a pending-interaction
  * replay. `id` and `permission` identify the request; `patterns`, `metadata`
@@ -964,15 +978,17 @@ export type QuestionRejectedData = z.infer<typeof questionRejectedDataSchema>;
  * decision, so each is required and kept only when it parses. A request whose
  * scope is not the declared shape fails here and is never forwarded with an
  * empty or partial scope — an approval must never be offered for a scope the
- * app could not read.
+ * app could not read. The same holds for a scope too large to show.
  */
 export const permissionAskedDataSchema = z.object({
   id: z.string().min(1),
-  permission: z.string(),
+  permission: z.string().max(PERMISSION_MAX_NAME_LENGTH),
   tool: z.object({ callID: z.string() }).optional(),
-  patterns: z.array(z.string()),
-  metadata: z.record(z.string(), z.unknown()),
-  always: z.array(z.string()),
+  patterns: permissionPatternsSchema,
+  metadata: z
+    .record(z.string(), z.unknown())
+    .refine(metadata => JSON.stringify(metadata).length <= PERMISSION_MAX_METADATA_LENGTH),
+  always: permissionPatternsSchema,
 });
 export type PermissionAskedData = z.infer<typeof permissionAskedDataSchema>;
 
@@ -1182,8 +1198,26 @@ const commandsAvailableDataBaseSchema = z.object({
   catalogStatus: slashCommandCatalogStatusSchema.optional().catch(undefined),
 });
 
+// Bounds no catalog may exceed, whatever its status claims. The wrapper keeps every skill row
+// of an `overLimit` catalog, so these are far above the per-catalog caps.
+const COMMAND_CATALOG_HARD_MAX_COMMANDS = 4_096;
+const COMMAND_CATALOG_HARD_MAX_HINTS = 256;
+const COMMAND_CATALOG_HARD_MAX_LENGTH = 4 * 1024 * 1024;
+
 export const commandsAvailableDataSchema = commandsAvailableDataBaseSchema.superRefine(
   (data, context) => {
+    if (
+      data.commands.length > COMMAND_CATALOG_HARD_MAX_COMMANDS ||
+      data.commands.some(command => command.hints.length > COMMAND_CATALOG_HARD_MAX_HINTS) ||
+      JSON.stringify(data.commands).length > COMMAND_CATALOG_HARD_MAX_LENGTH
+    ) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Catalog exceeds the absolute size limit',
+        path: ['commands'],
+      });
+      return;
+    }
     // The wrapper keeps every skill row even when the skill rows alone exceed a
     // bound, marking that catalog `overLimit`; per-catalog caps do not apply.
     if (data.catalogStatus?.overLimit === true) return;

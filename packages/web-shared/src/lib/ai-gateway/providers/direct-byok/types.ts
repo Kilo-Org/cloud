@@ -214,15 +214,15 @@ export function providerListing(listing: {
   siteUrl: string;
   headquarters: string;
   iconTreatment?: 'mono';
-  training: boolean;
-  retainsPrompts: boolean;
+  noTraining: boolean;
+  zdr: boolean;
   termsOfServiceURL: string;
   privacyPolicyURL: string;
 }): DirectByokProviderListing {
   return {
     dataPolicy: {
-      training: listing.training,
-      retainsPrompts: listing.retainsPrompts,
+      noTraining: listing.noTraining,
+      zdr: listing.zdr,
       canPublish: false,
       termsOfServiceURL: listing.termsOfServiceURL,
       privacyPolicyURL: listing.privacyPolicyURL,

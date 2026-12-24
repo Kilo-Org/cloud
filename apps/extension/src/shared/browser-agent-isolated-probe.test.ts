@@ -141,6 +141,86 @@ const sessionWith = (probe: IsolatedAgentProbe) => ({
     ),
 });
 
+/** Gives the page's `x-card` a closed root only the browser's own reader can open, and every element one visible box. */
+const closedCard = (html: string) => {
+  const roots = new Map<Node, ShadowRoot>();
+
+  return {
+    chrome: { dom: { openOrClosedShadowRoot: (node: Node) => roots.get(node) ?? null } },
+    setup: (window: JSDOM['window']): void => {
+      const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+      for (const host of window.document.querySelectorAll('x-card')) {
+        const root = host.attachShadow({ mode: 'closed' });
+
+        root.innerHTML = html;
+        roots.set(host, root);
+      }
+
+      // The test DOM has no layout of its own.
+      window.Element.prototype.getClientRects = () =>
+        [rect] as unknown as ReturnType<Element['getClientRects']>;
+    },
+  };
+};
+
+describe('what a page can hide from the isolated probe', () => {
+  it('reports the opaque origin of a sandboxed document, not the origin of its url', async () => {
+    const answer = runInPage('<p>Ad</p>', 'frame', {
+      setup: window => {
+        Object.defineProperty(window, 'origin', { configurable: true, value: 'null' });
+      },
+    });
+
+    expect(answer).toMatchObject({ origin: 'null', url: 'https://shop.example.com/cart' });
+
+    const shop = 'https://shop.example.com';
+    const { frames } = await readIsolatedFrames(
+      fakeProbe({
+        0: { frame: { origin: shop, owners: [4], parentFrameId: null, url: `${shop}/` } },
+        4: { frame: { origin: 'null', owners: [], parentFrameId: 0, url: `${shop}/ad` } },
+      })
+    );
+
+    // A grant for the shop must not reach the sandboxed frame it hosts under its own url.
+    expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
+  });
+
+  it.each([
+    ['<input id="field" autocomplete="current-password">', ['password']],
+    ['<input id="field" name="userPassword" type="text">', ['password']],
+    ['<input id="login-pwd" name="code" type="text">', ['password']],
+    ['<input id="show-password" type="checkbox">', []],
+    ['<button id="show-password">Show</button>', []],
+  ])('classifies %s', (html, kinds) => {
+    const answer = runInPage(html, 'target', { selector: 'input, button' });
+
+    expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });
+  });
+
+  it('finds hidden names and text inside a closed shadow root it can read', () => {
+    const answer = runInPage('<x-card></x-card>', 'hidden-text', {
+      ...closedCard(
+        '<button style="opacity: 0" aria-label="Ghost label"></button>' +
+          '<p style="opacity: 0">Ghost text</p><p>Shown text</p>'
+      ),
+      selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+  });
+
+  it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
+    const page = '<x-card>Slotted text<b>Slotted child</b></x-card><p>Shown text</p>';
+    const answer = runInPage(page, 'hidden-text', {
+      ...closedCard('<div style="opacity: 0"><slot></slot></div>'),
+      selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+  });
+});
+
 describe('isolated agent probe in the page', () => {
   it('names a password field as sensitive and a plain button as plain', () => {
     const page = '<form><input id="pw" type="password"><button id="go">Go</button></form>';

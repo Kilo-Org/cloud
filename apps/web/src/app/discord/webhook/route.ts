@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { NextRequest } from 'next/server';
 import { after, NextResponse } from 'next/server';
 import { InteractionType, InteractionResponseType } from 'discord-interactions';
+import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 import { verifyDiscordRequest } from '@/lib/discord/verify-request';
 import { DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
@@ -31,6 +32,7 @@ export const maxDuration = 800;
 const PROCESSING_EMOJI = '\u23f3'; // hourglass
 const COMPLETE_EMOJI = '\u2705'; // white check mark
 const MESSAGE_ACCEPTANCE_TTL_SECONDS = 900;
+const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
 
 /**
  * Discord webhook handler.
@@ -39,7 +41,13 @@ const MESSAGE_ACCEPTANCE_TTL_SECONDS = 900;
  * 2. Forwarded Gateway events (MESSAGE_CREATE from the Gateway listener)
  */
 export async function POST(request: NextRequest) {
-  const rawBody = await request.text();
+  const read = await readBoundedRequestBytes(request, MAX_WEBHOOK_BODY_BYTES);
+  if (!read.ok) {
+    return read.reason === 'too_large'
+      ? new NextResponse('Payload too large', { status: 413 })
+      : new NextResponse('Invalid request body', { status: 400 });
+  }
+  const rawBody = new TextDecoder().decode(read.bytes);
 
   // Check if this is a forwarded Gateway event (from our Gateway listener)
   const gatewayToken = request.headers.get('x-discord-gateway-token');

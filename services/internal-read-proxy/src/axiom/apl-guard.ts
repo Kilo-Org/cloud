@@ -2,6 +2,12 @@ import {
   INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
+import {
+  UNNAMED_COLUMN,
+  sensitiveDerivedNames,
+  type DerivedColumn,
+  type ExpressionToken,
+} from '../sensitive-aliases';
 import { hasCredentialPrefix } from '../upstream';
 
 type Dataset = (typeof INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS)[number];
@@ -12,6 +18,8 @@ type GuardedApl = {
   target: Dataset;
   datasets: Dataset[];
   preview: string;
+  /** Output names whose value derives from a sensitive source column. */
+  sensitiveNames: ReadonlySet<string>;
 };
 
 const BLOCKED_OPERATOR = /(?:^|-)(?:externaldata|toscalar|make-series|mv-expand)(?:-|$)/i;
@@ -46,6 +54,19 @@ const SCALAR_STAGES = {
   take: true,
   top: true,
   where: true,
+};
+/** Stages whose items can give a value a new column name. */
+const DERIVING_STAGES = {
+  distinct: true,
+  extend: true,
+  'extend-valid': true,
+  parse: true,
+  'parse-kv': true,
+  'parse-where': true,
+  project: true,
+  'project-rename': true,
+  serialize: true,
+  summarize: true,
 };
 const MAX_NESTING = 64;
 const NUMBER = /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
@@ -85,6 +106,155 @@ function lex(apl: string): { tokens: Token[]; source: string; preview: string } 
     }
   }
   return { tokens, source: source.join(''), preview: preview.join('') };
+}
+
+/** `escaped`: the field name was written with an escape, so its output spelling is uncertain. */
+type AplToken = ExpressionToken & { escaped?: boolean };
+
+/**
+ * The field a quoted index names. Reading a name whose escape stands for another character
+ * (`\u0061`, `\n`) counts as reading a sensitive one.
+ */
+function quotedField(text: string): AplToken {
+  const open = text.search(/['"]/);
+  const quote = text.charAt(open);
+  const inner = text.slice(open + 1, -1);
+  const escaped = inner.includes('\\') || inner.includes(quote);
+  if (text.slice(0, open).includes('@')) {
+    return { kind: 'name', text: inner.replaceAll(quote + quote, quote), escaped };
+  }
+  const name = /\\[a-zA-Z0-9]/.test(inner) ? 'secret' : inner.replace(/\\(.)/g, '$1');
+  return { kind: 'name', text: name, escaped };
+}
+
+/** The columns an assignment or `parse` target names; an escaped name is `UNNAMED_COLUMN`. */
+function targetNames(target: readonly AplToken[]): string[] {
+  return target.flatMap(({ kind, text, escaped }) =>
+    kind === 'name' ? [escaped ? UNNAMED_COLUMN : text] : []
+  );
+}
+
+/** Tokens as expression names: identifiers, `['field']` indexes and `column_ifexists` fields. */
+function expressionTokens(tokens: readonly Token[]): AplToken[] {
+  return tokens.map(({ kind, text }, i) => {
+    if (kind === 'syntax') return { kind: /^[a-zA-Z_$]/.test(text) ? 'name' : 'other', text };
+    const before = tokens[i - 1]?.text;
+    const isField =
+      (before === '[' && tokens[i + 1]?.text === ']') ||
+      (before === '(' && tokens[i - 2]?.text.toLowerCase() === 'column_ifexists');
+    return isField ? quotedField(text) : { kind: 'other', text: '' };
+  });
+}
+
+/** `a`, `a.b` or `['a']['b']`: the path parts, or null for any computed expression. */
+function fieldPath(tokens: readonly ExpressionToken[]): string[] | null {
+  const parts: string[] = [];
+  for (const { kind, text } of tokens) {
+    if (kind === 'name') parts.push(text);
+    else if (text !== '.' && text !== '[' && text !== ']') return null;
+  }
+  return parts;
+}
+
+function depthChange(token: ExpressionToken): number {
+  if (token.kind !== 'other') return 0;
+  if (token.text === '(' || token.text === '[' || token.text === '{') return 1;
+  return token.text === ')' || token.text === ']' || token.text === '}' ? -1 : 0;
+}
+
+/** The index of the first token outside every bracket that `matches`, or -1. */
+function topLevelIndex(
+  tokens: readonly ExpressionToken[],
+  matches: (token: ExpressionToken, index: number) => boolean
+): number {
+  let depth = 0;
+  return tokens.findIndex((token, index) => {
+    const found = depth === 0 && matches(token, index);
+    depth += depthChange(token);
+    return found;
+  });
+}
+
+function isAssignment(tokens: readonly ExpressionToken[], index: number): boolean {
+  if (tokens[index]?.text !== '=') return false;
+  const before = tokens[index - 1]?.text ?? '';
+  const after = tokens[index + 1]?.text ?? '';
+  return !['=', '!', '<', '>'].includes(before) && after !== '=' && after !== '~';
+}
+
+function derivedItem(item: readonly AplToken[], isAggregate: boolean): DerivedColumn | null {
+  const assignment = topLevelIndex(item, (_token, index) => isAssignment(item, index));
+  if (assignment !== -1) {
+    const target = item.slice(0, assignment);
+    const path = fieldPath(target);
+    let names = targetNames(target);
+    if (names.length === 0) names = [UNNAMED_COLUMN];
+    // `(a, b) = f()` names several columns; a plain target names one, possibly dotted.
+    else if (path !== null && !names.includes(UNNAMED_COLUMN)) names = [path.join('.')];
+    return { names, expression: item.slice(assignment + 1) };
+  }
+  if (item.some(token => token.escaped)) return { names: [UNNAMED_COLUMN], expression: item };
+  if (fieldPath(item) !== null) return null;
+  // `max(field)` is output as `max_field`, which still names its source.
+  const isNamedAggregate =
+    isAggregate &&
+    item[0]?.kind === 'name' &&
+    item[1]?.text === '(' &&
+    item.at(-1)?.text === ')' &&
+    fieldPath(item.slice(2, -1)) !== null;
+  return isNamedAggregate ? null : { names: [UNNAMED_COLUMN], expression: item };
+}
+
+/** Every column each pipeline stage derives, at any nesting depth. */
+function derivedColumns(tokens: readonly AplToken[]): DerivedColumn[] {
+  const columns: DerivedColumn[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].text !== '|') continue;
+    const stage = tokens[i + 1]?.text.toLowerCase();
+    if (stage === undefined || !Object.hasOwn(DERIVING_STAGES, stage)) continue;
+    const args: AplToken[] = [];
+    let depth = 0;
+    for (let j = i + 2; j < tokens.length; j += 1) {
+      const change = depthChange(tokens[j]);
+      if (depth === 0 && (tokens[j].text === '|' || change === -1)) break;
+      depth += change;
+      args.push(tokens[j]);
+    }
+    if (stage.startsWith('parse')) {
+      // `parse source with … name …` and `parse-kv source as (name: type, …)`.
+      const separator = stage === 'parse-kv' ? 'as' : 'with';
+      const at = topLevelIndex(args, ({ text }) => text.toLowerCase() === separator);
+      columns.push(
+        at === -1
+          ? { names: [UNNAMED_COLUMN], expression: args }
+          : {
+              names: targetNames(args.slice(at + 1)),
+              expression: args.slice(0, at),
+            }
+      );
+      continue;
+    }
+    let item: AplToken[] = [];
+    let isAggregate = stage === 'summarize';
+    depth = 0;
+    const endItem = (): void => {
+      const column = item.length === 0 ? null : derivedItem(item, isAggregate);
+      if (column !== null) columns.push(column);
+      item = [];
+    };
+    for (const token of args) {
+      const startsGroups = depth === 0 && isAggregate && token.text.toLowerCase() === 'by';
+      if (startsGroups || (depth === 0 && token.text === ',')) {
+        endItem();
+        if (startsGroups) isAggregate = false;
+        continue;
+      }
+      depth += depthChange(token);
+      item.push(token);
+    }
+    endItem();
+  }
+  return columns;
 }
 
 // A source is either a literal allowed dataset or a nested pipeline that starts from one.
@@ -265,10 +435,19 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
         : 'APL must be one pipeline over explicitly allowed datasets and supported operators',
     };
   }
+  const sensitiveNames = sensitiveDerivedNames(derivedColumns(expressionTokens(lexed.tokens)));
+  // Redaction matches output names, and only the upstream decides an unaliased expression's name.
+  if (sensitiveNames.has(UNNAMED_COLUMN)) {
+    return {
+      status: 'invalid_request',
+      message: 'APL must give every expression over a sensitive field an explicit alias',
+    };
+  }
   return {
     status: 'ok',
     apl: `${lexed.source}\n| take ${maxRows + 1}`,
     ...sources,
     preview: lexed.preview,
+    sensitiveNames,
   };
 }

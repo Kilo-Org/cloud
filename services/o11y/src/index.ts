@@ -1,3 +1,4 @@
+import { classifyBindingCaller } from '@kilocode/worker-utils/binding-caller';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { RESOURCE_METADATA_PATH, protectedResourceMetadata } from './admin-middleware';
@@ -22,6 +23,25 @@ app.get(RESOURCE_METADATA_PATH, c => protectedResourceMetadata(c.env) ?? c.notFo
 registerApiMetricsRoutes(app);
 registerAlertingConfigRoutes(app);
 
+let warnedUnnamedCaller = false;
+
+/**
+ * Only session-ingest writes session metrics. During the rollout a binding with no caller is still
+ * admitted, because the deployed session-ingest sends none; once its named binding is live
+ * everywhere, the unnamed case must be refused too.
+ */
+function assertSessionMetricsCaller(props: unknown): void {
+  const caller = classifyBindingCaller(props, ['session-ingest']);
+  if (caller === 'refused') {
+    console.warn(JSON.stringify({ event: 'o11y.session_metrics.caller_refused' }));
+    throw new Error('Session metrics caller is not allowed');
+  }
+  if (caller === 'unnamed' && !warnedUnnamedCaller) {
+    warnedUnnamedCaller = true;
+    console.warn(JSON.stringify({ event: 'o11y.session_metrics.unnamed_caller' }));
+  }
+}
+
 export default class extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
     return app.fetch(request, this.env, this.ctx);
@@ -44,6 +64,7 @@ export default class extends WorkerEntrypoint<Env> {
 
   /** RPC method called by session-ingest via service binding. */
   async ingestSessionMetrics(params: SessionMetricsParamsInput): Promise<void> {
+    assertSessionMetricsCaller(this.ctx.props);
     const parsed = SessionMetricsParamsSchema.parse(params);
     writeSessionMetricsDataPoint(parsed, this.env, promise => this.ctx.waitUntil(promise));
   }

@@ -19,6 +19,7 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => {
   return { ...actual, revokeWebSessions: jest.fn(actual.revokeWebSessions) };
 });
 
+import { inspect } from 'node:util';
 import { NextRequest } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
 import type jwt from 'jsonwebtoken';
@@ -406,6 +407,8 @@ describe('POST /api/auth/apple-notifications', () => {
     mockRevokeWebSessions.mockRejectedValueOnce(
       Object.assign(new Error(`Failed query: update users...\nparams: ${SUB},old-web-pepper`), {
         name: 'DrizzleQueryError',
+        query: 'update users set pepper = $2 where sub = $1',
+        params: [SUB, 'old-web-pepper'],
         cause: Object.assign(new Error('Key contains private account data'), { code: '23505' }),
       })
     );
@@ -413,7 +416,10 @@ describe('POST /api/auth/apple-notifications', () => {
     const response = await POST(applePost());
 
     expect(response.status).toBe(500);
-    expect(mockCaptureException).toHaveBeenCalled();
+    const reported = inspect(mockCaptureException.mock.calls, { depth: null, showHidden: true });
+    expect(reported).toContain('Failed query: update users set pepper');
+    expect(reported).not.toContain(SUB);
+    expect(reported).not.toContain('old-web-pepper');
     expect(logExceptInTest).toHaveBeenCalledWith('Apple notification error', {
       errorName: 'DrizzleQueryError',
       code: '23505',

@@ -109,6 +109,29 @@ describe('listDirectoriesOnConnection', () => {
     });
   });
 
+  it.each(['C:\\Users', 'c:/Users', '\\\\host\\share', '\\Windows', 'src\\..\\..\\etc'])(
+    'classifies the Windows root or parent path %s as invalid in either position',
+    path => {
+      const listing = { protocolVersion: 1, path: '', directories: [{ name: 'x', path: 'src' }] };
+      expect(listDirectoriesV1Schema.safeParse(listing).success).toBe(true);
+      expect(listDirectoriesV1Schema.safeParse({ ...listing, path }).success).toBe(false);
+      expect(
+        listDirectoriesV1Schema.safeParse({ ...listing, directories: [{ name: 'x', path }] })
+          .success
+      ).toBe(false);
+    }
+  );
+
+  it('accepts a relative path with Windows separators', () => {
+    expect(
+      listDirectoriesV1Schema.safeParse({
+        protocolVersion: 1,
+        path: 'src',
+        directories: [{ name: 'app', path: 'src\\app' }],
+      }).success
+    ).toBe(true);
+  });
+
   it('classifies an old-CLI unknown command as unsupported', async () => {
     const connection = makeFakeConnection();
     connection.sendCommandToConnection.mockRejectedValue(

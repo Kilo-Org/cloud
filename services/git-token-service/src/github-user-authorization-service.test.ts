@@ -180,6 +180,7 @@ vi.mock('@kilocode/db/client', () => ({
   },
 }));
 
+import { clearGitHubKmsDekCache } from './github-app-credential-lifecycle.js';
 import {
   GitHubUserAuthorizationService,
   clearGitHubRepoPushPermissionCache,
@@ -1983,6 +1984,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     database.accountConditions = [];
     vi.restoreAllMocks();
     clearGitHubRepoPushPermissionCache();
+    clearGitHubKmsDekCache();
   });
 
   function providerFetch() {
@@ -2000,6 +2002,29 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
 
   const tokenRequests = (fetchMock: ReturnType<typeof providerFetch>) =>
     fetchMock.mock.calls.filter(([input]) => String(input) === TOKEN_URL);
+
+  it('reuses an unwrapped KMS DEK across per-request services for an unchanged row', async () => {
+    const kms = fakeKmsBinding();
+    database.rows = [
+      {
+        ...makeRow(),
+        access_token_encrypted: await kms.seal('access-payload', aad('access')),
+        refresh_token_encrypted: await kms.seal('refresh-payload', aad('refresh')),
+      },
+    ];
+    const fetchMock = providerFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const env = { KMS_GCP: kms.binding };
+
+    await expect(
+      makeService(env).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-payload' });
+    await expect(
+      makeService(env).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' })
+    ).resolves.toMatchObject({ selected: true, token: 'access-payload' });
+
+    expect(kms.calls.filter(call => call.url.endsWith(':decrypt'))).toHaveLength(1);
+  });
 
   it.each([403, 503])(
     'never claims the lease or spends the refresh token when the Cloud KMS pre-wrap fails with %s',

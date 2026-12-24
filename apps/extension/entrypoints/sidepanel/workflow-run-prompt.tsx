@@ -24,16 +24,17 @@ export const WorkflowRunPrompt = ({
   onRun: (input: Record<string, string>) => void;
   params: readonly AgentWorkflowParam[];
 }): JSX.Element => {
-  const [values, setValues] = useState<Record<string, string>>({});
+  // A param name is free text, so a Map keeps names such as `constructor` from reading Object.prototype.
+  const [values, setValues] = useState<ReadonlyMap<string, string>>(new Map());
   const missingRequired = params.some(
-    param => param.required === true && (values[param.name] ?? '').trim() === ''
+    param => param.required === true && (values.get(param.name) ?? '').trim() === ''
   );
 
   const submit = (): void => {
     onRun(
       Object.fromEntries(
         params.flatMap(param => {
-          const raw = (values[param.name] ?? '').trim();
+          const raw = (values.get(param.name) ?? '').trim();
           return raw === '' ? [] : [[param.name, raw]];
         })
       )
@@ -59,10 +60,10 @@ export const WorkflowRunPrompt = ({
               className="type-body h-8 rounded-md border border-border bg-surface-background px-2 text-foreground placeholder:text-foreground-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
               onChange={event => {
                 const { value } = event.target;
-                setValues(current => ({ ...current, [param.name]: value }));
+                setValues(current => new Map(current).set(param.name, value));
               }}
               placeholder={param.example ?? ''}
-              value={values[param.name] ?? ''}
+              value={values.get(param.name) ?? ''}
             />
           </label>
         ))}

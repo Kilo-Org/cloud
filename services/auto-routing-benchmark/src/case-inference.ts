@@ -49,11 +49,13 @@ import {
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { Context, Hono } from 'hono';
 import * as z from 'zod';
 import { GOVERNED_ROUTE_TABLE, authMiddleware } from './auth';
+import { formatError } from './error-log';
 import type { HonoEnv } from './hono-env';
 import { verifyCaseInferenceCapability } from './case-inference-capability';
 import {
@@ -387,9 +389,14 @@ export async function readRequestBody(
   const declared = request.headers.get('content-length');
   if (declared !== null && Number(declared) > CASE_INFERENCE_BODY_MAX_BYTES)
     return { ok: false, response: failure('body_too_large', 'Case request body is too large.') };
-  const body = await request.text();
-  if (body.length > CASE_INFERENCE_BODY_MAX_BYTES)
+  // The declared length can be absent or wrong, so the bytes are counted as they arrive.
+  const read =
+    request.body === null
+      ? null
+      : await readBoundedStream(request.body, CASE_INFERENCE_BODY_MAX_BYTES);
+  if (read !== null && !read.ok)
     return { ok: false, response: failure('body_too_large', 'Case request body is too large.') };
+  const body = read === null ? '' : new TextDecoder().decode(read.bytes);
   if (body.length === 0)
     return { ok: false, response: failure('invalid_body', 'Case request body is empty.') };
   let parsed: unknown;
@@ -656,7 +663,7 @@ export async function handleCaseInference(
         JSON.stringify({
           event: 'benchmark_case_limit_terminalize_failed',
           caseId: invocation.caseId,
-          error: error instanceof Error ? error.message : 'unknown',
+          error: formatError(error).error,
         })
       );
     }
@@ -856,7 +863,7 @@ export async function handleCaseInference(
           JSON.stringify({
             event: 'benchmark_case_inference_failed',
             caseId: invocation.caseId,
-            error: error instanceof Error ? error.message : 'unknown',
+            error: formatError(error).error,
           })
         );
         // The gateway call itself did not complete, so admission is unknown: no provider call is
@@ -1385,7 +1392,7 @@ export async function createCaseInferenceDeps(
         console.warn(
           JSON.stringify({
             event: 'benchmark_case_payer_reconcile_failed',
-            error: error instanceof Error ? error.message : 'unknown',
+            error: formatError(error).error,
           })
         );
       }
@@ -1407,7 +1414,7 @@ export async function createCaseInferenceDeps(
       console.warn(
         JSON.stringify({
           event: 'benchmark_case_payer_reconcile_failed',
-          error: error instanceof Error ? error.message : 'unknown',
+          error: formatError(error).error,
         })
       );
     });

@@ -71,6 +71,28 @@ export function isSameOriginSubmission(request: Request): boolean {
 }
 
 /**
+ * Whether a state-changing request could be a cross-site forgery of the browser
+ * session. For a route that admits both a session cookie and a bearer: a request
+ * without an `Authorization` header can only authenticate by cookie, so it must
+ * come from the app origin. A bearer client (CLI, extension, mobile) sends no
+ * browser signals and is exempt; a cross-site page cannot attach that header
+ * without a CORS preflight these routes never grant.
+ */
+export function isForgeableCookieSubmission(request: Request): boolean {
+  return !request.headers.has('authorization') && !isSameOriginSubmission(request);
+}
+
+/**
+ * Whether a browser states that this submission comes from another origin. For
+ * an anonymous route native clients call: a request that carries neither
+ * `Origin` nor `Sec-Fetch-Site` is not a browser submission and is not refused.
+ */
+export function isDeclaredCrossOriginSubmission(request: Request): boolean {
+  const declaresOrigin = request.headers.has('origin') || request.headers.has('sec-fetch-site');
+  return declaresOrigin && !isSameOriginSubmission(request);
+}
+
+/**
  * Whether a top-level navigation was started by the app itself, or is a
  * deliberate direct navigation (a typed URL or a bookmark).
  *

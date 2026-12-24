@@ -12,6 +12,7 @@ import {
   getAutoRoutingMode,
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   KILO_API_UTS_SCOPES,
@@ -31,6 +32,8 @@ import {
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { User } from '@kilocode/db/schema';
+
+const MAX_MODE_BODY_BYTES = 4 * 1024;
 
 function workerResultResponse(result: { status: number; body: unknown }): NextResponse {
   if (result.status >= 400) {
@@ -201,8 +204,12 @@ async function setMode(
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
-  } catch {
+    rawBody = await readBoundedJson(request, MAX_MODE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+  }
+  if (rawBody === undefined) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 

@@ -15,9 +15,13 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
+
+const MAX_UPLOAD_REQUEST_BODY_BYTES = 16 * 1024;
 
 const BodySchema = z.object({
   session_id: z.uuid(),
@@ -86,6 +90,10 @@ function organizationUploadAccessContext(
 }
 
 export async function POST(request: NextRequest) {
+  if (isForgeableCookieSubmission(request)) {
+    return NextResponse.json({ error: 'Cross-origin request refused' }, { status: 403 });
+  }
+
   const signedOrganizationId = await utsSignedOrganizationId(request.headers.get('authorization'));
   const auth = await getUserFromAuth({
     adminOnly: false,
@@ -101,8 +109,12 @@ export async function POST(request: NextRequest) {
 
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readBoundedJson(request, MAX_UPLOAD_REQUEST_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+  }
+  if (body === undefined) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 

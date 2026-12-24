@@ -149,6 +149,45 @@ function parseDiagramMessage(data: string) {
   }
 }
 
+/** iOS reports the cache through its `/private` symlink alias, so at most one
+ * leading `/private` segment may differ between the page's two spellings. */
+function withoutPrivatePrefix(pathname: string): string {
+  return pathname.startsWith('/private/') ? pathname.slice('/private'.length) : pathname;
+}
+
+/** Only the prepared host page itself may load. Query strings and fragments are
+ * rejected outright because Android's file access resolves them against a local
+ * path (a suffix check lets an arbitrary file carry the page name as a query),
+ * and every other local path, host, or scheme is outside the page. */
+function parseLocalFileUrl(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    const allowed =
+      url.protocol === 'file:' && url.host === '' && url.search === '' && url.hash === '';
+    return allowed ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedMermaidNavigation(requestUrl: string, pageUri: string): boolean {
+  if (requestUrl.includes('?') || requestUrl.includes('#')) {
+    return false;
+  }
+  const request = parseLocalFileUrl(requestUrl);
+  const page = parseLocalFileUrl(pageUri);
+  if (request === null || page === null) {
+    return false;
+  }
+  if (request.pathname === page.pathname) {
+    return true;
+  }
+  return (
+    Platform.OS === 'ios' &&
+    withoutPrivatePrefix(request.pathname) === withoutPrivatePrefix(page.pathname)
+  );
+}
+
 /**
  * A ```mermaid fence drawn as a diagram in a WebView. A load or parse failure
  * falls back to the fence's source as a code block, so the text never disappears.
@@ -284,11 +323,9 @@ export function MarkdownMermaid({
           allowFileAccess={Platform.OS === 'android'}
           allowingReadAccessToURL={host.directoryUri}
           scrollEnabled={false}
-          // Only the host page itself may load; every tap stays in the app. The
-          // page is matched by name because iOS can report the cache path
-          // through its `/private` alias.
+          // Only the host page itself may load; every tap stays in the app.
           onShouldStartLoadWithRequest={request =>
-            request.url.startsWith('file://') && request.url.endsWith(`/${PAGE_FILE_NAME}`)
+            isAllowedMermaidNavigation(request.url, host.pageUri)
           }
           onLoadStart={() => {
             loadedSource.current = null;

@@ -9,7 +9,12 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { streamIndexedChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
+import { BoundedJsonTooLargeError, readBoundedFormData } from '@/lib/auth/bounded-json';
+import {
+  MAX_UPLOAD_SIZE_BYTES,
+  streamIndexedChunks,
+  type ChunkMetadata,
+} from '@/lib/managed-index-chunking';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -27,6 +32,9 @@ import {
 import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 const BATCH_SIZE = 4;
+/** One indexable file plus its metadata fields and multipart framing. */
+const MAX_UPSERT_BODY_BYTES = MAX_UPLOAD_SIZE_BYTES + 64 * 1024;
+const UPSERT_BODY_DEADLINE_MS = 60_000;
 
 const FormDataSchema = z.object({
   file: z.instanceof(File, { message: 'file must be a File object' }),
@@ -43,6 +51,13 @@ const FormDataSchema = z.object({
 
 type ErrorResponse = { error: string; message?: string };
 type SuccessResponse = { success: true; chunksProcessed: number };
+
+function fileTooLargeResponse(): NextResponse<ErrorResponse> {
+  return NextResponse.json(
+    { error: 'File too large', message: 'File size exceeds maximum allowed size of 1MB' },
+    { status: 413 }
+  );
+}
 
 /**
  * PUT /api/code-indexing/upsert-by-file
@@ -86,9 +101,14 @@ export async function PUT(
   try {
     let formData: FormData | undefined;
     try {
-      formData = await request.formData();
+      formData = await readBoundedFormData(request, MAX_UPSERT_BODY_BYTES, {
+        deadlineMs: UPSERT_BODY_DEADLINE_MS,
+      });
     } catch (e) {
-      console.warn('Unabled to parse form data', e);
+      if (!(e instanceof BoundedJsonTooLargeError)) throw e;
+      return fileTooLargeResponse();
+    }
+    if (formData === undefined) {
       return NextResponse.json(
         { error: 'Invalid form data', message: 'Unable to parse form data' },
         { status: 400 }
@@ -119,6 +139,9 @@ export async function PUT(
     }
 
     const { file, projectId, filePath, fileHash, gitBranch, isBaseBranch } = validationResult.data;
+    // The file size bounds the chunk count, and it is checked before the existing chunks of this
+    // file are deleted: a refused upload leaves the index as it was.
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) return fileTooLargeResponse();
     if (
       auth.userBearerFamily === 'uts' &&
       (validationResult.data.organizationId || '').toLowerCase() !==

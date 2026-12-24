@@ -48,6 +48,15 @@ describe('Sentry request contracts', () => {
     }
   });
 
+  it.each([0x1c, 0x1d, 0x1e, 0x1f, 0x85, 0xa0, 0x2028])(
+    'refuses the separator U+%s that can hide a second key',
+    codePoint => {
+      const separator = String.fromCodePoint(codePoint);
+      expect(isAllowedSentryQuery(`level:error${separator}user.email:a`)).toBe(false);
+      expect(isAllowedSentryQuery(`level:"error${separator}"`)).toBe(false);
+    }
+  );
+
   it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
     for (const query of [
       '',

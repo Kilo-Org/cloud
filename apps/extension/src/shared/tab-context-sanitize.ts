@@ -5,6 +5,8 @@ export const sanitizeTabContextUrl = (url: string): string => {
   try {
     const parsedUrl = new URL(url);
 
+    parsedUrl.username = '';
+    parsedUrl.password = '';
     parsedUrl.search = '';
     parsedUrl.hash = '';
 

@@ -1,11 +1,20 @@
 import { Hono, type Context } from 'hono';
 import type { HonoContext } from '../index';
+import {
+  TRIGGER_ID_MAX_LENGTH,
+  TRIGGER_ID_PATTERN,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { MAX_PAYLOAD_SIZE } from '../util/constants';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { compareWebhookSecret } from '../util/webhook-auth';
 import { decodeUserIdFromPath } from '@kilocode/worker-utils/user-id-encoding';
+
+const RATE_LIMIT_PERIOD_SECONDS = 60;
+
+/** Owner IDs look like a UUID or `oauth/<provider>:<id>`; this only refuses what neither could be. */
+const OWNER_ID_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
 const inbound = new Hono<HonoContext>();
 
@@ -34,6 +43,23 @@ async function handleWebhookCapture(
   namespace: string,
   triggerId: string
 ) {
+  // `/inbound` is public: every check here runs before a Durable Object is addressed.
+  const ownerId = namespace.slice(namespace.indexOf('/') + 1);
+  if (
+    !OWNER_ID_PATTERN.test(ownerId) ||
+    triggerId.length > TRIGGER_ID_MAX_LENGTH ||
+    !TRIGGER_ID_PATTERN.test(triggerId)
+  ) {
+    return c.json(resError('Trigger not found'), 404);
+  }
+
+  if (await isRateLimited(c.env, c.req.header('CF-Connecting-IP') ?? 'unknown', doKey)) {
+    logger.warn('Inbound webhook rate limited', { namespace, triggerId });
+    return c.json(resError('Too many requests'), 429, {
+      'Retry-After': String(RATE_LIMIT_PERIOD_SECONDS),
+    });
+  }
+
   const contentType = c.req.header('Content-Type') ?? '';
   if (isUnsupportedContentType(contentType)) {
     return c.json(resError('Unsupported content type'), 415);
@@ -156,6 +182,18 @@ async function handleWebhookCapture(
     });
     return c.json(resError('Internal server error'), 500);
   }
+}
+
+/**
+ * Bounds how fast one address can probe for triggers and guess one trigger's secret. The trigger
+ * limit is per address: a limit shared by all senders would let a stranger who knows the public URL
+ * spend it and block the real sender.
+ */
+async function isRateLimited(env: Env, address: string, doKey: string): Promise<boolean> {
+  const sender = await env.INBOUND_SENDER_RATE_LIMITER.limit({ key: address });
+  if (!sender.success) return true;
+  const trigger = await env.INBOUND_TRIGGER_RATE_LIMITER.limit({ key: `${address}|${doKey}` });
+  return !trigger.success;
 }
 
 function buildDOKey(namespace: string, triggerId: string): string {

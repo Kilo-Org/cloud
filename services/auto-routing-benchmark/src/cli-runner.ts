@@ -16,6 +16,7 @@ import type { PaidExecutionKey } from './scheduler';
 import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
+import { formatError } from './error-log';
 
 export const BenchmarkCaseStopSchema = z.object({
   reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
@@ -282,9 +283,11 @@ export function isKilledBeforeEventsResult(
  * The diagnostic names the model without its vendor prefix.
  */
 export function isUnsupportedModelResult(
-  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut'>,
+  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'>,
   requestedModel: string
 ): boolean {
+  // Once inference was attempted, stderr can repeat text the measured provider chose.
+  if (result.inferenceAttempted === true) return false;
   if (result.text.length > 0 || (result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
   const model = /(?:^|\n)\s*(?:Error:\s*)?Unsupported model:?\s*(\S+)/i
@@ -317,6 +320,31 @@ export function isExactModelUnavailableResult(
     diagnostic
   )?.[1];
   return model === requestedModel || model === `kilo/${requestedModel}`;
+}
+
+const STORED_ERROR_MAX_LENGTH = 500;
+const PROVIDER_ERROR_PREFIX = 'Provider error after inference: ';
+
+/**
+ * The error text a failed case stores. A stored row keeps no trace of whether inference was
+ * attempted, and the unavailable-model repair later classifies this text on its own. Provider text
+ * that would read there as a CLI lookup failure is therefore stored as one prefixed line, which
+ * that classification never matches.
+ */
+export function recordedCaseError(
+  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'>,
+  requestedModel: string
+): string {
+  const error = result.stderrTail.slice(0, STORED_ERROR_MAX_LENGTH);
+  const { text, costUsd, timedOut } = result;
+  if (
+    result.inferenceAttempted !== true ||
+    !isExactModelUnavailableResult({ text, costUsd, timedOut, stderrTail: error }, requestedModel)
+  ) {
+    return error;
+  }
+  const line = stripVTControlCharacters(error).replace(/\s+/g, ' ').trim();
+  return `${PROVIDER_ERROR_PREFIX}${line}`.slice(0, STORED_ERROR_MAX_LENGTH);
 }
 
 export type ContainerRunResponse = {
@@ -962,7 +990,7 @@ export async function checkPaidCaseAdmission(
         rep: generation.rep,
         caseId: generation.caseId,
         attemptStartedAt: generation.attemptStartedAt,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     return { live: false, reason: 'ledger_unavailable' };

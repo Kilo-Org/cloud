@@ -2,8 +2,11 @@ import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types'
 import { TRPCError } from '@trpc/server';
 import { lockProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
+import { MAX_OWNER_REPO_BINDINGS } from './contracts/profiles';
 import {
   upsertBinding,
+  countBindings,
+  lockOwnerBindings,
   findBinding,
   deleteBindingForRepo,
   selectBindingsWithProfiles,
@@ -19,7 +22,9 @@ type RepoBinding = {
 
 /**
  * Bind an environment profile to a repository. Locks the profile row before the
- * insert so a concurrent profile delete cannot cascade the new binding.
+ * insert so a concurrent profile delete cannot cascade the new binding. A new
+ * binding past the owner's limit is refused; an existing one can always move to
+ * another profile.
  */
 export async function bindProfileToRepo(
   db: ProfileDatabase,
@@ -29,8 +34,19 @@ export async function bindProfileToRepo(
   profileId: string
 ): Promise<void> {
   await withProfileTransaction(db, async tx => {
+    const repo = canonicalRepoFullName(repoFullName);
     await lockProfileOwnership(tx, profileId, owner);
-    await upsertBinding(tx, owner, canonicalRepoFullName(repoFullName), platform, profileId);
+    await lockOwnerBindings(tx, owner);
+    if (
+      !(await findBinding(tx, owner, repo, platform)) &&
+      (await countBindings(tx, owner)) >= MAX_OWNER_REPO_BINDINGS
+    ) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: `Repository bindings are limited to ${MAX_OWNER_REPO_BINDINGS} per user or organization`,
+      });
+    }
+    await upsertBinding(tx, owner, repo, platform, profileId);
   });
 }
 

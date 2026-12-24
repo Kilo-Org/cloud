@@ -5,6 +5,25 @@ function sse(type: string, payload: Record<string, unknown>): string {
   return `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`;
 }
 
+describe('probe reply parser — usage counts', () => {
+  it.each([-100, 1.5])('takes no usage from an event reporting %s tokens', tokens => {
+    const reply = parseProbeStream(
+      'responses',
+      sse('response.completed', {
+        response: {
+          id: 'resp_1',
+          status: 'completed',
+          output: [],
+          usage: { input_tokens: tokens, output_tokens: 8, cost: 0.001 },
+        },
+      })
+    );
+    expect(reply.inputTokens).toBeNull();
+    expect(reply.outputTokens).toBeNull();
+    expect(reply.costUsd).toBeNull();
+  });
+});
+
 describe('probe reply parser — Responses', () => {
   it('counts one function call once across its added, delta and done events', () => {
     const args = JSON.stringify({ command: 'node scripts/verify.js', description: 'Verify' });

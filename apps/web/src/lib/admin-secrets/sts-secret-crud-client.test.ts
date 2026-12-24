@@ -1,5 +1,9 @@
 import { setImmediate } from 'node:timers/promises';
-import { STS_SECRET_CRUD_APPROVE_PATH } from '@kilocode/sts-contracts';
+import {
+  STS_SECRET_CRUD_APPROVE_PATH,
+  STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+  STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+} from '@kilocode/sts-contracts';
 
 const mockMintAccountToken = jest.fn();
 const mockWorkloadToken = jest.fn();
@@ -142,6 +146,37 @@ describe('callStsSecretCrud staff token mint failures', () => {
       result: { status: 'unavailable', retryAfterSeconds: 30 },
     });
     expect(mockMintAccountToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('callStsSecretCrud blind-write binding', () => {
+  beforeEach(() => {
+    mockMintAccountToken.mockReset().mockResolvedValue({ kind: 'issued', token: 'staff-token' });
+    mockWorkloadToken.mockReset().mockResolvedValue('workload-token');
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ status: 'ok' }));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('mints the staff token for the exact write target, and omits it when not provided', async () => {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const secretCrudWrite = { request_id: requestId, value_sha256: 'a'.repeat(64) };
+
+    await callStsSecretCrud(
+      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+      { requestId, value: 'blind-value' },
+      { ctx: operator, secretCrudWrite }
+    );
+    await callStsSecretCrud(STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId }, { ctx: operator });
+
+    expect(mockMintAccountToken).toHaveBeenCalledTimes(2);
+    expect(mockMintAccountToken.mock.calls[0]?.[0].target).toEqual({
+      scope: 'sts:secret-crud',
+      secretCrudWrite,
+    });
+    expect(mockMintAccountToken.mock.calls[1]?.[0].target).not.toHaveProperty('secretCrudWrite');
   });
 });
 

@@ -3,6 +3,7 @@ import {
   nextUtsSocketAlarm,
   recheckUtsSockets,
   revalidateUtsSocket,
+  UTS_SOCKET_RETRY_CLOSE_CODE,
   utsSocketAuthorizationExpired,
   utsSocketHeaderState,
   utsSocketLiveness,
@@ -29,6 +30,24 @@ import {
 const STATUS_SOCKET = 'sandbox-status';
 
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
+
+/** The end of a viewer socket that has no UTS session to recheck, or null. */
+function viewerExpiresAt(attachment: unknown): number | null {
+  return typeof attachment === 'object' &&
+    attachment !== null &&
+    'viewerExpiresAt' in attachment &&
+    typeof attachment.viewerExpiresAt === 'number'
+    ? attachment.viewerExpiresAt
+    : null;
+}
+
+/** Closes a viewer socket past its end, so the viewer reconnects and is authorized again. */
+function closeExpiredViewer(socket: WebSocket, attachment: unknown): boolean {
+  const expiresAt = viewerExpiresAt(attachment);
+  if (expiresAt === null || expiresAt > Date.now()) return false;
+  closeWebSocketQuietly(socket, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
+  return true;
+}
 
 /** What a status snapshot reads besides storage. Each is read when a snapshot is built. */
 type StatusReads = {
@@ -89,6 +108,7 @@ export function createStatusSockets(
    * closes the socket.
    */
   const mayReceive = (socket: WebSocket, attachment: Record<string, unknown>): boolean => {
+    if (closeExpiredViewer(socket, attachment)) return false;
     if (!('utsSid' in attachment)) return true;
     const parsedState = utsSocketLivenessSchema.safeParse(attachment);
     if (!parsedState.success) {
@@ -148,12 +168,24 @@ export function createStatusSockets(
       );
     },
     /** When the next status socket owes a UTS recheck or expires, or null. */
-    alarmAt: (): number | null => nextUtsSocketAlarm(ctx.getWebSockets(STATUS_SOCKET)),
-    /** Rechecks every status socket whose UTS recheck is due. */
-    recheck: (): Promise<void> =>
-      recheckUtsSockets(ctx.getWebSockets(STATUS_SOCKET), record =>
+    alarmAt(): number | null {
+      const sockets = ctx.getWebSockets(STATUS_SOCKET);
+      const times = [
+        nextUtsSocketAlarm(sockets),
+        ...sockets
+          .filter(socket => socket.readyState === WebSocket.OPEN)
+          .map(socket => viewerExpiresAt(socket.deserializeAttachment())),
+      ].filter(at => at !== null);
+      return times.length === 0 ? null : Math.min(...times);
+    },
+    /** Rechecks every status socket whose UTS recheck is due and closes the expired ones. */
+    async recheck(): Promise<void> {
+      const sockets = ctx.getWebSockets(STATUS_SOCKET);
+      for (const socket of sockets) closeExpiredViewer(socket, socket.deserializeAttachment());
+      await recheckUtsSockets(sockets, record =>
         checkUtsSocketRevocation(reads.env(), promise => ctx.waitUntil(promise), record)
-      ),
+      );
+    },
     snapshot,
     /** Sends `state`'s snapshot to every status socket that may receive it. */
     broadcast(state: AllocationState): void {
@@ -199,8 +231,8 @@ export function createStatusSockets(
     },
     /**
      * Accepts a status socket for a viewer the caller authorized and sends it `allocation`'s
-     * snapshot. A socket with a UTS session runs `arm` once accepted, so the alarm covers its
-     * recheck; a failed `arm` closes the socket and throws.
+     * snapshot. A socket with a UTS session or an end runs `arm` once accepted, so the alarm
+     * covers it; a failed `arm` closes the socket and throws.
      */
     async open(
       input: {
@@ -208,6 +240,8 @@ export function createStatusSockets(
         identity: WorkspaceSnapshotIdentity | null;
         headers: Headers;
         allocation: AllocationState;
+        /** Set by the Session DO for a viewer without a UTS session. */
+        viewerExpiresAt?: number;
       },
       arm: () => Promise<void>
     ): Promise<Response> {
@@ -219,6 +253,7 @@ export function createStatusSockets(
         kind: STATUS_SOCKET,
         sessionId,
         identity,
+        ...(input.viewerExpiresAt === undefined ? {} : { viewerExpiresAt: input.viewerExpiresAt }),
         ...utsSocketLiveness(utsSocket),
       };
       if (utsSocketAuthorizationExpired(attachment, Date.now())) {
@@ -227,7 +262,7 @@ export function createStatusSockets(
       const pair = new WebSocketPair();
       ctx.acceptWebSocket(pair[1], [STATUS_SOCKET]);
       pair[1].serializeAttachment(attachment);
-      if (utsSocket !== null) {
+      if (utsSocket !== null || input.viewerExpiresAt !== undefined) {
         try {
           await arm();
         } catch (error) {
@@ -278,12 +313,14 @@ export function openStatusSocket(
       directory: url.searchParams.get('directory'),
       orgId: url.searchParams.get('orgId') ?? undefined,
     });
+    const viewerEnd = Number(url.searchParams.get('viewerExpiresAt') ?? undefined);
     return owners.status.open(
       {
         sessionId,
         identity: parsedIdentity.success ? parsedIdentity.data : null,
         headers: request.headers,
         allocation,
+        ...(Number.isSafeInteger(viewerEnd) ? { viewerExpiresAt: viewerEnd } : {}),
       },
       () => platform.reschedule()
     );

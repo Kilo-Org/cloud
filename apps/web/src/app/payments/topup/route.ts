@@ -4,6 +4,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import type { Organization } from '@kilocode/db/schema';
+import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { getStripeTopUpCheckoutUrl } from '@/lib/stripe';
 import { MAXIMUM_TOP_UP_AMOUNT, MINIMUM_TOP_UP_AMOUNT } from '@kilocode/web-shared/lib/constants';
 import { getSafeReturnUrlPath } from '@/lib/payment-return-url';
@@ -50,6 +51,10 @@ function validateAmount(amountParam: string | null): AmountValidationResult {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse<unknown>> {
+  if (isForgeableCookieSubmission(request)) {
+    return NextResponse.json({ error: 'Cross-origin request refused' }, { status: 403 });
+  }
+
   const auth = await getUserFromAuth({ adminOnly: false });
   const { user: currentUser, signedOrganizationId } = auth;
   const kiloUserId = currentUser?.id;

@@ -260,6 +260,8 @@ Every `401` from `/api/*` or `/api/callbacks/execution` logs its warning with fi
 
 The `/inbound/*` routes accept webhooks from external services without authentication. These endpoints are designed to be publicly accessible so that services like GitHub, Stripe, etc. can send webhooks.
 
+A path whose owner or trigger ID is malformed gets `404`. One sender address is limited to 3,000 requests per minute, and to 300 per minute on one trigger; above that the response is `429` with `Retry-After`. Cloudflare counts per location, so the limits are approximate. A trigger's optional shared secret must be at least 16 characters when it is created or replaced.
+
 ### CRUD API (Internal API Key)
 
 The `/api/*` routes use internal API key authentication for backend-to-backend calls:

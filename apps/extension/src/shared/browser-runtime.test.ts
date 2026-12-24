@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, require-await, typescript-eslint/require-await -- fake extension APIs are async by contract; several record a call and resolve. */
 import { describe, expect, it, vi } from 'vitest';
+import { SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION } from './browser-agent-probes';
 import { createTabLeaseRegistry, AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import { createBrowserRuntime, isAttachment } from './browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from './browser-runtime';
@@ -88,8 +89,15 @@ const createFakeDebugger = ({
         }
       },
     },
-    sendCommand: async (_target, method) => {
+    sendCommand: async (_target, method, params) => {
       commands.push(method);
+
+      // The gate asks this before an agent's page code runs: the fake page holds no protected field.
+      if (params?.['expression'] === SENSITIVE_FIELD_PRESENCE_PROBE_EXPRESSION) {
+        return {
+          result: { type: 'string', value: JSON.stringify({ closed: false, present: false }) },
+        };
+      }
 
       if (method === 'Page.getFrameTree') {
         return { frameTree: { frame: { id: 'main', url: frameTreeUrl } } };
@@ -419,6 +427,33 @@ describe('browser runtime', () => {
       kind: 'result',
       result: { ok: true },
     });
+  });
+
+  it('ends the agent calls still waiting their turn when the panel takes the tab over', async () => {
+    const { debugger_, runtime } = await createHarness();
+    const agentCaller = agent('session-1');
+    const taken = { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+
+    debugger_.holdNextCommand('Runtime.evaluate');
+
+    const running = evaluateToolCall(runtime, agentCaller);
+
+    await debugger_.whenCommandHeld();
+
+    // The model sent two calls at once: the second one waits for the first.
+    const waiting = evaluateToolCall(runtime, agentCaller);
+    const panelCall = runtime.runTool({
+      arguments: { function: '() => 1' },
+      caller: panel('conversation-a'),
+      tabId: TAB_ID,
+      takeOver: true,
+      toolName: 'kilo_browser_evaluate',
+    });
+
+    await expect(running).resolves.toStrictEqual(taken);
+    debugger_.releaseHeldCommand();
+    await expect(panelCall).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await expect(waiting).resolves.toStrictEqual(taken);
   });
 
   it("asks the panel to confirm before it acts on a session's tab between the agent's calls", async () => {
@@ -751,40 +786,43 @@ describe('opening a session tab', () => {
 });
 
 describe('a tool the browser cannot run', () => {
-  it('is answered as unsupported before any lease, grant or page script', async () => {
-    const executeScript = vi.fn(async () => []);
-    const leases = createTabLeaseRegistry({});
-    const runtime = createBrowserRuntime({
-      debuggerApi: undefined,
-      downloadsApi: grantedDownloads,
-      leases,
-      scriptingApi: { executeScript },
-      tabsApi: createFakeTabsApi(),
-    });
+  it.each(['browser_drag', 'kilo_browser_drag'])(
+    'answers %s as unsupported by that name, before any lease, grant or page script',
+    async toolName => {
+      const executeScript = vi.fn(async () => []);
+      const leases = createTabLeaseRegistry({});
+      const runtime = createBrowserRuntime({
+        debuggerApi: undefined,
+        downloadsApi: grantedDownloads,
+        leases,
+        scriptingApi: { executeScript },
+        tabsApi: createFakeTabsApi(),
+      });
 
-    await runtime.openSession({
-      controllerId: 'controller-1',
-      sessionHandle: 'session-1',
-      title: 'Work',
-    });
-    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+      await runtime.openSession({
+        controllerId: 'controller-1',
+        sessionHandle: 'session-1',
+        title: 'Work',
+      });
+      await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
 
-    const outcome = await runtime.runTool({
-      agent: { authorized: [] },
-      arguments: { endRef: 'e2', startRef: 'e1' },
-      caller: agent('session-1'),
-      tabId: TAB_ID,
-      toolName: 'browser_drag',
-    });
+      const outcome = await runtime.runTool({
+        agent: { authorized: [] },
+        arguments: { endRef: 'e2', startRef: 'e1' },
+        caller: agent('session-1'),
+        tabId: TAB_ID,
+        toolName,
+      });
 
-    expect(outcome).toStrictEqual({
-      kind: 'unsupported',
-      result: {
-        error: `browser_drag is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`,
-        ok: false,
-      },
-    });
-    expect(executeScript).not.toHaveBeenCalled();
-    expect(leases.holder(TAB_ID)).toBeUndefined();
-  });
+      expect(outcome).toStrictEqual({
+        kind: 'unsupported',
+        result: {
+          error: `${toolName} is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`,
+          ok: false,
+        },
+      });
+      expect(executeScript).not.toHaveBeenCalled();
+      expect(leases.holder(TAB_ID)).toBeUndefined();
+    }
+  );
 });

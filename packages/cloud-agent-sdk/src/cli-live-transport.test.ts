@@ -4827,6 +4827,35 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
+  it('applies the buffer cap across reads superseded by reconnects', async () => {
+    const { transport, userWebConnection, chatEvents } = createPageTransport({
+      fetchSnapshotPage: () => new Promise<SessionSnapshotPageOutcome | null>(() => undefined),
+    });
+    transport.connect();
+    await Promise.resolve();
+
+    for (let index = 0; index < CLI_SNAPSHOT_BUFFER_MAX_EVENTS; index += 1) {
+      if (index % 300 === 299) userWebConnection.emitReconnect();
+      userWebConnection.emitCli({
+        sessionId: KILO_SESSION_ID,
+        event: 'message.updated',
+        data: {
+          info: {
+            id: `msg-${index}`,
+            sessionID: KILO_SESSION_ID,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      });
+    }
+
+    expect(
+      chatEvents.map(event => (event.type === 'message.updated' ? event.info.id : event.type))
+    ).toEqual(Array.from({ length: CLI_SNAPSHOT_BUFFER_MAX_EVENTS }, (_, index) => `msg-${index}`));
+    transport.destroy();
+  });
+
   it('releases the buffer when it reaches the cap during a retry backoff', async () => {
     jest.useFakeTimers();
     try {

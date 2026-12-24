@@ -14,7 +14,6 @@ import {
 } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTRPC } from '@/lib/trpc/utils';
-import { runWithConcurrency } from './concurrency';
 import { CustomMcpForm } from './CustomMcpForm';
 import {
   McpRegistryPicker,
@@ -24,8 +23,6 @@ import {
 } from './McpRegistryPicker';
 
 type AddTab = McpRegistrySource | 'custom';
-
-const MAX_ADD_MCP_CONCURRENCY = 6;
 
 export function AddMcpGuardrailDialog({
   organizationId,
@@ -41,7 +38,7 @@ export function AddMcpGuardrailDialog({
   const [isAdding, setIsAdding] = useState(false);
   const selectedEntries = Object.values(selection);
 
-  const addMutation = useMutation(trpc.organizations.mcpGuardrails.add.mutationOptions());
+  const addManyMutation = useMutation(trpc.organizations.mcpGuardrails.addMany.mutationOptions());
 
   const refresh = async () => {
     await Promise.all([
@@ -57,33 +54,35 @@ export function AddMcpGuardrailDialog({
   const addSelected = async () => {
     setIsAdding(true);
     try {
-      const failuresByIndex = new Map<number, string>();
-      let added = 0;
-
-      await runWithConcurrency(selectedEntries, MAX_ADD_MCP_CONCURRENCY, async (entry, index) => {
-        try {
-          await addMutation.mutateAsync({
-            organizationId,
-            type: 'mcp',
+      let results: Awaited<ReturnType<typeof addManyMutation.mutateAsync>>;
+      try {
+        results = await addManyMutation.mutateAsync({
+          organizationId,
+          items: selectedEntries.map(entry => ({
+            type: 'mcp' as const,
             source: entry.source,
             sourceId: entry.sourceId,
             identityKey: entry.identityKey,
             ...(entry.isPackage ? { versionSpec: entry.versionSpec } : {}),
-          });
-          added += 1;
-        } catch (error) {
-          failuresByIndex.set(
-            index,
-            error instanceof Error ? error.message : 'It couldn’t be added.'
-          );
-        }
-      });
+          })),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'It couldn’t be added.';
+        await refresh();
+        toast.error(selectedEntries.map(entry => `${entry.name}: ${message}`).join('\n'));
+        return;
+      }
 
       const failures: string[] = [];
       const remaining: McpSelectionState = {};
+      let added = 0;
       selectedEntries.forEach((entry, index) => {
-        const message = failuresByIndex.get(index);
-        if (message === undefined) return;
+        const result = results[index];
+        if (result?.ok) {
+          added += 1;
+          return;
+        }
+        const message = result?.message ?? 'It couldn’t be added.';
         remaining[entry.key] = entry;
         failures.push(`${entry.name}: ${message}`);
       });

@@ -19,16 +19,23 @@ import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
 import {
   MAX_ORGANIZATION_GUARDRAILS,
   organizationGuardrailLockKey,
+  prepareAddMany,
 } from './organization-mcp-guardrails-router';
 
 const mockBrowse = jest.fn();
 const mockResolve = jest.fn();
 const mockFindMatch = jest.fn();
+const mockCaptureException = jest.fn();
 
 jest.mock('@/lib/organizations/guardrails/catalog', () => ({
   browseMcpCatalog: (...args: unknown[]) => mockBrowse(...args),
   resolveMcpCatalogItem: (...args: unknown[]) => mockResolve(...args),
   findMcpCatalogMatch: (...args: unknown[]) => mockFindMatch(...args),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
 // The connection tests seed thousands of events and run EXPLAIN ANALYZE.
@@ -113,6 +120,7 @@ describe('organization guardrails router', () => {
     mockBrowse.mockReset();
     mockResolve.mockReset();
     mockFindMatch.mockReset();
+    mockCaptureException.mockReset();
     await db
       .delete(organization_mcp_connect_events)
       .where(eq(organization_mcp_connect_events.organization_id, organizationId));
@@ -131,6 +139,18 @@ describe('organization guardrails router', () => {
     it('rejects members', async () => {
       const caller = await createCallerForUser(member.id);
       await expect(caller.organizations.mcpGuardrails.list({ organizationId })).rejects.toThrow();
+      await expect(
+        caller.organizations.mcpGuardrails.addMany({
+          organizationId,
+          items: [
+            {
+              type: 'mcp',
+              source: 'custom',
+              target: { kind: 'package', ecosystem: 'npm', identifier: 'member-attempt' },
+            },
+          ],
+        })
+      ).rejects.toThrow();
     });
 
     it('rejects organizations without AI Guardrails access', async () => {
@@ -144,6 +164,18 @@ describe('organization guardrails router', () => {
           type: 'mcp',
           source: 'custom',
           target: { kind: 'remote', url: 'https://mcp.example.com/mcp' },
+        })
+      ).rejects.toThrow('AI Guardrails is not available for this organization.');
+      await expect(
+        caller.organizations.mcpGuardrails.addMany({
+          organizationId: plainOrganizationId,
+          items: [
+            {
+              type: 'mcp',
+              source: 'custom',
+              target: { kind: 'remote', url: 'https://mcp.example.com/mcp' },
+            },
+          ],
         })
       ).rejects.toThrow('AI Guardrails is not available for this organization.');
     });
@@ -671,6 +703,366 @@ describe('organization guardrails router', () => {
         .from(organization_guardrails)
         .where(eq(organization_guardrails.organization_id, organizationId));
       expect(rows).toHaveLength(MAX_ORGANIZATION_GUARDRAILS);
+    });
+  });
+
+  describe('addMany', () => {
+    const customItem = (identifier: string) => ({
+      type: 'mcp' as const,
+      source: 'custom' as const,
+      target: { kind: 'package' as const, ecosystem: 'npm' as const, identifier },
+    });
+
+    it('adds valid entries, reports per-entry failures in input order, and audits each addition', async () => {
+      const caller = await createCallerForUser(owner.id);
+      await caller.organizations.mcpGuardrails.add({
+        organizationId,
+        type: 'mcp',
+        source: 'custom',
+        target: { kind: 'package', ecosystem: 'npm', identifier: 'existing' },
+      });
+      await db
+        .delete(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationId));
+
+      const outcomes = await caller.organizations.mcpGuardrails.addMany({
+        organizationId,
+        items: [
+          customItem('first'),
+          { type: 'mcp', source: 'custom' },
+          {
+            type: 'mcp',
+            source: 'custom',
+            target: { kind: 'remote', url: 'http://insecure.example.com/mcp' },
+          },
+          customItem('existing'),
+          customItem('first'),
+          customItem('second'),
+        ],
+      });
+
+      expect(outcomes).toHaveLength(6);
+      expect(outcomes[0]).toMatchObject({
+        ok: true,
+        guardrail: { identityKey: 'npm:first', name: 'first' },
+      });
+      expect(outcomes[1]).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+      expect(outcomes[2]).toMatchObject({
+        ok: false,
+        code: 'BAD_REQUEST',
+        message: 'Only https URLs can be allowlisted.',
+      });
+      expect(outcomes[3]).toMatchObject({
+        ok: false,
+        code: 'CONFLICT',
+        message: 'This MCP server is already on the allow list.',
+      });
+      expect(outcomes[4]).toMatchObject({ ok: false, code: 'CONFLICT' });
+      expect(outcomes[5]).toMatchObject({
+        ok: true,
+        guardrail: { identityKey: 'npm:second', name: 'second' },
+      });
+
+      const rows = await db
+        .select({ identityKey: organization_guardrails.identity_key })
+        .from(organization_guardrails)
+        .where(eq(organization_guardrails.organization_id, organizationId));
+      expect(rows.map(row => row.identityKey).sort()).toEqual([
+        'npm:existing',
+        'npm:first',
+        'npm:second',
+      ]);
+      const audits = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organizationId),
+            eq(organization_audit_logs.action, 'organization.guardrail.add')
+          )
+        );
+      expect(audits).toHaveLength(2);
+    });
+
+    it('deduplicates catalog lookups by source and sourceId across a batch', async () => {
+      mockResolve.mockResolvedValue(registryItem);
+      const caller = await createCallerForUser(owner.id);
+
+      const outcomes = await caller.organizations.mcpGuardrails.addMany({
+        organizationId,
+        items: [
+          {
+            type: 'mcp',
+            source: 'mcp_registry',
+            sourceId: 'io.example/server',
+            identityKey: 'npm:@example/server',
+          },
+          {
+            type: 'mcp',
+            source: 'mcp_registry',
+            sourceId: 'io.example/server',
+            identityKey: 'remote:https://mcp.example.com/mcp',
+          },
+        ],
+      });
+
+      expect(mockResolve).toHaveBeenCalledTimes(1);
+      expect(mockResolve).toHaveBeenCalledWith({
+        source: 'mcp_registry',
+        sourceId: 'io.example/server',
+      });
+      expect(outcomes).toEqual([
+        expect.objectContaining({
+          ok: true,
+          guardrail: expect.objectContaining({ identityKey: 'npm:@example/server' }),
+        }),
+        expect.objectContaining({
+          ok: true,
+          guardrail: expect.objectContaining({
+            identityKey: 'remote:https://mcp.example.com/mcp',
+          }),
+        }),
+      ]);
+    });
+
+    it('does not exceed the guardrail limit when entries duplicate existing keys before new ones', async () => {
+      await db.insert(organization_guardrails).values(
+        Array.from({ length: MAX_ORGANIZATION_GUARDRAILS - 1 }, (_, index) => ({
+          organization_id: organizationId,
+          type: 'mcp' as const,
+          identity_key: `npm:existing-${index}`,
+          name: `existing-${index}`,
+          description: null,
+          config: {
+            kind: 'package' as const,
+            ecosystem: 'npm' as const,
+            identifier: `existing-${index}`,
+            version_spec: null,
+            min_version: null,
+          },
+          source: { registry: 'custom' as const, id: null },
+          created_by_kilo_user_id: owner.id,
+        }))
+      );
+      const caller = await createCallerForUser(owner.id);
+
+      const outcomes = await caller.organizations.mcpGuardrails.addMany({
+        organizationId,
+        items: [customItem('existing-0'), customItem('last-slot'), customItem('over-limit')],
+      });
+
+      expect(outcomes[0]).toMatchObject({ ok: false, code: 'CONFLICT' });
+      expect(outcomes[1]).toMatchObject({ ok: true });
+      expect(outcomes[2]).toMatchObject({
+        ok: false,
+        code: 'BAD_REQUEST',
+        message: `An organization can have at most ${MAX_ORGANIZATION_GUARDRAILS} guardrails.`,
+      });
+      const rows = await db
+        .select({ id: organization_guardrails.id })
+        .from(organization_guardrails)
+        .where(eq(organization_guardrails.organization_id, organizationId));
+      expect(rows).toHaveLength(MAX_ORGANIZATION_GUARDRAILS);
+    });
+
+    it('serializes addMany with add under the organization advisory lock at the limit', async () => {
+      await db.insert(organization_guardrails).values(
+        Array.from({ length: MAX_ORGANIZATION_GUARDRAILS - 1 }, (_, index) => ({
+          organization_id: organizationId,
+          type: 'mcp' as const,
+          identity_key: `npm:existing-${index}`,
+          name: `existing-${index}`,
+          description: null,
+          config: {
+            kind: 'package' as const,
+            ecosystem: 'npm' as const,
+            identifier: `existing-${index}`,
+            version_spec: null,
+            min_version: null,
+          },
+          source: { registry: 'custom' as const, id: null },
+          created_by_kilo_user_id: owner.id,
+        }))
+      );
+      const caller = await createCallerForUser(owner.id);
+      const lockKey = organizationGuardrailLockKey(organizationId);
+      const blocker = new Client({ connectionString: computeDatabaseUrl() });
+      const monitor = new Client({ connectionString: computeDatabaseUrl() });
+      let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      try {
+        await blocker.connect();
+        await monitor.connect();
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+
+        const addSettled = { value: false };
+        const addManySettled = { value: false };
+        pending = Promise.allSettled([
+          caller.organizations.mcpGuardrails
+            .add({
+              organizationId,
+              type: 'mcp',
+              source: 'custom',
+              target: { kind: 'package', ecosystem: 'npm', identifier: 'serialized-add' },
+            })
+            .then(value => {
+              addSettled.value = true;
+              return value;
+            }),
+          caller.organizations.mcpGuardrails
+            .addMany({ organizationId, items: [customItem('serialized-batch')] })
+            .then(value => {
+              addManySettled.value = true;
+              return value;
+            }),
+        ]);
+
+        const deadline = Date.now() + 5_000;
+        let waitingOnAdvisoryLock = false;
+        while (
+          Date.now() < deadline &&
+          !addSettled.value &&
+          !addManySettled.value &&
+          !waitingOnAdvisoryLock
+        ) {
+          const { rows } = await monitor.query<{ blocked: number }>(
+            `SELECT count(*)::int AS blocked
+               FROM pg_locks
+              WHERE NOT granted
+                AND locktype = 'advisory'
+                AND classid::bigint = ((hashtextextended($1, 0) >> 32) & 4294967295)
+                AND objid::bigint = (hashtextextended($1, 0) & 4294967295)`,
+            [lockKey]
+          );
+          waitingOnAdvisoryLock = (rows[0]?.blocked ?? 0) >= 2;
+          if (!waitingOnAdvisoryLock) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+        }
+
+        expect(addSettled.value).toBe(false);
+        expect(addManySettled.value).toBe(false);
+        expect(waitingOnAdvisoryLock).toBe(true);
+
+        await blocker.query('COMMIT');
+        const [addResult, addManyResult] = await pending;
+        expect(addManyResult.status).toBe('fulfilled');
+        const outcomes =
+          addManyResult.status === 'fulfilled'
+            ? (addManyResult.value as Array<{ ok: boolean; code?: string }>)
+            : [];
+        if (addResult.status === 'fulfilled') {
+          expect(outcomes).toEqual([expect.objectContaining({ ok: false, code: 'BAD_REQUEST' })]);
+        } else {
+          expect(addResult.reason).toMatchObject({ code: 'BAD_REQUEST' });
+          expect(outcomes).toEqual([expect.objectContaining({ ok: true })]);
+        }
+
+        const rows = await db
+          .select({ id: organization_guardrails.id })
+          .from(organization_guardrails)
+          .where(eq(organization_guardrails.organization_id, organizationId));
+        expect(rows).toHaveLength(MAX_ORGANIZATION_GUARDRAILS);
+      } finally {
+        await blocker.query('ROLLBACK').catch(() => undefined);
+        await blocker.end().catch(() => undefined);
+        await monitor.end().catch(() => undefined);
+        if (pending) await pending.catch(() => undefined);
+      }
+    });
+
+    it('reports every invalid entry without opening a transaction when nothing can be added', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const transactionSpy = jest.spyOn(db, 'transaction');
+
+      const outcomes = await caller.organizations.mcpGuardrails.addMany({
+        organizationId,
+        items: [
+          { type: 'mcp', source: 'custom' },
+          {
+            type: 'mcp',
+            source: 'custom',
+            target: { kind: 'remote', url: 'http://insecure.example.com/mcp' },
+          },
+        ],
+      });
+
+      expect(outcomes).toEqual([
+        expect.objectContaining({ ok: false, code: 'BAD_REQUEST' }),
+        expect.objectContaining({
+          ok: false,
+          code: 'BAD_REQUEST',
+          message: 'Only https URLs can be allowlisted.',
+        }),
+      ]);
+      expect(transactionSpy).not.toHaveBeenCalled();
+      const rows = await db
+        .select({ id: organization_guardrails.id })
+        .from(organization_guardrails)
+        .where(eq(organization_guardrails.organization_id, organizationId));
+      expect(rows).toEqual([]);
+    });
+
+    it('stops catalog lookups at the batch deadline and reports remaining entries as retryable', async () => {
+      mockResolve.mockImplementation(() => new Promise(() => {}));
+      const items = Array.from({ length: 8 }, (_, index) => ({
+        type: 'mcp' as const,
+        source: 'mcp_registry' as const,
+        sourceId: `server-${index}`,
+        identityKey: `npm:server-${index}`,
+      }));
+
+      const { outcomes, prepared } = await prepareAddMany(items, { catalogLookupBudgetMs: 25 });
+
+      expect(outcomes).toEqual(
+        items.map(() => ({
+          ok: false,
+          code: 'BAD_GATEWAY',
+          message: 'The registry took too long to respond. Try again.',
+        }))
+      );
+      expect(prepared).toEqual([]);
+      expect(mockResolve.mock.calls.length).toBeLessThan(items.length);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: { source: 'organization-mcp-guardrails-catalog' },
+        extra: {
+          failedLookups: 0,
+          timedOutLookups: items.length,
+          totalLookups: items.length,
+        },
+      });
+    });
+
+    it('reports a registry outage once per batch instead of once per entry', async () => {
+      const registryError = new Error('registry down');
+      mockResolve.mockRejectedValue(registryError);
+      const caller = await createCallerForUser(owner.id);
+      const items = Array.from({ length: 12 }, (_, index) => ({
+        type: 'mcp' as const,
+        source: 'mcp_registry' as const,
+        sourceId: `server-${index}`,
+        identityKey: `npm:server-${index}`,
+      }));
+
+      const outcomes = await caller.organizations.mcpGuardrails.addMany({ organizationId, items });
+
+      expect(outcomes).toEqual(
+        items.map(() => ({
+          ok: false,
+          code: 'BAD_GATEWAY',
+          message: 'The registry couldn’t be reached. Try again.',
+        }))
+      );
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(registryError, {
+        tags: { source: 'organization-mcp-guardrails-catalog' },
+        extra: {
+          failedLookups: items.length,
+          timedOutLookups: 0,
+          totalLookups: items.length,
+        },
+      });
     });
   });
 

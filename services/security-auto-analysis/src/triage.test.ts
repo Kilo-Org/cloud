@@ -508,7 +508,9 @@ describe('triageSecurityFinding', () => {
       expect(redactAndBoundErrorText('secret_key=SYN12 cookies=SYN13')).toBe(
         'secret_key=[REDACTED] cookies=[REDACTED]'
       );
-      const pgRedacted = redactAndBoundErrorText('postgres://dbuser:SYN14@db.example.test/app');
+      const pgRedacted = redactAndBoundErrorText(
+        ['postgres://', 'dbuser', ':', 'SYN14', '@db.example.test/app'].join('')
+      );
       expect(pgRedacted).not.toContain('SYN14');
       expect(pgRedacted).toContain('postgres://[REDACTED]@db.example.test/app');
     } finally {

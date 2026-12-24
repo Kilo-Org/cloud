@@ -3055,7 +3055,12 @@ describe('auto routing worker', () => {
       },
     };
     const cacheDO = new AutoRoutingDecisionCacheDO(
-      { storage } as unknown as DurableObjectState,
+      {
+        storage,
+        waitUntil: (promise: Promise<unknown>) => {
+          backgroundTasks.push(promise);
+        },
+      } as unknown as DurableObjectState,
       env as unknown as Env
     );
     cacheReadConversationState.mockImplementation((key: string) =>

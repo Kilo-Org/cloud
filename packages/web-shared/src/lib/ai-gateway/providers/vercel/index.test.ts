@@ -95,6 +95,7 @@ const actualMapModelIdToVercel = jest.requireActual<typeof MapModelIdToVercelMod
 
 let applyVercelSettings: typeof VercelModule.applyVercelSettings;
 let canRouteToVercel: typeof VercelModule.canRouteToVercel;
+let canRouteVercelModelWithAllowedProviders: typeof VercelModule.canRouteVercelModelWithAllowedProviders;
 let canRouteToVercelInRegion: typeof VercelModule.canRouteToVercelInRegion;
 let convertProviderOptions: typeof VercelModule.convertProviderOptions;
 let getAnthropicProviderOptionsForVercel: typeof VercelModule.getAnthropicProviderOptionsForVercel;
@@ -112,6 +113,7 @@ beforeAll(async () => {
   ({
     applyVercelSettings,
     canRouteToVercel,
+    canRouteVercelModelWithAllowedProviders,
     canRouteToVercelInRegion,
     convertProviderOptions,
     getAnthropicProviderOptionsForVercel,
@@ -214,6 +216,28 @@ describe('hasVercelInferenceProviderFor', () => {
 
   it('returns undefined when the model has no cached provider entry', () => {
     expect(hasVercelInferenceProviderFor(['google-vertex'], null)).toBeUndefined();
+  });
+});
+
+describe('canRouteVercelModelWithAllowedProviders', () => {
+  it('matches providers through canonical ids', () => {
+    expect(
+      canRouteVercelModelWithAllowedProviders(['vertexAnthropic'], new Set(['google-vertex']))
+    ).toBe(true);
+    expect(
+      canRouteVercelModelWithAllowedProviders(['anthropic'], new Set(['amazon-bedrock']))
+    ).toBe(false);
+  });
+
+  it('rejects empty and virtual-only allow-lists', () => {
+    expect(canRouteVercelModelWithAllowedProviders(['anthropic'], new Set())).toBe(false);
+    expect(canRouteVercelModelWithAllowedProviders(['anthropic'], new Set(['virtual']))).toBe(
+      false
+    );
+  });
+
+  it('fails open when endpoint metadata is unavailable', () => {
+    expect(canRouteVercelModelWithAllowedProviders(null, new Set(['anthropic']))).toBe(true);
   });
 });
 

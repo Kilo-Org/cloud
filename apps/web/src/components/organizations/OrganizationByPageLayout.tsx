@@ -132,7 +132,7 @@ export async function OrganizationByPageLayout({
     // Never retry a failing prefetch on the server; the client-side query retries after hydration.
     defaultOptions: { queries: { retry: false } },
   });
-  let timedOut = false;
+  const trialStatusAbort = new AbortController();
   const prefetch = (async () => {
     try {
       const trialStatus = await resolveOrganizationTrialStatus({
@@ -140,13 +140,15 @@ export async function OrganizationByPageLayout({
         organizationId,
         access,
         requestAuth: auth,
+        signal: trialStatusAbort.signal,
       });
-      if (timedOut) return;
+      if (trialStatusAbort.signal.aborted) return;
       queryClient.setQueryData(organizationTrialStatusQueryKey(organization.id), trialStatus);
       if (organizationId !== organization.id) {
         queryClient.setQueryData(organizationTrialStatusQueryKey(organizationId), trialStatus);
       }
     } catch (error) {
+      if (trialStatusAbort.signal.aborted) return;
       if (!isExpectedTrialStatusPrefetchError(error)) Sentry.captureException(error);
     }
   })();
@@ -156,7 +158,7 @@ export async function OrganizationByPageLayout({
       prefetch,
       new Promise<void>(resolve => {
         deadlineTimer = setTimeout(() => {
-          timedOut = true;
+          trialStatusAbort.abort();
           resolve();
         }, ORGANIZATION_TRIAL_STATUS_SSR_TIMEOUT_MS);
       }),

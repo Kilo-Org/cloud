@@ -287,6 +287,88 @@ describe('organization trial status SSR resolution', () => {
     expect(result.checkoutOrganization).toBeNull();
   });
 
+  it('stops issuing reads when the signal aborts during the parent lookup', async () => {
+    const child = makeOrganization({ id: CHILD_ID, parent_organization_id: PARENT_ID });
+    const parent = makeOrganization({ id: PARENT_ID });
+    const controller = new AbortController();
+    mockGetOrganizationById.mockImplementation(async () => {
+      controller.abort();
+      return parent;
+    });
+
+    await expect(
+      resolveOrganizationTrialStatus({
+        organization: child,
+        organizationId: child.id,
+        access: memberAccess,
+        requestAuth,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(mockGetOrganizationById).toHaveBeenCalledTimes(1);
+    expect(mockGetMostRecentSeatPurchase).not.toHaveBeenCalled();
+    expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+  });
+
+  it('stops issuing reads when the signal aborts during the seat-purchase lookup', async () => {
+    const parent = makeOrganization({
+      id: PARENT_ID,
+      free_trial_end_at: new Date(Date.now() - 10 * DAY_MS - 12 * HOUR_MS).toISOString(),
+    });
+    const child = makeOrganization({ id: CHILD_ID, parent_organization_id: PARENT_ID });
+    const controller = new AbortController();
+    mockGetOrganizationById.mockResolvedValue(parent);
+    mockGetMostRecentSeatPurchase.mockImplementation(async () => {
+      controller.abort();
+      return null;
+    });
+
+    await expect(
+      resolveOrganizationTrialStatus({
+        organization: child,
+        organizationId: child.id,
+        access: memberAccess,
+        requestAuth,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(mockGetOrganizationById).toHaveBeenCalledTimes(1);
+    expect(mockGetMostRecentSeatPurchase).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationsAccessRoles).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+  });
+
+  it('stops issuing reads when the signal aborts during the access-role lookup', async () => {
+    const parent = makeOrganization({
+      id: PARENT_ID,
+      free_trial_end_at: new Date(Date.now() - 10 * DAY_MS - 12 * HOUR_MS).toISOString(),
+    });
+    const child = makeOrganization({ id: CHILD_ID, parent_organization_id: PARENT_ID });
+    const controller = new AbortController();
+    mockGetOrganizationById.mockResolvedValue(parent);
+    mockGetMostRecentSeatPurchase.mockResolvedValue(null);
+    mockGetOrganizationsAccessRoles.mockImplementation(async () => {
+      controller.abort();
+      return new Map<string, OrganizationRole>([[PARENT_ID, 'owner']]);
+    });
+
+    await expect(
+      resolveOrganizationTrialStatus({
+        organization: child,
+        organizationId: child.id,
+        access: memberAccess,
+        requestAuth,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(mockGetOrganizationsAccessRoles).toHaveBeenCalledTimes(1);
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+  });
+
   it('builds the query key shape used by the organizations.trialStatus query', () => {
     expect(organizationTrialStatusQueryKey(PARENT_ID)).toEqual([
       ['organizations', 'trialStatus'],

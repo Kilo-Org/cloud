@@ -103,12 +103,16 @@ export async function resolveOrganizationTrialStatus({
   organizationId,
   access,
   requestAuth,
+  signal,
 }: {
   organization: Organization;
   organizationId: string;
   access: AuthorizedOrgData['access'];
   requestAuth: GetAuthResponse;
+  /** Aborts the resolver between awaits so a timed-out SSR prefetch issues no further reads. */
+  signal?: AbortSignal;
 }): Promise<OrganizationTrialStatusPayload> {
+  signal?.throwIfAborted();
   if (requestAuth.user === null) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
@@ -128,6 +132,7 @@ export async function resolveOrganizationTrialStatus({
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Billing organization unavailable' });
   }
 
+  signal?.throwIfAborted();
   const classification = await classifyBillingOrganizationRow(billingOrganization);
   const isParentManaged = billingOrganization.id !== organizationId.toLowerCase();
   let canCheckout = false;
@@ -136,7 +141,9 @@ export async function resolveOrganizationTrialStatus({
       canCheckout = canManageOrganizationBilling(access.role);
     } else if (classification.displayStatus !== 'subscribed') {
       try {
+        signal?.throwIfAborted();
         const roles = await getOrganizationsAccessRoles(requestContext, [billingOrganization.id]);
+        signal?.throwIfAborted();
         if (canManageOrganizationBilling(roles.get(billingOrganization.id))) {
           await assertOrganizationSso(requestContext, billingOrganization.id);
           canCheckout = true;

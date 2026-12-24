@@ -102,10 +102,12 @@ function getTrialMessage(daysRemaining: number, trialEndsAt: string): string {
     return `Your trial ended ${daysAgo} ${daysText} ago.`;
   }
 
+  // Fixed UTC so server-rendered and hydrated markup always agree.
   const expiryDate = new Date(trialEndsAt).toLocaleDateString('en-US', {
     month: 'long',
     day: 'numeric',
     year: 'numeric',
+    timeZone: 'UTC',
   });
   return `Your trial expires on ${expiryDate}.`;
 }

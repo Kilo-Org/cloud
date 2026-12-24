@@ -185,9 +185,46 @@ describe('OrganizationByPageLayout', () => {
       organizationId: rawId,
       access: auth.access,
       requestAuth: mockRequestAuth,
+      signal: expect.any(AbortSignal),
     });
     expect(hydratedQueryData(element, trialStatusQueryKey('org-1'))).toEqual(trialStatus);
     expect(hydratedQueryData(element, trialStatusQueryKey(rawId))).toEqual(trialStatus);
+  });
+
+  it('aborts the slow trial-status prefetch at the SSR deadline and leaves hydration to the client', async () => {
+    jest.useFakeTimers();
+    try {
+      const auth = {
+        user: { role: 'owner', is_admin: false },
+        organization,
+        access: { kind: 'member' as const, role: 'owner' as const },
+      } as unknown as PageRenderProps['auth'];
+      mockAuth.mockResolvedValue({
+        success: true,
+        data: auth,
+      } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+      let receivedSignal: AbortSignal | undefined;
+      mockResolveOrganizationTrialStatus.mockImplementation(
+        ({ signal }: Parameters<typeof mockResolveOrganizationTrialStatus>[0]) => {
+          receivedSignal = signal;
+          return new Promise<typeof trialStatus>((_, reject) => {
+            signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+      );
+      const render = jest.fn(() => React.createElement('div', null, 'organization content'));
+
+      const page = OrganizationByPageLayout({ params, render });
+      await jest.advanceTimersByTimeAsync(1500);
+      const element = await page;
+
+      expect(receivedSignal?.aborted).toBe(true);
+      expect(hydratedQueryData(element, trialStatusQueryKey('org-1'))).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it.each(['owner', 'admin', 'billing_manager'] as const)(

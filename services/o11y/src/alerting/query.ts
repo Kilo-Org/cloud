@@ -7,7 +7,14 @@
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
+import {
+  ALERTING_MODEL_ID_MAX_LENGTH,
+  AlertingModelIdSchema,
+  TtfbThresholdMsSchema,
+} from '@kilocode/app-shared/observability';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
+
+export { AlertingModelIdSchema as ModelIdSchema } from '@kilocode/app-shared/observability';
 
 export type AeQueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
@@ -189,22 +196,6 @@ export async function queryErrorRates(
   return queryWeightedRows(sql, 'error_rates', ErrorRateRowSchema, env, ctx);
 }
 
-const MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@~-]+$/;
-const MODEL_ID_MAX_LENGTH = 200;
-
-/**
- * A model identifier that is safe to interpolate into an Analytics Engine SQL
- * string literal: restricted to a fixed character set and length, with quotes,
- * whitespace, and backslashes rejected outright. `~` covers gateway alias ids
- * such as `~vendor/family-latest`.
- */
-export const ModelIdSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(MODEL_ID_MAX_LENGTH)
-  .regex(MODEL_ID_PATTERN, 'contains characters that are not allowed in a model id');
-
 function escapeSqlString(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll("'", "''");
 }
@@ -215,9 +206,9 @@ function escapeSqlString(value: string): string {
  * rejected outright.
  */
 export function parseModelId(value: string): string {
-  const parsed = ModelIdSchema.safeParse(value);
+  const parsed = AlertingModelIdSchema.safeParse(value);
   if (!parsed.success) {
-    throw new Error(`Invalid model id: ${value.slice(0, MODEL_ID_MAX_LENGTH + 1)}`);
+    throw new Error(`Invalid model id: ${value.slice(0, ALERTING_MODEL_ID_MAX_LENGTH + 1)}`);
   }
   return parsed.data;
 }
@@ -281,7 +272,8 @@ export async function queryTtfbExceedRatesByThresholds(
   const seenModels = new Set<string>();
 
   for (const [thresholdMs, models] of thresholdGroups) {
-    if (!Number.isFinite(thresholdMs) || thresholdMs <= 0) {
+    const parsedThreshold = TtfbThresholdMsSchema.safeParse(thresholdMs);
+    if (!parsedThreshold.success) {
       throw new Error(`Invalid TTFB threshold: ${thresholdMs}`);
     }
     const validatedModels: string[] = [];
@@ -293,7 +285,7 @@ export async function queryTtfbExceedRatesByThresholds(
       validatedModels.push(escapeSqlString(validated));
     }
     if (validatedModels.length > 0) {
-      groups.push({ thresholdMs, models: validatedModels });
+      groups.push({ thresholdMs: parsedThreshold.data, models: validatedModels });
     }
   }
 

@@ -664,6 +664,69 @@ export async function continueDailyReconcile(
   }
   return reconcileDailyAliases(env, router, day, progress, options);
 }
+export type PlatformPublishHold = {
+  model: string;
+  reason: 'resolution_error' | 'replacement_pending';
+  pendingPairs: BenchmarkPair[];
+};
+
+function platformEntryHoldsPublish(entry: SubscriptionSnapshot[number]): boolean {
+  if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return false;
+  if (entry.resolutionError !== null) return true;
+  const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
+  return entry.servingPairs.some(pair => !targetKeys.has(benchmarkPairKey(pair)));
+}
+
+/**
+ * A moved platform alias holds the routing-table publish until every pair of its new
+ * target is ready. A pair that is neither ready nor part of the work this drain is about
+ * to claim (for example a settled failed variant) cannot become ready from this run, so
+ * starting one would spend without ever publishing. Returns the first blocking alias, or
+ * null when this drain's claimable work can clear every hold.
+ */
+export function platformSubscriptionPublishHold(
+  snapshot: SubscriptionSnapshot,
+  readyPairs: readonly BenchmarkPair[],
+  claimablePairs: readonly BenchmarkPair[]
+): PlatformPublishHold | null {
+  const readyKeys = new Set(readyPairs.map(benchmarkPairKey));
+  const claimableKeys = new Set(claimablePairs.map(benchmarkPairKey));
+  for (const entry of snapshot) {
+    if (!platformEntryHoldsPublish(entry)) continue;
+    if (entry.resolutionError !== null) {
+      return { model: entry.model, reason: 'resolution_error', pendingPairs: [] };
+    }
+    const pendingPairs = entry.pairs.filter(
+      pair => !readyKeys.has(benchmarkPairKey(pair)) && !claimableKeys.has(benchmarkPairKey(pair))
+    );
+    if (pendingPairs.length > 0) {
+      return { model: entry.model, reason: 'replacement_pending', pendingPairs };
+    }
+  }
+  return null;
+}
+
+export async function readPlatformSubscriptionPublishHold(
+  db: D1Database,
+  config: BenchmarkConfig,
+  claimablePairs: readonly BenchmarkPair[]
+): Promise<PlatformPublishHold | null> {
+  const row = await readRow(db, config.router, PLATFORM_SUBSCRIPTION_OWNER);
+  if (!row) return null;
+  const snapshot = StoredSnapshotSchema.parse(JSON.parse(row.snapshot)).entries;
+  const heldEntries = snapshot.filter(platformEntryHoldsPublish);
+  if (heldEntries.length === 0) return null;
+  const ready = await listReadyCurrentProfilesForEntries(
+    db,
+    currentProfileContextFromConfig(config),
+    snapshotPairs(heldEntries)
+  );
+  const readyPairs = ready
+    .filter(entry => hasMeasuringRun(entry.run_id))
+    .map(entry => ({ model: entry.model, variant: entry.variant || null }));
+  return platformSubscriptionPublishHold(snapshot, readyPairs, claimablePairs);
+}
+
 export async function servingSubscriptionSnapshot(
   db: D1Database,
   config: BenchmarkConfig,

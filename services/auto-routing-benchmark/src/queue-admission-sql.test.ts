@@ -16,7 +16,8 @@ import { saveBenchmarkConfig } from './config';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import {
   insertRun as insertRunRow,
-  MAX_RUNNING_RUNS_PER_QUEUE,
+  MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE,
+  MAX_RUNNING_RUNS_PER_USER_QUEUE,
   queueRunAdmissionBlocked,
 } from './db';
 import { ACTIVE_MEASUREMENT_REVISION, MEASUREMENT_REVISION } from './measurement-revision';
@@ -28,13 +29,7 @@ import {
   startRun,
   type BenchmarkJobMessage,
 } from './run';
-import {
-  claimScheduledChunks,
-  finishChunk,
-  scheduleRunChunks,
-  schedulerConfig,
-  startChunk,
-} from './scheduler';
+import { scheduleRunChunks } from './scheduler';
 
 const NOW = Date.parse('2026-11-20T12:00:00.000Z');
 const BENCHMARK_USER = DEFAULT_BENCHMARK_USER_ID;
@@ -65,13 +60,25 @@ function holdingRunInsert(
 }
 
 describe('shared queue admission rule', () => {
-  it('blocks on a starting run or at the active-run limit, and admits below it', () => {
+  it('single-flights platform runs, admits user runs up to their cap, and blocks starting runs', () => {
     expect(queueRunAdmissionBlocked({ activeRuns: 0, startingRunId: null })).toBe(false);
     expect(
-      queueRunAdmissionBlocked({ activeRuns: MAX_RUNNING_RUNS_PER_QUEUE - 1, startingRunId: null })
+      queueRunAdmissionBlocked({
+        activeRuns: MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE,
+        startingRunId: null,
+      })
+    ).toBe(true);
+    expect(
+      queueRunAdmissionBlocked(
+        { activeRuns: MAX_RUNNING_RUNS_PER_USER_QUEUE - 1, startingRunId: null },
+        'user'
+      )
     ).toBe(false);
     expect(
-      queueRunAdmissionBlocked({ activeRuns: MAX_RUNNING_RUNS_PER_QUEUE, startingRunId: null })
+      queueRunAdmissionBlocked(
+        { activeRuns: MAX_RUNNING_RUNS_PER_USER_QUEUE, startingRunId: null },
+        'user'
+      )
     ).toBe(true);
     expect(queueRunAdmissionBlocked({ activeRuns: 1, startingRunId: 'starting-run' })).toBe(true);
   });
@@ -278,60 +285,36 @@ describe('decider queue admission (production migrations and real SQLite)', () =
     return sqlite.prepare('SELECT 1 FROM scheduler_runs WHERE run_id = ?').get(runId) !== undefined;
   }
 
-  it('starts a second run for a new entry beside an active 100-entry run whose dispatcher claims its first chunk', async () => {
-    const large = Array.from({ length: 100 }, (_, index) => `vendor/large-${index}`);
-    insertRun('user-large', large);
-    await initialize('user-large', large);
-    const held = await claimScheduledChunks(
-      env.BENCH_DB,
-      schedulerConfig('{"slots":100,"modelConcurrency":1}'),
-      Date.now(),
-      'large-held'
-    );
-    expect(held).toHaveLength(100);
+  it('single-flights the platform queue: waits for the active run to settle before starting the next batch', async () => {
+    insertRun('platform-active', ['vendor/active']);
+    await initialize('platform-active', ['vendor/active']);
     vi.setSystemTime(NOW + 60_000);
     insertProfile(NEW_MODEL, 'pending', null, 'efficient', 'platform');
 
+    expect(await drainQueue(env, 'platform')).toBeNull();
+    expect(profile(NEW_MODEL)).toEqual({ status: 'pending', run_id: null });
+    expect(runningQueueRuns()).toEqual(['platform-active']);
+    expect(sent).toEqual([]);
+
+    sqlite
+      .prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'platform-active'")
+      .run();
     const started = await drainQueue(env, 'platform');
 
-    if (!started) throw new Error('Expected the drain to start a run');
-    const { runId } = started;
+    if (!started) throw new Error('Expected the drain to start after the active run settled');
     expect(started.entryCount).toBe(1);
-    expect(runningQueueRuns()).toEqual(['user-large', runId]);
-    expect(profile(NEW_MODEL)).toEqual({ status: 'running', run_id: runId });
-    expect(
-      sqlite.prepare('SELECT measurement_revision FROM benchmark_runs WHERE id = ?').get(runId)
-    ).toEqual({ measurement_revision: ACTIVE_MEASUREMENT_REVISION });
-    // The drain writes the run row and wakes the dispatcher, which materializes
-    // the run and claims its first chunk on the same wake.
-    expect(sent).toContainEqual(
-      expect.objectContaining({ runId, kind: 'decider', schedulerWake: true })
-    );
-    expect(sent.some(message => message.claimId)).toBe(false);
-    await dispatchScheduler(env);
-
-    expect(initialized(runId)).toBe(true);
-
-    // Every slot is held, so the next freed one must go to the new run's model,
-    // which holds fewer live chunks than any model of the large run.
-    const released = held[0];
-    if (!released) throw new Error('Expected a held claim');
-    await startChunk(env.BENCH_DB, released.id, released.token, Date.now());
-    await finishChunk(env.BENCH_DB, released.id, released.token);
-    await dispatchScheduler(env);
-
-    const claim = sent.find(
-      message => message.runId === runId && message.model === NEW_MODEL && message.claimId
-    );
-    if (!claim?.claimId) throw new Error('Expected a claim for the new entry');
+    expect(profile(NEW_MODEL)).toEqual({ status: 'running', run_id: started.runId });
     expect(
       sqlite
-        .prepare('SELECT model, rep, chunk, status, slot FROM scheduler_chunks WHERE id = ?')
-        .get(claim.claimId)
-    ).toEqual({ model: NEW_MODEL, rep: 0, chunk: 0, status: 'queued', slot: released.slot });
-  }, 30_000);
+        .prepare('SELECT measurement_revision FROM benchmark_runs WHERE id = ?')
+        .get(started.runId)
+    ).toEqual({ measurement_revision: ACTIVE_MEASUREMENT_REVISION });
+    expect(sent).toContainEqual(
+      expect.objectContaining({ runId: started.runId, kind: 'decider', schedulerWake: true })
+    );
+  });
 
-  it('waits while a run of the queue is still starting, then starts once it is initialized', async () => {
+  it('keeps waiting after the queue run initializes, then starts once it settles', async () => {
     insertRun('user-starting', ['vendor/starting']);
     vi.setSystemTime(NOW + 60_000);
     insertProfile(NEW_MODEL, 'pending', null, 'efficient', 'platform');
@@ -343,12 +326,18 @@ describe('decider queue admission (production migrations and real SQLite)', () =
     await dispatchScheduler(env);
     expect(initialized('user-starting')).toBe(true);
 
+    expect(await drainQueue(env, 'platform')).toBeNull();
+    expect(profile(NEW_MODEL)).toEqual({ status: 'pending', run_id: null });
+
+    sqlite
+      .prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'user-starting'")
+      .run();
     const started = await drainQueue(env, 'platform');
     expect(profile(NEW_MODEL)).toEqual({ status: 'running', run_id: started?.runId });
   });
 
-  it('does not let a starting run of another queue or router hold this queue back', async () => {
-    // A starting run belongs to its own (router, queue): a frontier platform run must never
+  it('does not let an active run of another queue or router hold this queue back', async () => {
+    // An active run belongs to its own (router, queue): a frontier platform run must never
     // hold back the efficient platform queue. (The owner queue is retired, so the surviving
     // queues are one per router.)
     insertRun('frontier-platform-starting', ['vendor/frontier-starting'], 'frontier', 'platform');
@@ -360,9 +349,9 @@ describe('decider queue admission (production migrations and real SQLite)', () =
     expect(profile(NEW_MODEL)).toEqual({ status: 'running', run_id: started?.runId });
   });
 
-  it('holds new entries while the queue has its maximum of active runs', async () => {
-    const active = Array.from({ length: MAX_RUNNING_RUNS_PER_QUEUE }, (_, index) => ({
-      id: `user-active-${index}`,
+  it('holds new entries while the queue has its single active run, then admits after it settles', async () => {
+    const active = Array.from({ length: MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE }, (_, index) => ({
+      id: `platform-active-${index}`,
       model: `vendor/active-${index}`,
     }));
     for (const run of active) {
@@ -375,7 +364,7 @@ describe('decider queue admission (production migrations and real SQLite)', () =
     expect(profile(NEW_MODEL)).toEqual({ status: 'pending', run_id: null });
 
     sqlite
-      .prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'user-active-0'")
+      .prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'platform-active-0'")
       .run();
     const started = await drainQueue(env, 'platform');
     expect(profile(NEW_MODEL)).toEqual({ status: 'running', run_id: started?.runId });

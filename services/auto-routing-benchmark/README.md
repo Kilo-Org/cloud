@@ -1221,30 +1221,31 @@ claims.
 | Trigger | Admin `POST /admin/runs`, daily cron, any decider terminal state | The owner's confirmed click; the cron only continues staging, activation and settlement |
 | `benchmark_runs.purpose` | `platform` | `user` |
 | Execution share | Efficient and frontier each have default weight 2 | Efficient and frontier each have default weight 1 |
-| Run lifecycle | Up to 4 active runs per router/queue, one of them starting | One run per paid request, at most 4 active owner runs per router |
+| Run lifecycle | One active run per router (single-flight), one of them starting | One run per paid request, at most 4 active owner runs per router |
 
 All four shares use the same bounded chunk scheduler and borrow unused capacity.
 `benchmark_runs.max_concurrency` is retained for storage compatibility but new decider
 runs write zero: it is not an execution reservation. Registry admission is still atomic
 per exact pair, and the per-router/purpose run lifecycle gate remains independent of slots.
 
-A platform drain starts a new run for the oldest pending entries while earlier platform
-runs of that router are still measuring, so a newly added model does not wait for the
-active run to finish. The drain skips the router while one of its runs is still starting
-(it has no `scheduler_runs` marker yet: reuse copies and chunk creation are still in
-progress), logging `benchmark_queue_drain_skipped_run_starting`, and while
-`MAX_RUNNING_RUNS_PER_QUEUE` (4) runs are active, logging
+A platform drain is single-flight per router: it waits for the active platform run to
+settle instead of starting another run beside it. The drain skips the router while that run
+is still starting (it has no `scheduler_runs` marker yet: reuse copies and chunk creation
+are still in progress), logging `benchmark_queue_drain_skipped_run_starting`, and while the
+router already holds its one active platform run, logging
 `benchmark_queue_drain_skipped_queue_full`. The run row is inserted by one conditional
 statement that repeats both checks, so overlapping drains (the timer, a finishing run, an
-admin request) cannot start two runs that are both starting or a fifth active run: the
-refused drain hands its claimed pairs back to `pending` and logs the same skip event.
-Concurrent drains claim disjoint pairs; a drain that finds every pair claimed logs
-`benchmark_queue_drain_batch_already_claimed`.
-Runs of one router and purpose share its execution share. Within the share the scheduler
-prefers the model with the fewest live chunks, then the older run, so a small new run
-gets its first chunks as soon as its models hold fewer slots than the earlier run's
-models. Each dispatch pass finalizes every settled run it can see. Classifier runs stay one
-at a time: `POST /admin/runs` answers 409 while one is active.
+admin request) cannot both commit a run. Concurrent drains claim disjoint pairs; a drain
+that finds every pair claimed logs `benchmark_queue_drain_batch_already_claimed`.
+Before claiming, a platform drain also checks the alias-publish eligibility gate: a moved
+platform alias holds the whole table publish until every pair of its new target is ready
+(see "Daily alias snapshots"). When an unready replacement pair is outside the batch this
+drain can claim (a settled failed variant, or an unresolved alias), nothing this run
+measures can publish, so the drain starts no run, logs
+`benchmark_queue_drain_skipped_publish_held` with the blocking alias and pairs, and leaves
+the pending rows for an operator requeue/retry to clear the hold. Each dispatch pass
+finalizes every settled run it can see. Classifier runs stay one at a time:
+`POST /admin/runs` answers 409 while one is active.
 
 After any decider run completes, the worker assembles the platform table from ready, current registry entries for the current catalog pairs.
 If a desired pair remains pending or running, the previous table stays live.
@@ -1417,8 +1418,10 @@ below).
 trigger, and on the one-minute cron):
 
 1. Skip the drain when one of the router's runs is still starting (it has no `scheduler_runs`
-   marker yet) or when it already holds `MAX_RUNNING_RUNS_PER_QUEUE` active runs; its pending
-   registry rows are left alone.
+   marker yet) or when it already holds its single active platform run; its pending registry
+   rows are left alone. Also skip when a moved alias's unready replacement pair is not in this
+   batch, so the table publish would stay held even after the run finishes
+   (`benchmark_queue_drain_skipped_publish_held`).
 2. Otherwise take up to 100 current-engine entries oldest-`requested_at`-first, and only rows
    requested at or after the durable paid cutover marker; a row that predates it stays parked.
 3. `startRun(purpose: 'platform', entries: snapshot)` writes the run row and wakes the
@@ -1506,7 +1509,7 @@ everything else is automatic. **Wait** is the delay the flow itself imposes.
 | 1 | Pick the model and save the router config | **manual** (console Policy tab → Save config) | none; the save returns the saved config, its `warnings`, and the `drain` outcome | `registerAdminRoutes` (PUT /admin/config), `syncRegistryAfterConfigSave` (`src/admin.ts`) |
 | 2 | Registry sync: expand the model through the live catalog into every supported effort, insert `pending` rows | automatic, inside the save request | none — runs before the response | `syncPlatformRegistry` (`src/run.ts`), `syncPlatformRegistryRows` (`src/db.ts`) |
 | 3 | Routing table republish (the save also flushes an unchanged table) | automatic, inside the save request | none | `syncRegistryAfterConfigSave` → `publishPlatformRoutingTable` (`src/run.ts`) |
-| 4 | Queue drain: claim the pending rows into a run | automatic. The save drains the **platform** queue itself right after the publish, and a decider run reaching a terminal state drains immediately. An owner pool save drains nothing | **none for the platform queue** on a save (bounded at 5 s, then deferred to the cron); the queue must be able to start a run, i.e. none of its runs is still starting and it holds fewer than `MAX_RUNNING_RUNS_PER_QUEUE` active runs (see "Registry demand and paid requests") | `drainPlatformAfterConfigSave` (`src/admin.ts`); the scheduled handler (`src/index.ts`) → `sweepStaleRunsAndDrain` → `drainQueues` (`src/run.ts`) |
+| 4 | Queue drain: claim the pending rows into a run | automatic. The save drains the **platform** queue itself right after the publish, and a decider run reaching a terminal state drains immediately. An owner pool save drains nothing | **none for the platform queue** on a save (bounded at 5 s, then deferred to the cron); the queue must be able to start a run, i.e. none of its runs is still starting, it holds no active platform run (single-flight), and no moved alias is publish-held (see "Registry demand and paid requests") | `drainPlatformAfterConfigSave` (`src/admin.ts`); the scheduled handler (`src/index.ts`) → `sweepStaleRunsAndDrain` → `drainQueues` (`src/run.ts`) |
 | 5 | Run start: claim registry rows, insert the run row, copy reusable prior results | automatic, same drain pass | none | `startRun` (`src/run.ts`), `markProfilesRunningForRun` (`src/db.ts`), `reuseDeciderCaseResults` (`src/db.ts`, in the dispatcher's initialization) |
 | 6 | Initialization: materialize one scheduler chunk per case per lane | automatic, on the next dispatch pass | **bounded 20 s per pass**; a large run needs several passes (one pass writes 50 chunks per batch) | `scheduleRunChunks` (`src/scheduler.ts`), `initializeScheduledRun` (`src/run.ts`) |
 | 7 | Dispatch: claim chunks that fit the scheduler caps and enqueue them | automatic | none once initialized | `claimScheduledChunks` (`src/scheduler.ts`), `dispatchScheduler` (`src/run.ts`) |
@@ -1565,9 +1568,9 @@ before the 2026-11-20 fixes took hours longer: p50 admit→ready was 2.9 h (plat
   coverage line reads `N of M measured · <effort>: pending` for the sync's new rows. A save
   that could not sync shows a destructive banner naming why (`registry_sync_failed`,
   `routing_table_publish_failed`) plus "save again to retry now". A save whose platform drain
-  did not start a run is not an error: its `drain.skipped` says `active_run` (one of the
-  queue's runs is still starting, or it already holds `MAX_RUNNING_RUNS_PER_QUEUE` active
-  runs), `nothing_pending` (every pair is already measured or in flight), `timeout`
+  did not start a run is not an error: its `drain.skipped` says `active_run` (the queue's
+  one active platform run is starting or still running), `nothing_pending` (every pair is
+  already measured or in flight, or a moved alias holds the publish), `timeout`
   or `failed`, and the Benchmarks tab shows the new `Platform queue` run as soon as the cron
   picks it up (within a minute).
 - **Benchmarks tab, Decider Registry**: pending / running / ready / failed counts per queue,
@@ -1629,8 +1632,8 @@ preserves `invalidated_at` entirely, and would leave a streak-exhausted row in `
 - **No wait on the admin path.** A save that adds a model drains the platform queue in the
   same request, so the run exists by the time the save answers — no **Run platform queue**
   click and no cron wait. The drain is bounded at 5 s; if it is slow, or the queue is
-  already starting a run or holds `MAX_RUNNING_RUNS_PER_QUEUE` active runs, the save still
-  answers 200 with the saved config and reports why in `drain`:
+  already starting or running its active platform run, or a moved alias holds the publish,
+  the save still answers 200 with the saved config and reports why in `drain`:
   `skipped: 'timeout' | 'failed' | 'active_run' | 'nothing_pending'`. A drain that outlives
   the deadline is not abandoned: the save hands its promise to the request's
   `ctx.waitUntil`, so a claim that already started a run still records it, and the
@@ -1638,9 +1641,9 @@ preserves `invalidated_at` entirely, and would leave a streak-exhausted row in `
 - **No wait before an owner request's run exists.** A pool save admits registry rows without
   draining. The owner's confirmed request stages its own cases and starts its own run, so the
   per-minute cron only continues staging, activation and settlement if the browser stopped polling.
-- **The queue's earlier runs.** A queue holds up to 4 active runs and starts one at a
-  time, so a new model gets its own run on the next drain instead of waiting behind the
-  pair batch already in flight; see "Registry demand and paid requests". Runs of one
+- **The queue's earlier run.** Platform runs are single-flight per router: a newly added
+  model waits for the active platform run to settle, then the next drain starts its run;
+  see "Registry demand and paid requests". Runs of one
   `(router, queue)` share its execution share, and inside it the scheduler prefers the
   model with the fewest live chunks, so the new run's first cases start as soon as its
   models hold fewer slots than the earlier runs' models.

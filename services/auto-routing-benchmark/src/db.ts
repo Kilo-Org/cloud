@@ -377,8 +377,21 @@ export async function getLiveContainerLanes(db: D1Database): Promise<number> {
   return row?.lanes ?? 0;
 }
 
-/** Active decider runs one (router, queue) may hold at once. */
-export const MAX_RUNNING_RUNS_PER_QUEUE = 4;
+/**
+ * Active decider runs one (router, queue) may hold at once. Platform work is
+ * single-flight: a new drain waits for the active platform run to settle instead
+ * of launching overlapping runs for the same router. Paid requests keep their
+ * separate owner-run cap.
+ */
+export const MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE = 1;
+export const MAX_RUNNING_RUNS_PER_USER_QUEUE = 4;
+
+/** The active-run cap of one decider queue purpose. */
+export function maxRunningRunsForQueue(purpose: BenchmarkRunPurpose): number {
+  return purpose === 'platform'
+    ? MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE
+    : MAX_RUNNING_RUNS_PER_USER_QUEUE;
+}
 
 const QueueRunOccupancySchema = z.object({
   activeRuns: z.number().int(),
@@ -427,8 +440,13 @@ const QUEUE_RUN_OCCUPANCY_SQL = `
 `;
 
 /** Whether the shared admission rule refuses a new run for this queue occupancy. */
-export function queueRunAdmissionBlocked(occupancy: QueueRunOccupancy): boolean {
-  return occupancy.startingRunId !== null || occupancy.activeRuns >= MAX_RUNNING_RUNS_PER_QUEUE;
+export function queueRunAdmissionBlocked(
+  occupancy: QueueRunOccupancy,
+  purpose: BenchmarkRunPurpose = 'platform'
+): boolean {
+  return (
+    occupancy.startingRunId !== null || occupancy.activeRuns >= maxRunningRunsForQueue(purpose)
+  );
 }
 
 /**
@@ -531,9 +549,10 @@ export async function getQueueRunOccupancy(
 /**
  * Writes a run with its model rows and carried summaries in one batch. A decider
  * run is admitted by the same statement that inserts it: only while no run of its
- * (router, queue) is still starting and fewer than MAX_RUNNING_RUNS_PER_QUEUE are
- * active, so overlapping drains cannot both start one. A classifier run is admitted
- * by its own insert only while no operator pause holds the dispatch lock. A refused
+ * (router, queue) is still starting and fewer than its purpose's active-run cap
+ * (platform single-flight, user four) are active, so overlapping drains cannot
+ * both start one. A classifier run is admitted by its own insert only while no
+ * operator pause holds the dispatch lock. A refused
  * run leaves no rows. Both kinds stamp the post-cutover admission marker, so no run
  * this function writes can be mistaken for legacy work.
  */
@@ -709,7 +728,7 @@ export async function insertRun(
       row.engine_identity,
       row.purpose,
       row.measurement_revision,
-      MAX_RUNNING_RUNS_PER_QUEUE,
+      maxRunningRunsForQueue(row.purpose),
       // The same post-cutover admission marker the classifier insert stamps.
       row.admission_marker,
       // The admission instant the operator-hold predicate compares the lease against.

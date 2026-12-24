@@ -1,17 +1,44 @@
 import { z } from 'zod';
-import { utf8ByteLength } from './utf8-bytes';
+import {
+  MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_CHANGES_FILES,
+  MAX_WORKTREE_CONTENT_BYTES,
+  MAX_WORKTREE_CONTENT_LINES,
+  MAX_WORKTREE_FILE_BYTES,
+  MAX_WORKTREE_PATCH_LINES,
+  MAX_WORKTREE_SNAPSHOT_BYTES,
+  WORKTREE_CHANGES_SCHEMA_VERSION,
+  WORKTREE_FILE_SCHEMA_VERSION,
+  jsonUtf8ByteLength,
+  utf8ByteLength,
+  type worktreeChangesBaseRefFallbackSchema,
+  worktreeChangesBaseRefSchema,
+  worktreeChangesCapturedAtSchema,
+  worktreeChangesComparisonSchema,
+  worktreeChangesPathSchema,
+  worktreeChangesRevisionSchema,
+  worktreeChangesScopeSchema,
+} from '@kilocode/app-shared/cloud-agent';
 
-export { utf8ByteLength };
-
-export const WORKTREE_CHANGES_SCHEMA_VERSION = 2;
-export const MAX_WORKTREE_CHANGES_FILES = 1_000;
-export const MAX_WORKTREE_CHANGES_BYTES = 256 * 1024;
-export const WORKTREE_FILE_SCHEMA_VERSION = 1;
-export const MAX_WORKTREE_FILE_BYTES = 512 * 1024;
-export const MAX_WORKTREE_SNAPSHOT_BYTES = 10 * 1024 * 1024;
-export const MAX_WORKTREE_PATCH_LINES = 10_000;
-export const MAX_WORKTREE_CONTENT_BYTES = 100 * 1024;
-export const MAX_WORKTREE_CONTENT_LINES = 10_000;
+export {
+  MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_CHANGES_FILES,
+  MAX_WORKTREE_CONTENT_BYTES,
+  MAX_WORKTREE_CONTENT_LINES,
+  MAX_WORKTREE_FILE_BYTES,
+  MAX_WORKTREE_PATCH_LINES,
+  MAX_WORKTREE_SNAPSHOT_BYTES,
+  WORKTREE_CHANGES_SCHEMA_VERSION,
+  WORKTREE_FILE_SCHEMA_VERSION,
+  jsonStringUtf8ByteLength,
+  jsonUtf8ByteLength,
+  utf8ByteLength,
+  worktreeChangesBaseRefFallbackSchema,
+  worktreeChangesCapturedAtSchema,
+  worktreeChangesComparisonSchema,
+  worktreeChangesRevisionSchema,
+  worktreeChangesScopeSchema,
+} from '@kilocode/app-shared/cloud-agent';
 
 function hasAtMostLines(text: string, limit: number): boolean {
   let lines = text.length > 0 && !text.endsWith('\n') ? 1 : 0;
@@ -22,135 +49,12 @@ function hasAtMostLines(text: string, limit: number): boolean {
   return lines <= limit;
 }
 
-/** UTF-8 byte length of `JSON.stringify(text)`, without serializing or encoding. */
-export function jsonStringUtf8ByteLength(text: string): number {
-  let bytes = 2;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (
-      code === 0x22 ||
-      code === 0x5c ||
-      code === 0x08 ||
-      code === 0x09 ||
-      code === 0x0a ||
-      code === 0x0c ||
-      code === 0x0d
-    ) {
-      bytes += 2;
-    } else if (code < 0x20) {
-      bytes += 6;
-    } else if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else {
-        bytes += 6;
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      bytes += 6;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-function jsonValueUtf8ByteLength(value: unknown): number {
-  if (value === null) return 4;
-  switch (typeof value) {
-    case 'string':
-      return jsonStringUtf8ByteLength(value);
-    case 'number':
-      return Number.isFinite(value) ? String(value).length : 4;
-    case 'boolean':
-      return value ? 4 : 5;
-    case 'undefined':
-    case 'function':
-    case 'symbol':
-      return 0;
-    case 'object': {
-      if (Array.isArray(value)) {
-        let bytes = 2;
-        for (let index = 0; index < value.length; index += 1) {
-          if (index > 0) bytes += 1;
-          const element: unknown = value[index];
-          bytes +=
-            element === undefined || typeof element === 'function' || typeof element === 'symbol'
-              ? 4
-              : jsonValueUtf8ByteLength(element);
-        }
-        return bytes;
-      }
-      const record = value as Record<string, unknown>;
-      let bytes = 2;
-      let first = true;
-      for (const key in record) {
-        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
-        const property = record[key];
-        if (
-          property === undefined ||
-          typeof property === 'function' ||
-          typeof property === 'symbol'
-        ) {
-          continue;
-        }
-        if (!first) bytes += 1;
-        first = false;
-        bytes += jsonStringUtf8ByteLength(key) + 1 + jsonValueUtf8ByteLength(property);
-      }
-      return bytes;
-    }
-    default:
-      return 0;
-  }
-}
-
-/** UTF-8 byte length of `JSON.stringify(value)`, without serializing or encoding. */
-export function jsonUtf8ByteLength(value: unknown): number {
-  return jsonValueUtf8ByteLength(value);
-}
-
-export const worktreeChangesRevisionSchema = z
-  .number()
-  .int()
-  .positive()
-  .max(Number.MAX_SAFE_INTEGER);
-export const worktreeChangesCapturedAtSchema = z.string().datetime({ offset: true });
-const commitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const baseRefSchema = z
-  .string()
-  .min(1)
-  .max(1024)
-  .refine(ref => !ref.startsWith('-') && !ref.includes('\0'), 'Invalid comparison ref');
-export const worktreeChangesBaseRefFallbackSchema = z
-  .object({
-    requested: baseRefSchema,
-    used: baseRefSchema,
-  })
-  .strict();
-
-export const worktreeChangesComparisonSchema = z
-  .object({
-    baseRef: baseRefSchema,
-    mergeBase: commitSchema,
-    head: commitSchema,
-    baseRefFallback: worktreeChangesBaseRefFallbackSchema.optional(),
-  })
-  .strict();
-
 export const worktreeChangesRemoteDivergenceSchema = z
   .object({
     ahead: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     behind: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   })
   .strict();
-
-export const worktreeChangesScopeSchema = z.enum(['uncommitted', 'against-base-branch']);
 
 export function worktreeFileIdentity(file: {
   path: string;
@@ -161,16 +65,7 @@ export function worktreeFileIdentity(file: {
 
 export const worktreeChangesFileSchema = z
   .object({
-    path: z
-      .string()
-      .min(1)
-      .max(4096)
-      .refine(
-        path =>
-          !path.includes('\0') &&
-          path.split('/').every(part => part !== '' && part !== '.' && part !== '..'),
-        'Expected a repository-relative path'
-      ),
+    path: worktreeChangesPathSchema,
     status: z.enum(['added', 'modified', 'deleted']),
     scope: worktreeChangesScopeSchema.optional(),
     additions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -184,7 +79,7 @@ export const worktreeChangesFileSchema = z
 export const worktreeChangesCaptureRequestSchema = z
   .object({
     revision: worktreeChangesRevisionSchema,
-    baseRef: baseRefSchema.optional(),
+    baseRef: worktreeChangesBaseRefSchema.optional(),
   })
   .strict();
 

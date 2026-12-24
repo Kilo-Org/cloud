@@ -57,6 +57,7 @@ function pickUtsLiveness(state: UtsSocketLivenessState): UtsSocketLivenessState 
   const {
     utsSid,
     utsSub,
+    utsOrg,
     utsIssuedAt,
     utsExpiresAt,
     utsKid,
@@ -66,6 +67,7 @@ function pickUtsLiveness(state: UtsSocketLivenessState): UtsSocketLivenessState 
   return {
     ...(utsSid !== undefined ? { utsSid } : {}),
     ...(utsSub !== undefined ? { utsSub } : {}),
+    ...(utsOrg !== undefined ? { utsOrg } : {}),
     ...(utsIssuedAt !== undefined ? { utsIssuedAt } : {}),
     ...(utsExpiresAt !== undefined ? { utsExpiresAt } : {}),
     ...(utsKid !== undefined ? { utsKid } : {}),
@@ -418,7 +420,7 @@ export class UserSessionDO extends DurableObject<Env> {
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {
-    const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}`;
+    const key = `${record.sub}\0${record.sid}\0${record.org ?? ''}\0${record.issuedAt}\0${record.kid ?? ''}`;
     const existing = this.utsChecks.get(key);
     if (existing !== undefined) return existing;
     const pending = checkUtsSocketRevocation(

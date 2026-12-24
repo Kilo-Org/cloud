@@ -496,16 +496,7 @@ export function relativeReferences(dirs) {
   const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
   let out = '';
   try {
-    out = git(
-      'grep',
-      '-I',
-      '-l',
-      '-z',
-      '-F',
-      '../',
-      '--',
-      ...SOURCE_GLOBS.map(ext => `*.${ext}`)
-    );
+    out = git('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
   } catch (error) {
     if (error.status !== 1) throw error;
   }
@@ -1507,8 +1498,7 @@ function detect(base, worktree) {
     !valid ||
     changedFiles.some(
       file =>
-        !OWNED.some(([pattern]) => pattern.test(file)) &&
-        GLOBAL.some(pattern => pattern.test(file))
+        !OWNED.some(([pattern]) => pattern.test(file)) && GLOBAL.some(pattern => pattern.test(file))
     );
   const references = hitsGlobal ? [] : relativeReferences(dirs);
   const targetClosures = hitsGlobal

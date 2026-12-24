@@ -743,3 +743,90 @@ test('root pnpm configuration and hook files invalidate every check kind', t => 
     }
   }
 });
+
+test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and external paths fail open', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write(
+    'scripts/custom-pnpmfile.cjs',
+    'const helper = require("./custom-pnpm-helper.cjs");\nmodule.exports = { hooks: { readPackage: helper } };\n'
+  );
+  repo.write('scripts/custom-pnpm-helper.cjs', 'module.exports = pkg => pkg;\n');
+  repo.write('.npmrc', 'pnpmfile=scripts/custom-pnpmfile.cjs\n');
+  repo.commit('configure pnpmfile via .npmrc');
+
+  const kinds = ['test', 'typecheck', 'lint', 'build'];
+  const npmrcKeys = Object.fromEntries(
+    kinds.map(kind => {
+      const res = run(repo.root, argsFor('@t/b', kind));
+      assert.equal(res.cacheable, 'true', `${kind} is cacheable with repo-relative pnpmfile`);
+      return [kind, res.key];
+    })
+  );
+
+  repo.write(
+    'scripts/custom-pnpmfile.cjs',
+    'const helper = require("./custom-pnpm-helper.cjs");\nmodule.exports = { hooks: { readPackage: p => helper(p) } };\n'
+  );
+  repo.commit('edit configured pnpmfile');
+  const afterHookEdit = {};
+  for (const kind of kinds) {
+    afterHookEdit[kind] = run(repo.root, argsFor('@t/b', kind)).key;
+    assert.notEqual(
+      afterHookEdit[kind],
+      npmrcKeys[kind],
+      `editing configured pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // Relative helper required by the configured pnpmfile also invalidates every check kind.
+  repo.write('scripts/custom-pnpm-helper.cjs', 'module.exports = pkg => ({ ...pkg });\n');
+  repo.commit('edit helper imported by configured pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      afterHookEdit[kind],
+      `editing helper required by pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // pnpmfile configured in pnpm-workspace.yaml is also hashed across every check kind.
+  repo.write('.npmrc', '');
+  repo.write('scripts/ws-pnpmfile.cjs', 'module.exports = { hooks: {} };\n');
+  repo.write(
+    'pnpm-workspace.yaml',
+    'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile: scripts/ws-pnpmfile.cjs\n'
+  );
+  repo.commit('configure pnpmfile in pnpm-workspace.yaml');
+  const wsKeys = Object.fromEntries(
+    kinds.map(kind => [kind, run(repo.root, argsFor('@t/b', kind)).key])
+  );
+  repo.write('scripts/ws-pnpmfile.cjs', 'module.exports = { hooks: { readPackage: p => p } };\n');
+  repo.commit('edit pnpm-workspace.yaml pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      wsKeys[kind],
+      `editing workspace-configured pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // External, parent-escaping, or env-expanded pnpmfile paths must fail open (uncacheable).
+  for (const [file, content] of [
+    ['.npmrc', 'pnpmfile=/etc/pnpmfile.cjs\n'],
+    ['.npmrc', 'pnpmfile=../outside.cjs\n'],
+    ['.npmrc', 'global-pnpmfile=${HOME}/hooks.cjs\n'],
+    [
+      'pnpm-workspace.yaml',
+      'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n  - ../outside.cjs\n',
+    ],
+  ]) {
+    repo.write('.npmrc', '');
+    repo.write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - services/*\n');
+    repo.write(file, content);
+    repo.commit(`external pnpmfile in ${file}`);
+    const res = run(repo.root, argsFor('@t/b', 'test'));
+    assert.equal(res.cacheable, 'false', `must fail open for ${file}: ${content.trim()}`);
+    assert.equal(res.key, '');
+  }
+});

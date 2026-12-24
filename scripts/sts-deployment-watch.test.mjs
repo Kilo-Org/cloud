@@ -24,6 +24,7 @@ import {
   WATCH_JOB,
   WATCH_STALE_RUNBOOK,
   WINDOW_OVERLAP_MS,
+  buildProductionDeployWorkloadGrants,
   deployJobSpans,
   escapeMrkdwn,
   health,
@@ -2033,6 +2034,79 @@ test('attacker-named tokens posing as ephemeral STS deploy tokens still raise in
       'malformed expires_on fails closed instead of skipping',
       { ...baseValid, id: 'e1000000000000000000000000000012', expires_on: 'not-a-timestamp' },
     ],
+    [
+      'splitting two allowed script tags across two policy objects is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000013',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.8c6033e858144f09ae5de7b12bab0b3c': '*',
+              },
+            },
+          },
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+            resources: {
+              'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': {
+                'com.cloudflare.edge.worker.script.9889c4fa567048e3801f182a4f0f8972': '*',
+              },
+            },
+          },
+        ],
+      },
+    ],
+    [
+      'zero script-tag policies on a script-tagged workload is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000014',
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '09b2857d1c31407795e75e3fed8617a1' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'account-level permission group belonging to a different script is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000015',
+        policies: [
+          ...validCloudDeployPolicies,
+          // D1 Write belongs to pages/auto-routing-benchmark, not latency-ingest.
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '09b2857d1c31407795e75e3fed8617a1' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+    ],
+    [
+      'zone belonging to a different script in the same workload is rejected',
+      {
+        ...baseValid,
+        id: 'e1000000000000000000000000000016',
+        policies: [
+          validCloudDeployPolicies[0],
+          // kiloclaw.ai zone belongs to kiloclaw, not latency-ingest.
+          {
+            effect: 'allow',
+            permission_groups: [{ id: '28f4b596e7d643029c524985477ae49a' }],
+            resources: { 'com.cloudflare.api.account.zone.3edc43fcb932d0f7678af035a2dc1faf': '*' },
+          },
+        ],
+      },
+    ],
   ];
 
   for (const [label, token] of spoofedCases) {
@@ -2041,6 +2115,85 @@ test('attacker-named tokens posing as ephemeral STS deploy tokens still raise in
     const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
     assert.equal(outputs.integrity, '1', `${label} must page`);
     assert.match(outputs.payload, new RegExp(token.id), `${label} must name the token id`);
+  }
+
+  // Omitted ttlSeconds defaults to 3600 when compiling grants; non-finite/non-positive TTLs
+  // throw on grant load and fail closed if passed directly to isEphemeralStsDeployToken.
+  const compiledWithDefaultTtl = {
+    'ci-deploy-default.yaml': {
+      workload: 'ci-deploy-default',
+      environments: ['production'],
+      dynamic: [
+        {
+          grant: 'cloudflare-deploy',
+          permissionGroups: [
+            {
+              id: 'bdbcd690c763475a985e8641dddc09f7',
+              name: 'Workers Containers Write',
+              scope: 'account',
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const defaultedGrants = buildProductionDeployWorkloadGrants(compiledWithDefaultTtl);
+  assert.equal(defaultedGrants.get('ci-deploy-default').ttlSeconds, 3600);
+  assert.equal(
+    isEphemeralStsDeployToken(
+      {
+        id: '22222222222222222222222222222222',
+        name: 'sts-production-ci-deploy-default-123-0',
+        status: 'active',
+        not_before: ephemeralNotBefore,
+        expires_on: ephemeralExpiry,
+        policies: [
+          {
+            effect: 'allow',
+            permission_groups: [{ id: 'bdbcd690c763475a985e8641dddc09f7' }],
+            resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
+          },
+        ],
+      },
+      NOW,
+      defaultedGrants
+    ),
+    true
+  );
+  for (const badTtl of [Number.NaN, 0, -60, Number.POSITIVE_INFINITY, 7200, '3600']) {
+    assert.throws(
+      () =>
+        buildProductionDeployWorkloadGrants({
+          'bad.yaml': {
+            workload: 'ci-deploy-bad',
+            environments: ['production'],
+            dynamic: [{ grant: 'cloudflare-deploy', ttlSeconds: badTtl, permissionGroups: [] }],
+          },
+        }),
+      /Invalid cloudflare-deploy ttlSeconds/
+    );
+    const badGrants = new Map([
+      [
+        'ci-deploy-cloud',
+        {
+          ttlSeconds: badTtl,
+          accountGroupIds: new Set(),
+          zoneGroupIds: new Set([
+            '28f4b596e7d643029c524985477ae49a',
+            'c8fed203ed3043cba015a93ad1616f1f',
+          ]),
+          zones: new Set(['9f7103cbcadbe93a052c120f231e8507']),
+          scriptTags: new Set(['8c6033e858144f09ae5de7b12bab0b3c']),
+          hasScriptTags: true,
+          allowAllScripts: false,
+        },
+      ],
+    ]);
+    assert.equal(
+      isEphemeralStsDeployToken(baseValid, NOW, badGrants),
+      false,
+      `must fail closed for grant ttlSeconds=${String(badTtl)}`
+    );
   }
 });
 

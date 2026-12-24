@@ -43,17 +43,43 @@ export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
  */
 const STS_PRODUCTION_TOKEN_NAME =
   /^sts-production-([a-z0-9][a-z0-9_-]*)-([0-9]{1,20})-([0-9]{1,10})$/;
+const DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS = 3600;
 const DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60_000;
 const WORKERS_SCRIPTS_WRITE_GROUP_ID = 'e086da7e2179491d91ee5f35b3ca210a';
 const INDIVIDUAL_WORKERS_EDITOR_GROUP_ID = '7e79ec33834341f28dd431ab73884400';
 
-function loadProductionDeployWorkloadGrants() {
-  const compiled = JSON.parse(
-    readFileSync(
-      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
-      'utf8'
-    )
+function buildEffectiveGrantScope(grant, hasScriptTags, scriptName = null) {
+  const byScript = grant.permissionGroupsByScript;
+  const narrowedGroupIds =
+    scriptName !== null && byScript && Object.hasOwn(byScript, scriptName)
+      ? new Set(byScript[scriptName])
+      : null;
+  const effectiveGroups = (grant.permissionGroups ?? []).filter(
+    group => narrowedGroupIds === null || narrowedGroupIds.has(group.id)
   );
+  const accountGroupIds = new Set(
+    effectiveGroups
+      .filter(
+        group =>
+          group.scope === 'account' &&
+          (!hasScriptTags || group.id !== WORKERS_SCRIPTS_WRITE_GROUP_ID)
+      )
+      .map(group => group.id)
+  );
+  const zoneGroupIds = new Set(
+    effectiveGroups.filter(group => group.scope === 'zone').map(group => group.id)
+  );
+  const zonesByScript = grant.zonesByScript;
+  const zones =
+    zoneGroupIds.size === 0
+      ? new Set()
+      : scriptName !== null && zonesByScript && Object.hasOwn(zonesByScript, scriptName)
+        ? new Set(zonesByScript[scriptName])
+        : new Set(grant.zones ?? []);
+  return { accountGroupIds, zoneGroupIds, zones };
+}
+
+export function buildProductionDeployWorkloadGrants(compiled) {
   const grants = new Map();
   for (const policy of Object.values(compiled)) {
     if (!Array.isArray(policy?.environments) || !policy.environments.includes('production')) {
@@ -63,30 +89,44 @@ function loadProductionDeployWorkloadGrants() {
       ? policy.dynamic.find(entry => entry?.grant === 'cloudflare-deploy')
       : null;
     if (!grant) continue;
+    const ttlSeconds =
+      grant.ttlSeconds === undefined ? DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS : grant.ttlSeconds;
+    if (
+      typeof ttlSeconds !== 'number' ||
+      !Number.isFinite(ttlSeconds) ||
+      ttlSeconds <= 0 ||
+      ttlSeconds > DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS
+    ) {
+      throw new Error(`Invalid cloudflare-deploy ttlSeconds for workload ${policy.workload}`);
+    }
     const hasScriptTags = Boolean(grant.scriptTags && Object.keys(grant.scriptTags).length > 0);
-    const accountGroupIds = new Set(
-      (grant.permissionGroups ?? [])
-        .filter(
-          group =>
-            group.scope === 'account' &&
-            (!hasScriptTags || group.id !== WORKERS_SCRIPTS_WRITE_GROUP_ID)
-        )
-        .map(group => group.id)
-    );
-    const zoneGroupIds = new Set(
-      (grant.permissionGroups ?? []).filter(group => group.scope === 'zone').map(group => group.id)
-    );
+    const baseScope = buildEffectiveGrantScope(grant, hasScriptTags);
+    const scopeByScriptTag = new Map();
+    for (const [scriptName, tag] of Object.entries(grant.scriptTags ?? {})) {
+      scopeByScriptTag.set(tag, buildEffectiveGrantScope(grant, hasScriptTags, scriptName));
+    }
     grants.set(policy.workload, {
-      ttlSeconds: grant.ttlSeconds,
-      accountGroupIds,
-      zoneGroupIds,
-      zones: new Set(grant.zones ?? []),
+      ttlSeconds,
+      accountGroupIds: baseScope.accountGroupIds,
+      zoneGroupIds: baseScope.zoneGroupIds,
+      zones: baseScope.zones,
       scriptTags: new Set(Object.values(grant.scriptTags ?? {})),
+      scopeByScriptTag,
       hasScriptTags,
       allowAllScripts: grant.allowAllScripts === true,
     });
   }
   return grants;
+}
+
+function loadProductionDeployWorkloadGrants() {
+  const compiled = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  return buildProductionDeployWorkloadGrants(compiled);
 }
 
 export const STS_DEPLOY_WORKLOAD_GRANTS = loadProductionDeployWorkloadGrants();
@@ -110,7 +150,17 @@ export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLO
   if (expires === null || notBefore === null) return false;
   if (!(expires > now)) return false;
 
-  const maxWindowMs = grant.ttlSeconds * 1000 + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
+  const ttlSeconds = grant.ttlSeconds;
+  if (
+    typeof ttlSeconds !== 'number' ||
+    !Number.isFinite(ttlSeconds) ||
+    ttlSeconds <= 0 ||
+    ttlSeconds > DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS
+  ) {
+    return false;
+  }
+  const maxWindowMs = ttlSeconds * 1000 + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
+  if (!Number.isFinite(maxWindowMs) || maxWindowMs <= 0) return false;
   if (expires - notBefore <= 0 || expires - notBefore > maxWindowMs) return false;
   if (expires - now > maxWindowMs) return false;
   if (notBefore > now + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS) return false;
@@ -123,6 +173,10 @@ export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLO
   const accountKey = `com.cloudflare.api.account.${CLOUDFLARE_ACCOUNT_ID}`;
   const zonePrefix = 'com.cloudflare.api.account.zone.';
   const scriptPrefix = 'com.cloudflare.edge.worker.script.';
+
+  const selectedScriptTags = new Set();
+  const accountGroupIdsSeen = [];
+  const zonePoliciesSeen = [];
 
   for (const policy of token.policies) {
     if (!policy || typeof policy !== 'object' || policy.effect !== 'allow') return false;
@@ -142,7 +196,7 @@ export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLO
     if (resourceEntries.length === 1 && resourceEntries[0][0] === accountKey) {
       const resourceValue = resourceEntries[0][1];
       if (resourceValue === '*') {
-        if (!groupIds.every(id => grant.accountGroupIds.has(id))) return false;
+        accountGroupIdsSeen.push(...groupIds);
         continue;
       }
       if (
@@ -153,26 +207,46 @@ export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLO
       ) {
         const scriptEntries = Object.entries(resourceValue);
         if (scriptEntries.length === 0) return false;
-        if (!grant.allowAllScripts && scriptEntries.length !== 1) return false;
         if (!groupIds.every(id => id === INDIVIDUAL_WORKERS_EDITOR_GROUP_ID)) return false;
         for (const [scriptKey, scriptVal] of scriptEntries) {
           if (!scriptKey.startsWith(scriptPrefix) || scriptVal !== '*') return false;
           const tag = scriptKey.slice(scriptPrefix.length);
           if (!grant.scriptTags.has(tag)) return false;
+          selectedScriptTags.add(tag);
         }
         continue;
       }
       return false;
     }
 
-    const allValidZones = resourceEntries.every(
-      ([key, value]) =>
-        key.startsWith(zonePrefix) && value === '*' && grant.zones.has(key.slice(zonePrefix.length))
-    );
-    if (allValidZones && groupIds.every(id => grant.zoneGroupIds.has(id))) {
+    if (resourceEntries.every(([key, value]) => key.startsWith(zonePrefix) && value === '*')) {
+      zonePoliciesSeen.push({
+        zones: resourceEntries.map(([key]) => key.slice(zonePrefix.length)),
+        groupIds,
+      });
       continue;
     }
     return false;
+  }
+
+  // Enforce cross-policy script-tag invariants and narrow account/zone scope to the selected
+  // script whenever a single script tag is bound.
+  let effectiveScope = grant;
+  if (grant.hasScriptTags) {
+    if (selectedScriptTags.size === 0) return false;
+    if (!grant.allowAllScripts && selectedScriptTags.size !== 1) return false;
+    if (selectedScriptTags.size === 1 && grant.scopeByScriptTag) {
+      const [onlyTag] = selectedScriptTags;
+      const narrowed = grant.scopeByScriptTag.get(onlyTag);
+      if (!narrowed) return false;
+      effectiveScope = narrowed;
+    }
+  }
+
+  if (!accountGroupIdsSeen.every(id => effectiveScope.accountGroupIds.has(id))) return false;
+  for (const zonePolicy of zonePoliciesSeen) {
+    if (!zonePolicy.zones.every(zoneId => effectiveScope.zones.has(zoneId))) return false;
+    if (!zonePolicy.groupIds.every(id => effectiveScope.zoneGroupIds.has(id))) return false;
   }
   return true;
 }

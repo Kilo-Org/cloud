@@ -331,7 +331,10 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   });
   assert.equal(upload.permissions['id-token'], 'write');
   assert.equal(upload['continue-on-error'], true);
-  const [lookup, checkout, bundle, consume, warn] = upload.steps;
+  assert.equal(caller.with.manual, "${{ inputs.worker != '' }}");
+  const [authorize, lookup, checkout, bundle, consume, warn] = upload.steps;
+  assert.equal(authorize.name, 'Authorize manual deployment operator');
+  assert.equal(authorize.if, 'inputs.manual');
   assert.equal(lookup.id, 'handoff');
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
@@ -364,8 +367,8 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
     }),
     true
   );
-  const [lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs.upload
-    .steps;
+  const [, lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs
+    .upload.steps;
   const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
   try {
     const output = join(dir, 'output');
@@ -6132,7 +6135,36 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
     'deploy-cloud-agent-next',
   ]) {
     const step = workflow(file).jobs.deploy.steps[0];
+    assert.equal(step.name, 'Authorize pinned deployment operator', file);
     assert.equal(step.if, "inputs.pinned_version_id != '' || inputs.manual", file);
+    for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+      assert.equal(runAuth(step.run, operator, operator).status, 0, `${file} allows ${operator}`);
+    }
+    for (const [actor, triggering] of [
+      ['untrusted-user', 'iscekic'],
+      ['iscekic', 'untrusted-user'],
+      ['iscekic', ''],
+    ]) {
+      const res = runAuth(step.run, actor, triggering);
+      assert.equal(res.status, 1, `${file} rejects ${actor}/${triggering}`);
+      assert.match(res.stderr, /Only an authorized Worker deploy operator/);
+    }
+  }
+  // Manual Sentry source-map upload reruns also enforce the exact same operator allow-list.
+  const sentryUploadAuth = workflow('cloud-agent-sentry-sourcemaps').jobs.upload.steps[0];
+  assert.equal(sentryUploadAuth.name, 'Authorize manual deployment operator');
+  assert.equal(sentryUploadAuth.if, 'inputs.manual');
+  for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+    assert.equal(runAuth(sentryUploadAuth.run, operator, operator).status, 0);
+  }
+  for (const [actor, triggering] of [
+    ['untrusted-user', 'iscekic'],
+    ['iscekic', 'untrusted-user'],
+    ['iscekic', ''],
+  ]) {
+    const res = runAuth(sentryUploadAuth.run, actor, triggering);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Only an authorized Worker deploy operator/);
   }
 
   // Exercise the real CI-green commit selector in a temp git repo: selects the latest CI-green
@@ -6156,6 +6188,12 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   git('add', 'a.txt');
   git('commit', '-qm', 'green commit');
   const greenSha = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'diverged', greenSha);
+  writeFileSync(join(dir, 'a.txt'), 'diverged\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'unreachable commit');
+  const unreachableSha = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
   writeFileSync(join(dir, 'a.txt'), 'v2\n');
   git('add', 'a.txt');
   git('commit', '-qm', 'untested tip');
@@ -6169,7 +6207,19 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
     writeFileSync(summaryPath, '');
     const result = spawnSync(
       'bash',
-      ['-eo', 'pipefail', '-c', `gh() { printf '%s\\n' "$FAKE_RUNS"; }\n${selectStep.run}`],
+      [
+        '-eo',
+        'pipefail',
+        '-c',
+        `gh() {
+          if [ "$1" != "api" ] || [ "$2" != "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1" ]; then
+            echo "unexpected gh invocation: $*" >&2
+            return 1
+          fi
+          printf '%s\\n' "$FAKE_RUNS"
+        }
+${selectStep.run}`,
+      ],
       {
         cwd: dir,
         encoding: 'utf8',
@@ -6188,6 +6238,38 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   };
 
   const greenRuns = [
+    {
+      head_sha: untestedTip,
+      head_branch: 'other-branch',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T06:00:00Z',
+    },
+    {
+      head_sha: untestedTip,
+      head_branch: 'main',
+      event: 'workflow_dispatch',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T05:00:00Z',
+    },
+    {
+      head_sha: untestedTip,
+      head_branch: 'main',
+      event: 'push',
+      status: 'in_progress',
+      conclusion: null,
+      created_at: '2026-12-20T04:00:00Z',
+    },
+    {
+      head_sha: unreachableSha,
+      head_branch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T03:00:00Z',
+    },
     {
       head_sha: untestedTip,
       head_branch: 'main',
@@ -6209,10 +6291,22 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
   assert.equal(ok.result.status, 0, ok.result.stderr);
   assert.match(ok.output, new RegExp(`^source_sha=${greenSha}$`, 'm'));
 
-  // Requesting the failed tip explicitly must fail closed.
-  const failedRequested = runSelect(greenRuns, untestedTip);
-  assert.equal(failedRequested.result.status, 1);
-  assert.match(failedRequested.result.stderr, /No successful main CI candidate/);
+  // Requesting the valid CI-green ancestor explicitly must succeed with that exact SHA.
+  const okRequested = runSelect(greenRuns, greenSha);
+  assert.equal(okRequested.result.status, 0, okRequested.result.stderr);
+  assert.match(okRequested.output, new RegExp(`^source_sha=${greenSha}$`, 'm'));
+
+  // Requesting a non-ancestor green commit or the failed tip explicitly must fail closed.
+  for (const rejectedSha of [untestedTip, unreachableSha]) {
+    const rejected = runSelect(greenRuns, rejectedSha);
+    assert.equal(rejected.result.status, 1);
+    assert.match(rejected.result.stderr, /No successful main CI candidate/);
+  }
+
+  // Malformed REQUESTED_SHA must fail closed before querying runs.
+  const badSha = runSelect(greenRuns, 'not-a-sha');
+  assert.equal(badSha.result.status, 1);
+  assert.match(badSha.result.stderr, /source_sha must be a 40-hex commit SHA/);
 
   // No successful CI runs at all must fail closed.
   const none = runSelect([]);

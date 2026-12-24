@@ -303,6 +303,149 @@ function resolveRootRead(root, target) {
   return resolved;
 }
 
+function stripYamlInlineComment(value) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && value[i - 1] !== '\\') {
+      inDouble = !inDouble;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquoteConfigValue(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) {
+    if (
+      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    ) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function resolveConfiguredPnpmfilePath(raw) {
+  const value = unquoteConfigValue(raw).trim();
+  if (value === '') return { ok: true, path: null };
+  if (
+    value.includes('${') ||
+    value.startsWith('~') ||
+    value.startsWith('/') ||
+    value.startsWith('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return { ok: false, path: null };
+  }
+  const normalized = posix.normalize(value.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (
+    !normalized ||
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../') ||
+    normalized === 'node_modules' ||
+    normalized.startsWith('node_modules/')
+  ) {
+    return { ok: false, path: null };
+  }
+  return { ok: true, path: normalized };
+}
+
+/**
+ * Parse `.npmrc` and `pnpm-workspace.yaml` for configured `pnpmfile` / `global-pnpmfile` paths.
+ * Repo-relative paths are returned to be hashed with the root inputs; any external, env-expanded,
+ * or unparseable path fails open (`cacheable: false`) so CI never serves a stale cache entry.
+ */
+function configuredPnpmfilePaths(cwd) {
+  const found = new Set();
+
+  const npmrcPath = join(cwd, '.npmrc');
+  if (existsSync(npmrcPath)) {
+    let text;
+    try {
+      text = readFileSync(npmrcPath, 'utf8');
+    } catch {
+      return { cacheable: false, paths: [] };
+    }
+    for (const rawLine of text.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+      const match = /^(pnpmfile|global-pnpmfile)\s*=\s*(.*)$/.exec(trimmed);
+      if (!match) continue;
+      const rawValue = match[2].trim();
+      const value =
+        rawValue.startsWith('"') || rawValue.startsWith("'")
+          ? rawValue
+          : rawValue.replace(/\s+[#;].*$/, '').trim();
+      const resolved = resolveConfiguredPnpmfilePath(value);
+      if (!resolved.ok) return { cacheable: false, paths: [] };
+      if (resolved.path) found.add(resolved.path);
+    }
+  }
+
+  const workspacePath = join(cwd, 'pnpm-workspace.yaml');
+  if (existsSync(workspacePath)) {
+    let text;
+    try {
+      text = readFileSync(workspacePath, 'utf8');
+    } catch {
+      return { cacheable: false, paths: [] };
+    }
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const match = /^(pnpmfile|globalPnpmfile|global-pnpmfile)\s*:\s*(.*)$/.exec(lines[i]);
+      if (!match) continue;
+      const rest = stripYamlInlineComment(match[2]);
+      if (rest === '[]' || rest === 'null' || rest === '~') continue;
+      if (rest.startsWith('[')) {
+        if (!rest.endsWith(']')) return { cacheable: false, paths: [] };
+        const inner = rest.slice(1, -1).trim();
+        if (inner === '') continue;
+        for (const item of inner.split(',')) {
+          const resolved = resolveConfiguredPnpmfilePath(item);
+          if (!resolved.ok) return { cacheable: false, paths: [] };
+          if (resolved.path) found.add(resolved.path);
+        }
+        continue;
+      }
+      if (rest !== '') {
+        if (/^[|>{&*]/.test(rest)) return { cacheable: false, paths: [] };
+        const resolved = resolveConfiguredPnpmfilePath(rest);
+        if (!resolved.ok) return { cacheable: false, paths: [] };
+        if (resolved.path) found.add(resolved.path);
+        continue;
+      }
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (/^\s*(?:#.*)?$/.test(next)) {
+          i += 1;
+          continue;
+        }
+        if (!/^\s/.test(next)) break;
+        i += 1;
+        const itemMatch = /^\s+-\s+(.*)$/.exec(next);
+        if (!itemMatch) return { cacheable: false, paths: [] };
+        const itemValue = stripYamlInlineComment(itemMatch[1]);
+        if (itemValue === '' || /^[|>{&*[]/.test(itemValue)) {
+          return { cacheable: false, paths: [] };
+        }
+        const resolved = resolveConfiguredPnpmfilePath(itemValue);
+        if (!resolved.ok) return { cacheable: false, paths: [] };
+        if (resolved.path) found.add(resolved.path);
+      }
+    }
+  }
+
+  return { cacheable: true, paths: [...found].sort() };
+}
+
 function repoWranglerConfigs(cwd) {
   const out = execFileSync(
     'git',
@@ -444,13 +587,28 @@ export function computeCheckCacheKey({
       }
     }
 
+    const configuredPnpmfiles = configuredPnpmfilePaths(cwd);
+    if (!configuredPnpmfiles.cacheable) return uncacheable;
+
     const rootEntries = [];
     const paths = new Set();
-    const rootFiles = ROOT_FILES_BY_KIND[kind] ?? SHARED_ROOT_FILES;
+    const rootFiles = [
+      ...new Set([
+        ...(ROOT_FILES_BY_KIND[kind] ?? SHARED_ROOT_FILES),
+        ...configuredPnpmfiles.paths,
+      ]),
+    ];
     for (const path of rootFiles) {
       if (existsSync(join(cwd, path))) {
         rootEntries.push([path, 'present']);
         paths.add(path);
+        if (
+          path === '.pnpmfile.cjs' ||
+          path === '.pnpmfile.mjs' ||
+          configuredPnpmfiles.paths.includes(path)
+        ) {
+          rootReadTargets.add(path);
+        }
       } else {
         rootEntries.push([path, 'absent']);
       }

@@ -522,6 +522,7 @@ jobs:
     with:
       target_environment: ${{ inputs.target_environment }}
       source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker != '' }}
 
   # Manual single-Worker dispatches authorize the operator and select a CI-green
   # commit on main before any job with OIDC permissions starts.

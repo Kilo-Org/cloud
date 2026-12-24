@@ -19,6 +19,11 @@ on:
         required: false
         default: ''
         type: string
+      manual:
+        description: 'Whether this upload belongs to a manual single-Worker deploy dispatch'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -43,6 +48,17 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Authorize manual deployment operator
+        if: inputs.manual
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a manual Worker deployment' >&2; exit 1 ;;
+            esac
+          done
+
       # Only the Cloud Agent leg can publish this attempt's maps. A sibling's failure
       # must not prevent their upload; a failed Cloud Agent leg supplies no artifact.
       - name: Find this attempt's map handoff

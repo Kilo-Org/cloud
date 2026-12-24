@@ -187,6 +187,25 @@ describe('BreakdownBarChart states', () => {
     expect(html).not.toContain('Other');
   });
 
+  it('uses server user labels and falls back to labelFor only for unresolved keys', () => {
+    const html = renderBar({
+      dimension: 'user',
+      data: {
+        breakdown: [
+          { key: 'user-1', label: 'ada@example.test', value: 2, percentage: 2 / 3 },
+          { key: 'user-2', label: 'user-2', value: 1, percentage: 1 / 3 },
+        ],
+        totalValue: 3,
+        effectiveGranularity: 'day',
+      },
+      labelFor: key => `client:${key}`,
+    });
+
+    expect(html).toContain('ada@example.test');
+    expect(html).not.toContain('client:user-1');
+    expect(html).toContain('client:user-2');
+  });
+
   it('makes values clickable and marks the ones the report is filtered to', () => {
     const html = renderBar({
       data: {

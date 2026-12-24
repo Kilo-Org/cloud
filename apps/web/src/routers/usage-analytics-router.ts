@@ -391,8 +391,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
               keys: values.map(v => v.key),
               organizationIds: scopeOrganizationIds(input),
               selfUserId: ctx.user.id,
-              orgWide: (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide',
+              canSeeAllMembers: plan.canSeeAllMembers,
               salesDemo: plan.mode === 'live',
+              route,
+              period: `${input.startDate}/${input.endDate}`,
             })
           : undefined;
 

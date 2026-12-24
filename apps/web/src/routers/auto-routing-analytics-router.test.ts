@@ -4,8 +4,10 @@ import { eq, sql } from 'drizzle-orm';
 import {
   auto_routing_usage_hourly_hours,
   kilocode_users,
+  organization_membership_removals,
   organization_memberships,
   usage_hourly_hours,
+  user_auth_provider,
 } from '@kilocode/db/schema';
 import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
@@ -152,7 +154,11 @@ async function taskRows(input: Record<string, unknown>, as: TestUser = user) {
   };
 }
 
-/** Marks an account deleted the way account erasure does. */
+/**
+ * Marks an account deleted the way account erasure does: the user row keeps a
+ * synthetic address, while memberships, removal tombstones and auth providers
+ * are removed.
+ */
 async function deleteAccount(testUser: TestUser) {
   await db
     .update(kilocode_users)
@@ -161,6 +167,13 @@ async function deleteAccount(testUser: TestUser) {
       blocked_reason: `${SOFT_DELETED_BLOCK_REASON_PREFIX}2026-11-12T00:00:00.000Z`,
     })
     .where(eq(kilocode_users.id, testUser.id));
+  await db
+    .delete(organization_memberships)
+    .where(eq(organization_memberships.kilo_user_id, testUser.id));
+  await db
+    .delete(organization_membership_removals)
+    .where(eq(organization_membership_removals.kilo_user_id, testUser.id));
+  await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, testUser.id));
 }
 
 beforeEach(async () => {
@@ -1268,7 +1281,7 @@ describe('scopes', () => {
       await expect(taskRows(input(scope))).resolves.toEqual({ rows, reconciles: true });
     });
 
-    test('grouping by user names the deleted user like the Usage breakdown', async () => {
+    test('grouping by user leaves the erased user as its key like the Usage breakdown', async () => {
       const input = { organizationId: orgA.id, viewAs: 'org-wide' as const };
       const { rows } = await callerFor().getTable({
         ...baseInput,
@@ -1295,7 +1308,7 @@ describe('scopes', () => {
       await expect(routed).toEqual(await usageCallerFor().getBreakdown(breakdown));
       const labelsByKey = new Map(routed.breakdown.map(item => [item.key, item.label]));
       expect(labelsByKey.get(user.id)).toBe(user.google_user_email);
-      expect(labelsByKey.get(other.id)).toBe(`deleted+${other.id}@deleted.invalid`);
+      expect(labelsByKey.get(other.id)).toBe(other.id);
     });
 
     test.each([

@@ -44,7 +44,7 @@ let mockDashboardUsageView:
   | 'feature-adoption'
   | 'compute'
   | 'spend-alerts' = 'ai-usage';
-let mockUserBreakdown: { breakdown: { key: string; value: number }[] } | undefined;
+let mockUserBreakdown: { breakdown: { key: string; label: string; value: number }[] } | undefined;
 let mockTableData:
   | {
       rows: {
@@ -623,7 +623,7 @@ describe('UsageAnalyticsDashboard error state', () => {
         },
       ],
     };
-    mockUserBreakdown = { breakdown: [{ key: 'user-1', value: 1 }] };
+    mockUserBreakdown = { breakdown: [{ key: 'user-1', label: 'user-1', value: 1 }] };
     mockResolveOrgUsers.mockImplementation(
       (_organizationIds: string[], userIds: string[] | undefined) =>
         userIds === undefined
@@ -650,6 +650,36 @@ describe('UsageAnalyticsDashboard error state', () => {
     const row = mockLastTableProps?.data[0];
     if (!userColumn || !row) throw new Error('User table column missing');
     expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
+  });
+
+  it('requests client fallback labels only for user breakdown keys the server left unresolved', () => {
+    mockUserBreakdown = {
+      breakdown: [
+        { key: 'user-1', label: 'alice@example.test', value: 2 },
+        { key: 'user-2', label: 'user-2', value: 1 },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: { users: [] }, isPending: false, isSuccess: true }
+          : { data: undefined, isPending: false }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds]) => userIds !== undefined
+    );
+    expect(targetedCalls.length).toBeGreaterThan(0);
+    expect(
+      targetedCalls.some(
+        ([, userIds, options]) => options?.enabled === true && userIds.includes('user-2')
+      )
+    ).toBe(true);
+    for (const [, userIds] of targetedCalls) {
+      expect(userIds).not.toContain('user-1');
+    }
   });
 
   it('does not re-render unaffected panels when one usage query settles', async () => {

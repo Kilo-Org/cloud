@@ -6,7 +6,7 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
-  ensureOrganizationsAccess,
+  ensureOrganizationsAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
@@ -54,10 +54,12 @@ export function isOrgScope(filters: UsageAnalyticsFilters): boolean {
   return Boolean(filters.organizationId) || (filters.organizationIds?.length ?? 0) > 0;
 }
 
+export type UsageScopeAccess = { canSeeAllMembers: boolean };
+
 export async function ensureScopeAccess(
   ctx: TRPCContext,
   filters: UsageAnalyticsFilters
-): Promise<void> {
+): Promise<UsageScopeAccess> {
   // The account-wide scope names no organization, and a credential bound to one acts only in
   // it. A named scope is decided by the organization checks below.
   if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
@@ -79,13 +81,23 @@ export async function ensureScopeAccess(
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
-    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
-    return;
+    const accessByOrg = await ensureOrganizationsAccessWithRoles(
+      ctx,
+      filters.organizationIds,
+      ORGANIZATION_BILLING_ROLES
+    );
+    const uniqueIds = [...new Set(filters.organizationIds.map(id => id.toLowerCase()))];
+    return {
+      canSeeAllMembers: uniqueIds.every(id => {
+        const role = accessByOrg.get(id);
+        return role === 'owner' || role === 'billing_manager';
+      }),
+    };
   }
 
   if (filters.organizationId) {
     const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_BILLING_ROLES : undefined;
-    await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
+    const role = await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
 
     if (filters.viewAs === 'self') {
       const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -96,7 +108,10 @@ export async function ensureScopeAccess(
         });
       }
     }
-    return;
+    return {
+      canSeeAllMembers:
+        filters.viewAs === 'org-wide' && (role === 'owner' || role === 'billing_manager'),
+    };
   }
 
   const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -106,6 +121,7 @@ export async function ensureScopeAccess(
       message: 'Personal analytics can only filter to own user.',
     });
   }
+  return { canSeeAllMembers: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -233,10 +249,18 @@ export type UsagePlan =
       mode: 'rollup';
       window: HourWindow;
       builtEnd: string;
+      /** Whether the caller may resolve labels for every member of the scope. */
+      canSeeAllMembers: boolean;
       /** The caller's admitted organizations for personal `include-orgs` reads. */
       accessibleOrganizationIds?: string[];
     }
-  | { mode: 'live'; window: HourWindow; organizationIds: string[] };
+  | {
+      mode: 'live';
+      window: HourWindow;
+      organizationIds: string[];
+      /** Whether the caller may resolve labels for every member of the scope. */
+      canSeeAllMembers: boolean;
+    };
 
 /** The caller's verified SSO provenance, as the SSO policy admits it. */
 function ssoProof(ctx: TRPCContext): SsoProof {
@@ -317,20 +341,31 @@ export async function authorizeAndPlan(
   const includeAccessibleOrganizations =
     !organizationIds && filters.personalScope === 'include-orgs';
   let salesDemo = false;
+  let scopeAccess: UsageScopeAccess = { canSeeAllMembers: false };
   let accessibleOrganizationIds: string[] | undefined;
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
-    await ensureScopeAccess(ctx, filters);
+    scopeAccess = await ensureScopeAccess(ctx, filters);
     accessibleOrganizationIds = await resolveAccessibleOrganizationIds(ctx);
   } else {
+    const access = ensureScopeAccess(ctx, filters).then(result => {
+      scopeAccess = result;
+    });
     salesDemo = await alongsideAccess(
-      ensureScopeAccess(ctx, filters),
+      access,
       organizationIds ? isSalesDemoScope(organizationIds) : false
     );
   }
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
-    return window && { mode: 'live', window, organizationIds };
+    return (
+      window && {
+        mode: 'live',
+        window,
+        organizationIds,
+        canSeeAllMembers: scopeAccess.canSeeAllMembers,
+      }
+    );
   }
   let { coverage, builtEnd } = await readableCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
@@ -365,6 +400,7 @@ export async function authorizeAndPlan(
       mode: 'rollup',
       window,
       builtEnd,
+      canSeeAllMembers: scopeAccess.canSeeAllMembers,
       ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
     }
   );

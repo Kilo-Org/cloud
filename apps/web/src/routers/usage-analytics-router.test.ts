@@ -2132,6 +2132,91 @@ describe('getBreakdown user labels', () => {
     });
   });
 
+  test('an organization admin resolves only their own label, not other members', async () => {
+    const org = await createTestOrganization('Admin labels org', user.id, 0);
+    await db
+      .update(organization_memberships)
+      .set({ role: 'admin' })
+      .where(
+        and(
+          eq(organization_memberships.organization_id, org.id),
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+    const member = await insertTestUserAndGoogleAuth({
+      google_user_name: 'Admin Visible Member',
+      google_user_email: 'admin-visible-member@example.test',
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    for (const memberId of [user.id, member.id]) {
+      const memberUser = memberId === user.id ? user : member;
+      await insertUsageHourly({
+        hour: HOUR_10,
+        userNumericId: numericId(memberUser),
+        organizationNumericId: org.organization_numeric_id,
+        requestCount: 1,
+      });
+    }
+
+    const expected = {
+      [user.id]: user.google_user_email,
+      [member.id]: member.id,
+    };
+    await expect(labelsOf({ organizationId: org.id, viewAs: 'org-wide' })).resolves.toEqual(
+      expected
+    );
+    await expect(labelsOf({ organizationIds: [org.id] })).resolves.toEqual(expected);
+  });
+
+  test('a label lookup timeout falls back to raw keys and logs no database message', async () => {
+    const org = await createTestOrganization('Timeout labels org', user.id, 0);
+    const aliasId = `oauth/google:google-${user.id}-missing`;
+    const aliasUser = await insertTestUser({ id: aliasId });
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: numericId(aliasUser),
+      organizationNumericId: org.organization_numeric_id,
+      requestCount: 1,
+    });
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const originalTimeout = process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
+    process.env.USAGE_QUERY_TIMEOUT_ORG_MS = '500';
+    try {
+      await db.transaction(async tx => {
+        await tx.execute(sql`LOCK TABLE user_auth_provider IN ACCESS EXCLUSIVE MODE`);
+        await expect(labelsOf({ organizationId: org.id, viewAs: 'org-wide' })).resolves.toEqual({
+          [aliasId]: aliasId,
+        });
+      });
+    } finally {
+      if (originalTimeout === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
+      else process.env.USAGE_QUERY_TIMEOUT_ORG_MS = originalTimeout;
+    }
+
+    const entries = errorLog.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'usage_query_error',
+          route: 'usageAnalytics.getBreakdown',
+          queryLabel: 'breakdown_user_labels',
+          scope: 'org',
+          reason: 'timeout',
+        }),
+        expect.objectContaining({
+          type: 'user_labels_omitted',
+          route: 'usageAnalytics.getBreakdown',
+          reason: 'INTERNAL_SERVER_ERROR',
+        }),
+      ])
+    );
+    expect(entries.every(entry => !('message' in entry))).toBe(true);
+  });
+
   test('sales demo scopes format labels as name, then email, then key', async () => {
     const demo = await createTestOrganization(
       'Demo labels',

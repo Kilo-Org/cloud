@@ -54,7 +54,12 @@ export function BreakdownBarChart({
   const { items, total, remainder, max } = useMemo(() => {
     const items = (data?.breakdown ?? []).map(item => ({
       key: item.key,
-      label: labelFor ? labelFor(item.key) : item.label || item.key || '(unknown)',
+      label:
+        item.label && item.label !== item.key
+          ? item.label
+          : labelFor
+            ? labelFor(item.key)
+            : item.label || item.key || '(unknown)',
       value: item.value,
     }));
     const { total, remainder } = breakdownShares(

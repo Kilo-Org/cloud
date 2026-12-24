@@ -1229,13 +1229,16 @@ function UsageDetailedReport({
     [refetchBenchmarkCharges]
   );
 
-  // Resolve only user IDs missing from the initial preload. This covers legacy
-  // OAuth aliases and organizations whose membership exceeds the preload cap,
-  // and waits for the preload to settle so it never fires an interim refetch.
+  // Resolve only user IDs missing from the initial preload. The breakdown's
+  // server-resolved labels are used as-is; unresolved keys, legacy OAuth aliases
+  // and organizations whose membership exceeds the preload cap need a lookup.
+  // Waits for the preload to settle so it never fires an interim refetch.
   const neededUserIds = useMemo(() => {
     if (userResolutionOrgIds.length === 0) return EMPTY_USER_IDS;
     const ids = new Set<string>();
-    for (const item of userBreakdown?.breakdown ?? []) ids.add(item.key);
+    for (const item of userBreakdown?.breakdown ?? []) {
+      if (item.label === item.key) ids.add(item.key);
+    }
     for (const row of tableData?.rows ?? []) {
       const userId = row.dimensions.user;
       if (userId) ids.add(userId);

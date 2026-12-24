@@ -1,5 +1,5 @@
 import { and, eq, exists, inArray, or, sql } from 'drizzle-orm';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
   organization_membership_removals,
@@ -14,6 +14,7 @@ import {
   parentOrganizationJoinCondition,
   parentOrganizationsTable,
 } from '@kilocode/worker-utils/organization-membership';
+import { timedUsageQuery } from '@/lib/usage-query';
 
 export const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
 
@@ -26,13 +27,16 @@ export type OrgUserLabel = {
 // Member ids visible for user labels, driven from the membership side so the
 // unfiltered preload joins by those ids instead of scanning `kilocode_users`
 // with a correlated visibility predicate per row.
-export function orgUserLabelVisibleMemberIds(organizationIds: string[]) {
-  const currentMembers = readDb
+export function orgUserLabelVisibleMemberIds(
+  organizationIds: string[],
+  db: DrizzleConnection = readDb
+) {
+  const currentMembers = db
     .select({ id: organization_memberships.kilo_user_id })
     .from(organization_memberships)
     .where(inArray(organization_memberships.organization_id, organizationIds));
 
-  const formerChildMembers = readDb
+  const formerChildMembers = db
     .select({ id: organization_membership_removals.kilo_user_id })
     .from(organization_membership_removals)
     .innerJoin(
@@ -52,8 +56,8 @@ export function orgUserLabelVisibleMemberIds(organizationIds: string[]) {
   return currentMembers.union(formerChildMembers);
 }
 
-export function orgUserLabelVisibility(organizationIds: string[]) {
-  const currentMembership = readDb
+export function orgUserLabelVisibility(organizationIds: string[], db: DrizzleConnection = readDb) {
+  const currentMembership = db
     .select({ one: sql`1` })
     .from(organization_memberships)
     .where(
@@ -65,7 +69,7 @@ export function orgUserLabelVisibility(organizationIds: string[]) {
 
   // The removal and the parent membership must belong to the same child-parent pair.
   // A parent membership alone must not expose someone who never belonged to the child.
-  const formerChildMembership = readDb
+  const formerChildMembership = db
     .select({ one: sql`1` })
     .from(organization_membership_removals)
     .innerJoin(
@@ -133,9 +137,10 @@ export async function resolveVisibleOrgUsers(options: {
   userIds?: string[];
   selfUserId: string;
   canSeeAllMembers: boolean;
+  db?: DrizzleConnection;
 }): Promise<OrgUserLabel[]> {
-  const { organizationIds, userIds, selfUserId, canSeeAllMembers } = options;
-  const visibility = orgUserLabelVisibility(organizationIds);
+  const { organizationIds, userIds, selfUserId, canSeeAllMembers, db = readDb } = options;
+  const visibility = orgUserLabelVisibility(organizationIds, db);
 
   // Omitting `userIds` asks for an initial bounded preload of every visible
   // member. Non-admin callers still only learn about themselves.
@@ -154,14 +159,16 @@ export async function resolveVisibleOrgUsers(options: {
   };
   let rows: { id: string; name: string | null; email: string | null }[];
   if (allowedIds === undefined) {
-    const visibleMembers = orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
-    rows = await readDb
+    const visibleMembers = orgUserLabelVisibleMemberIds(organizationIds, db).as(
+      'visible_org_members'
+    );
+    rows = await db
       .select(columns)
       .from(visibleMembers)
       .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
       .limit(MAX_USER_LABEL_LOOKUP_IDS);
   } else {
-    rows = await readDb
+    rows = await db
       .select(columns)
       .from(kilocode_users)
       .where(and(inArray(kilocode_users.id, allowedIds), visibility))
@@ -203,7 +210,7 @@ export async function resolveVisibleOrgUsers(options: {
     const legacyWhere = or(...legacyConditions);
 
     if (legacyWhere) {
-      const legacyRows = await readDb
+      const legacyRows = await db
         .select({
           provider: user_auth_provider.provider,
           providerAccountId: user_auth_provider.provider_account_id,
@@ -247,33 +254,65 @@ export function formatUserBreakdownLabel(
   return user.email || user.name || key;
 }
 
+function failureReason(error: unknown): string {
+  if (error !== null && typeof error === 'object') {
+    if ('code' in error && typeof error.code === 'string') return error.code;
+    if (error instanceof Error) return error.name;
+  }
+  return 'unknown';
+}
+
 /**
  * Resolves display labels for user breakdown keys in an authorized organization
  * scope. Empty keys and personal scopes return without touching the database.
+ * A failed lookup is logged with a sanitized reason and returns an empty map so
+ * the breakdown still renders its raw keys.
  */
 export async function resolveUserBreakdownLabels(options: {
   keys: string[];
   organizationIds: string[] | null;
   selfUserId: string;
-  orgWide: boolean;
+  canSeeAllMembers: boolean;
   salesDemo: boolean;
+  route: string;
+  period?: string;
 }): Promise<Map<string, string>> {
-  const { keys, organizationIds, selfUserId, orgWide, salesDemo } = options;
+  const { keys, organizationIds, selfUserId, canSeeAllMembers, salesDemo, route, period } = options;
   if (!organizationIds || organizationIds.length === 0) return new Map();
 
   const uniqueKeys = [...new Set(keys.filter(key => key !== ''))];
   if (uniqueKeys.length === 0) return new Map();
 
   const organizationIdsLower = [...new Set(organizationIds.map(id => id.toLowerCase()))];
-  const users = await resolveVisibleOrgUsers({
-    organizationIds: organizationIdsLower,
-    userIds: uniqueKeys,
-    selfUserId,
-    canSeeAllMembers: orgWide,
-  });
-  const usersById = new Map(users.map(user => [user.id, user]));
+  try {
+    const users = await timedUsageQuery(
+      {
+        db: readDb,
+        route,
+        queryLabel: 'breakdown_user_labels',
+        scope: 'org',
+        period: period ?? null,
+        omitErrorMessage: true,
+        snapshot: true,
+      },
+      tx =>
+        resolveVisibleOrgUsers({
+          db: tx,
+          organizationIds: organizationIdsLower,
+          userIds: uniqueKeys,
+          selfUserId,
+          canSeeAllMembers,
+        })
+    );
+    const usersById = new Map(users.map(user => [user.id, user]));
 
-  return new Map(
-    uniqueKeys.map(key => [key, formatUserBreakdownLabel(key, usersById.get(key), salesDemo)])
-  );
+    return new Map(
+      uniqueKeys.map(key => [key, formatUserBreakdownLabel(key, usersById.get(key), salesDemo)])
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({ type: 'user_labels_omitted', route, reason: failureReason(error) })
+    );
+    return new Map();
+  }
 }

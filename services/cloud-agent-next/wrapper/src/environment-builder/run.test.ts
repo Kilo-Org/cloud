@@ -904,6 +904,85 @@ describe('builder setup environment', () => {
     expect(env.FOO).toBe('bar');
   });
 
+  it('keeps inherited PATH and CA bundle while blocking profile overrides and injections', () => {
+    const withInherited = builderSetupEnvironment({
+      inherited: {
+        PATH: '/usr/local/bin:/usr/bin',
+        NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/container-ca.pem',
+        SAFE_INHERITED: 'kept',
+      },
+      vars: {
+        PATH: '/tmp/profile-bin',
+        NODE_EXTRA_CA_CERTS: '/tmp/profile-ca.pem',
+        SAFE_PROFILE: 'kept',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(withInherited.PATH).toBe('/usr/local/bin:/usr/bin');
+    expect(withInherited.NODE_EXTRA_CA_CERTS).toBe('/etc/ssl/certs/container-ca.pem');
+    expect(withInherited.SAFE_INHERITED).toBe('kept');
+    expect(withInherited.SAFE_PROFILE).toBe('kept');
+
+    const withoutInherited = builderSetupEnvironment({
+      inherited: { SAFE_INHERITED: 'kept' },
+      vars: {
+        PATH: '/tmp/profile-bin',
+        NODE_EXTRA_CA_CERTS: '/tmp/profile-ca.pem',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(withoutInherited).not.toHaveProperty('PATH');
+    expect(withoutInherited).not.toHaveProperty('NODE_EXTRA_CA_CERTS');
+    expect(withoutInherited.SAFE_INHERITED).toBe('kept');
+  });
+
+  it('strips loader, interpreter-startup, and shell-hook names from inherited and profile env', () => {
+    const env = builderSetupEnvironment({
+      inherited: {
+        PATH: '/usr/bin',
+        LD_PRELOAD: '/tmp/inherited.so',
+        DYLD_INSERT_LIBRARIES: '/tmp/inherited.dylib',
+        'BASH_FUNC_inherited%%': '() { echo inherited; }',
+        BASH_ENV: '/tmp/inherited.sh',
+        NODE_OPTIONS: '--require /tmp/inherited.js',
+      },
+      vars: {
+        SAFE_PROFILE: 'kept',
+        LD_PRELOAD: '/tmp/profile.so',
+        LD_LIBRARY_PATH: '/tmp/profile-lib',
+        DYLD_INSERT_LIBRARIES: '/tmp/profile.dylib',
+        'BASH_FUNC_exported%%': '() { echo profile; }',
+        BASH_ENV: '/tmp/profile.sh',
+        ENV: '/tmp/profile-env.sh',
+        NODE_OPTIONS: '--import /tmp/profile.js',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.SAFE_PROFILE).toBe('kept');
+    for (const name of [
+      'LD_PRELOAD',
+      'LD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+      'BASH_FUNC_inherited%%',
+      'BASH_FUNC_exported%%',
+      'BASH_ENV',
+      'ENV',
+      'NODE_OPTIONS',
+    ]) {
+      expect(env).not.toHaveProperty(name);
+    }
+  });
+
   it('renders setup events without repeating command text', () => {
     expect(
       setupEventLine({

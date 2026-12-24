@@ -42,39 +42,65 @@ export async function POST(request: Request): Promise<Response> {
   const access = await queryAccessibleCloudAgentSession(db, {
     kiloUserId: auth.user.id,
     cloudAgentSessionId: input.cloudAgentSessionId,
+    expectedOrganizationId: input.organizationId,
   });
   if (!access || access.organizationId !== input.organizationId) {
     return new Response(null, { status: 403 });
   }
+  const sessionOrganizationId = access.organizationId;
+
+  // Capture each promise immediately so a concurrent failure never becomes an unhandled rejection
+  // while an earlier check decides the response. Precedence stays SSO policy, then entitlement,
+  // then balance.
+  const capture = <T>(run: () => Promise<T>) =>
+    Promise.resolve()
+      .then(run)
+      .then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
 
   // A session that belongs to an organization answers to that organization's live SSO policy: an
   // interactive personal token owns neither the payer nor the sign-in requirement it names, and
   // resolving the organization from the session is the only place this route sees it. A policy
   // that cannot be read is retryable, never open.
-  if (access.organizationId !== null) {
-    try {
-      await assertOrganizationSso(auth, access.organizationId);
-    } catch (error) {
-      if (!(error instanceof TRPCError)) throw error;
-      return new Response(null, { status: error.code === 'FORBIDDEN' ? 403 : 503 });
+  const ssoCheck =
+    sessionOrganizationId !== null
+      ? capture(() => assertOrganizationSso(auth, sessionOrganizationId))
+      : undefined;
+  const entitlementCheck =
+    sessionOrganizationId !== null
+      ? capture(() => requireActiveSubscriptionOrTrial(sessionOrganizationId))
+      : undefined;
+  const balanceCheck = input.requiresBalance
+    ? capture(() => getBalanceAndOrgSettings(sessionOrganizationId ?? undefined, auth.user))
+    : undefined;
+
+  if (ssoCheck) {
+    const result = await ssoCheck;
+    if (!result.ok) {
+      if (!(result.error instanceof TRPCError)) throw result.error;
+      return new Response(null, { status: result.error.code === 'FORBIDDEN' ? 403 : 503 });
     }
   }
 
-  try {
-    if (access.organizationId !== null) {
-      await requireActiveSubscriptionOrTrial(access.organizationId);
+  if (entitlementCheck) {
+    const result = await entitlementCheck;
+    if (!result.ok) {
+      if (
+        result.error instanceof TRPCError &&
+        (result.error.code === 'NOT_FOUND' || result.error.code === 'FORBIDDEN')
+      ) {
+        return new Response(null, { status: 403 });
+      }
+      throw result.error;
     }
-  } catch (error) {
-    if (error instanceof TRPCError && (error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN')) {
-      return new Response(null, { status: 403 });
-    }
-    throw error;
   }
-  if (input.requiresBalance) {
-    const { balance, payer } = await getBalanceAndOrgSettings(
-      access.organizationId ?? undefined,
-      auth.user
-    );
+
+  if (balanceCheck) {
+    const result = await balanceCheck;
+    if (!result.ok) throw result.error;
+    const { balance, payer } = result.value;
     if (!payer) return new Response(null, { status: 403 });
     if (!meetsCloudAgentMinimumBalance(balance)) {
       const eligibility =
@@ -83,7 +109,7 @@ export async function POST(request: Request): Promise<Response> {
           : await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: auth.user,
-              organizationId: access.organizationId ?? undefined,
+              organizationId: sessionOrganizationId ?? undefined,
               modelId: input.modelId,
             });
       if (!eligibility?.isFree && !eligibility?.hasUserByokAvailable) {

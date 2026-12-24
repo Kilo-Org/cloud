@@ -50,6 +50,20 @@ const payer = {
   totalMicrodollarsAcquired: 2_000_000,
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
 function post(organizationId: string | null = ORG, requiresBalance = true, modelId?: string) {
   return POST(
     new Request('http://localhost/api/cloud-agent-next/write-admission', {
@@ -109,8 +123,39 @@ test.each([
   }
 );
 
+test('pushes the requested organization scope into the session access query', async () => {
+  expect((await post(ORG)).status).toBe(204);
+  expect(queryAccessibleCloudAgentSession).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: 'fixture-user',
+    cloudAgentSessionId: SESSION,
+    expectedOrganizationId: ORG,
+  });
+});
+
+test('pushes a null personal scope into the session access query', async () => {
+  jest
+    .mocked(queryAccessibleCloudAgentSession)
+    .mockResolvedValueOnce({ kiloSessionId: ORG, organizationId: null });
+
+  expect((await post(null)).status).toBe(204);
+  expect(queryAccessibleCloudAgentSession).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: 'fixture-user',
+    cloudAgentSessionId: SESSION,
+    expectedOrganizationId: null,
+  });
+  expect(admits).not.toHaveBeenCalled();
+  expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+});
+
 test('does not use an organization named in a request that disagrees with the owned session', async () => {
   expect((await post(OTHER)).status).toBe(403);
+  expect(queryAccessibleCloudAgentSession).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: 'fixture-user',
+    cloudAgentSessionId: SESSION,
+    expectedOrganizationId: OTHER,
+  });
+  expect(admits).not.toHaveBeenCalled();
+  expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
 });
 
@@ -130,7 +175,6 @@ test('refuses a session signed through another organization than the one it pays
     amr: ['sso'],
     ssoOrganizationId: 'org_other',
   });
-  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
 });
 
 test('refuses a personal token without SSO on an SSO-required organization session', async () => {
@@ -168,7 +212,57 @@ test('keeps a policy read failure retryable', async () => {
   admits.mockRejectedValueOnce(new Error('database unavailable'));
 
   expect((await post()).status).toBe(503);
+});
+
+test('runs SSO, entitlement, and balance checks concurrently', async () => {
+  const sso = deferred<boolean>();
+  const entitlement = deferred<Awaited<ReturnType<typeof requireActiveSubscriptionOrTrial>>>();
+  const balance = deferred<Awaited<ReturnType<typeof getBalanceAndOrgSettings>>>();
+  admits.mockReturnValueOnce(sso.promise);
+  jest.mocked(requireActiveSubscriptionOrTrial).mockReturnValueOnce(entitlement.promise);
+  jest.mocked(getBalanceAndOrgSettings).mockReturnValueOnce(balance.promise);
+
+  const response = post(ORG);
+  await flushMicrotasks();
+
+  expect(admits).toHaveBeenCalledTimes(1);
+  expect(requireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG);
+  expect(getBalanceAndOrgSettings).toHaveBeenCalledWith(
+    ORG,
+    expect.objectContaining({ id: 'fixture-user' })
+  );
+
+  sso.resolve(true);
+  entitlement.resolve({ isReadOnly: false, daysRemaining: 10 });
+  balance.resolve({ balance: 2, payer });
+  expect((await response).status).toBe(204);
+});
+
+test('prefers SSO policy failures over concurrent entitlement and balance failures', async () => {
+  admits.mockRejectedValueOnce(new Error('sso unavailable'));
+  jest
+    .mocked(requireActiveSubscriptionOrTrial)
+    .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  jest.mocked(getBalanceAndOrgSettings).mockRejectedValueOnce(new Error('balance unavailable'));
+
+  expect((await post()).status).toBe(503);
+});
+
+test('prefers entitlement refusal over a concurrent balance failure', async () => {
+  jest
+    .mocked(requireActiveSubscriptionOrTrial)
+    .mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
+  jest.mocked(getBalanceAndOrgSettings).mockRejectedValueOnce(new Error('balance unavailable'));
+
+  expect((await post()).status).toBe(403);
+});
+
+test('never reads balance or eligibility when no new turn is billed', async () => {
+  jest.mocked(getBalanceAndOrgSettings).mockResolvedValueOnce({ balance: 0, payer });
+
+  expect((await post(ORG, false, 'kilo/fixture')).status).toBe(204);
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+  expect(computeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
 });
 
 test('enforces organization entitlement even when no new turn is billed', async () => {

@@ -70,12 +70,15 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
   if (protocol !== 'http' && protocol !== 'https') {
     return null;
   }
-  // The authority ends at the first path, query, fragment, or backslash
-  // delimiter. A backslash is a path separator for http(s) under WHATWG
-  // parsing, so it must end the authority here too.
+  // The authority ends at the first RFC 3986 delimiter. A backslash does not
+  // end it for native RFC 3986 parsers, so an authority carrying one cannot be
+  // read consistently across parsers and is rejected.
   const remainder = uri.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
+  const authorityEnd = remainder.search(/[/?#]/);
   const authority = authorityEnd === -1 ? remainder : remainder.slice(0, authorityEnd);
+  if (authority.includes('\\')) {
+    return null;
+  }
   // Userinfo ends at the last '@' in the authority; a path '@' is already
   // excluded above and can never be promoted to the host.
   const userInfoEnd = authority.lastIndexOf('@');
@@ -161,7 +164,7 @@ export function isAllowedArtifactUrl(url: string): boolean {
 function urlPathOf(url: string): string {
   const schemeEnd = url.indexOf('://');
   const remainder = url.slice(schemeEnd + 3);
-  const authorityEnd = remainder.search(/[/?#\\]/);
+  const authorityEnd = remainder.search(/[/?#]/);
   return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
 }
 
@@ -204,6 +207,27 @@ function resolveRelativePath(from: string, target: string): string {
 }
 
 /**
+ * True when an absolute or scheme-relative reference carries a backslash in
+ * its authority outside the RFC 3986 delimiters.
+ */
+function authorityHasBackslash(url: string): boolean {
+  const schemeEnd = url.indexOf('://');
+  let authorityStart = -1;
+  if (schemeEnd !== -1) {
+    authorityStart = schemeEnd + 3;
+  } else if (url.startsWith('//')) {
+    authorityStart = 2;
+  }
+  if (authorityStart === -1) {
+    return false;
+  }
+  const remainder = url.slice(authorityStart);
+  const authorityEnd = remainder.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? remainder : remainder.slice(0, authorityEnd);
+  return authority.includes('\\');
+}
+
+/**
  * The URL a redirect's `Location` points at, or null when it must not be
  * followed.
  *
@@ -219,10 +243,11 @@ export function resolveAllowedRedirectTarget(
   if (location === null) {
     return null;
   }
-  const target = location.trim().replaceAll('\\', '/');
-  if (target === '') {
+  const trimmed = location.trim();
+  if (trimmed === '' || authorityHasBackslash(trimmed)) {
     return null;
   }
+  const target = trimmed.replaceAll('\\', '/');
   // A scheme-relative reference names its own host, so it is adjudicated like
   // an absolute one.
   if (target.startsWith('//')) {

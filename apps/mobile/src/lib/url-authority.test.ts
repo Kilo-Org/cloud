@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from './url-authority';
+import {
+  isAllowedArtifactUrl,
+  parseHttpUrlAuthority,
+  resolveAllowedRedirectTarget,
+} from './url-authority';
 
 const R2_HOST = 'abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
 const R2_URL = `https://${R2_HOST}`;
@@ -10,6 +14,37 @@ const DEV_ORIGIN = 'http://example.test:8099';
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+describe('parseHttpUrlAuthority', () => {
+  it('returns null when the authority contains a backslash', () => {
+    expect(parseHttpUrlAuthority(`https://${R2_HOST}\\@example.test/path`)).toBeNull();
+    expect(parseHttpUrlAuthority(`https://${R2_HOST}\\example.test/path`)).toBeNull();
+  });
+
+  it('keeps accepting backslashes in the path, query, or fragment', () => {
+    expect(parseHttpUrlAuthority(`https://${R2_HOST}/a\\b`)).toMatchObject({
+      protocol: 'https',
+      hostname: R2_HOST,
+    });
+    expect(parseHttpUrlAuthority(`https://${R2_HOST}/a?x=\\`)).toMatchObject({
+      hostname: R2_HOST,
+    });
+    expect(parseHttpUrlAuthority(`https://${R2_HOST}/a#\\`)).toMatchObject({ hostname: R2_HOST });
+  });
+});
+
+describe('isAllowedArtifactUrl backslash authorities', () => {
+  it('rejects a backslash in the authority', () => {
+    expect(isAllowedArtifactUrl(`https://${R2_HOST}\\@example.test/path`)).toBe(false);
+    expect(isAllowedArtifactUrl(`https://example.test\\@${R2_HOST}/path`)).toBe(false);
+  });
+
+  it('accepts a backslash only in the path, query, or fragment', () => {
+    expect(isAllowedArtifactUrl(`https://${R2_HOST}/a\\b`)).toBe(true);
+    expect(isAllowedArtifactUrl(`https://${R2_HOST}/a?x=\\`)).toBe(true);
+    expect(isAllowedArtifactUrl(`https://${R2_HOST}/a#\\`)).toBe(true);
+  });
 });
 
 describe('resolveAllowedRedirectTarget', () => {
@@ -36,6 +71,30 @@ describe('resolveAllowedRedirectTarget', () => {
 
   it('returns null for a relative redirect from a URL carrying userinfo', () => {
     expect(resolveAllowedRedirectTarget(`https://user:pw@${R2_HOST}/a.bin`, 'b.bin')).toBeNull();
+  });
+
+  it('returns null for a target whose authority contains a backslash', () => {
+    expect(
+      resolveAllowedRedirectTarget(
+        `${R2_URL}/attachments/a.bin`,
+        `https://${R2_HOST}\\@example.test/a.bin`
+      )
+    ).toBeNull();
+    expect(
+      resolveAllowedRedirectTarget(
+        `${R2_URL}/attachments/a.bin`,
+        `//${R2_HOST}\\@example.test/a.bin`
+      )
+    ).toBeNull();
+    expect(
+      resolveAllowedRedirectTarget(`https://${R2_HOST}\\@example.test/a.bin`, 'b.bin')
+    ).toBeNull();
+  });
+
+  it('still follows a relative redirect with a backslash in the path', () => {
+    expect(resolveAllowedRedirectTarget(`${R2_URL}/attachments/a.bin`, String.raw`dir\b.bin`)).toBe(
+      `${R2_URL}/attachments/dir/b.bin`
+    );
   });
 
   it('passes the resolved URL through the caller predicate', () => {

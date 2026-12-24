@@ -12,8 +12,9 @@
 
 import React from 'react';
 import { eq } from 'drizzle-orm';
-import { device_auth_requests, type User } from '@kilocode/db/schema';
+import { device_auth_requests, kilocode_users, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { completeAccountVerification } from '@/lib/account-verification';
 
 // Make React available globally for JSX in the server component
@@ -321,8 +322,50 @@ describe('account-verification redirect logic', () => {
         expires_at: new Date(Date.now() + 600_000).toISOString(),
       });
     });
+    const signupIds: string[] = [];
     afterEach(async () => {
       await db.delete(device_auth_requests).where(issuedCode);
+      for (const id of signupIds.splice(0)) {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
+      }
+    });
+
+    async function makeSignup(): Promise<User> {
+      const user = makeUser({ has_validation_stytch: null });
+      await insertTestUser({
+        id: user.id,
+        google_user_email: user.google_user_email,
+        stripe_customer_id: user.stripe_customer_id,
+      });
+      signupIds.push(user.id);
+      return user;
+    }
+
+    it('attributes one signup per issued code', async () => {
+      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
+      const first = await makeSignup();
+      const second = await makeSignup();
+
+      await runCompleteVerification(first, '/openclaw-advisor?code=ABCD-1234');
+      await runCompleteVerification(second, '/openclaw-advisor?code=ABCD-1234');
+
+      expect(mockHandleSignupPromotion).toHaveBeenNthCalledWith(1, first, true, {
+        kind: 'openclaw-security-advisor',
+      });
+      expect(mockHandleSignupPromotion).toHaveBeenNthCalledWith(2, second, true, null);
+    });
+
+    it('does NOT attribute an expired code', async () => {
+      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
+      const user = await makeSignup();
+      await db
+        .update(device_auth_requests)
+        .set({ expires_at: new Date(Date.now() - 1_000).toISOString() })
+        .where(issuedCode);
+
+      await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
+
+      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute a well-formed code that was never issued', async () => {
@@ -335,7 +378,7 @@ describe('account-verification redirect logic', () => {
     });
 
     it('attributes a new user with callbackPath=/openclaw-advisor', async () => {
-      const user = makeUser({ has_validation_stytch: null });
+      const user = await makeSignup();
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
       await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');

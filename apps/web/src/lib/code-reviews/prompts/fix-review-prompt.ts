@@ -27,6 +27,14 @@ function singleLine(value: string): string {
     .replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
 }
 
+/** Quotes a value as inline code without changing it: a git ref can contain backticks. */
+function inlineCode(value: string): string {
+  const longestRun = Math.max(0, ...(value.match(/`+/g) ?? []).map(run => run.length));
+  if (longestRun === 0) return `\`${value}\``;
+  const fence = '`'.repeat(longestRun + 1);
+  return `${fence} ${value} ${fence}`;
+}
+
 function renderReviewComment(
   comment: FixReviewComment,
   index: number,
@@ -64,8 +72,7 @@ export function buildFixReviewPrompt(input: {
   const { pullNumber, headSha, comments, nonce } = input;
   const prUrl = singleLine(input.prUrl);
   const repositoryFullName = singleLine(input.repositoryFullName);
-  // The branch name is quoted in backticks below, which a git ref can contain.
-  const headRef = singleLine(input.headRef).replaceAll('`', "'");
+  const headRef = singleLine(input.headRef);
   if (!FULL_COMMIT_SHA_PATTERN.test(headSha)) {
     throw new Error('headSha must be a full 40- or 64-character hex commit SHA');
   }
@@ -115,7 +122,7 @@ export function buildFixReviewPrompt(input: {
     `   gh pr view "${checkoutUrl}" --json number,url,headRefName,headRefOid --jq '{number: .number, url: .url, headRefName: .headRefName, headRefOid: .headRefOid}'`,
     '   ```',
     '',
-    `   The reported number must equal \`${pullNumber}\`, url must equal \`${prUrl}\`, and headRefName must equal \`${headRef}\`. The reported headRefOid must equal \`${pinnedHeadSha}\` (review.head_sha). If any check does not match, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
+    `   The reported number must equal \`${pullNumber}\`, url must equal \`${prUrl}\`, and headRefName must equal ${inlineCode(headRef)}. The reported headRefOid must equal \`${pinnedHeadSha}\` (review.head_sha). If any check does not match, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
     '',
     '2. Check out the target PR before reading or editing files:',
     '',

@@ -3330,11 +3330,26 @@ describe('revokeAllDirectoryMemberships', () => {
 
   test('revokes more groups than one chunk holds, and the parent last', async () => {
     const { parentId, userId } = await seedMemberOfManyGroups();
+    // An administrator of the parent also inherits access to every group.
+    await db
+      .update(organization_memberships)
+      .set({ role: 'admin' })
+      .where(
+        and(
+          eq(organization_memberships.organization_id, parentId),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      );
+    const closeStreams = jest.mocked(closeCloudAgentOrgStreams);
+    closeStreams.mockClear();
 
     const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
 
     expect(result.revokedOrganizationIds).toHaveLength(72);
     expect(result.revokedOrganizationIds.at(-1)).toBe(parentId);
+    expect(closeStreams.mock.calls.map(([, organizationId]) => organizationId).sort()).toEqual(
+      [...result.revokedOrganizationIds].sort()
+    );
     await expect(
       db
         .select({ id: organization_memberships.organization_id })

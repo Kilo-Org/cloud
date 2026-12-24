@@ -171,11 +171,16 @@ describe('findBlacklistedEmailHosts', () => {
       google_user_email: 'a@legit.com',
       email_domain: null,
     });
+    const notAnAddress = await insertTestUser({
+      google_user_email: 'mailinator.com',
+      email_domain: null,
+    });
 
     const matches = await unblockedMatches(['mailinator.com']);
 
     expect(matches).toContain(legacy.id);
     expect(matches).not.toContain(other.id);
+    expect(matches).not.toContain(notAnAddress.id);
   });
 
   it('matches a blacklist entry below the registrable domain without its siblings', async () => {

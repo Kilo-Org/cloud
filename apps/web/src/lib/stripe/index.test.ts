@@ -149,6 +149,7 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import {
   KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
   KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
@@ -5323,6 +5324,73 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       });
     } finally {
       jest.dontMock('@/lib/kiloclaw/stripe-handlers');
+      jest.resetModules();
+    }
+  });
+
+  test.each([
+    { label: 'grants the credits invoice.paid withheld', withheld: true },
+    { label: 'grants nothing again when invoice.paid issued them', withheld: false },
+  ])('charge.dispute.closed won $label', async ({ withheld }) => {
+    await cleanupDbForTest();
+    testUser = await insertTestUser();
+    const invoiceId = `in_won_dispute_${withheld}`;
+    const invoice = personalKiloPassWebhookInvoice({
+      invoiceId,
+      stripeSubscriptionId: `sub_${crypto.randomUUID()}`,
+      userId: testUser.id,
+    });
+    if (withheld) {
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.BaseCreditsIssued,
+        result: KiloPassAuditLogResult.SkippedIdempotent,
+        kilo_user_id: testUser.id,
+        stripe_invoice_id: invoiceId,
+        payload_json: { outcome: 'adverse_payment_recorded' },
+      });
+    }
+    const provider = mockChargeInvoice(invoice, { customer: testUser.stripe_customer_id });
+    const handleKiloPassInvoicePaid = jest.fn().mockResolvedValue(undefined);
+    const event: Stripe.Event = {
+      ...baseStripeEvent(),
+      id: `evt_won_dispute_${withheld}`,
+      type: 'charge.dispute.closed',
+      data: {
+        object: sampleStripeDispute({
+          id: `dp_won_dispute_${withheld}`,
+          charge: `ch_${crypto.randomUUID()}`,
+          status: 'won',
+        }),
+        previous_attributes: {},
+      },
+    };
+
+    try {
+      jest.resetModules();
+      jest.doMock('@kilocode/web-shared/lib/stripe-client', () => ({
+        ...jest.requireActual<object>('@kilocode/web-shared/lib/stripe-client'),
+        __esModule: true,
+        getStripeClient: async () => client,
+      }));
+      jest.doMock('@/lib/kilo-pass/stripe-handlers', () => {
+        const actual = jest.requireActual<typeof kiloPassStripeHandlersModule>(
+          '@/lib/kilo-pass/stripe-handlers'
+        );
+        return { __esModule: true, ...actual, handleKiloPassInvoicePaid };
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        const { processStripePaymentEventHook: dispatch } = await import('@/lib/stripe');
+        await dispatch(event);
+      });
+
+      expect(handleKiloPassInvoicePaid.mock.calls).toEqual(
+        withheld ? [[expect.objectContaining({ eventId: event.id, invoice })]] : []
+      );
+    } finally {
+      provider.mockRestore();
+      jest.dontMock('@kilocode/web-shared/lib/stripe-client');
+      jest.dontMock('@/lib/kilo-pass/stripe-handlers');
       jest.resetModules();
     }
   });

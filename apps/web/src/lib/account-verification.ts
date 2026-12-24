@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, gt, isNull } from 'drizzle-orm';
 import { device_auth_requests, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeDeviceAuthUserCode } from '@/lib/device-auth/user-code';
@@ -21,22 +21,24 @@ export type CompleteAccountVerificationResult = {
 };
 
 /**
- * Whether the plugin's device-auth flow issued this code and no other account
- * took it. Anyone can type a well-formed code, so the format proves nothing.
+ * Binds a live, unclaimed device-auth request to the signup it attributes, and
+ * reports whether this call did so. One request attributes one account: without
+ * the claim, one code would earn the bonus for every account that names it.
  */
-async function isDeviceAuthCodeIssuedForUser(code: string, userId: string): Promise<boolean> {
-  const [request] = await db
-    .select({ id: device_auth_requests.id })
-    .from(device_auth_requests)
+async function claimDeviceAuthCodeForSignup(code: string, userId: string): Promise<boolean> {
+  const claimed = await db
+    .update(device_auth_requests)
+    .set({ kilo_user_id: userId })
     .where(
       and(
         eq(device_auth_requests.user_code, normalizeDeviceAuthUserCode(code)),
-        ne(device_auth_requests.status, 'denied'),
-        or(isNull(device_auth_requests.kilo_user_id), eq(device_auth_requests.kilo_user_id, userId))
+        eq(device_auth_requests.status, 'pending'),
+        isNull(device_auth_requests.kilo_user_id),
+        gt(device_auth_requests.expires_at, new Date().toISOString())
       )
     )
-    .limit(1);
-  return request !== undefined;
+    .returning({ id: device_auth_requests.id });
+  return claimed.length > 0;
 }
 
 /**
@@ -92,7 +94,7 @@ export async function completeAccountVerification(
   if (isValidCallback && isFirstValidation) {
     const openclawCode = openclawAdvisorCallbackCode(callbackPath);
     if (openclawCode !== null) {
-      if (await isDeviceAuthCodeIssuedForUser(openclawCode, user.id)) {
+      if (await claimDeviceAuthCodeForSignup(openclawCode, user.id)) {
         signupSource = { kind: 'openclaw-security-advisor' };
       }
     } else {

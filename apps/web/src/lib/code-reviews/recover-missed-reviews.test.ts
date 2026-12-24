@@ -747,12 +747,18 @@ describe('recoverMissedReviews', () => {
       terminalReason: 'assistant_timeout',
       retried: 1,
     },
-    {
-      label: 'a setup failure that never ran the agent',
+    ...[
+      'repository_clone_failed',
+      'sandbox_connection',
+      'session_import_failed',
+      'delivery_failed',
+      'model_catalog_unavailable',
+    ].map(terminalReason => ({
+      label: `${terminalReason}, which never ran the agent`,
       usage: null,
-      terminalReason: 'repository_clone_failed',
+      terminalReason,
       retried: 1,
-    },
+    })),
   ])('applies the retry spend bound to a repository-slice restart: $label', async testCase => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',

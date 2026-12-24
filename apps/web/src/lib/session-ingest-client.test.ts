@@ -1141,6 +1141,20 @@ describe('fetchSharedSessionWithMetadata', () => {
 });
 
 describe('fetchSessionDiff', () => {
+  it.each([
+    { status: 401, errorType: SessionIngestAuthDeniedError },
+    { status: 503, errorType: SessionIngestUnavailableError },
+  ])('types a $status on the UTS arm without its body', async ({ status, errorType }) => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockFetch.mockResolvedValue(new Response('worker detail', { status }));
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      errorType
+    );
+    expect(String(mockCaptureException.mock.calls[0]?.[0])).not.toContain('worker detail');
+  });
+
   it('sends the UTS bearer and never forwards it through a redirect', async () => {
     mockFetch.mockReset();
     mockGenerateBoundedInternalServiceToken.mockClear();

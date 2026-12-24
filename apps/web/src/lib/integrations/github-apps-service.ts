@@ -385,7 +385,8 @@ const REPOSITORY_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 async function assertIntegrationListsRepository(
   integration: PlatformIntegration,
   installationId: string,
-  repositoryFullName: string
+  repositoryFullName: string,
+  purpose: 'workflow' | 'agent'
 ): Promise<void> {
   const wanted = repositoryFullName.toLowerCase();
   if (REPOSITORY_FULL_NAME_PATTERN.test(repositoryFullName)) {
@@ -395,7 +396,7 @@ async function assertIntegrationListsRepository(
         installationId,
         integration.github_app_type || 'standard',
         integration.id,
-        'management'
+        purpose
       )
     );
     await updateRepositoriesForIntegration(integration.id, repositories);
@@ -447,7 +448,7 @@ export async function listBranches(
 
   const appType = integration.github_app_type || 'standard';
   const installationId = integration.platform_installation_id;
-  await assertIntegrationListsRepository(integration, installationId, repositoryFullName);
+  await assertIntegrationListsRepository(integration, installationId, repositoryFullName, purpose);
   const branches = await readListingWithinBudget(() =>
     fetchGitHubBranches(installationId, repositoryFullName, appType, integration.id, purpose)
   );

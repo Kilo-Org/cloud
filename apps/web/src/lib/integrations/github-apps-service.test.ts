@@ -705,6 +705,22 @@ describe('listBranches', () => {
     }
   });
 
+  it.each(['workflow', 'agent'] as const)(
+    'authorizes the fresh listing for the %s purpose of the request',
+    async purpose => {
+      const { user, row } = await insertIntegration({ repositories: [] });
+      mockFetchGitHubRepositories.mockResolvedValueOnce([widgets]);
+      mockFetchGitHubBranches.mockResolvedValueOnce([]);
+
+      try {
+        await listBranches({ type: 'user', id: user.id }, row.id, 'acme/widgets', purpose);
+        expect(mockFetchGitHubRepositories.mock.calls[0]?.[3]).toBe(purpose);
+      } finally {
+        await cleanup(user.id);
+      }
+    }
+  );
+
   it('decides a repository missing from a stale snapshot by a fresh listing', async () => {
     const { user, row } = await insertIntegration({ repositories: [] });
     mockFetchGitHubRepositories.mockResolvedValueOnce([widgets]);

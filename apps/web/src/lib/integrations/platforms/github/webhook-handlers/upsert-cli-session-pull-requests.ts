@@ -362,17 +362,23 @@ export async function upsertCliSessionPullRequestsFromWebhook(
       state: pull_request.mergeable_state ?? null,
       observedAt: new Date().toISOString(),
     });
+    const closedAt =
+      action === GITHUB_ACTION.CLOSED ? (pull_request.closed_at ?? undefined) : undefined;
     const observations = withPrObservationSummary({
       ...createEmptyPrObservations(),
       ...(mergeability.success ? { mergeability: mergeability.data } : {}),
+      ...(closedAt ? { closedAt } : {}),
     });
     const emptyObservations = withPrObservationSummary(createEmptyPrObservations());
-    const observationsSet = mergeability.success
+    const mergeabilitySet = mergeability.success
       ? sql`jsonb_set(
           coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(emptyObservations)}::jsonb),
           '{mergeability}', ${JSON.stringify(mergeability.data)}::jsonb
         )`
       : sql`${github_branch_pull_requests.pr_observations} - 'mergeability'`;
+    const observationsSet = closedAt
+      ? sql`jsonb_set(${mergeabilitySet}, '{closedAt}', ${JSON.stringify(closedAt)}::jsonb)`
+      : mergeabilitySet;
 
     // Defense-in-depth against out-of-order webhook deliveries.
     //
@@ -389,14 +395,13 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         : sql``;
 
     // GitHub never reopens a merged pull request, so a `reopened` delivery for
-    // one is stale. A closed one reopens unless the event is clearly older than
-    // the stored state: the tolerance covers a close and reopen in quick
-    // succession, whose deliveries are processed after the reopen happened.
+    // one is stale. A closed one reopens unless it was closed after this event.
+    // Both times are GitHub's, so slow delivery and clock skew change nothing.
     const reopenedAt = pull_request.updated_at;
     const staleReopen =
       reopenedAt === undefined
         ? sql`false`
-        : sql`${github_branch_pull_requests.pr_last_synced_at} > ${reopenedAt}::timestamptz + interval '1 minute'`;
+        : sql`coalesce((${github_branch_pull_requests.pr_observations}->>'closedAt')::timestamptz > ${reopenedAt}::timestamptz, false)`;
 
     const prStateSet =
       action === GITHUB_ACTION.REOPENED

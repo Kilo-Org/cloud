@@ -192,7 +192,13 @@ function retryAfterSecondsOf(response: Response): number | null {
   return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
-type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
+type SessionIngestFailureEndpoint =
+  | 'export'
+  | 'diff'
+  | 'messagesPage'
+  | 'share'
+  | 'unshare'
+  | 'delete';
 
 /**
  * The endpoints whose 503 is the worker's documented retryable answer, not
@@ -600,17 +606,13 @@ export async function fetchSessionDiff(
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest diff failed: ${response.status} ${response.statusText}${
-        errorText ? ` - ${errorText}` : ''
-      }`
+    throw await sessionIngestFailure(
+      response,
+      'diff',
+      'Session ingest diff',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'diff' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 
   const parsed = SessionDiffResponseSchema.safeParse(await response.json());

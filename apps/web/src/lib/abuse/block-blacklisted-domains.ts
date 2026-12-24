@@ -95,7 +95,8 @@ export function blacklistedHostCondition(
         ? isNull(kilocode_users.email_domain)
         : undefined
     ),
-    sql`${emailHostSql} = ANY(${sql.param(hosts)}::text[])`
+    sql`${emailHostSql} = ANY(${sql.param(hosts)}::text[])`,
+    hasLocalPartSql
   );
 }
 

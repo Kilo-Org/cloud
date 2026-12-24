@@ -14,11 +14,16 @@ jest.mock('@/lib/bot-identity', () => ({
 
 jest.mock('@/lib/integrations/linear-service', () => ({
   deleteInstallationByOrganizationId: jest.fn(async () => ({ success: true, deleted: true })),
+  getInstallationByOrganizationId: jest.fn(async () => null),
 }));
 
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
-import { deleteInstallationByOrganizationId } from '@/lib/integrations/linear-service';
+import type { PlatformIntegration } from '@kilocode/db/schema';
+import {
+  deleteInstallationByOrganizationId,
+  getInstallationByOrganizationId,
+} from '@/lib/integrations/linear-service';
 import { createLinearWebhookHandler } from './linear-webhook';
 import { linearWorkspaceKey } from './linear-webhook-refresh';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
@@ -101,7 +106,7 @@ describe('createLinearWebhookHandler signature verification', () => {
   });
   test('rejects a signed body whose webhookTimestamp is outside the tolerance', async () => {
     const body = signedBody(
-      { type: 'OAuthApp', action: 'revoked', organizationId: 'org-1' },
+      { type: 'Issue', action: 'create', organizationId: 'org-1' },
       Date.now() - 60 * 60 * 1000
     );
     const request = makeRequest(body, {
@@ -293,8 +298,30 @@ describe('createLinearWebhookHandler OAuthApp revoked handling', () => {
     expect(linearAdapter.handleWebhook).not.toHaveBeenCalled();
   });
 
-  test('leaves the installation alone when the signed webhookTimestamp is outside the tolerance', async () => {
-    const response = await handler(makeRevokedRequest('org-789', Date.now() - 60 * 60 * 1000));
+  test.each([
+    { label: 'cleans up', reconnectedMsAgo: null, cleanups: 1 },
+    { label: 'cleans up an older connection', reconnectedMsAgo: 2 * 60 * 60 * 1000, cleanups: 1 },
+    { label: 'keeps a newer connection', reconnectedMsAgo: 60 * 1000, cleanups: 0 },
+  ])('$label on a redelivery an hour after the revocation', async testCase => {
+    const { reconnectedMsAgo, cleanups } = testCase;
+    jest.mocked(getInstallationByOrganizationId).mockResolvedValueOnce(
+      reconnectedMsAgo === null
+        ? null
+        : ({
+            updated_at: new Date(Date.now() - reconnectedMsAgo).toISOString(),
+          } as PlatformIntegration)
+    );
+
+    const response = await handler(makeRevokedRequest('org-late', Date.now() - 60 * 60 * 1000));
+
+    expect(response.status).toBe(200);
+    expect(linearAdapter.deleteInstallation).toHaveBeenCalledTimes(cleanups);
+    expect(deleteInstallationByOrganizationId).toHaveBeenCalledTimes(cleanups);
+    expect(unlinkTeamKiloUsers).toHaveBeenCalledTimes(cleanups);
+  });
+
+  test('leaves the installation alone when the revocation is older than the retry window', async () => {
+    const response = await handler(makeRevokedRequest('org-789', Date.now() - 9 * 60 * 60 * 1000));
 
     expect(response.status).toBe(401);
     expect(linearAdapter.deleteInstallation).not.toHaveBeenCalled();

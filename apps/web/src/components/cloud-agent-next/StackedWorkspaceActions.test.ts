@@ -224,6 +224,30 @@ describe('StackedWorkspaceActions', () => {
     expect(text(dom.container)).toContain('The agent is resolving the conflict.');
   });
 
+  it('drops an earlier conflict when a stack restack starts', async () => {
+    mockRestack.mockResolvedValue(
+      result({
+        status: 'conflict',
+        operation: 'restack',
+        files: ['src/a.ts'],
+        command: 'git rebase --onto main abc',
+        instruction: 'Resolve src/a.ts and run tests.',
+      })
+    );
+    mockRestackStack.mockResolvedValue({
+      results: [],
+      stopped: { target: layer, result: result({ status: 'changed', operation: 'sync' }) },
+    });
+    await render();
+    await click('Restack');
+    expect(text(dom.container)).toContain('Send to agent');
+
+    await click('Restack stack');
+
+    expect(text(dom.container)).toContain('The restack stopped because the server only synced');
+    expect(text(dom.container)).not.toContain('Send to agent');
+  });
+
   it('does not claim a restack succeeded when the server only synced', async () => {
     mockRestack.mockResolvedValue(result({ status: 'changed', operation: 'sync' }));
     await render();

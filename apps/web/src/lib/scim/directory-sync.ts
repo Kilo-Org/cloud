@@ -2343,7 +2343,10 @@ export async function revokeAllDirectoryMemberships(
           const chunk = hasMore
             ? { groups: plan.groups.slice(0, AUTHORITY_HOLD_CHUNK_SIZE), parents: [] }
             : plan;
-          return { ...(await revoke(tx, chunk, false, plan.groups)), hasMore };
+          // The groups of earlier chunks were reported when they were removed. Without
+          // them here, removing the parent would report each one again as inherited access.
+          const allGroups = [...total.revoked, ...plan.groups];
+          return { ...(await revoke(tx, chunk, false, allGroups)), hasMore };
         });
         total.revoked.push(...revoked);
         total.removedInstances.push(...removedInstances);

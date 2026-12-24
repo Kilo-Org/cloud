@@ -4534,9 +4534,7 @@ describe('handleKiloPassInvoicePaid', () => {
       expect.objectContaining({ remainingMonths: 11 })
     );
     expect(remainingAuditLog?.result).toBe(
-      priorFullyRefunded
-        ? KiloPassAuditLogResult.SkippedIdempotent
-        : KiloPassAuditLogResult.Success
+      priorFullyRefunded ? KiloPassAuditLogResult.SkippedIdempotent : KiloPassAuditLogResult.Success
     );
   });
 

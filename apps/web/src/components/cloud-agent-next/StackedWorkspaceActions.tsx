@@ -107,7 +107,6 @@ export function StackedWorkspaceActions({
         );
         return;
       }
-      setConflict(null);
       setMessage(operationMessage(result));
     },
     []
@@ -116,6 +115,7 @@ export function StackedWorkspaceActions({
   const handleRestack = async () => {
     setRunning('restack');
     setMessage(null);
+    setConflict(null);
     try {
       const target = current ?? {
         worktreeId,
@@ -140,6 +140,7 @@ export function StackedWorkspaceActions({
   const handleRestackStack = async () => {
     setRunning('stack');
     setMessage(null);
+    setConflict(null);
     try {
       const { results, stopped } = await operations.restackStack(stack);
       if (stopped) {

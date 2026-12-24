@@ -962,6 +962,10 @@ const NO_AGENT_RUN_TERMINAL_REASONS: ReadonlySet<string> = new Set([
   'workspace_setup_failed',
   'runtime_startup_failed',
   'repository_clone_failed',
+  'sandbox_connection',
+  'session_import_failed',
+  'delivery_failed',
+  'model_catalog_unavailable',
   'organization_unavailable',
 ]);
 

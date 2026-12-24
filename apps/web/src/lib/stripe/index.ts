@@ -232,7 +232,22 @@ async function resolveAdverseChargeInvoice(
   return getStripeChargeInvoice(client, charge);
 }
 
-async function restorePersonalKiloPassThresholdAfterWonDispute(
+/** Whether `invoice.paid` granted nothing because the payment was reversed at that moment. */
+async function wereKiloPassCreditsWithheld(invoiceId: string): Promise<boolean> {
+  const withheld = await db.query.kilo_pass_audit_log.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId),
+      eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+      eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.SkippedIdempotent),
+      sql`${kilo_pass_audit_log.payload_json}->>'outcome' = 'adverse_payment_recorded'`
+    ),
+  });
+  return withheld !== undefined;
+}
+
+async function restorePersonalKiloPassAfterWonDispute(
+  eventId: string,
   disputeCharge: DisputeChargeWithInvoice | null
 ): Promise<void> {
   if (!disputeCharge) return;
@@ -240,6 +255,12 @@ async function restorePersonalKiloPassThresholdAfterWonDispute(
   const client = await getStripeClient();
   const invoice = await getStripeChargeInvoice(client, disputeCharge);
   if (!invoice?.id || classifyKiloPassInvoice(invoice) !== 'personal') return;
+
+  // Stripe does not send `invoice.paid` again, so the won dispute grants the credits
+  // that event withheld. The handler issues each invoice's credits at most once.
+  if (await wereKiloPassCreditsWithheld(invoice.id)) {
+    await handleKiloPassInvoicePaid({ eventId, invoice, stripe: client });
+  }
 
   const subscriptionReference = invoice.parent?.subscription_details?.subscription;
   const stripeSubscriptionId =
@@ -1954,7 +1975,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         event.type === 'charge.dispute.closed' &&
         (dispute.status === 'won' || dispute.status === 'warning_closed')
       ) {
-        await restorePersonalKiloPassThresholdAfterWonDispute(disputeCharge);
+        await restorePersonalKiloPassAfterWonDispute(event.id, disputeCharge);
       }
 
       // Bouncer: a won dispute clears the payer's fraud history. `charge.dispute.closed` is the

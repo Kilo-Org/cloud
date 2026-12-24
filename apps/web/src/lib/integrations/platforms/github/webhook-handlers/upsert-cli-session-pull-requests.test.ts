@@ -40,6 +40,7 @@ function makePayload(overrides: {
   cloneUrl?: string;
   createdAt?: string;
   updatedAt?: string;
+  closedAt?: string;
   htmlUrl?: string;
   /** Base repository full name. */
   repo?: string;
@@ -68,6 +69,7 @@ function makePayload(overrides: {
       html_url: overrides.prUrl ?? `https://github.com/${repo}/pull/${overrides.prNumber}`,
       created_at: overrides.createdAt,
       updated_at: overrides.updatedAt,
+      closed_at: overrides.closedAt ?? null,
       user: { id: 1, login: 'octocat', avatar_url: 'https://example.com/a.png', type: 'User' },
       head: {
         sha: overrides.headSha,
@@ -1030,18 +1032,24 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
   });
 
   it.each([
-    { stored: 'merged', merged: true, ageMs: 0, expected: 'merged' },
-    { stored: 'closed', merged: false, ageMs: 10 * 60_000, expected: 'closed' },
-    { stored: 'closed', merged: false, ageMs: 2_000, expected: 'open' },
+    { prNumber: 2_300, stored: 'merged', merged: true, reopen: 'after', expected: 'merged' },
+    { prNumber: 2_301, stored: 'closed', merged: false, reopen: 'before', expected: 'closed' },
+    { prNumber: 2_302, stored: 'closed', merged: false, reopen: 'after', expected: 'open' },
   ])(
-    'a reopened event from $ageMs ms ago leaves a $stored pull request $expected',
+    'a late reopened event from $reopen the close leaves a $stored pull request $expected',
     async testCase => {
-      const prNumber = 2_300 + testCase.ageMs / 1_000 + (testCase.merged ? 1 : 0);
+      const { prNumber } = testCase;
       const branch = `feature/stale-reopen-${prNumber}`;
       await seedSession({ branch, owner: testOwner, prNumber });
       const shared = { prNumber, headRef: branch, headSha: `sha-${prNumber}` };
+      const closed = { ...shared, state: 'closed' as const, merged: testCase.merged };
       await upsertCliSessionPullRequestsFromWebhook(
-        makePayload({ ...shared, action: 'closed', state: 'closed', merged: testCase.merged }),
+        makePayload({ ...closed, action: 'closed', closedAt: '2026-01-01T12:00:00Z' }),
+        testOwner
+      );
+      // Another event syncs the closed row long after the reopen happened.
+      await upsertCliSessionPullRequestsFromWebhook(
+        makePayload({ ...closed, action: 'edited', closedAt: '2026-01-01T12:00:00Z' }),
         testOwner
       );
 
@@ -1050,7 +1058,7 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
           ...shared,
           action: 'reopened',
           state: 'open',
-          updatedAt: new Date(Date.now() - testCase.ageMs).toISOString(),
+          updatedAt: testCase.reopen === 'after' ? '2026-01-01T12:00:05Z' : '2026-01-01T11:59:00Z',
         }),
         testOwner
       );

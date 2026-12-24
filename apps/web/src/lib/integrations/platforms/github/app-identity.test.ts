@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   getGitHubAppBotUserId,
   getStandardGitHubAppBotUserIdForEnv,
   GitHubAppIdentityError,
+  loadVerifiedGitHubAppIdentities,
   type GitHubAppIdentityFailure,
 } from './app-identity';
 
@@ -150,5 +154,130 @@ describe('getStandardGitHubAppBotUserIdForEnv', () => {
 
     process.env.GITHUB_APP_BOT_USER_ID = 'dev-app[bot]';
     expect(getStandardGitHubAppBotUserIdForEnv()).toBe('367816113');
+  });
+});
+
+describe('loadVerifiedGitHubAppIdentities', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function copyManifest(): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'github-app-identity-'));
+    tempDirs.push(root);
+    const manifestDir = path.join(root, 'env');
+    fs.cpSync(path.join(process.cwd(), '..', '..', 'config', 'env'), manifestDir, {
+      recursive: true,
+    });
+    return manifestDir;
+  }
+
+  function replaceInManifest(
+    manifestDir: string,
+    file: string,
+    search: string,
+    replacement: string
+  ): void {
+    const filePath = path.join(manifestDir, file);
+    const text = fs.readFileSync(filePath, 'utf8');
+    expect(text).toContain(search);
+    fs.writeFileSync(filePath, text.replace(search, replacement));
+  }
+
+  it('derives all verified pairs synchronously from config/env', () => {
+    const identities = loadVerifiedGitHubAppIdentities();
+    expect(identities.standard.production).toEqual({
+      appId: '2193792',
+      botUserId: '240665456',
+    });
+    expect(identities.standard.development).toEqual({
+      appId: '6166630',
+      botUserId: '367816113',
+    });
+    expect(identities.lite.production).toEqual({
+      appId: '2745442',
+      botUserId: '257753004',
+    });
+    expect(identities.verifiedBotUserIds.standard['2193792']).toBe('240665456');
+    expect(identities.verifiedBotUserIds.standard['6166630']).toBe('367816113');
+    expect(identities.verifiedBotUserIds.lite['2745442']).toBe('257753004');
+  });
+
+  it('fails closed when a required target binding is missing', () => {
+    const manifestDir = copyManifest();
+    replaceInManifest(
+      manifestDir,
+      'vercel.yaml',
+      `      - target: worker:cloud-agent-next-dev
+        only: [dev]
+  GITHUB_CLIENT_ID:`,
+      `  GITHUB_CLIENT_ID:`
+    );
+
+    expect(() => loadVerifiedGitHubAppIdentities(manifestDir)).toThrow(
+      /standard development GitHub App ID on worker:cloud-agent-next-dev/
+    );
+  });
+
+  it('fails closed for non-numeric and colliding app IDs', () => {
+    const nonNumericDir = copyManifest();
+    replaceInManifest(
+      nonNumericDir,
+      'vercel.yaml',
+      `    dev: '6166630'
+    production: '2193792'`,
+      `    dev: '6166630'
+    production: 'not-a-number'`
+    );
+    expect(() => loadVerifiedGitHubAppIdentities(nonNumericDir)).toThrow(/must be a numeric/);
+
+    const collisionDir = copyManifest();
+    replaceInManifest(
+      collisionDir,
+      'vercel.yaml',
+      `  GITHUB_LITE_APP_ID:
+    description: Lite GitHub App ID shared by the web app and git-token-service.
+    production: '2745442'`,
+      `  GITHUB_LITE_APP_ID:
+    description: Lite GitHub App ID shared by the web app and git-token-service.
+    production: '2193792'`
+    );
+    expect(() => loadVerifiedGitHubAppIdentities(collisionDir)).toThrow(
+      /collides between standard and lite/
+    );
+  });
+
+  it('fails closed when an identity diverges across Vercel and Worker targets', () => {
+    const manifestDir = copyManifest();
+    replaceInManifest(
+      manifestDir,
+      'workers.yaml',
+      `  GITHUB_APP_BOT_USER_ID:
+    description: Standard GitHub App bot user ID shared by the web app and production Workers.
+    production: '240665456'
+    targets:
+      - vercel:kilocode-app
+      - worker:cloud-agent-next
+      - worker:git-token-service`,
+      `  GITHUB_APP_BOT_USER_ID:
+    description: Standard GitHub App bot user ID shared by the web app and production Workers.
+    production: '240665456'
+    targets:
+      - vercel:kilocode-app
+      - worker:git-token-service
+  GITHUB_APP_BOT_USER_ID_DIVERGENT:
+    description: Divergent Worker bot user ID.
+    production: '240665457'
+    targets:
+      - target: worker:cloud-agent-next
+        as: GITHUB_APP_BOT_USER_ID`
+    );
+
+    expect(() => loadVerifiedGitHubAppIdentities(manifestDir)).toThrow(/diverges across/);
   });
 });

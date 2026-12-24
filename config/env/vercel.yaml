@@ -317,11 +317,19 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   GITHUB_APP_ID:
-    description: Production non-secret Vercel config for GITHUB_APP_ID.
+    description: Standard GitHub App ID shared by the web app and GitHub Workers.
+    dev: '6166630'
     production: '2193792'
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+      - worker:git-token-service
+      - target: worker:cloud-agent-next
+        only: [dev]
+      - target: worker:git-token-service-dev
+        only: [dev]
+      - target: worker:cloud-agent-next-dev
+        only: [dev]
   GITHUB_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_CLIENT_ID.
     production: Ov23liYC9Sh2k5RDeOML
@@ -351,11 +359,12 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   GITHUB_LITE_APP_ID:
-    description: Production non-secret Vercel config for GITHUB_LITE_APP_ID.
+    description: Lite GitHub App ID shared by the web app and git-token-service.
     production: '2745442'
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+      - worker:git-token-service
   GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS:
     description: Production non-secret Vercel config for GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55

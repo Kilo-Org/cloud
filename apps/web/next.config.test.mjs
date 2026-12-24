@@ -145,6 +145,15 @@ test('without CI_VERIFY_LFS_POINTER a small pointer file still throws', async ()
   await assert.rejects(loadConfig({ NODE_ENV: 'production' }, pointerFile), /was not found in LFS/);
 });
 
+test('traces config/env manifests into serverless bundles', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const includes = nextConfig.outputFileTracingIncludes?.['/**'] ?? [];
+  assert.ok(
+    includes.includes('../../config/env/*.yaml'),
+    'missing config/env/*.yaml in outputFileTracingIncludes'
+  );
+});
+
 test('serves /.well-known/atproto-did as text/plain', async () => {
   const { default: nextConfig } = await import(`${configURL}?case=${caseIndex++}`);
   const rules = await nextConfig.headers();

@@ -2670,4 +2670,33 @@ describe('applyProviderSpecificLogic cold-default fail-closed', () => {
       applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
     ).resolves.toBeUndefined();
   });
+
+  test('forwards hashed x-session-affinity header to Vercel when sessionId is set', async () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'google/gemini-4-neon',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    };
+    const extraHeaders: Record<string, string> = {};
+    await applyProviderSpecificLogic({
+      provider: VERCEL_AI_GATEWAY,
+      requestedModel: 'google/gemini-4-neon',
+      requestToMutate: request,
+      extraHeaders,
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: 'claude-code-session-123',
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    const gatewaySessionId = request.body.providerOptions?.gateway?.sessionId;
+    expect(typeof gatewaySessionId).toBe('string');
+    expect(gatewaySessionId).not.toBe('claude-code-session-123');
+    expect(extraHeaders['x-session-affinity']).toBe(gatewaySessionId);
+  });
 });

@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -16,49 +16,129 @@ import { FormField } from '@/components/ui/form-field';
 import { Lock, Plus, Server } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { currentAuthEpoch, isCurrentAuthEpoch, subscribeAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
+import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { trackSshExport } from '@/lib/ssh/analytics';
 import { shareSshBackup, sshBackupFailure } from '@/lib/ssh/backup-file';
 import { BACKUP_COLLECTIONS } from '@/lib/ssh/backup-payload';
 import { SSH_HOST_NEW_ROUTE, SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
+import { requireKeyAccess } from '@/lib/ssh/session/biometric';
 import { useSshBackup } from '@/lib/ssh/use-backup';
+import { type SurfaceAttempt } from '@/lib/surface-feedback';
+
+type ExportSurfaceFailure = { readonly kind: 'unavailable' };
 
 export function SshBackupExportScreen({ dev }: { dev?: string }) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const router = useRouter();
   const backup = useSshBackup();
+  const { feedback: exporting, failure, begin } = useSurfaceFeedback<ExportSurfaceFailure>();
   const passphrase = useRef('');
   const confirmation = useRef('');
+  const abort = useRef<AbortController | null>(null);
   const [length, setLength] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
   const [confirmationTouched, setConfirmationTouched] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const busy = exporting.status === 'pending';
   const data = backup.data;
   const empty =
     data !== undefined && BACKUP_COLLECTIONS.every(collection => data[collection].length === 0);
 
+  // Device authentication waits for the app to return to the foreground; a
+  // departed screen or an auth transition releases that wait and fences the
+  // pending attempt so it cannot share a backup afterward.
+  useEffect(() => {
+    const unsubscribeSignOut = subscribeSignOutActive(() => {
+      if (isSignOutActive()) {
+        abort.current?.abort();
+      }
+    });
+    const unsubscribeEpoch = subscribeAuthEpoch(() => {
+      abort.current?.abort();
+    });
+    return () => {
+      unsubscribeSignOut();
+      unsubscribeEpoch();
+      abort.current?.abort();
+      abort.current = null;
+    };
+  }, []);
+
+  function publish(
+    attempt: SurfaceAttempt<ExportSurfaceFailure>,
+    controller: AbortController,
+    epoch: number
+  ): boolean {
+    if (!attempt.owns()) {
+      return false;
+    }
+    if (controller.signal.aborted || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+      attempt.abandon();
+      return false;
+    }
+    return true;
+  }
+
   async function exportBackup() {
     if (
       backup.data === undefined ||
-      busy ||
       passphrase.current.length < 8 ||
       passphrase.current !== confirmation.current
     ) {
       return;
     }
-    setBusy(true);
-    setFailed(false);
-    try {
-      await shareSshBackup(backup.data, passphrase.current);
-      trackSshExport('completed', null);
-    } catch (error) {
-      trackSshExport('failed', sshBackupFailure(error));
-      setFailed(true);
-    } finally {
-      setBusy(false);
+    const attempt = begin();
+    if (attempt === null) {
+      return;
     }
+    const epoch = currentAuthEpoch();
+    const controller = new AbortController();
+    abort.current = controller;
+    setLocked(false);
+    const payload = backup.data;
+    const secret = passphrase.current;
+    try {
+      const allowed = await requireKeyAccess(t('ssh.session.keyPrompt'), controller.signal);
+      if (!publish(attempt, controller, epoch)) {
+        return;
+      }
+      if (!allowed) {
+        attempt.abandon();
+        setLocked(true);
+        trackSshExport('cancelled', null);
+        return;
+      }
+      try {
+        await shareSshBackup(payload, secret);
+      } catch (error) {
+        if (!publish(attempt, controller, epoch)) {
+          return;
+        }
+        trackSshExport('failed', sshBackupFailure(error));
+        attempt.fail({ kind: 'unavailable' });
+        return;
+      }
+      if (!publish(attempt, controller, epoch)) {
+        return;
+      }
+      trackSshExport('completed', null);
+      attempt.succeed();
+    } finally {
+      if (abort.current === controller) {
+        abort.current = null;
+      }
+    }
+  }
+
+  let statusMessage: string | null = null;
+  if (failure !== null) {
+    statusMessage = t('ssh.backup.unavailable');
+  } else if (locked) {
+    statusMessage = t('ssh.storage.lockedMessage');
   }
 
   let strengthKey = 'ssh.backup.strengthShort';
@@ -148,10 +228,7 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
           <Text>{t('ssh.backup.share')}</Text>
         </Button>
         <View className="min-h-12">
-          <AccessibleStatus
-            message={failed ? t('ssh.backup.unavailable') : null}
-            className="text-sm"
-          />
+          <AccessibleStatus message={statusMessage} className="text-sm" />
         </View>
       </DetailScreenScrollView>
     );

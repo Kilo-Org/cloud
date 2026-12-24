@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   action,
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
   appState,
   expectState,
   finish,
@@ -14,6 +15,7 @@ import {
   transition,
   type Unlock,
 } from '@/lib/app-unlock-context.test-helpers';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 describe.each(['active', 'inactive', 'background'])('cold start in %s', initial => {
   it.each([null, 'disabled', 'enabled', 'invalid', new Error('read rejected')])(
@@ -65,6 +67,15 @@ it('repro: a rejected unlock preference read never gates the app', async () => {
   await mount('disabled', true);
   expectState(false, 'unlocked');
   expect(native.authenticateAsync).not.toHaveBeenCalled();
+});
+
+it('stores the preference with the lock-readable keychain class', async () => {
+  await mount('disabled');
+  await action(true);
+
+  expect(storage.setItemAsync).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY, 'enabled', {
+    keychainAccessible: AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+  });
 });
 
 it.each(IOS_SUCCESSES)('unlocks cold start with iOS success %j', async result => {

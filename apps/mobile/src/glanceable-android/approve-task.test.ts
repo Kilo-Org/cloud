@@ -34,6 +34,9 @@ const mocks = vi.hoisted(() => {
     runGlanceableApprove: vi.fn<() => Promise<GlanceableApproveResult>>(),
     refreshGlanceableSnapshot: vi.fn<() => Promise<void>>(),
     setGlanceableActionNotice: vi.fn<(notice: string | null) => void>(),
+    setGlanceableActionApproving: vi.fn<(approving: boolean) => void>(),
+    approving: false,
+    renderedApproving: [] as boolean[],
     renderStoredSnapshotWithNotice:
       vi.fn<(ctx: { userId: string; organizationId: string | null }) => void | Promise<void>>(),
     // The raise's app-owned needs-input notification, retired by an ended ask.
@@ -101,7 +104,7 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
 vi.mock('./android-sink', () => ({
   androidSink: mocks.sink,
   setGlanceableActionNotice: mocks.setGlanceableActionNotice,
-  setGlanceableActionApproving: (): void => undefined,
+  setGlanceableActionApproving: mocks.setGlanceableActionApproving,
   renderStoredSnapshotWithNotice: mocks.renderStoredSnapshotWithNotice,
 }));
 
@@ -144,6 +147,15 @@ const WORKER_SOURCE = readFileSync(join(NATIVE_SOURCE_DIR, 'ActiveAgentsApproveW
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.order.length = 0;
+  mocks.approving = false;
+  mocks.renderedApproving = [];
+  mocks.setGlanceableActionApproving.mockImplementation(approving => {
+    mocks.approving = approving;
+  });
+  mocks.renderStoredSnapshotWithNotice.mockImplementation(async () => {
+    mocks.renderedApproving.push(mocks.approving);
+    await Promise.resolve();
+  });
   mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.language.getResolvedLanguage.mockReturnValue('en');
   mocks.readWaitingAsk.mockResolvedValue(ASK);
@@ -193,6 +205,30 @@ describe('handleApproveTask', () => {
     // The raise is presented twice — this card and the app-owned needs-input
     // notification — so the ended ask retires that notification too.
     expect(mocks.dismissNeedsInputNotification).toHaveBeenCalledWith('ses_1');
+  });
+
+  it('clears the in-flight indicator silently and keeps the ask when the answer is locked', async () => {
+    let approvingDuringAnswer = false;
+    mocks.runGlanceableApprove.mockImplementation(async () => {
+      approvingDuringAnswer = mocks.approving;
+      await Promise.resolve();
+      return { kind: 'locked' };
+    });
+
+    await handleApproveTask();
+
+    expect(approvingDuringAnswer).toBe(true);
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(2);
+    expect(mocks.setGlanceableActionApproving.mock.calls.map(call => call[0])).toEqual([
+      true,
+      false,
+    ]);
+    expect(mocks.renderedApproving).toEqual([true, false]);
+    expect(mocks.approving).toBe(false);
   });
 
   it('keeps the ask, shows the failure line and republishes on a retryable failure', async () => {

@@ -13,6 +13,8 @@ import { AppState } from 'react-native';
 import { z } from 'zod';
 
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
+import { widgetStoreOptions } from '@/lib/auth/secure-store-value';
+import { chainSave } from '@/lib/hooks/save-chain';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
@@ -191,7 +193,9 @@ export function AppUnlockProvider({
         publish({ phase: 'saving' });
         try {
           const preference = nextEnabled ? 'enabled' : 'disabled';
-          await SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference);
+          await chainSave(APP_UNLOCK_ENABLED_KEY, () =>
+            SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference, widgetStoreOptions())
+          );
           publish({
             enabled: nextEnabled,
             // Saving is not authentication: preserve a newer gate unless now disabled.

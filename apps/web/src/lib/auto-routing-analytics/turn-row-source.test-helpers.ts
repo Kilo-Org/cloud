@@ -32,7 +32,7 @@ export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 // CI runs several Jest workers against one Postgres. The scale tests below assert bounded plans
 // on hundreds of thousands of rows; under that contention the production 10s budget is too tight,
 // while a query plan that scales per turn or per chain step still exceeds this budget.
-const SCALE_TEST_USAGE_TIMEOUT_MS = 30_000;
+export const SCALE_TEST_USAGE_TIMEOUT_MS = 30_000;
 
 export async function withUsageQueryTimeout<T>(fn: () => Promise<T>): Promise<T> {
   const original = process.env.USAGE_QUERY_TIMEOUT_ORG_MS;

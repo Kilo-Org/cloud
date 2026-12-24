@@ -7,10 +7,14 @@ import {
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { sendAccountLinkCodeEmail } from '@kilocode/web-shared/lib/email';
 import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { accountMailboxProofStanding } from '@/lib/user';
+import {
+  checkDomainSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
 import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import {
   claimEmailCodeSend,
@@ -44,22 +48,31 @@ export const POST = withRestTiming(
     if (isBlockedAccount(user)) {
       return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
     }
-    if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+    const [mailboxResult, domainResult] = await Promise.allSettled([
+      accountMailboxProofStanding(db, user),
+      checkDomainSignInEligibility(user.google_user_email, { knownExistingUser: user }),
+    ] as const);
+    if (mailboxResult.status === 'rejected') throw mailboxResult.reason;
+    if (!mailboxResult.value.verified) {
       return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
     }
 
-    const eligibility = await checkEmailSignInEligibility(user.google_user_email, request);
-    if (!eligibility.ok) {
-      if (eligibility.errorCode === 'SIGNUP-RATE-LIMITED') {
-        return NextResponse.json(
-          {
-            error: AUTH_REFUSAL_CODES.rateLimited,
-            message: 'Too many codes requested. Try again later.',
-          },
-          { status: 429 }
-        );
-      }
-      return NextResponse.json({ error: eligibility.errorCode }, { status: eligibility.status });
+    if (await isSendBudgetRefused(user.google_user_email, request)) {
+      return NextResponse.json(
+        {
+          error: AUTH_REFUSAL_CODES.rateLimited,
+          message: 'Too many codes requested. Try again later.',
+        },
+        { status: 429 }
+      );
+    }
+
+    if (domainResult.status === 'rejected') throw domainResult.reason;
+    if (!domainResult.value.ok) {
+      return NextResponse.json(
+        { error: domainResult.value.errorCode },
+        { status: domainResult.value.status }
+      );
     }
 
     if (!(await claimEmailCodeSend(secret))) {

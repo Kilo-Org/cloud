@@ -33,12 +33,61 @@ const ROUTE_CONSTANTS = {
   DEV_TICKET_REDEEM_PATH,
   DEV_MANAGER_WRITE_PATH,
   DEV_ROTATION_PATH,
+  DEV_ISSUANCE_OUTBOX_PATH,
   DEV_NOTICES_PATH,
   DEV_NOTICES_OUTBOX_PATH,
   DEV_NOTICES_DISPATCH_PATH,
   DEV_NOTICES_CREDENTIAL_PATH,
   DEV_NOTICES_SWEEP_PATH,
 } as const;
+
+const ALL_DEV_CONSTANTS = ['DEV_ACCOUNT_ID', ...Object.keys(ROUTE_CONSTANTS)] as const;
+
+/** Removes comments so checks only inspect executable source. */
+function stripComments(text: string): string {
+  let output = '';
+  let index = 0;
+  while (index < text.length) {
+    const char = text.charAt(index);
+    const next = text.charAt(index + 1);
+    if (char === "'" || char === '"' || char === '`') {
+      output += char;
+      index++;
+      while (index < text.length) {
+        const current = text.charAt(index);
+        output += current;
+        index++;
+        if (current === '\\') {
+          if (index < text.length) {
+            output += text.charAt(index);
+            index++;
+          }
+        } else if (current === char) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (char === '/' && next === '/') {
+      while (index < text.length && text.charAt(index) !== '\n') index++;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      index += 2;
+      while (
+        index < text.length &&
+        !(text.charAt(index) === '*' && text.charAt(index + 1) === '/')
+      ) {
+        index++;
+      }
+      index += 2;
+      continue;
+    }
+    output += char;
+    index++;
+  }
+  return output;
+}
 
 const MIGRATED_SCRIPTS = [
   'oauth-e2e.ts',
@@ -93,18 +142,19 @@ describe('the development fixture paths module', () => {
   it('re-exports every development constant from dev.ts without duplicating values', () => {
     const devSource = readFileSync(source('dev.ts'), 'utf8');
     const reexport = /export\s*\{([^}]*)\}\s*;/.exec(devSource)?.[1] ?? '';
-    for (const name of ['DEV_ACCOUNT_ID', ...Object.keys(ROUTE_CONSTANTS)]) {
+    for (const name of ALL_DEV_CONSTANTS) {
       expect(reexport, name).toContain(name);
     }
-    expect(devSource).not.toMatch(
-      /export\s+const\s+DEV_(?:SIGN|FEED_STOP|MAIL|AUTHORITY_FIXTURE|TICKET_REDEEM|MANAGER_WRITE|ROTATION)_PATH\s*=/
-    );
-    expect(devSource).not.toMatch(/DEV_ACCOUNT_ID\s*=\s*['"]/);
+    const names = ALL_DEV_CONSTANTS.join('|');
+    const devCode = stripComments(devSource);
+    expect(devCode).not.toMatch(new RegExp(`\\b(?:const|let|var)\\s+(?:${names})\\b`));
+    expect(devCode).not.toMatch(new RegExp(`\\b(?:${names})\\b\\s*=(?!=)`));
   });
 
   it('drives the development notice handler from the same constants', () => {
-    const noticesSource = readFileSync(source('dev-notices.ts'), 'utf8');
-    expect(noticesSource).toMatch(/from\s+['"]\.\/dev-paths['"]/);
+    const noticesCode = stripComments(readFileSync(source('dev-notices.ts'), 'utf8'));
+    expect(noticesCode).toMatch(/from\s+['"]\.\/dev-paths['"]/);
+    const handlerCode = noticesCode.replace(/import\s[\s\S]*?from\s+['"][^'"]+['"];?/g, '');
     for (const name of [
       'DEV_NOTICES_PATH',
       'DEV_NOTICES_OUTBOX_PATH',
@@ -112,18 +162,17 @@ describe('the development fixture paths module', () => {
       'DEV_NOTICES_CREDENTIAL_PATH',
       'DEV_NOTICES_SWEEP_PATH',
     ]) {
-      expect(noticesSource, name).toContain(name);
+      expect(handlerCode, name).toMatch(new RegExp(`\\b${name}\\b`));
     }
-    expect(noticesSource).not.toMatch(/export\s+const\s+DEV_NOTICES_PATH\s*=/);
-    expect(noticesSource).not.toMatch(/=\s*['"`]\/__dev\//);
+    expect(handlerCode).not.toMatch(/\/__dev\b/);
   });
 
   it('is the source of the migrated end-to-end scripts', () => {
     for (const name of MIGRATED_SCRIPTS) {
-      const text = readFileSync(script(name), 'utf8');
+      const text = stripComments(readFileSync(script(name), 'utf8'));
       expect(text, name).toContain("from '../src/dev-paths'");
       expect(text, name).not.toMatch(/['"`]dev:uts-local['"`]/);
-      expect(text, name).not.toMatch(/['"`]\/?(?:__dev)\//);
+      expect(text, name).not.toMatch(/\/__dev\b/);
     }
   });
 });

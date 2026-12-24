@@ -14,6 +14,8 @@ const FAKE_TOFU = `#!/usr/bin/env bash
 set -u
 cmd="\${1:-}"
 shift || true
+has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
+has_arg -no-color "$@" || exit 97
 case "$cmd" in
   init)
     echo "init stdout \${FAKE_CANARY:-canary}"
@@ -29,6 +31,7 @@ case "$cmd" in
     done
     echo "plan stdout \${FAKE_CANARY:-canary}"
     if [ -n "\${FAKE_PLAN_STDERR:-}" ]; then printf '%s\\n' "$FAKE_PLAN_STDERR" >&2; else echo "plan stderr \${FAKE_CANARY:-canary}" >&2; fi
+    has_arg -detailed-exitcode "$@" || exit 97
     code="\${FAKE_PLAN_EXIT:-0}"
     if [ "$code" = "0" ] || [ "$code" = "2" ]; then
       if [ -n "$out" ] && [ "\${FAKE_PLAN_WRITE:-1}" = "1" ]; then
@@ -38,6 +41,7 @@ case "$cmd" in
     exit "$code"
     ;;
   show)
+    cmp -s "\${!#}" "$FAKE_PLAN_JSON" || exit 97
     code="\${FAKE_SHOW_EXIT:-0}"
     if [ "$code" != "0" ]; then
       if [ -n "\${FAKE_SHOW_STDERR:-}" ]; then printf '%s\\n' "$FAKE_SHOW_STDERR" >&2; else echo "show error \${FAKE_CANARY:-canary}" >&2; fi
@@ -48,14 +52,11 @@ case "$cmd" in
     exit 0
     ;;
   apply)
+    # Only the saved plan that the guards checked can be applied.
+    cmp -s "\${!#}" "$FAKE_PLAN_JSON" || exit 97
     echo "apply stdout \${FAKE_CANARY:-canary}"
     if [ -n "\${FAKE_APPLY_STDERR:-}" ]; then printf '%s\\n' "$FAKE_APPLY_STDERR" >&2; else echo "apply stderr \${FAKE_CANARY:-canary}" >&2; fi
     exit "\${FAKE_APPLY_EXIT:-0}"
-    ;;
-  validate)
-    echo "validate stdout \${FAKE_CANARY:-canary}"
-    if [ -n "\${FAKE_VALIDATE_STDERR:-}" ]; then printf '%s\\n' "$FAKE_VALIDATE_STDERR" >&2; else echo "validate stderr \${FAKE_CANARY:-canary}" >&2; fi
-    exit "\${FAKE_VALIDATE_EXIT:-0}"
     ;;
   *)
     echo "unknown command" >&2
@@ -440,10 +441,14 @@ test('failures never use the exit code that means the plan has changes', () => {
 test('provider permission errors name the status and permission only', () => {
   const cases = [
     [
-      `googleapi: Error 403: ${CANARY} does not have storage.buckets.get access to ${CANARY}`,
+      `googleapi: Error 403: ${CANARY} does not have\nstorage.buckets.get access to ${CANARY}`,
       /^error: http_403 permission=storage\.buckets\.get$/m,
     ],
     [`GET "https://example.test/${CANARY}": 403 Forbidden {"${CANARY}"}`, /^error: http_403$/m],
+    [
+      `Error: ${CANARY}\n\n  on main.tf line 5, in data "external" "lookup":\n   5: value = "${CANARY}"`,
+      /^resource: data\.external\.lookup$/m,
+    ],
   ];
   for (const [stderr, expected] of cases) {
     const fixture = setup();

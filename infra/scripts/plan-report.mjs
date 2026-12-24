@@ -42,7 +42,9 @@ function runTofu(root, args, logDir, name, stdoutPath = join(logDir, `${name}.st
     const env = { ...process.env };
     delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
     delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    result = spawnSync(process.env.TOFU_BIN || 'tofu', args, {
+    // Colored output prefixes every line, which would hide the failing address from the report.
+    const [command, ...rest] = args;
+    result = spawnSync(process.env.TOFU_BIN || 'tofu', [command, '-no-color', ...rest], {
       cwd: root,
       env,
       stdio: ['ignore', outFd, errFd],
@@ -65,8 +67,12 @@ function readLog(path) {
   }
 }
 
-function classifyFailure(stage, text, keys) {
-  const line = /^[ \t]*with (.+),$/m.exec(text)?.[1] ?? null;
+function classifyFailure(stage, output, keys) {
+  const block = /^[ \t]*on \S+ line \d+, in (resource|data) "(\w+)" "([\w-]+)":$/m.exec(output);
+  const blockAddress = block && `${block[1] === 'data' ? 'data.' : ''}${block[2]}.${block[3]}`;
+  const line = /^[ \t]*with (.+),$/m.exec(output)?.[1] ?? null;
+  // OpenTofu wraps long messages, so a status or permission can span two lines.
+  const text = output.replace(/\s+/g, ' ');
   const candidate =
     line && /^(module\.\w+\.)*(data\.)?\w+\.\w+(\[[^\]]*\])?$/.test(line) ? line : null;
   const statusMatch =
@@ -86,7 +92,7 @@ function classifyFailure(stage, text, keys) {
       ? `permission=${permission}`
       : `${stage}_failed`;
   if (status === 403 && permission) error = `http_403 permission=${permission}`;
-  return { address: candidate ? sanitizeAddress(candidate, keys) : null, error };
+  return { address: candidate ? sanitizeAddress(candidate, keys) : blockAddress, error };
 }
 
 function printFailure({ root, stage, address, error }) {

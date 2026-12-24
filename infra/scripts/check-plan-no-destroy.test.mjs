@@ -99,6 +99,33 @@ test('sanitizes addresses with quoted and identifier HCL keys and redacts others
       sanitizeAddress('cloudflare_queue.all[secret]', keys),
       'cloudflare_queue.all[<redacted>]'
     );
+    for (const key of ['a]state-only', 'a[state-only', 'a\\"]state-only', '[::1]state-only']) {
+      assert.equal(
+        sanitizeAddress(`cloudflare_queue.all["${key}"]`, keys),
+        'cloudflare_queue.all["<redacted>"]'
+      );
+    }
+    assert.equal(sanitizeAddress('cloudflare_queue.all["state-only', keys), '<redacted address>');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI never quotes plan content when the plan is malformed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-malformed-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    const planPath = join(root, 'plan.json');
+    const malformed = [
+      'secret-value {',
+      JSON.stringify({ resource_changes: [{ address: 'x.y["secret-value"]', change: {} }] }),
+    ];
+    for (const text of malformed) {
+      writeFileSync(planPath, text);
+      const result = spawnSync(process.execPath, [script, planPath], { encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert.equal(`${result.stdout}${result.stderr}`.includes('secret'), false);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

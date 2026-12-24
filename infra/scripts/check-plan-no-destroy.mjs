@@ -44,9 +44,13 @@ export function collectHclKeys(root) {
 }
 
 export function sanitizeAddress(address, allowedKeys = new Set()) {
-  return String(address).replace(/\[([^\]]*)\]/g, (whole, raw) => {
+  // A quoted key can contain `]`, so match the whole quoted string before any other bracket text.
+  const segment = /\[("(?:\\.|[^"\\])*"|[^\]"]*)\]/g;
+  const text = String(address);
+  if (/[[\]"]/.test(text.replace(segment, ''))) return '<redacted address>';
+  return text.replace(segment, (whole, raw) => {
     if (/^\d+$/.test(raw)) return whole;
-    if (!/^"(?:\\.|[^"\\])*"$/.test(raw)) return '[<redacted>]';
+    if (!raw.startsWith('"')) return '[<redacted>]';
     let key = raw.slice(1, -1);
     try {
       key = JSON.parse(raw);
@@ -82,7 +86,7 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
       return {
         ok: false,
         violations: [],
-        error: `Invalid plan JSON: missing change.actions for ${String(rc?.address ?? 'unknown')}`,
+        error: 'Invalid plan JSON: missing change.actions',
       };
     }
     const harmless = actions.length === 1 && (actions[0] === 'no-op' || actions[0] === 'read');
@@ -133,10 +137,9 @@ function main() {
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(planPath, 'utf8'));
-  } catch (err) {
-    console.error(
-      `Failed to parse plan JSON at ${planPath}: ${err instanceof Error ? err.message : String(err)}`
-    );
+  } catch {
+    // The parse error can quote plan content, so it is never printed.
+    console.error('::error::Failed to read or parse the plan JSON');
     process.exit(1);
   }
 

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- list and item mutation suites share one mocked query client harness. */
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as React from 'react';
 import { QueryClient } from '@tanstack/react-query';
@@ -117,6 +118,17 @@ function isInvalidated(queryKey: readonly unknown[]) {
   return client.getQueryCache().find({ queryKey, exact: true })?.state.isInvalidated;
 }
 
+function signOutOnCancel(call: number) {
+  let calls = 0;
+  return vi.spyOn(client, 'cancelQueries').mockImplementation(() => {
+    calls += 1;
+    if (calls === call) {
+      setSignOutActive(true);
+    }
+    return Promise.resolve();
+  });
+}
+
 beforeEach(() => {
   setSignOutActive(false);
   client = new QueryClient();
@@ -213,32 +225,50 @@ describe('todo mutation auth-session fence', () => {
     expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('second');
   });
 
-  it('skips the optimistic item write when sign-out lands during cancellation', async () => {
+  it('skips the optimistic item and detail writes when sign-out lands during detail cancellation', async () => {
     const item = todo('todo-4');
+    const key = detailKey(item.id);
     client.setQueryData<TodoItem[]>(ITEMS_KEY, [item]);
-    const cancel = vi.spyOn(client, 'cancelQueries').mockImplementation(() => {
-      setSignOutActive(true);
-      return Promise.resolve();
-    });
+    client.setQueryData(key, item);
+    const cancel = signOutOnCancel(1);
     const { update } = useTodoItemMutations(LIST_ID);
     const mutation = lifecycle(update);
 
     const context = await mutation.onMutate?.({ id: item.id, title: 'changed' });
 
     cancel.mockRestore();
+    expect(client.getQueryData<TodoItem>(key)?.title).toBe('todo-4');
     expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('todo-4');
     await mutation.onError?.({ message: 'failed' }, { id: item.id, title: 'changed' }, context);
+    expect(client.getQueryData<TodoItem>(key)?.title).toBe('todo-4');
     expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('todo-4');
+    expect(errors).toEqual([]);
+  });
+
+  it('skips the optimistic item-list write when sign-out lands during its cancellation', async () => {
+    const item = todo('todo-8');
+    const key = detailKey(item.id);
+    client.setQueryData<TodoItem[]>(ITEMS_KEY, [item]);
+    client.setQueryData(key, item);
+    const cancel = signOutOnCancel(2);
+    const { update } = useTodoItemMutations(LIST_ID);
+    const mutation = lifecycle(update);
+    const input = { id: item.id, title: 'changed' };
+
+    const context = await mutation.onMutate?.(input);
+
+    cancel.mockRestore();
+    expect(client.getQueryData<TodoItem>(key)?.title).toBe('changed');
+    expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('todo-8');
+    await mutation.onError?.({ message: 'failed' }, input, context);
+    expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('todo-8');
     expect(errors).toEqual([]);
   });
 
   it('skips the optimistic list write when sign-out lands during cancellation', async () => {
     const existing = list('list-4');
     client.setQueryData<TodoList[]>(LISTS_KEY, [existing]);
-    const cancel = vi.spyOn(client, 'cancelQueries').mockImplementation(() => {
-      setSignOutActive(true);
-      return Promise.resolve();
-    });
+    const cancel = signOutOnCancel(1);
     const { update } = useTodoListMutations(null);
     const mutation = lifecycle(update);
     const input = { id: existing.id, name: 'changed' };

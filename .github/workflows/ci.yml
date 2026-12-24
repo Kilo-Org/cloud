@@ -1120,7 +1120,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/48)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:

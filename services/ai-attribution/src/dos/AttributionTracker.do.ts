@@ -43,6 +43,25 @@ export type AttributionDebugRow = AttributionsMetadataSelect & {
   lines_removed: LinesRemovedSelect[];
 };
 
+/** Keyset cursor for paginated debug listings, ordered by (created_at DESC, id DESC). */
+export type AttributionDebugCursor = {
+  created_at: string;
+  id: number;
+};
+
+export type AttributionDebugDataOptions = {
+  branch?: string;
+  limit?: number;
+  cursor?: AttributionDebugCursor | null;
+};
+
+export type AttributionDebugData = {
+  attributions: AttributionDebugRow[];
+  summary: AttributionSummary;
+  instance_summary: AttributionSummary;
+  nextCursor: AttributionDebugCursor | null;
+};
+
 /** Keyset cursor for paginated attribution event reads, ordered by (created_at, id). */
 export type AttributionEventsCursor = {
   created_at: string;
@@ -84,6 +103,8 @@ const MAX_SQLITE_PARAMS = 99;
 const LINE_INSERT_CHUNK_SIZE = Math.floor(MAX_SQLITE_PARAMS / 3);
 /** Upper bound for a paginated read, keeping one page's metadata and line lookups small. */
 const MAX_PAGE_LIMIT = 200;
+/** Default page size for the admin debug listing. */
+const DEFAULT_DEBUG_PAGE_LIMIT = 50;
 
 /**
  * Upper bound on the joined rows one unpaginated event read materializes. One tracked request holds
@@ -127,17 +148,14 @@ function emptyCounts(): SummaryCounts {
   };
 }
 
-function countRow(
+function addGroupCounts(
   counts: SummaryCounts,
-  metadata: AttributionsMetadataSelect,
-  linesAddedCount: number,
-  linesRemovedCount: number
+  row: { status: string; branch: string; count: number | bigint }
 ): void {
-  counts.attributions += 1;
-  counts.linesAdded += linesAddedCount;
-  counts.linesRemoved += linesRemovedCount;
-  counts.byStatus.set(metadata.status, (counts.byStatus.get(metadata.status) ?? 0) + 1);
-  counts.byBranch.set(metadata.branch, (counts.byBranch.get(metadata.branch) ?? 0) + 1);
+  const value = Number(row.count);
+  counts.attributions += value;
+  counts.byStatus.set(row.status, (counts.byStatus.get(row.status) ?? 0) + value);
+  counts.byBranch.set(row.branch, (counts.byBranch.get(row.branch) ?? 0) + value);
 }
 
 function summarize(counts: SummaryCounts): AttributionSummary {
@@ -148,22 +166,6 @@ function summarize(counts: SummaryCounts): AttributionSummary {
     by_status: Object.fromEntries(counts.byStatus),
     by_branch: Object.fromEntries(counts.byBranch),
   };
-}
-
-/** True when a stored row carries exactly this target's labels. */
-function matchesTarget(
-  row: {
-    organization_id: string | null;
-    project_id: string;
-    file_path: string;
-  },
-  target: AttributionTarget
-): boolean {
-  return (
-    row.organization_id === target.organization_id &&
-    row.project_id === target.project_id &&
-    row.file_path === target.file_path
-  );
 }
 
 export class AttributionTrackerDO extends DurableObject<Env> {
@@ -533,126 +535,164 @@ export class AttributionTrackerDO extends DurableObject<Env> {
   }
 
   /**
-   * The listed attributions belong to `target`, and so does `summary`, so the
-   * admin panel's totals describe the rows it shows. `instance_summary` keeps the
-   * totals of the whole object, which another target sharing this instance
-   * contributes to.
+   * A bounded page of attributions for `target`, ordered by (created_at DESC, id DESC).
+   * `summary` describes the selected target (and optional branch), while
+   * `instance_summary` keeps the totals of the whole object, which another target
+   * sharing this instance contributes to.
    */
-  getDebugData(target: AttributionTarget): {
-    attributions: AttributionDebugRow[];
-    summary: AttributionSummary;
-    instance_summary: AttributionSummary;
-  } {
-    const metadataRows = this.db
-      .select()
+  getDebugData(
+    target: AttributionTarget,
+    options: AttributionDebugDataOptions = {}
+  ): AttributionDebugData {
+    const limit = validatePageLimit(options.limit ?? DEFAULT_DEBUG_PAGE_LIMIT);
+    const cursor = options.cursor ?? null;
+
+    const targetConditions = [
+      eq(attributionsMetadata.organization_id, target.organization_id),
+      eq(attributionsMetadata.project_id, target.project_id),
+      eq(attributionsMetadata.file_path, target.file_path),
+    ];
+    if (options.branch !== undefined) {
+      targetConditions.push(eq(attributionsMetadata.branch, options.branch));
+    }
+
+    const targetGroupRows = this.db
+      .select({
+        status: attributionsMetadata.status,
+        branch: attributionsMetadata.branch,
+        count: count(),
+      })
       .from(attributionsMetadata)
-      .orderBy(desc(attributionsMetadata.created_at))
+      .where(and(...targetConditions))
+      .groupBy(attributionsMetadata.status, attributionsMetadata.branch)
       .all();
-
-    const linesAddedCountRows = this.db
+    const instanceGroupRows = this.db
       .select({
-        attributions_metadata_id: linesAdded.attributions_metadata_id,
+        status: attributionsMetadata.status,
+        branch: attributionsMetadata.branch,
         count: count(),
       })
-      .from(linesAdded)
-      .groupBy(linesAdded.attributions_metadata_id)
-      .all();
-    const linesRemovedCountRows = this.db
-      .select({
-        attributions_metadata_id: linesRemoved.attributions_metadata_id,
-        count: count(),
-      })
-      .from(linesRemoved)
-      .groupBy(linesRemoved.attributions_metadata_id)
+      .from(attributionsMetadata)
+      .groupBy(attributionsMetadata.status, attributionsMetadata.branch)
       .all();
 
-    const linesAddedCounts = new Map(
-      linesAddedCountRows.map(row => [row.attributions_metadata_id, Number(row.count)])
-    );
-    const linesRemovedCounts = new Map(
-      linesRemovedCountRows.map(row => [row.attributions_metadata_id, Number(row.count)])
-    );
+    const targetCounts = emptyCounts();
+    for (const row of targetGroupRows) {
+      addGroupCounts(targetCounts, row);
+    }
+    const instanceCounts = emptyCounts();
+    for (const row of instanceGroupRows) {
+      addGroupCounts(instanceCounts, row);
+    }
 
-    const linesAddedByAttribution = new Map<number, LinesAddedSelect[]>();
-    const linesRemovedByAttribution = new Map<number, LinesRemovedSelect[]>();
-
-    const targetLinesAdded = this.db
-      .select(getTableColumns(linesAdded))
+    const targetAdded = this.db
+      .select({ count: count() })
       .from(linesAdded)
       .innerJoin(
         attributionsMetadata,
         eq(linesAdded.attributions_metadata_id, attributionsMetadata.id)
       )
-      .where(
-        and(
-          eq(attributionsMetadata.organization_id, target.organization_id),
-          eq(attributionsMetadata.project_id, target.project_id),
-          eq(attributionsMetadata.file_path, target.file_path)
-        )
-      )
-      .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
+      .where(and(...targetConditions))
       .all();
-    for (const line of targetLinesAdded) {
-      const group = linesAddedByAttribution.get(line.attributions_metadata_id);
-      if (group) {
-        group.push(line);
-      } else {
-        linesAddedByAttribution.set(line.attributions_metadata_id, [line]);
-      }
-    }
-
-    const targetLinesRemoved = this.db
-      .select(getTableColumns(linesRemoved))
+    const targetRemoved = this.db
+      .select({ count: count() })
       .from(linesRemoved)
       .innerJoin(
         attributionsMetadata,
         eq(linesRemoved.attributions_metadata_id, attributionsMetadata.id)
       )
-      .where(
-        and(
-          eq(attributionsMetadata.organization_id, target.organization_id),
-          eq(attributionsMetadata.project_id, target.project_id),
-          eq(attributionsMetadata.file_path, target.file_path)
-        )
-      )
-      .orderBy(linesRemoved.attributions_metadata_id, linesRemoved.line_number)
+      .where(and(...targetConditions))
       .all();
-    for (const line of targetLinesRemoved) {
-      const group = linesRemovedByAttribution.get(line.attributions_metadata_id);
-      if (group) {
-        group.push(line);
-      } else {
-        linesRemovedByAttribution.set(line.attributions_metadata_id, [line]);
+    targetCounts.linesAdded = Number(targetAdded[0]?.count ?? 0);
+    targetCounts.linesRemoved = Number(targetRemoved[0]?.count ?? 0);
+
+    const instanceHoldsOnlyTarget =
+      options.branch === undefined && instanceCounts.attributions === targetCounts.attributions;
+    if (instanceHoldsOnlyTarget) {
+      instanceCounts.linesAdded = targetCounts.linesAdded;
+      instanceCounts.linesRemoved = targetCounts.linesRemoved;
+    } else {
+      const instanceAdded = this.db.select({ count: count() }).from(linesAdded).all();
+      const instanceRemoved = this.db.select({ count: count() }).from(linesRemoved).all();
+      instanceCounts.linesAdded = Number(instanceAdded[0]?.count ?? 0);
+      instanceCounts.linesRemoved = Number(instanceRemoved[0]?.count ?? 0);
+    }
+
+    const pageConditions = [...targetConditions];
+    if (cursor) {
+      pageConditions.push(
+        sql`(
+          ${attributionsMetadata.created_at} < ${cursor.created_at}
+          OR (
+            ${attributionsMetadata.created_at} = ${cursor.created_at}
+            AND ${attributionsMetadata.id} < ${cursor.id}
+          )
+        )`
+      );
+    }
+
+    const fetched = this.db
+      .select()
+      .from(attributionsMetadata)
+      .where(and(...pageConditions))
+      .orderBy(desc(attributionsMetadata.created_at), desc(attributionsMetadata.id))
+      .limit(limit + 1)
+      .all();
+
+    const hasMore = fetched.length > limit;
+    const metadataRows = hasMore ? fetched.slice(0, limit) : fetched;
+
+    const linesAddedByAttribution = new Map<number, LinesAddedSelect[]>();
+    const linesRemovedByAttribution = new Map<number, LinesRemovedSelect[]>();
+
+    for (const ids of chunked(
+      metadataRows.map(row => row.id),
+      MAX_SQLITE_PARAMS
+    )) {
+      const addedRows = this.db
+        .select(getTableColumns(linesAdded))
+        .from(linesAdded)
+        .where(inArray(linesAdded.attributions_metadata_id, ids))
+        .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
+        .all();
+      for (const line of addedRows) {
+        const group = linesAddedByAttribution.get(line.attributions_metadata_id);
+        if (group) {
+          group.push(line);
+        } else {
+          linesAddedByAttribution.set(line.attributions_metadata_id, [line]);
+        }
+      }
+
+      const removedRows = this.db
+        .select(getTableColumns(linesRemoved))
+        .from(linesRemoved)
+        .where(inArray(linesRemoved.attributions_metadata_id, ids))
+        .orderBy(linesRemoved.attributions_metadata_id, linesRemoved.line_number)
+        .all();
+      for (const line of removedRows) {
+        const group = linesRemovedByAttribution.get(line.attributions_metadata_id);
+        if (group) {
+          group.push(line);
+        } else {
+          linesRemovedByAttribution.set(line.attributions_metadata_id, [line]);
+        }
       }
     }
 
-    const attributions: AttributionDebugRow[] = [];
-    const targetCounts = emptyCounts();
-    const instanceCounts = emptyCounts();
-
-    for (const metadata of metadataRows) {
-      const addedCount = linesAddedCounts.get(metadata.id) ?? 0;
-      const removedCount = linesRemovedCounts.get(metadata.id) ?? 0;
-
-      countRow(instanceCounts, metadata, addedCount, removedCount);
-
-      if (!matchesTarget(metadata, target)) {
-        continue;
-      }
-
-      countRow(targetCounts, metadata, addedCount, removedCount);
-
-      attributions.push({
-        ...metadata,
-        lines_added: linesAddedByAttribution.get(metadata.id) ?? [],
-        lines_removed: linesRemovedByAttribution.get(metadata.id) ?? [],
-      });
-    }
+    const attributions: AttributionDebugRow[] = metadataRows.map(metadata => ({
+      ...metadata,
+      lines_added: linesAddedByAttribution.get(metadata.id) ?? [],
+      lines_removed: linesRemovedByAttribution.get(metadata.id) ?? [],
+    }));
+    const last = metadataRows[metadataRows.length - 1];
+    const nextCursor = hasMore && last ? { created_at: last.created_at, id: last.id } : null;
 
     return {
       attributions,
       summary: summarize(targetCounts),
       instance_summary: summarize(instanceCounts),
+      nextCursor,
     };
   }
 }

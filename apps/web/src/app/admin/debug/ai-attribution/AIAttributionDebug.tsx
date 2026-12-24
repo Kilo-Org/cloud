@@ -16,6 +16,13 @@ import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { OrganizationCombobox } from './OrganizationCombobox';
 import { ProjectCombobox, FilePathCombobox, BranchCombobox } from './CodeIndexingCombobox';
 
+const PAGE_SIZE = 50;
+
+type DebugCursor = {
+  created_at: string;
+  id: number;
+};
+
 export function AIAttributionDebug() {
   const trpc = useTRPC();
   const confirm = useConfirm();
@@ -23,6 +30,8 @@ export function AIAttributionDebug() {
   const [projectId, setProjectId] = useState('');
   const [filePath, setFilePath] = useState('');
   const [branch, setBranch] = useState('');
+  const [cursor, setCursor] = useState<DebugCursor | null>(null);
+  const [cursorHistory, setCursorHistory] = useState<Array<DebugCursor | null>>([]);
 
   const queryClient = useQueryClient();
 
@@ -31,6 +40,8 @@ export function AIAttributionDebug() {
     project_id: projectId,
     file_path: filePath,
     branch: branch || undefined,
+    limit: PAGE_SIZE,
+    cursor: cursor ?? undefined,
   });
 
   const { data, isLoading, error } = useQuery({
@@ -67,25 +78,47 @@ export function AIAttributionDebug() {
   const debugData = data?.success ? data.data : null;
   const errorMessage = error?.message ?? (data && !data.success ? data.error : null);
 
+  const resetPagination = () => {
+    setCursor(null);
+    setCursorHistory([]);
+  };
+
+  const handleNextPage = () => {
+    if (!debugData?.nextCursor) return;
+    setCursorHistory(history => [...history, cursor]);
+    setCursor(debugData.nextCursor);
+  };
+
+  const handlePreviousPage = () => {
+    if (cursorHistory.length === 0) return;
+    const previous = cursorHistory[cursorHistory.length - 1] ?? null;
+    setCursorHistory(history => history.slice(0, -1));
+    setCursor(previous);
+  };
+
   const handleOrganizationChange = (value: string) => {
     setOrganizationId(value);
     setProjectId('');
     setFilePath('');
     setBranch('');
+    resetPagination();
   };
 
   const handleProjectChange = (value: string) => {
     setProjectId(value);
     setFilePath('');
     setBranch('');
+    resetPagination();
   };
 
   const handleFilePathChange = (value: string) => {
     setFilePath(value);
+    resetPagination();
   };
 
   const handleBranchChange = (value: string) => {
     setBranch(value);
+    resetPagination();
   };
 
   const getStatusIcon = (status: string) => {
@@ -408,6 +441,22 @@ export function AIAttributionDebug() {
                     </AccordionItem>
                   ))}
                 </Accordion>
+              )}
+              {(cursorHistory.length > 0 || debugData.nextCursor) && (
+                <div className="mt-4 flex items-center justify-between">
+                  {cursorHistory.length > 0 ? (
+                    <Button variant="outline" size="sm" onClick={handlePreviousPage}>
+                      Previous page
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
+                  {debugData.nextCursor ? (
+                    <Button variant="outline" size="sm" onClick={handleNextPage}>
+                      Next page
+                    </Button>
+                  ) : null}
+                </div>
               )}
             </CardContent>
           </Card>

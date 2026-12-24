@@ -76,7 +76,10 @@ const attribution = {
   lines_removed: [],
 };
 
-function debugResponse(instance_summary?: typeof instanceSummary) {
+function debugResponse(
+  instance_summary?: typeof instanceSummary,
+  nextCursor?: { created_at: string; id: number } | null
+) {
   return {
     success: true as const,
     data: {
@@ -84,6 +87,7 @@ function debugResponse(instance_summary?: typeof instanceSummary) {
       attributions: [attribution],
       summary,
       ...(instance_summary === undefined ? {} : { instance_summary }),
+      ...(nextCursor === undefined ? {} : { nextCursor }),
     },
   };
 }
@@ -118,5 +122,20 @@ describe('attribution debug panel totals', () => {
     expect(html).toContain('Attribution #1');
     expect(html).not.toContain('Counts for the selected target');
     expect(html).not.toContain('This instance holds');
+  });
+
+  it('requests a bounded page and renders next-page controls only when a cursor exists', async () => {
+    const withNext = await renderPanel(
+      debugResponse(undefined, { created_at: '2026-10-31 23:58:40', id: 1 })
+    );
+    expect(withNext).toContain('Next page');
+    expect(withNext).not.toContain('Previous page');
+    expect(mockQueryOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 50, cursor: undefined })
+    );
+
+    const withoutNext = await renderPanel(debugResponse(undefined, null));
+    expect(withoutNext).not.toContain('Next page');
+    expect(withoutNext).not.toContain('Previous page');
   });
 });

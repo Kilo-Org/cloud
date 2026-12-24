@@ -48,6 +48,7 @@ function scriptedQueryChain(results: QueryResults[]) {
     where: () => chain,
     groupBy: () => chain,
     orderBy: () => chain,
+    limit: () => chain,
     all: () => results.shift() ?? [],
   };
   return { select: () => chain };
@@ -118,11 +119,23 @@ describe('AttributionTrackerDO reads', () => {
 
   it('counts any stored branch string as data', () => {
     const rows = [metadata('constructor', 1), metadata('__proto__', 2), metadata('main', 3)];
-    const addedCounts = [{ attributions_metadata_id: 1, count: 1 }];
+    const groupRows = [
+      { status: 'accepted', branch: 'constructor', count: 1 },
+      { status: 'accepted', branch: '__proto__', count: 1 },
+      { status: 'accepted', branch: 'main', count: 1 },
+    ];
     const addedLines = [
       { id: 1, attributions_metadata_id: 1, line_number: 1, line_hash: 'constructor' },
     ];
-    const tracker = trackerWith([rows, addedCounts, [], addedLines, []]);
+    const tracker = trackerWith([
+      groupRows,
+      groupRows,
+      [{ count: 1 }],
+      [{ count: 0 }],
+      rows,
+      addedLines,
+      [],
+    ]);
 
     const { summary } = tracker.getDebugData(TARGET);
 
@@ -202,7 +215,8 @@ describe('admin attribution routes', () => {
 
   it('serves branch counts as numbers for any stored branch string', async () => {
     const rows = [metadata('constructor', 1), metadata('constructor', 2)];
-    mockTracker = trackerWith([rows, [], [], [], []]);
+    const groupRows = [{ status: 'accepted', branch: 'constructor', count: 2 }];
+    mockTracker = trackerWith([groupRows, groupRows, [{ count: 0 }], [{ count: 0 }], rows, [], []]);
 
     const response = await request(
       '/admin/debug-data?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts'

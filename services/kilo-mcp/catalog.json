@@ -30145,6 +30145,120 @@
     ],
     "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
   },
+  "organizations.effectivePolicies.getBrowserPolicy": {
+    "path": "organizations.effectivePolicies.getBrowserPolicy",
+    "kind": "query",
+    "summary": "Get the effective organization browser automation policy: whether browser tools are allowed, limited to Playwright, or off, plus granted browser origins. Readable by any organization member.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getbrowserpolicy",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getBrowserPolicy Get the effective organization browser automation policy: whether browser tools are allowed, limited to Playwright, or off, plus granted browser origins. Readable by any organization member. organizations effectivepolicies getbrowserpolicy organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getDefaults": {
+    "path": "organizations.effectivePolicies.getDefaults",
+    "kind": "query",
+    "summary": "Resolve the effective organization default model and free model after applying organization policy. Returns the free model as null when policy blocks it, and fails when all models are blocked.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getdefaults",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getDefaults Resolve the effective organization default model and free model after applying organization policy. Returns the free model as null when policy blocks it, and fails when all models are blocked. organizations effectivepolicies getdefaults organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getGuardrails": {
+    "path": "organizations.effectivePolicies.getGuardrails",
+    "kind": "query",
+    "summary": "Get the effective organization guardrails policy for the calling member, including MCP enforcement and allowed servers, input scanning, and skill scanning settings.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getguardrails",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getGuardrails Get the effective organization guardrails policy for the calling member, including MCP enforcement and allowed servers, input scanning, and skill scanning settings. organizations effectivepolicies getguardrails organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getPermissionPolicy": {
+    "path": "organizations.effectivePolicies.getPermissionPolicy",
+    "kind": "query",
+    "summary": "Get the effective member permission policy snapshot for an organization, optionally for a specific execution OS (linux, macos, windows, or other). Requires direct organization membership.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "os": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows",
+            "other"
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getpermissionpolicy",
+      "organizationid",
+      "os"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getPermissionPolicy Get the effective member permission policy snapshot for an organization, optionally for a specific execution OS (linux, macos, windows, or other). Requires direct organization membership. organizations effectivepolicies getpermissionpolicy organizationid os organizationId os"
+  },
   "organizations.funds.childBalances": {
     "path": "organizations.funds.childBalances",
     "kind": "query",

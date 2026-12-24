@@ -12,6 +12,7 @@ import {
 } from './uts-session';
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
+import { sessionChanges, utsSessionStore } from './uts-session-store';
 import type { readSession, writeSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
@@ -871,7 +872,7 @@ describe('batched access token supply', () => {
     await arrived.promise;
     const second = utsAccessToken(dev, writeScope, { account, signal });
     await vi.waitFor(() => {
-      expect(store.readSession).toHaveBeenCalledTimes(2);
+      expect(store.readSession).toHaveBeenCalledTimes(1);
     });
     await new Promise<void>(resolve => {
       setTimeout(resolve, 0);
@@ -1156,6 +1157,115 @@ describe('batched access token supply', () => {
     }
     pending.resolve(scopedTokenResponse([pendingScope], grantId));
     await expect(uncached).resolves.toStrictEqual(expect.any(String));
+  });
+
+  it('serves a live cached token without reading the store or acquiring the session lock', async context => {
+    setup(context);
+    const grantId = '00000000-0000-4000-8000-000000000001';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    installLockQueue();
+    const requestSpy = vi.spyOn(navigator.locks, 'request');
+    context.onTestFinished(() => requestSpy.mockRestore());
+
+    const token = await utsAccessToken(dev, scope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(store.readSession).not.toHaveBeenCalled();
+    expect(requestSpy).not.toHaveBeenCalled();
+  });
+
+  it('mints an uncached scope from the verified session cache and reads the store only at commit', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = '00000000-0000-4000-8000-000000000002';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    const requests: string[][] = [];
+    const uncachedScope = 'kilo-api:cloud-agent.sessions.write';
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+
+    const token = await utsAccessToken(dev, uncachedScope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(requests).toStrictEqual([[uncachedScope]]);
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+  });
+
+  it('clears cached tokens and the verified session on a cross-document session change', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = '00000000-0000-4000-8000-000000000003';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    const delivered = Promise.withResolvers<void>();
+    sessionChanges(dev.environment).addEventListener('message', () => delivered.resolve(), {
+      once: true,
+    });
+    const otherDocument = new BroadcastChannel(utsSessionStore(dev.environment));
+    context.onTestFinished(() => otherDocument.close());
+    // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin.
+    otherDocument.postMessage('changed');
+    await delivered.promise;
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+
+    const token = await utsAccessToken(dev, scope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(requests).toStrictEqual([[scope]]);
+    expect(store.readSession).toHaveBeenCalled();
+  });
+
+  it('re-reads the stored session once the verified cache TTL expires', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = '00000000-0000-4000-8000-000000000004';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_000);
+    context.onTestFinished(() => nowSpy.mockRestore());
+
+    const token = await utsAccessToken(dev, scope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
   });
 
   it('rejects an in-flight mint when another document removes the stored grant', async context => {

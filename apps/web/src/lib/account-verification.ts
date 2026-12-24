@@ -65,9 +65,6 @@ export async function completeAccountVerification(
   // user guard (`isFirstValidation`) plus a DB confirmation that the slug
   // exists — that prevents a manually crafted `/c/<garbage>` from leaking a
   // phantom `credit-campaign` PostHog tag or triggering a useless grant call.
-  //
-  // An OpenClaw callback earns nothing here: anyone can mint its device code.
-  // `grantOpenclawSignupBonus` pays it once the plugin has redeemed the pairing.
   let signupSource: SignupSource = null;
   if (isValidCallback && isFirstValidation) {
     const campaignMatch = isCreditCampaignCallback(callbackPath);

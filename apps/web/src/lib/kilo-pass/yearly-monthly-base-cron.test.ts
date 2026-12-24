@@ -187,6 +187,11 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
       halts: true,
     },
     {
+      label: 'halts and keeps the due date after a legacy refund of unknown size',
+      payload: { type: 'charge.refunded', adverseEvent: 'refund' },
+      halts: true,
+    },
+    {
       label: 'halts and keeps the due date after a dispute',
       payload: { type: 'charge.dispute.created', adverseEvent: 'chargeback' },
       halts: true,

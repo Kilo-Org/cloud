@@ -283,7 +283,8 @@ export type StripeInvoiceAdversePayment = {
   event: PersonalStripeKiloPassAdversePaymentEvent | null;
   /**
    * The money went back: a full refund or a blocking dispute. Only this stops base
-   * credits the customer prepaid. A partial refund or a fraud warning does not.
+   * credits the customer prepaid. A partial refund or a fraud warning does not. A
+   * refund recorded before `fullyRefunded` existed counts as a full one.
    */
   reversed: boolean;
 };
@@ -320,7 +321,7 @@ export async function getStripeAdversePaymentForInvoice(
       continue;
     }
 
-    if (kind === 'refund' && isRecord(payload) && payload.fullyRefunded === true) {
+    if (kind === 'refund' && isRecord(payload) && payload.fullyRefunded !== false) {
       return { event: 'refund', reversed: true };
     }
     event ??= kind;

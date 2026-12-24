@@ -14,7 +14,6 @@ import {
 } from '@/lib/shell-security/schemas';
 import { admitShellSecurityScan, type RateLimitResult } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
-import { grantOpenclawSignupBonus } from '@/lib/shell-security/signup-bonus';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 
@@ -170,8 +169,6 @@ export async function POST(request: NextRequest) {
         }
   );
 
-  // The device-auth token the plugin redeemed is a legacy bearer, never a UTS one.
-  if (!utsBearer) await grantOpenclawSignupBonus(user, payload.source);
   // 7. Fire PostHog event (non-blocking — analytics don't need to block the
   // response). Kept so scan-volume dashboards keep working through the EOL
   // wind-down; finding counts reflect the stub report, not a real analysis.

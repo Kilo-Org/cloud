@@ -1,9 +1,17 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
 import { NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { captureException } from '@sentry/nextjs';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import type { User } from '@kilocode/db/schema';
+import {
+  credit_transactions,
+  device_auth_requests,
+  kilocode_users,
+  type User,
+} from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitShellSecurityScan } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
 import { RATE_LIMIT_PER_DAY } from '@/lib/shell-security/schemas';
@@ -23,10 +31,6 @@ jest.mock('next/server', () => {
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/shell-security/rate-limiter');
 jest.mock('@/lib/shell-security/posthog-tracking');
-const mockGrantSignupBonus = jest.fn();
-jest.mock('@/lib/shell-security/signup-bonus', () => ({
-  grantOpenclawSignupBonus: (...args: unknown[]) => mockGrantSignupBonus(...args),
-}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
@@ -285,21 +289,29 @@ describe('POST /api/shell-security/analyze', () => {
     log.mockRestore();
   });
 
-  it('offers the signup bonus only to an admitted scan without a UTS bearer', async () => {
-    const { POST } = await import('./route');
+  it('grants no credit to a validated new account that paired the plugin itself', async () => {
+    const user = await insertTestUser({ has_validation_stytch: true });
+    try {
+      await db.insert(device_auth_requests).values({
+        kilo_user_id: user.id,
+        status: 'consumed',
+        created_at: new Date(Date.parse(user.created_at) - 60_000).toISOString(),
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      });
+      mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+      setRateLimitAllowed();
+      const { POST } = await import('./route');
 
-    setUserAuth();
-    setRateLimitExceeded();
-    await POST(makeRequest() as never);
-    setUtsUserAuth('uts-subject-1');
-    setRateLimitAllowed();
-    await POST(makeRequest() as never);
-    expect(mockGrantSignupBonus).not.toHaveBeenCalled();
+      const response = await POST(makeRequest() as never);
 
-    setUserAuth();
-    await POST(makeRequest() as never);
-    expect(mockGrantSignupBonus).toHaveBeenCalledTimes(1);
-    expect(mockGrantSignupBonus).toHaveBeenCalledWith({ id: 'user-123' }, VALID_BODY.source);
+      expect(response.status).toBe(200);
+      expect(
+        await db.$count(credit_transactions, eq(credit_transactions.kilo_user_id, user.id))
+      ).toBe(0);
+    } finally {
+      await db.delete(credit_transactions).where(eq(credit_transactions.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
   });
 
   it('records scan synchronously before response', async () => {

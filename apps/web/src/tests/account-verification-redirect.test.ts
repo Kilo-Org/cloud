@@ -298,8 +298,8 @@ describe('account-verification redirect logic', () => {
   });
 
   // ---------------------------------------------------------------
-  // An OpenClaw callback names a device code anyone can mint, so signup
-  // alone earns no bonus. See lib/shell-security/signup-bonus.test.ts.
+  // An OpenClaw callback names a device code anyone can mint, so it
+  // earns no bonus.
   // ---------------------------------------------------------------
   it('grants no signup bonus for an openclaw-advisor callback', async () => {
     const user = makeUser({ has_validation_stytch: null });

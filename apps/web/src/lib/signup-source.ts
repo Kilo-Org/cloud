@@ -4,8 +4,7 @@
  * the signup_product_attributed PostHog event.
  *
  * This is attribution only and must never grant credit: the caller chooses
- * the callback path, and anyone can mint a device-auth code. The OpenClaw
- * signup bonus is granted by `grantOpenclawSignupBonus`.
+ * the callback path, and anyone can mint a device-auth code.
  *
  * Matching uses an exact pathname check rather than a prefix check.
  * A naive `callbackPath.startsWith('/openclaw-advisor')` would also

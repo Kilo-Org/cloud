@@ -192,5 +192,12 @@ export const EXPORT_FILE_SCHEMA_VERSION = 14;
 export {
   EXPORT_MESSAGE_SCHEMA_VERSION,
   EXPORT_MESSAGE_OPERATION,
+  ExportQueueMessageSchema,
+  AdmitExportSchema,
+  DownloadRequestSchema,
+  DownloadResponseSchema,
   type ExportMessageOperation,
+  type ExportQueueMessage,
+  type DownloadRequest,
+  type DownloadResponse,
 } from './user-data-export-contract';

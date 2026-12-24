@@ -413,6 +413,117 @@ describe('verifySessionChangesComments', () => {
     expect(result).toEqual({ status: 'unapplied' });
   });
 
+  it('marks a comment unapplied when its quoted lines are gone from the patch', async () => {
+    const changed = BUMPED_PATCH.replace('+three', '+nine');
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(changed));
+    const [result] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(result).toEqual({ status: 'unapplied' });
+  });
+
+  it('re-anchors a deletion-side quote to its shifted deletion line', async () => {
+    const anchored = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: PATCH,
+      line: { side: 'deletions', lineNumber: 2 },
+    });
+    if (!anchored.ok) {
+      throw new Error(anchored.error);
+    }
+    const shifted = ['@@ -1,4 +1,3 @@', ' one', '-zero', '-two', '+three', ' four', ''].join('\n');
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(shifted));
+    const [result] = await verify({
+      comments: [{ id: 'deleted', anchor: anchored.anchor, text: 'feedback deleted' }],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(result?.status).toBe('applied');
+    if (result?.status !== 'applied') {
+      return;
+    }
+    expect(result.comment.anchor.range).toEqual({
+      side: 'deletions',
+      startLine: 3,
+      endLine: 3,
+    });
+    expect(result.comment.anchor.quote.lines).toEqual([
+      { lineNumber: 3, kind: 'deletion', text: 'two\n' },
+    ]);
+  });
+
+  it('reports each comment in a shared file read independently', async () => {
+    const deleted = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: PATCH,
+      line: { side: 'deletions', lineNumber: 2 },
+    });
+    const added = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: PATCH,
+      line: { side: 'additions', lineNumber: 2 },
+    });
+    if (!deleted.ok) {
+      throw new Error(deleted.error);
+    }
+    if (!added.ok) {
+      throw new Error(added.error);
+    }
+    const shifted = ['@@ -1,4 +1,3 @@', ' one', '-zero', '-two', '+nine', ' four', ''].join('\n');
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(shifted));
+    const [deletedResult, addedResult] = await verify({
+      comments: [
+        { id: 'deleted', anchor: deleted.anchor, text: 'feedback deleted' },
+        { id: 'added', anchor: added.anchor, text: 'feedback added' },
+      ],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(fetchFile).toHaveBeenCalledTimes(1);
+    expect(deletedResult?.status).toBe('applied');
+    expect(addedResult).toEqual({ status: 'unapplied' });
+  });
+
+  it('marks a multi-line quote unapplied when its lines span two hunks', async () => {
+    const multiLine = {
+      id: 'multi',
+      anchor: {
+        capture: capture(),
+        path: 'src/app.ts',
+        range: { side: 'additions' as const, startLine: 2, endLine: 3 },
+        quote: {
+          source: 'saved-patch' as const,
+          lines: [
+            { lineNumber: 2, kind: 'addition' as const, text: 'zero\n' },
+            { lineNumber: 3, kind: 'addition' as const, text: 'three\n' },
+          ],
+        },
+      },
+      text: 'multi-line feedback',
+    };
+    const splitPatch = [
+      '@@ -1,1 +1,2 @@',
+      ' one',
+      '+zero',
+      '@@ -2,1 +3,2 @@',
+      '+three',
+      ' four',
+      '',
+    ].join('\n');
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(splitPatch));
+    const [result] = await verify({
+      comments: [multiLine],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(result).toEqual({ status: 'unapplied' });
+  });
+
   it('leaves comments unverified when the file read fails, stalls, or is stale', async () => {
     const comments = [verifiedComment('one')];
     const snapshotValue = bumpedSnapshot();
@@ -439,6 +550,42 @@ describe('verifySessionChangesComments', () => {
     );
     for (const result of results) {
       expect(result).toEqual([{ status: 'unverified' }]);
+    }
+  });
+
+  it('re-anchors comments with only the shared worktree review API available to mobile', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/worktree-review', async importOriginal => {
+      const original = await importOriginal<Record<string, unknown>>();
+      const mobileApi = { ...original };
+      delete mobileApi.rebaseWorktreeReviewCommentsFromPatch;
+      return mobileApi;
+    });
+    try {
+      const mobileReview = await import('@/lib/session-changes-review');
+      const fetchFile = vi.fn().mockResolvedValue(fileResult(BUMPED_PATCH));
+      const [result] = await mobileReview.verifySessionChangesComments({
+        comments: [verifiedComment('one')],
+        snapshot: bumpedSnapshot(),
+        userId: 'user-one',
+        organizationId: undefined,
+        cloudAgentSessionId: SOURCE_SESSION,
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+        fetchFile,
+      });
+      expect(result?.status).toBe('applied');
+      if (result?.status !== 'applied') {
+        return;
+      }
+      expect(result.comment.anchor.capture.revision).toBe(5);
+      expect(result.comment.anchor.range).toEqual({
+        side: 'additions',
+        startLine: 3,
+        endLine: 3,
+      });
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/worktree-review');
+      vi.resetModules();
     }
   });
 });

@@ -8,7 +8,10 @@ import {
   addWorktreeReviewComment,
   cloneWorktreeReviewCapture,
   createWorktreeReviewAnchorFromPatch,
-  rebaseWorktreeReviewCommentsFromPatch,
+  deriveWorktreeReviewRange,
+  getWorktreeReviewAnchorError,
+  getWorktreeReviewCaptureError,
+  isValidWorktreeReviewPath,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
   sameWorktreeReviewContent,
@@ -214,6 +217,239 @@ function isSessionChangesFileAbsent(
   );
 }
 
+type SessionChangesPatchRow = {
+  kind: 'addition' | 'deletion' | 'context';
+  lineNumber: number;
+  text: string;
+  hunk: number;
+  unifiedIndex: number;
+};
+
+const HUNK_HEADER_PATTERN = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const NO_NEWLINE_MARKER = String.raw`\ No newline at end of file`;
+
+/** Every line of a unified patch as a review row, with the saved line text exactly. */
+function collectSessionChangesPatchRows(patch: string): SessionChangesPatchRow[] {
+  const rows: SessionChangesPatchRow[] = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let hunk = -1;
+  let unifiedIndex = 0;
+  let inHunk = false;
+  for (const rawLine of patch.split('\n')) {
+    const header = HUNK_HEADER_PATTERN.exec(rawLine);
+    if (header) {
+      oldLine = Number(header[1]);
+      newLine = Number(header[2]);
+      hunk += 1;
+      inHunk = true;
+    } else if (inHunk && rawLine === NO_NEWLINE_MARKER) {
+      const lastIndex = rows.length - 1;
+      const previous = rows.at(lastIndex);
+      if (previous !== undefined) {
+        rows[lastIndex] = { ...previous, text: previous.text.replace(/\n$/, '') };
+      }
+    } else if (inHunk) {
+      const marker = rawLine[0];
+      if (marker !== undefined && [' ', '+', '-'].includes(marker)) {
+        const text = `${rawLine.slice(1)}\n`;
+        if (marker === ' ') {
+          rows.push({ kind: 'context', lineNumber: newLine, text, hunk, unifiedIndex });
+          unifiedIndex += 1;
+          oldLine += 1;
+          newLine += 1;
+        } else if (marker === '+') {
+          rows.push({ kind: 'addition', lineNumber: newLine, text, hunk, unifiedIndex });
+          unifiedIndex += 1;
+          newLine += 1;
+        } else {
+          rows.push({ kind: 'deletion', lineNumber: oldLine, text, hunk, unifiedIndex });
+          unifiedIndex += 1;
+          oldLine += 1;
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+function normalizeReviewQuoteText(text: string): string {
+  return text.replaceAll(/\s+/g, '');
+}
+
+function isContiguousQuoteMatch(
+  rows: readonly SessionChangesPatchRow[],
+  start: number,
+  patternLength: number
+): boolean {
+  const first = rows[start];
+  if (first === undefined) {
+    return false;
+  }
+  for (let offset = 1; offset < patternLength; offset += 1) {
+    const row = rows[start + offset];
+    if (
+      row === undefined ||
+      row.hunk !== first.hunk ||
+      row.unifiedIndex !== first.unifiedIndex + offset
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findUniqueQuoteMatchInPatchRows(
+  normalizedRows: readonly string[],
+  rows: readonly SessionChangesPatchRow[],
+  pattern: readonly string[]
+): number | null {
+  if (pattern.length === 0 || pattern.length > rows.length) {
+    return null;
+  }
+  let matchStart: number | null = null;
+  for (let start = 0; start <= rows.length - pattern.length; start += 1) {
+    const matches = pattern.every((value, offset) => normalizedRows[start + offset] === value);
+    if (matches && isContiguousQuoteMatch(rows, start, pattern.length)) {
+      if (matchStart !== null) {
+        return null;
+      }
+      matchStart = start;
+    }
+  }
+  return matchStart;
+}
+
+function createRebasedWorktreeReviewCommentFromPatch({
+  comment,
+  capture,
+  path,
+  rows,
+  savedLines,
+  matchStart,
+}: {
+  comment: WorktreeReviewComment;
+  capture: WorktreeReviewCapture;
+  path: string;
+  rows: readonly SessionChangesPatchRow[];
+  savedLines: WorktreeReviewAnchor['quote']['lines'];
+  matchStart: number;
+}): WorktreeReviewComment | null {
+  const matchedRows = rows.slice(matchStart, matchStart + savedLines.length);
+  if (matchedRows.length !== savedLines.length) {
+    return null;
+  }
+  const lines: WorktreeReviewAnchor['quote']['lines'] = matchedRows.map((row, index) => ({
+    lineNumber: row.lineNumber,
+    kind: row.kind,
+    text: savedLines[index]?.text ?? '',
+  }));
+  const range = deriveWorktreeReviewRange(lines);
+  if (range === undefined) {
+    return null;
+  }
+  const anchor: WorktreeReviewAnchor = {
+    capture: cloneWorktreeReviewCapture(capture),
+    path,
+    range,
+    quote: { source: 'saved-patch', lines },
+  };
+  if (getWorktreeReviewAnchorError(anchor)) {
+    return null;
+  }
+  return { ...comment, anchor };
+}
+
+function rebaseSessionChangesComment({
+  comment,
+  capture,
+  path,
+  rows,
+  normalizedRows,
+}: {
+  comment: WorktreeReviewComment;
+  capture: WorktreeReviewCapture;
+  path: string;
+  rows: readonly SessionChangesPatchRow[];
+  normalizedRows: readonly string[];
+}): WorktreeReviewComment | null {
+  if (comment.anchor.path !== path || comment.anchor.capture.scope !== capture.scope) {
+    return null;
+  }
+  if (!sameWorktreeReviewScope(comment.anchor.capture, capture)) {
+    return null;
+  }
+  if (comment.anchor.capture.sourceCloudAgentSessionId !== capture.sourceCloudAgentSessionId) {
+    return null;
+  }
+  if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) {
+    return null;
+  }
+  if (sameWorktreeReviewContent(comment.anchor.capture, capture)) {
+    return {
+      ...comment,
+      anchor: { ...comment.anchor, capture: cloneWorktreeReviewCapture(capture) },
+    };
+  }
+  if (rows.length === 0) {
+    return null;
+  }
+  const savedLines = comment.anchor.quote.lines;
+  const pattern = savedLines.map(line => normalizeReviewQuoteText(line.text));
+  const matchStart = findUniqueQuoteMatchInPatchRows(normalizedRows, rows, pattern);
+  if (matchStart === null) {
+    return null;
+  }
+  return createRebasedWorktreeReviewCommentFromPatch({
+    comment,
+    capture,
+    path,
+    rows,
+    savedLines,
+    matchStart,
+  });
+}
+
+/**
+ * Re-anchors review comments whose quoted lines still match the updated saved
+ * patch exactly once. Comments that are unchanged, belong to another file or
+ * scope, or no longer match uniquely keep their original anchor.
+ */
+function rebaseSessionChangesCommentsFromPatch({
+  comments,
+  capture,
+  path,
+  patch,
+}: {
+  comments: readonly WorktreeReviewComment[];
+  capture: WorktreeReviewCapture;
+  path: string;
+  patch: string;
+}): WorktreeReviewComment[] {
+  const result = [...comments];
+  if (getWorktreeReviewCaptureError(capture) || !isValidWorktreeReviewPath(path)) {
+    return result;
+  }
+  const rows = collectSessionChangesPatchRows(patch);
+  const normalizedRows = rows.map(row => normalizeReviewQuoteText(row.text));
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index];
+    if (comment !== undefined) {
+      const rebased = rebaseSessionChangesComment({
+        comment,
+        capture,
+        path,
+        rows,
+        normalizedRows,
+      });
+      if (rebased !== null) {
+        result[index] = rebased;
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * Verifies review comments against the current snapshot. Comments whose quoted
  * lines still uniquely match the saved patch are re-anchored and reported as
@@ -348,7 +584,7 @@ export async function verifySessionChangesComments({
       if (result.file.diff.status !== 'available') {
         return;
       }
-      const rebased = rebaseWorktreeReviewCommentsFromPatch({
+      const rebased = rebaseSessionChangesCommentsFromPatch({
         comments: group.entries.map(entry => entry.comment),
         capture: group.capture,
         path: group.path,

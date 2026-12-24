@@ -638,7 +638,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -928,7 +928,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -1089,7 +1089,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -1371,7 +1371,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -1674,7 +1674,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -1821,7 +1821,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -2043,7 +2043,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -2582,7 +2582,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -2737,7 +2737,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
@@ -2896,7 +2896,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
           mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
           { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then cp -f "$CACHE/shallow" "$GITHUB_WORKSPACE/.git/shallow"; fi
+          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 

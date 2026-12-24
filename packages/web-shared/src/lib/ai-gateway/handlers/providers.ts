@@ -3,7 +3,8 @@ import { captureException } from '@sentry/nextjs';
 import type * as z from 'zod';
 import { OpenRouterProvidersResponseSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
-import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { toPublicProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
+import type { StoredModelsByProvider } from '@kilocode/db/schema-types';
 import { getDirectByokProviderListings } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { catalogJsonResponse } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
@@ -16,7 +17,9 @@ type ProviderListEntry = z.infer<typeof OpenRouterProvidersResponseSchema>['data
  */
 export function withDirectByokProviders(
   providers: ReadonlyArray<ProviderListEntry>,
-  directByokProviders: ReadonlyArray<ProviderListEntry> = getDirectByokProviderListings()
+  directByokProviders: ReadonlyArray<ProviderListEntry> = getDirectByokProviderListings().map(
+    toPublicProvider
+  )
 ): ProviderListEntry[] {
   const slugs = new Set(providers.map(provider => provider.slug));
   return [...providers, ...directByokProviders.filter(provider => !slugs.has(provider.slug))].sort(
@@ -26,7 +29,7 @@ export function withDirectByokProviders(
 
 /** Parsed providers for one snapshot; `null` marks a snapshot that failed validation. */
 const compiledProviders = new WeakMap<
-  NormalizedOpenRouterResponse,
+  StoredModelsByProvider,
   { data: ProviderListEntry[] } | null
 >();
 
@@ -37,9 +40,7 @@ const compiledProviders = new WeakMap<
  * Reusing the `{ data }` wrapper keeps the body reference stable for the shared
  * serialized response cache.
  */
-function compileProviders(
-  snapshot: NormalizedOpenRouterResponse
-): { data: ProviderListEntry[] } | null {
+function compileProviders(snapshot: StoredModelsByProvider): { data: ProviderListEntry[] } | null {
   const compiled = compiledProviders.get(snapshot);
   if (compiled !== undefined) return compiled;
 

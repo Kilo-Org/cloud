@@ -41,6 +41,7 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 import {
   LatestAliasTargetsConfigSchema,
   VercelModelIdOverridesConfigSchema,
+  type StoredModelsByProvider,
   type LatestAliasTarget,
   type VercelModelIdOverride,
 } from '@kilocode/db/schema-types';
@@ -68,6 +69,10 @@ import {
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
 import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import {
+  fromStoredModelsByProvider,
+  toStoredModelsByProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
@@ -249,7 +254,7 @@ function applyOpenRouterPolicies(
         delete endpoint.provider_slug;
         if (restricted) endpoint.provider_display_name = provider.displayName;
         endpoint.data_policy = {
-          training: restricted ? false : endpoint.data_policy?.training,
+          noTraining: restricted ? true : endpoint.data_policy?.noTraining,
           ...retention,
         };
       }
@@ -381,8 +386,8 @@ export async function renderProviders(params: {
       displayName: data.provider.displayName,
       slug: data.provider.slug,
       dataPolicy: {
-        training: data.provider.dataPolicy.training,
-        retainsPrompts: data.provider.dataPolicy.retainsPrompts,
+        noTraining: data.provider.dataPolicy.noTraining,
+        zdr: data.provider.dataPolicy.zdr,
         canPublish: data.provider.dataPolicy.canPublish,
         termsOfServiceURL: data.provider.dataPolicy.termsOfServiceURL,
         privacyPolicyURL: data.provider.dataPolicy.privacyPolicyURL,
@@ -412,8 +417,8 @@ export async function renderProviders(params: {
       displayName: provider.name,
       slug: provider.slug,
       dataPolicy: {
-        training: provider.training,
-        retainsPrompts: provider.retainsPrompts,
+        noTraining: provider.noTraining,
+        zdr: provider.zdr,
         canPublish: false,
       },
       headquarters: 'Unknown',
@@ -553,7 +558,7 @@ export function stageTrainingRestrictions(
         model.endpoint?.data_policy &&
         pending.get(getSnapshotModelVariantId(model))?.includes(provider.slug)
       ) {
-        model.endpoint.data_policy = { training: true, retainsPrompts: true };
+        model.endpoint.data_policy = { noTraining: false, zdr: false };
       }
     }
   }
@@ -586,7 +591,7 @@ export async function applySnapshotChangesAndAudit(params: {
   aliasTargets?: readonly LatestAliasTarget[];
 }): Promise<{
   id: number;
-  data: NormalizedOpenRouterResponse;
+  data: StoredModelsByProvider;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
   const { providers, aliasTargets } = params;
@@ -617,7 +622,9 @@ export async function applySnapshotChangesAndAudit(params: {
       .from(modelsByProvider)
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
-    const previousSnapshot = previousSnapshotRow?.data ?? null;
+    const previousSnapshot = previousSnapshotRow
+      ? fromStoredModelsByProvider(previousSnapshotRow.data)
+      : null;
     if (previousSnapshot)
       retainPreviousVercelLogos(providers.providers, previousSnapshot.providers);
     stageTrainingRestrictions(providers, previousSnapshot, Date.now());
@@ -630,7 +637,7 @@ export async function applySnapshotChangesAndAudit(params: {
 
     const results = await tx
       .insert(modelsByProvider)
-      .values({ data: providers })
+      .values({ data: toStoredModelsByProvider(providers) })
       .returning({ id: modelsByProvider.id, data: modelsByProvider.data });
     await tx.delete(modelsByProvider).where(lt(modelsByProvider.id, results[0].id));
     return { row: results[0], previousSnapshot, diff };

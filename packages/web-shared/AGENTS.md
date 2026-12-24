@@ -234,8 +234,12 @@ for feedback or training. `zdr: true` (Vercel: `zeroDataRetention`) also
 excludes routine retention, but neither gateway's ZDR rules out retention for
 abuse prevention or legal obligations. Never call ZDR "no retention at all",
 and keep user-facing retention text free of gateway names. The organization
-Data Collection Policy maps to `data_collection`, never `zdr`. Provider
-`training` and `retainsPrompts` follow the same split. See
+Data Collection Policy maps to `data_collection`, never `zdr`. Provider and model
+data policies follow the same split: `noTraining` and `zdr` are what the provider
+guarantees, not the `provider.zdr` request preference, and an absent flag is not a
+guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
+`models_by_provider` snapshot and the public catalog endpoints use the opposite flags,
+`training` and `retainsPrompts`; convert with `providers/openrouter/stored-catalog.ts`. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 

@@ -37,9 +37,9 @@ afterAll(() => {
 });
 
 const policies = [
-  { trains: false, retainsPrompts: false, safetyRetention: true },
-  { trains: true, retainsPrompts: true, safetyRetention: true },
-  { trains: false, retainsPrompts: false, safetyRetention: false },
+  { noTraining: true, zdr: true, safetyRetention: true },
+  { noTraining: false, zdr: false, safetyRetention: true },
+  { noTraining: true, zdr: true, safetyRetention: false },
 ];
 
 const pricing = { promptPrice: '1', completionPrice: '2' };
@@ -157,8 +157,8 @@ it.each([
         providerSlug,
         providerDisplayName: providerSlug,
         modelCount: 0,
-        trains: false,
-        retainsPrompts: false,
+        noTraining: true,
+        zdr: true,
       },
       infoProviderModels: [],
       onSetModelsAllowed: jest.fn(),
@@ -215,8 +215,8 @@ it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])
           providerSlug: 'provider-0',
           providerDisplayName: 'Provider 0',
           modelCount: policies.length,
-          retainsPrompts: true,
-          trains: false,
+          zdr: false,
+          noTraining: true,
         },
         infoProviderModels: policies.map<ProviderModelRow>((policy, index) => ({
           ...pricing,

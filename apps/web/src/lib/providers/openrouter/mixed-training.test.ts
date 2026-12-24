@@ -1,8 +1,12 @@
 import { afterEach, expect, test } from '@jest/globals';
 import { modelsByProvider } from '@kilocode/db/schema';
 import { OpenRouterSearchResponse } from '@kilocode/db/schema-types';
+import { toStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { buildDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  buildDataCollectionRequiredModelIds,
+  getModelNonTrainingProviderSlugsIndex,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { createUserOpenRouterProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { createUserVercelAiGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
@@ -36,7 +40,7 @@ const provider = {
   slug: 'mistral',
   name: 'Mistral',
   displayName: 'Mistral',
-  dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+  dataPolicy: { noTraining: true, zdr: true, canPublish: false },
 };
 const card = {
   slug: id,
@@ -54,7 +58,7 @@ const card = {
     variant: 'standard',
     is_free: false,
     pricing: { prompt: '1', completion: '2' },
-    data_policy: { training: true, retainsPrompts: true },
+    data_policy: { noTraining: false, zdr: false },
   },
 };
 const inventory = {
@@ -67,6 +71,12 @@ const inventory = {
 };
 const routes: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'zdr']])]]);
 
+/** `card` as OpenRouter sends it, so the sync tests also cover parsing. */
+const upstreamCard = {
+  ...card,
+  endpoint: { ...card.endpoint, data_policy: { training: true, retainsPrompts: true } },
+};
+
 function render({
   hasNoTraining = true,
   zdrRoutes = routes,
@@ -78,13 +88,13 @@ function render({
   trainingDefault?: boolean;
   hasZdr?: boolean;
 } = {}) {
-  const { models } = OpenRouterSearchResponse.parse({ data: { models: [card] } }).data;
+  const { models } = OpenRouterSearchResponse.parse({ data: { models: [upstreamCard] } }).data;
   return renderProviders({
     providerModelData: [
       {
         provider: {
           ...provider,
-          dataPolicy: { ...provider.dataPolicy, training: trainingDefault },
+          dataPolicy: { ...provider.dataPolicy, noTraining: !trainingDefault },
         },
         models,
       },
@@ -134,7 +144,7 @@ test('an unavailable free card neither appears alone nor replaces its standard s
   expect(snapshot.providers.map(p => p.slug)).toEqual(['mistral']);
   expect(mistralEndpoint(snapshot)).toMatchObject({
     variant: 'standard',
-    data_policy: { training: false, retainsPrompts: false },
+    data_policy: { noTraining: true, zdr: true },
   });
 });
 
@@ -144,11 +154,18 @@ test('the snapshot excludes Contributor from both warnings and restricts only ma
   expect(buildDataCollectionRequiredModelIds(snapshot)).not.toContain(id);
   expect(mistralEndpoint(snapshot)?.provider_display_name).toBe('Mistral');
   expect(mistralEndpoint(snapshot)?.data_policy).toEqual({
-    training: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
   });
-  await db.insert(modelsByProvider).values({ data: snapshot });
-  expect(await getModelsByProviderSnapshot()).not.toHaveProperty('openRouterDenyDataCollection');
+  await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(snapshot) });
+  const catalog = await getModelsByProviderSnapshot();
+  expect(catalog).not.toHaveProperty('openRouterDenyDataCollection');
+  // The public catalog and other deployed versions read the stored names.
+  expect(catalog?.providers.find(p => p.slug === 'mistral')).toMatchObject({
+    dataPolicy: { training: false, retainsPrompts: false },
+    models: [{ endpoint: { data_policy: { training: false, retainsPrompts: false } } }],
+  });
+  expect((await getModelNonTrainingProviderSlugsIndex()).get(id)).toEqual(new Set(['mistral']));
 
   // All cache entries expire before real time resumes, including the simulated failed refresh.
   const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 180_000);
@@ -253,7 +270,7 @@ test('a training Vercel endpoint still requires disclosure, without relaxing Ope
 
 test('Vercel can still require a retention warning when OpenRouter only allows ZDR', async () => {
   const snapshot = await render({ hasZdr: false });
-  expect(mistralEndpoint(snapshot)?.data_policy).toEqual({ training: false, retainsPrompts: true });
+  expect(mistralEndpoint(snapshot)?.data_policy).toEqual({ noTraining: true, zdr: false });
 });
 
 test('enforcement leads the catalog on addition and outlasts it on removal', async () => {
@@ -261,16 +278,16 @@ test('enforcement leads the catalog on addition and outlasts it on removal', asy
   const unknown = await render({ zdrRoutes: null });
   const first = structuredClone(mixed);
   stageTrainingRestrictions(first, null, 0);
-  expect(mistralEndpoint(first)?.data_policy?.retainsPrompts).toBe(true);
+  expect(mistralEndpoint(first)?.data_policy?.zdr).toBe(false);
   expect(buildDataCollectionRequiredModelIds(first)).toContain(id);
   expect(first.openRouterDenyDataCollection?.map(rule => rule.id)).toContain(id);
   const next = structuredClone(mixed);
   stageTrainingRestrictions(next, first, 60_000);
-  expect(mistralEndpoint(next)?.data_policy?.retainsPrompts).toBe(false);
+  expect(mistralEndpoint(next)?.data_policy?.zdr).toBe(true);
   expect(buildDataCollectionRequiredModelIds(next)).not.toContain(id);
   const removed = structuredClone(unknown);
   stageTrainingRestrictions(removed, next, 120_000);
-  expect(mistralEndpoint(removed)?.data_policy?.retainsPrompts).toBe(true);
+  expect(mistralEndpoint(removed)?.data_policy?.zdr).toBe(false);
   expect(buildDataCollectionRequiredModelIds(removed)).toContain(id);
   expect(removed.openRouterDenyDataCollection?.map(rule => rule.id)).toContain(id);
   const stillCached = structuredClone(unknown);
@@ -287,8 +304,8 @@ test('first sync keeps independent non-training providers available to restricte
   const independent = { ...structuredClone(mixed), slug: 'other', name: 'Other' };
   first.providers.push(independent);
   stageTrainingRestrictions(first, null, Date.now());
-  expect(mixed.models.find(m => m.slug === id)?.endpoint?.data_policy?.training).toBe(true);
-  expect(independent.models.find(m => m.slug === id)?.endpoint?.data_policy?.training).toBe(false);
+  expect(mixed.models.find(m => m.slug === id)?.endpoint?.data_policy?.noTraining).toBe(false);
+  expect(independent.models.find(m => m.slug === id)?.endpoint?.data_policy?.noTraining).toBe(true);
   expect(buildDataCollectionRequiredModelIds(first)).not.toContain(id);
 });
 
@@ -314,14 +331,14 @@ test('only known training tags are excluded from the remaining routes’ retenti
   const safety: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'safety']])]]);
   expect(openRouterModelPolicy(id, [card], provider, inventory, safety)).toEqual({
     restricted: true,
-    retention: { retainsPrompts: false, safetyRetention: true },
+    retention: { zdr: true, safetyRetention: true },
   });
   const extra = {
     [id]: { ...inventory[id], endpoints: [...inventory[id].endpoints, { tag: 'mistral/other' }] },
   };
   expect(openRouterModelPolicy(id, [card], provider, extra, safety)).toEqual({
     restricted: true,
-    retention: { retainsPrompts: true },
+    retention: { zdr: false },
   });
 });
 
@@ -331,13 +348,13 @@ test('an explicit non-training card can still retain prompts even when Contribut
     endpoint: {
       ...card.endpoint,
       provider_slug: 'mistral/zdr',
-      data_policy: { training: false, retainsPrompts: true },
+      data_policy: { noTraining: true, zdr: false },
     },
   };
   expect(openRouterModelPolicy(id, [safe], provider, inventory, routes).restricted).toBe(false);
   expect(openRouterModelPolicy(id, [safe, card], provider, inventory, null).restricted).toBe(true);
   expect(openRouterModelPolicy(id, [safe, card], provider, inventory, routes)).toEqual({
     restricted: true,
-    retention: { retainsPrompts: true },
+    retention: { zdr: false },
   });
 });

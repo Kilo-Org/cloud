@@ -22,12 +22,15 @@ set -euo pipefail
 #   web      apps/web
 #   packages every workspace not under services/ and not apps/web,
 #            apps/extension or apps/mobile
-#   services every lintable workspace under services/
+#   services-1 lintable workspaces under services/ sorting before services/h (C locale)
+#   services-2 lintable workspaces under services/ sorting at or after services/h (C locale)
+#   services   every lintable workspace under services/ (local convenience)
 # Otherwise the groups leave out apps/mobile: the kilo-app CI lint job runs
 # the same oxlint command whenever the app is affected. A full lint still
 # covers it here, because the kilo-app CI job does not run this script.
 # KILO_AFFECTED is the JSON printed by scripts/affected-workspaces.mjs.
 
+export LC_ALL=C
 PATH="node_modules/.bin:$PATH"
 
 script_dir=$(cd "$(dirname "$0")" && pwd)

@@ -2670,8 +2670,8 @@ test('the typecheck script caps the native compiler threads per workspace', () =
   assert.match(source, /export GOMAXPROCS=2/, 'tsgo must not spawn a thread per host CPU');
   assert.match(
     source,
-    /--workspace-concurrency="\$\{TYPECHECK_WORKSPACE_CONCURRENCY:-4\}"/,
-    'defaults to four workspace compilers on an 8-vCPU runner and scales via env on 16-vCPU runners'
+    /--workspace-concurrency=4/,
+    'four workspace compilers fit an 8-vCPU runner'
   );
   assert.doesNotMatch(source, /--workspace-concurrency=8/);
 });

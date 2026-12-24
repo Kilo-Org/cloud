@@ -769,8 +769,7 @@ jobs:
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
           GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: '8'
-          TYPECHECK_WORKSPACE_CONCURRENCY: ${{ startsWith(runner.name, 'kwf-spot-') && '8' || '4' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -965,8 +964,7 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
           GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: '8'
-          TYPECHECK_WORKSPACE_CONCURRENCY: ${{ startsWith(runner.name, 'kwf-spot-') && '8' || '4' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker

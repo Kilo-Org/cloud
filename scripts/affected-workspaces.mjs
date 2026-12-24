@@ -1380,9 +1380,9 @@ export function packageTypecheckGroupsForRepository() {
 
 // The lint groups that partition every workspace. apps/extension and
 // apps/mobile belong to trpc on a full lint; their own CI lints them on pull
-// requests, so a partial selection starts no row for them. The packages and
-// services groups split the remaining workspaces: services covers services/*
-// and packages covers every other workspace.
+// requests, so a partial selection starts no row for them. The remaining
+// workspaces split into packages (non-services/*), services-1 (services/* <
+// services/h), and services-2 (services/* >= services/h).
 export const LINT_GROUPS = ['trpc', 'web', 'packages', 'services-1', 'services-2'];
 
 const LINT_TRPC_ONLY_DIRS = ['apps/extension', 'apps/mobile'];

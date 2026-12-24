@@ -2495,6 +2495,12 @@ describe('runGlanceableBackgroundRefresh', () => {
   const SUCCESS = 1;
   const FAILED = 2;
 
+  beforeEach(async () => {
+    const { _resetHomeWidgetRefreshForTests } =
+      await import('@/lib/glanceable/home-widget-refresh');
+    _resetHomeWidgetRefreshForTests();
+  });
+
   afterEach(() => {
     confirmGlanceableOrgMembership();
     _resetGlanceablePersistForTests();
@@ -2681,24 +2687,58 @@ describe('runGlanceableBackgroundRefresh', () => {
     expect(sink.surface.widget).toMatchObject({ status: 'signed_out', running: 0 });
   });
 
-  it.each([
-    [false, SUCCESS, 'signed_out'],
-    [true, FAILED, null],
-    [undefined, FAILED, null],
-  ] as const)(
-    'treats resource_not_available with stored grant %s as %s',
-    async (storedGrant, expectedResult, expectedStatus) => {
+  it('blanks the surfaces as signed out when no stored grant remains', async () => {
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+    const { result, sink } = await refreshFailure(new MobileUtsError('resource_not_available'));
+
+    expect(result).toBe(SUCCESS);
+    expect(sink.surface.widget).toMatchObject({ status: 'signed_out', running: 0 });
+  });
+
+  it.each([[true], [undefined]] as const)(
+    'leaves the last snapshot intact on resource_not_available with stored grant %s',
+    async storedGrant => {
       mocks.hasStoredMobileGrant.mockResolvedValue(storedGrant);
       const { result, sink } = await refreshFailure(new MobileUtsError('resource_not_available'));
 
-      expect(result).toBe(expectedResult);
-      if (expectedStatus === null) {
-        expect(sink.publish).not.toHaveBeenCalled();
-      } else {
-        expect(sink.surface.widget).toMatchObject({ status: expectedStatus, running: 0 });
-      }
+      expect(result).toBe(FAILED);
+      expect(sink.publish).not.toHaveBeenCalled();
+      expect(sink.startOrUpdate).not.toHaveBeenCalled();
     }
   );
+
+  it('keeps the last snapshot when the stored-grant check rejects', async () => {
+    mocks.hasStoredMobileGrant.mockRejectedValue(new Error('keychain unavailable'));
+    const { result, sink } = await refreshFailure(new MobileUtsError('resource_not_available'));
+
+    expect(result).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    expect(sink.startOrUpdate).not.toHaveBeenCalled();
+    expect(isGlanceableOrgLost()).toBe(false);
+  });
+
+  it.each([
+    ['a string rejection', 'offline'],
+    ['a null rejection', null],
+  ])('leaves the last snapshot intact on %s', async (_label, error) => {
+    const { result, sink } = await refreshFailure(error);
+
+    expect(result).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    expect(sink.startOrUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not follow a UTS refusal buried past the cause-depth bound', async () => {
+    let error: unknown = new MobileUtsError('invalid_grant');
+    for (let depth = 0; depth < 6; depth += 1) {
+      error = new Error('wrapped fetch failure', { cause: error });
+    }
+    const { result, sink } = await refreshFailure(error);
+
+    expect(result).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    expect(sink.startOrUpdate).not.toHaveBeenCalled();
+  });
 
   it('does not blank when the auth epoch advances during the tray read', async () => {
     mockRefreshScope();

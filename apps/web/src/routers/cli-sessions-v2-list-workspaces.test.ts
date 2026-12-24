@@ -1280,6 +1280,49 @@ describe('cliSessionsV2 workspace read model', () => {
     ).toEqual(['ses_standalone_chat']);
   });
 
+  it('includes the requested session without altering workspace chat pages', async () => {
+    const worktree = worktreeId();
+    const open = makeSession('ses_tab_include_open', worktree);
+    const closed = makeSession('ses_tab_include_closed', worktree);
+    await insertWorkspace([open, closed], {
+      tab_order: [open.session_id],
+      closed_session_ids: [closed.session_id],
+    });
+    await db.insert(cli_sessions_v2).values(
+      makeSession('ses_tab_include_foreign', worktree, {
+        kilo_user_id: OTHER_USER_ID,
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      })
+    );
+    const caller = sessionCaller();
+    const scope = { organizationId: null, worktreeId: worktree };
+    const plain = await caller.workspaceChats({ ...scope, tabState: 'open', limit: 10 });
+    const page = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      limit: 10,
+      includeSessionId: closed.session_id,
+    });
+    expect(page.chats).toEqual(plain.chats);
+    expect(plain).not.toHaveProperty('includedChat');
+    expect(page.includedChat).toMatchObject({
+      sessionId: closed.session_id,
+      tabClosed: true,
+    });
+    const missing = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      includeSessionId: 'ses_tab_include_missing',
+    });
+    expect(missing).toHaveProperty('includedChat', null);
+    const foreign = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      includeSessionId: 'ses_tab_include_foreign',
+    });
+    expect(foreign).toHaveProperty('includedChat', null);
+  });
+
   it('bounds batched summaries and chat page inputs', async () => {
     await expect(
       sessionCaller().workspaceSummaries({

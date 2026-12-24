@@ -12493,6 +12493,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "includeSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "required": [
@@ -12508,9 +12513,10 @@
       "limit",
       "cursor",
       "tabstate",
-      "sessionid"
+      "sessionid",
+      "includesessionid"
     ],
-    "searchBlob": "cliSessionsV2.workspaceChats List chats in a workspace. Pass nextCursor unchanged when requesting another page; tabState requires the cursor's tabOrderVersion. On CONFLICT, restart without a cursor. clisessionsv2 workspacechats worktreeid organizationid limit cursor tabstate sessionid worktreeId organizationId limit cursor tabState sessionId"
+    "searchBlob": "cliSessionsV2.workspaceChats List chats in a workspace. Pass nextCursor unchanged when requesting another page; tabState requires the cursor's tabOrderVersion. On CONFLICT, restart without a cursor. clisessionsv2 workspacechats worktreeid organizationid limit cursor tabstate sessionid includesessionid worktreeId organizationId limit cursor tabState sessionId includeSessionId"
   },
   "cliSessionsV2.workspaceSummaries": {
     "path": "cliSessionsV2.workspaceSummaries",

@@ -17,10 +17,12 @@ const USER_ID = 'synthetic-user-a';
 const OTHER_USER_ID = 'synthetic-user-b';
 const mockSummaries = jest.fn<Promise<{ workspaces: WorkspaceSummary[] }>, [unknown]>();
 const mockListWorkspaces = jest.fn<Promise<{ workspaces: WorkspaceSummary[] }>, [unknown]>();
+type ChatFixture = ReturnType<typeof workspaceChatFixture> & { tabClosed: boolean };
 const mockChats = jest.fn<
   Promise<{
-    chats: (ReturnType<typeof workspaceChatFixture> & { tabClosed: boolean })[];
+    chats: ChatFixture[];
     nextCursor: { createdAt: string; sessionId: string; tabOrderVersion?: string } | null;
+    includedChat?: ChatFixture | null;
   }>,
   [unknown]
 >();
@@ -89,23 +91,40 @@ async function mount(client: QueryClient, probe: () => null) {
   };
 }
 async function settleQueries(client: QueryClient) {
-  for (let i = 0; i < 20; i++) {
+  let quiet = 0;
+  for (let i = 0; i < 30; i++) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
     const inflight = client
       .getQueryCache()
       .getAll()
       .flatMap(query =>
         query.state.fetchStatus === 'fetching' && query.promise ? [query.promise] : []
       );
-    if (inflight.length === 0) break;
+    if (inflight.length > 0) {
+      quiet = 0;
+      await act(async () => {
+        await Promise.allSettled(inflight);
+      });
+      continue;
+    }
     await act(async () => {
-      await Promise.allSettled(inflight);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      notifyManager.schedule(resolve);
+      await promise;
     });
+    const stillFetching = client
+      .getQueryCache()
+      .getAll()
+      .some(query => query.state.fetchStatus === 'fetching');
+    if (stillFetching) {
+      quiet = 0;
+      continue;
+    }
+    quiet += 1;
+    if (quiet >= 2) break;
   }
-  await act(async () => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    notifyManager.schedule(resolve);
-    await promise;
-  });
 }
 
 beforeEach(() => {
@@ -366,6 +385,189 @@ it('loads open tabs immediately and only requests 20 closed tabs at a time after
       limit: 20,
       cursor,
     });
+  } finally {
+    await cleanup();
+  }
+});
+
+it('loads an off-page current session in the initial open-tabs request and seeds its cache', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  const closedChat: ChatFixture = {
+    ...workspaceChatFixture({ sessionId: 'ses_closed_offscreen' }),
+    tabClosed: true,
+  };
+  mockChats.mockImplementation(async input => {
+    if (typeof input === 'object' && input && 'tabState' in input && input.tabState === 'open') {
+      if ('includeSessionId' in input && input.includeSessionId === closedChat.sessionId) {
+        return { chats: [openChat], nextCursor: null, includedChat: closedChat };
+      }
+      return { chats: [openChat], nextCursor: null };
+    }
+    if (
+      typeof input === 'object' &&
+      input &&
+      'sessionId' in input &&
+      input.sessionId === closedChat.sessionId
+    ) {
+      return { chats: [closedChat], nextCursor: null };
+    }
+    return { chats: [], nextCursor: null };
+  });
+  let result: ReturnType<typeof useWorkspaceChats> | undefined;
+  const cleanup = await mount(client, function Probe() {
+    result = useWorkspaceChats({
+      organizationId: null,
+      worktreeId,
+      workspace,
+      currentSessionId: closedChat.sessionId,
+    });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalledTimes(1);
+    expect(mockChats).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: null,
+        worktreeId,
+        tabState: 'open',
+        limit: 50,
+        includeSessionId: closedChat.sessionId,
+      })
+    );
+    expect(result?.serverChats.map(chat => chat.sessionId)).toEqual([
+      openChat.sessionId,
+      closedChat.sessionId,
+    ]);
+    expect(result?.isCurrentTabStateRefreshing).toBe(false);
+    const seededKey = key('workspaceChats', {
+      organizationId: null,
+      worktreeId,
+      sessionId: closedChat.sessionId,
+      limit: 1,
+    });
+    expect(client.getQueryData(seededKey)).toEqual({
+      pages: [{ chats: [closedChat], nextCursor: null }],
+      pageParams: [undefined],
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+it('falls back to the targeted current session lookup when the open page omits includedChat', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const openChat: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  const closedChat: ChatFixture = {
+    ...workspaceChatFixture({ sessionId: 'ses_closed_fallback' }),
+    tabClosed: true,
+  };
+  mockChats.mockImplementation(async input => {
+    if (
+      typeof input === 'object' &&
+      input &&
+      'sessionId' in input &&
+      input.sessionId === closedChat.sessionId
+    ) {
+      return { chats: [closedChat], nextCursor: null };
+    }
+    return { chats: [openChat], nextCursor: null };
+  });
+  let result: ReturnType<typeof useWorkspaceChats> | undefined;
+  const cleanup = await mount(client, function Probe() {
+    result = useWorkspaceChats({
+      organizationId: null,
+      worktreeId,
+      workspace,
+      currentSessionId: closedChat.sessionId,
+    });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalledTimes(2);
+    expect(mockChats).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        tabState: 'open',
+        includeSessionId: closedChat.sessionId,
+      })
+    );
+    expect(mockChats).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ sessionId: closedChat.sessionId, limit: 1 })
+    );
+    expect(result?.closedChats.map(chat => chat.sessionId)).toEqual([closedChat.sessionId]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it('keeps the open-tabs cache independent of the current session while paginating', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const first: ChatFixture = { ...workspaceChatFixture(), tabClosed: false };
+  const second: ChatFixture = {
+    ...workspaceChatFixture({ sessionId: 'ses_second_open' }),
+    tabClosed: false,
+  };
+  const third: ChatFixture = {
+    ...workspaceChatFixture({ sessionId: 'ses_third_open' }),
+    tabClosed: false,
+  };
+  const cursor = { createdAt: second.createdAt, sessionId: second.sessionId };
+  mockChats.mockImplementation(async input => {
+    if (typeof input === 'object' && input && 'tabState' in input && input.tabState === 'open') {
+      if ('cursor' in input && input.cursor) return { chats: [third], nextCursor: null };
+      return { chats: [first, second], nextCursor: cursor };
+    }
+    return { chats: [], nextCursor: null };
+  });
+  let navigate: (sessionId: string) => void = () => undefined;
+  let result: ReturnType<typeof useWorkspaceChats> | undefined;
+  const cleanup = await mount(client, function Probe() {
+    const [currentSessionId, setCurrentSessionId] = useState(first.sessionId);
+    navigate = setCurrentSessionId;
+    result = useWorkspaceChats({
+      organizationId: null,
+      worktreeId,
+      workspace,
+      currentSessionId,
+    });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalledTimes(1);
+    expect(mockChats).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabState: 'open', includeSessionId: first.sessionId })
+    );
+    await act(async () => navigate(second.sessionId));
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalledTimes(1);
+    await act(async () => result?.openPages.loadMore());
+    await settleQueries(client);
+    expect(mockChats).toHaveBeenCalledTimes(2);
+    const secondPageInput = mockChats.mock.calls[1]?.[0];
+    expect(secondPageInput).toMatchObject({ tabState: 'open', cursor });
+    expect(secondPageInput).not.toHaveProperty('includeSessionId');
+    expect(result?.openChats.map(chat => chat.sessionId)).toEqual([
+      first.sessionId,
+      second.sessionId,
+      third.sessionId,
+    ]);
   } finally {
     await cleanup();
   }

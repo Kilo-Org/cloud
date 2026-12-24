@@ -1074,6 +1074,8 @@ describe('syncArtifactMirror safe path segments', () => {
     String.raw`a\b`,
     'a\0b',
     '%2e%2e%2f',
+    '..?x',
+    '..#x',
   ];
 
   it('ignores listed session ids that are not single path segments', async () => {

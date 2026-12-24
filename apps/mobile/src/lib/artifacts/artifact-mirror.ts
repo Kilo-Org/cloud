@@ -55,9 +55,10 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
 
 /**
  * Whether `value` can be used as one literal path segment inside the mirror.
- * Empty names, the parent/current directory aliases, separators, NUL bytes, and
- * percent signs (which some URI readers decode) are refused so an id cannot
- * address anything outside its own folder.
+ * Empty names, the parent/current directory aliases, separators, NUL bytes,
+ * percent signs (which some URI readers decode), and URI delimiters that end
+ * the path component are refused so an id cannot address anything outside its
+ * own folder.
  */
 export function isSafeMirrorPathSegment(value: string): boolean {
   return (
@@ -67,7 +68,9 @@ export function isSafeMirrorPathSegment(value: string): boolean {
     !value.includes('/') &&
     !value.includes('\\') &&
     !value.includes('\0') &&
-    !value.includes('%')
+    !value.includes('%') &&
+    !value.includes('?') &&
+    !value.includes('#')
   );
 }
 

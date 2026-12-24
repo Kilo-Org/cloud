@@ -420,6 +420,8 @@ describe('applyArtifactSnapshot', () => {
       String.raw`a\b`,
       'a\0b',
       '%2e%2e%2f',
+      '..?x',
+      '..#x',
     ];
     const snapshot = snapshotOf([
       { id: 's1', files: ['keep', ...malformed] },
@@ -527,6 +529,8 @@ describe('mirrorSessionDir', () => {
       String.raw`a\b`,
       'a\0b',
       '%2e%2e%2f',
+      '..?x',
+      '..#x',
     ]) {
       expect(mirrorSessionDir(id)).toBeNull();
     }

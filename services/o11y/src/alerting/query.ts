@@ -10,7 +10,6 @@ import { z } from 'zod';
 import {
   ALERTING_MODEL_ID_MAX_LENGTH,
   AlertingModelIdSchema,
-  TtfbThresholdMsSchema,
 } from '@kilocode/app-shared/observability';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
 
@@ -272,8 +271,7 @@ export async function queryTtfbExceedRatesByThresholds(
   const seenModels = new Set<string>();
 
   for (const [thresholdMs, models] of thresholdGroups) {
-    const parsedThreshold = TtfbThresholdMsSchema.safeParse(thresholdMs);
-    if (!parsedThreshold.success) {
+    if (!Number.isFinite(thresholdMs) || thresholdMs <= 0) {
       throw new Error(`Invalid TTFB threshold: ${thresholdMs}`);
     }
     const validatedModels: string[] = [];
@@ -285,7 +283,7 @@ export async function queryTtfbExceedRatesByThresholds(
       validatedModels.push(escapeSqlString(validated));
     }
     if (validatedModels.length > 0) {
-      groups.push({ thresholdMs: parsedThreshold.data, models: validatedModels });
+      groups.push({ thresholdMs, models: validatedModels });
     }
   }
 

@@ -33,7 +33,7 @@ function harness() {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       calls.push(url);
       if (url.includes(`/queues?name=${NAME}&`)) {
         if (failure === 'lookup-http') return new Response(null, { status: 403 });
@@ -85,7 +85,7 @@ function harness() {
       const dlqMetrics = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
       if (dlqMetrics && [...DLQ_IDS.values()].includes(dlqMetrics[1])) return metrics(0);
       if (url.startsWith('https://hooks.slack.com/')) {
-        const body = String(init?.body);
+        const body = typeof init?.body === 'string' ? init.body : '';
         if (failure === 'notify' && body.includes(NAME)) return new Response(null, { status: 503 });
         sent.push({ url, body });
         return new Response(null, { status: 200 });
@@ -199,7 +199,10 @@ describe('scheduled main usage queue backlog alert', () => {
     );
     await h.tick(250000);
     expect(h.usage()).toHaveLength(0);
-    expect(JSON.parse(h.store.get(KEY) ?? '').page.consecutiveBelowCount).toBe(0);
+    const persisted = JSON.parse(h.store.get(KEY) ?? '') as {
+      page: { consecutiveBelowCount: number };
+    };
+    expect(persisted.page.consecutiveBelowCount).toBe(0);
     for (const n of [49999, 49999]) await h.tick(n);
     expect(h.usage()).toHaveLength(0);
     await h.tick(50000);

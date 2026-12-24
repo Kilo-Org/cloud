@@ -31,13 +31,12 @@ export const WebMcpSettings = (): JSX.Element => {
     saveErrorValue,
     saveValue,
     saving,
-    value: settings,
+    value: { allowWebMcpInSafeMode },
   } = useOptimisticSettings<WebMcpSettingsValue>({
     initialValue: INITIAL_SETTINGS,
     load: loadSettings,
     save: saveSettings,
   });
-  const allowWebMcpInSafeMode = settings.allowWebMcpInSafeMode;
 
   const onToggle = useCallback(() => {
     saveValue({ allowWebMcpInSafeMode: !allowWebMcpInSafeMode });

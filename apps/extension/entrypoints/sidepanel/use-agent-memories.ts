@@ -9,10 +9,10 @@ import {
 } from '@/src/shared/agent-memories-storage';
 import { useWatchedStorage } from './use-watched-storage';
 
-type MemoriesData = {
+interface MemoriesData {
   readonly memories: AgentMemory[];
   readonly pendingDraft: PendingAgentMemoryDraft | undefined;
-};
+}
 
 const EMPTY_MEMORIES_DATA: MemoriesData = {
   memories: [],

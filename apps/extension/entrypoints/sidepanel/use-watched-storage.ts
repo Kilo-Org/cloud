@@ -11,19 +11,19 @@ const waitMs = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-export type UseWatchedStorageOptions<TValue> = {
+export interface UseWatchedStorageOptions<TValue> {
   /** Resolved at subscription time so account-scoped keys follow the active account. */
   readonly getWatchKeys: () => readonly StorageItemKey[];
   readonly initialValue: TValue;
   readonly load: () => Promise<TValue>;
-};
+}
 
-export type UseWatchedStorageResult<TValue> = {
+export interface UseWatchedStorageResult<TValue> {
   readonly isLoaded: boolean;
   readonly loadError: boolean;
   readonly reload: () => void;
   readonly value: TValue;
-};
+}
 
 export const useWatchedStorage = <TValue>({
   getWatchKeys,

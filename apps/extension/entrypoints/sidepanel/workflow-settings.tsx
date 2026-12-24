@@ -1,18 +1,17 @@
-import { storage } from '#imports';
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { JSX } from 'react';
 import { useCallback, useState } from 'react';
 import { runningConversationIdsAtom } from './agent-chat-atoms';
-import {
-  deleteAgentWorkflow,
-  loadWorkflowSettings,
-  saveWorkflowSettings,
-} from '@/src/shared/agent-workflows-storage';
 import { DEFAULT_WORKFLOW_SETTINGS } from '@/src/shared/agent-workflows';
 import type { AgentWorkflowSettings } from '@/src/shared/agent-workflows';
 import { useAgentWorkflows } from './use-agent-workflows';
 import { useOptimisticSettings } from './use-optimistic-settings';
 import { WorkflowRow } from './workflow-row';
+import {
+  deleteWorkflowFromStorage,
+  loadWorkflowSettingsFromStorage,
+  saveWorkflowSettingsToStorage,
+} from './workflow-settings-storage';
 import { deriveWorkflowSettingsView, workflowRunRequestAtom } from './workflow-settings-state';
 import {
   activeConversationIdAtom,
@@ -56,11 +55,6 @@ const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background';
 
 const INITIAL_SETTINGS: AgentWorkflowSettings = { ...DEFAULT_WORKFLOW_SETTINGS };
-
-const loadWorkflowSettingsFromStorage = (): Promise<AgentWorkflowSettings> =>
-  loadWorkflowSettings(storage);
-const saveWorkflowSettingsToStorage = (settings: AgentWorkflowSettings): Promise<void> =>
-  saveWorkflowSettings(storage, settings);
 
 /** Shared with the Memories settings section. */
 export const SettingsToggle = ({
@@ -152,7 +146,7 @@ export const WorkflowSettings = (): JSX.Element => {
     setDeleteError(false);
     void (async () => {
       try {
-        await deleteAgentWorkflow(storage, id);
+        await deleteWorkflowFromStorage(id);
       } catch {
         setDeleteError(true);
       }

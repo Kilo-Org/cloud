@@ -30,6 +30,7 @@ import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected
 import { type FeedEntry, StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
 import { base64url, sha256 } from '../token/credentials';
 import { isValidOidcSubjectPattern } from './match';
+import { parsePolicyPinnedScopes } from './scopes';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
 
 export interface StoredOidcTrustPolicy {
@@ -246,10 +247,10 @@ export async function exchangeWorkloadOidcDelegated(
             )
           )
           .limit(1);
-        const pinnedScope = parseExtraClaims(policyRow.extraClaims)['scope'];
-        const policyOptedIn =
-          typeof pinnedScope === 'string' &&
-          pinnedScope.trim().split(/\s+/).includes(input.subjectScope);
+        const pinnedScopes = parsePolicyPinnedScopes(
+          parseExtraClaims(policyRow.extraClaims)['scope']
+        );
+        const policyOptedIn = pinnedScopes.includes(input.subjectScope);
         if (revoked !== undefined) {
           refusal = 'invalid_grant';
         } else if (

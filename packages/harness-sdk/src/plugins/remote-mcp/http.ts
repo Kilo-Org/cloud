@@ -30,15 +30,28 @@ const maxReplyBytes = 16 * 1024 * 1024;
 
 const tooLarge = (): Error => new Error(`remote MCP reply exceeded ${String(maxReplyBytes)} bytes`);
 
+/** The same reader, failing once the body has held more than one reply may. */
+const boundedReader = (reader: StreamReader): StreamReader => {
+  let received = 0;
+  return {
+    read: async () => {
+      const chunk = await reader.read();
+      received += chunk.done ? 0 : chunk.value.byteLength;
+      if (received > maxReplyBytes) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      return chunk;
+    },
+    cancel: reason => reader.cancel(reason),
+  };
+};
+
 /**
  * Bounds a reply's body, releases a request deadline once the body ends,
  * cancelling or failing, and releases one whose response carried no body.
  */
-const boundedReply = (response: Response, release: () => void): Response => {
-  if (Number(response.headers.get('content-length')) > maxReplyBytes) {
-    discard(response);
-    throw tooLarge();
-  }
+const releaseAfterBody = (response: Response, release: () => void): Response => {
   const { body } = response;
   if (
     body === null ||
@@ -49,8 +62,7 @@ const boundedReply = (response: Response, release: () => void): Response => {
     release();
     return response;
   }
-  const reader: StreamReader = body.getReader();
-  let received = 0;
+  const reader = boundedReader(body.getReader());
   let released = false;
   const finish = (): void => {
     if (released) {
@@ -68,11 +80,6 @@ const boundedReply = (response: Response, release: () => void): Response => {
           controller.close();
           return;
         }
-        received += chunk.value.byteLength;
-        if (received > maxReplyBytes) {
-          await reader.cancel();
-          throw tooLarge();
-        }
         controller.enqueue(chunk.value);
       } catch (error) {
         finish();
@@ -89,6 +96,15 @@ const boundedReply = (response: Response, release: () => void): Response => {
     statusText: response.statusText,
     headers: response.headers,
   });
+};
+
+/** Refuses a reply that declares too large a body, and bounds every other. */
+const boundedReply = (response: Response, release: () => void): Response => {
+  if (Number(response.headers.get('content-length')) > maxReplyBytes) {
+    discard(response);
+    throw tooLarge();
+  }
+  return releaseAfterBody(response, release);
 };
 
 /** A per-request child deadline, when the caller signal can be linked. */

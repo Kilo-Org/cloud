@@ -44,30 +44,27 @@ const isNames = (held: unknown): held is readonly string[] =>
 /** What one tool's schema may hold. It is sent with every request of a session. */
 const schemaBounds = { depth: 64, nodes: 10_000, chars: 256 * 1024 };
 
+/** One member of a schema, under the key that holds it. */
+type Member = readonly [key: string, value: unknown];
+
+const membersOf = ([, value]: Member): readonly Member[] =>
+  typeof value === 'object' && value !== null ? Object.entries(value) : [];
+
+const charsIn = ([key, value]: Member): number =>
+  key.length + (typeof value === 'string' ? value.length : 0);
+
 /** Whether a schema the server chose is small enough to walk and to send. */
 const withinBounds = (schema: unknown): boolean => {
-  const pending: { readonly value: unknown; readonly depth: number }[] = [
-    { value: schema, depth: 0 },
-  ];
+  let layer: readonly Member[] = [['', schema]];
   let nodes = 0;
   let chars = 0;
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const { value, depth } = next;
-    nodes += 1;
-    chars += typeof value === 'string' ? value.length : 0;
-    if (typeof value === 'object' && value !== null) {
-      for (const [key, item] of Object.entries(value)) {
-        chars += key.length;
-        pending.push({ value: item, depth: depth + 1 });
-      }
-    }
-    if (
-      depth > schemaBounds.depth ||
-      nodes + pending.length > schemaBounds.nodes ||
-      chars > schemaBounds.chars
-    ) {
+  for (let depth = 0; layer.length > 0; depth += 1) {
+    nodes += layer.length;
+    chars += layer.reduce((total, member) => total + charsIn(member), 0);
+    if (depth > schemaBounds.depth || nodes > schemaBounds.nodes || chars > schemaBounds.chars) {
       return false;
     }
+    layer = layer.flatMap(member => membersOf(member));
   }
   return true;
 };

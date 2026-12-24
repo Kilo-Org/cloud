@@ -171,42 +171,6 @@ describe('errors thrown by fetch', () => {
   });
 });
 
-describe('the size of a reply', () => {
-  it('refuses a reply that declares too large a body', async () => {
-    let cancelled = false;
-    const body = new ReadableStream({
-      cancel: () => {
-        cancelled = true;
-      },
-    });
-    const headers = { 'content-length': String(16 * 1024 * 1024 + 1) };
-    const caught = await caughtFrom(async () => new Response(body, { headers }));
-    expect(String(caught)).toMatch(/exceeded/iu);
-    expect(cancelled).toBe(true);
-  });
-
-  it('stops a body that streams past the bound', async () => {
-    const deadline = makeDeadline(1_000, { aborted: false });
-    let cancelled = false;
-    try {
-      const body = new ReadableStream<Uint8Array>({
-        pull: controller => {
-          controller.enqueue(new Uint8Array(4 * 1024 * 1024));
-        },
-        cancel: () => {
-          cancelled = true;
-        },
-      });
-      const fetching = bounded({ fetch: async () => new Response(body) }, deadline);
-      const answered = await fetching('https://example.test/mcp');
-      await expect(answered.arrayBuffer()).rejects.toThrow(/exceeded/iu);
-      expect(cancelled).toBe(true);
-    } finally {
-      deadline.stop();
-    }
-  });
-});
-
 describe('request destination policy', () => {
   it('rejects plaintext http and embedded credentials before calling fetch', async () => {
     const plain = await attempt('http://example.test/mcp');

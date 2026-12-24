@@ -187,7 +187,7 @@ it('sends no ambient credentials and stops reading a refusal that never ends', a
     try {
       for (;;) {
         seen.chunks += 1;
-        yield await Promise.resolve('x'.repeat(1024));
+        yield 'x'.repeat(1024);
       }
     } finally {
       seen.closed = true;

@@ -1,4 +1,4 @@
-# KMS CryptoKey IAM members without personal emails; kilo-envelopes IAM is managed by
+# Service account grants on KMS keys; kilo-envelopes IAM is managed by
 # scripts/security/setup-gcp-kms-envelopes.sh.
 locals {
   unowned_kms_iam_members = {

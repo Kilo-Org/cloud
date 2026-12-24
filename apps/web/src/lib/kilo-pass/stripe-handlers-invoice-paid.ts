@@ -12,14 +12,14 @@ import {
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  webAuthorityEnabled,
-  withWebAuthorityWriter,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import {
@@ -669,6 +669,9 @@ export async function handleKiloPassInvoicePaid(params: {
 
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
   const needsAuthorityFence = webAuthorityEnabled();
+  const revokedDeviceSessionIds: string[] = [];
+  let duplicateCardBlockedInTransaction = false;
+  let duplicateCardDeferredBlock = false;
 
   try {
     duplicateCardEnforcement = await db.transaction(async tx => {
@@ -907,7 +910,16 @@ export async function handleKiloPassInvoicePaid(params: {
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
         if (!needsAuthorityFence) {
-          await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+          if (await requiresWebAuthorityHold(kiloUserId, tx)) {
+            duplicateCardDeferredBlock = true;
+          } else {
+            duplicateCardBlockedInTransaction = await blockUser({
+              kiloUserId,
+              reason: 'kilo_pass_duplicate_card',
+              dbOrTx: tx,
+              revokedDeviceSessionIds,
+            });
+          }
         }
 
         affiliateSaleState.context = null;
@@ -1268,12 +1280,18 @@ export async function handleKiloPassInvoicePaid(params: {
 
       return null;
     });
-    if (duplicateCardEnforcement && needsAuthorityFence) {
+    if (duplicateCardEnforcement && !needsAuthorityFence && !duplicateCardDeferredBlock) {
+      for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+      if (duplicateCardBlockedInTransaction) {
+        evictBotInferenceTokens({ subject: duplicateCardEnforcement.kiloUserId });
+      }
+    }
+    if (duplicateCardEnforcement && (needsAuthorityFence || duplicateCardDeferredBlock)) {
       // The committed decision can be replayed if the block has to wait for readiness.
-      const { kiloUserId } = duplicateCardEnforcement;
-      await withWebAuthorityWriter(tx =>
-        blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx })
-      );
+      await blockUser({
+        kiloUserId: duplicateCardEnforcement.kiloUserId,
+        reason: 'kilo_pass_duplicate_card',
+      });
     }
   } catch (error) {
     // Write failure audit log outside the transaction (non-transactional)

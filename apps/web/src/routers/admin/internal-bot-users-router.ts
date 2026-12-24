@@ -42,7 +42,9 @@ import {
   isRetiredInternalBotBlockedReason,
 } from '@kilocode/db/user-soft-delete-reasons';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   enqueueUserAuthority,
@@ -365,6 +367,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         });
       }
       const retiredReason = createRetiredInternalBotBlockedReason(input.reason);
+      const revokedDeviceSessionIds: string[] = [];
       const outcome = await withWebAuthorityWriter(async tx => {
         const [user] = await tx
           .select({
@@ -429,6 +432,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           reason: retiredReason,
           blockedByKiloUserId: ctx.user.id,
           dbOrTx: tx,
+          revokedDeviceSessionIds,
         });
         const alreadyRetired = isRetiredInternalBotBlockedReason(user.blockedReason);
         if (!blocked && !alreadyRetired) {
@@ -441,10 +445,11 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
               api_token_pepper: sql`gen_random_uuid()::text`,
             })
             .where(eq(kilocode_users.id, input.userId));
-          await revokeUserSessions(tx, [input.userId], {
+          const revoked = await revokeUserSessions(tx, [input.userId], {
             stepUp: 'blocked',
             deviceSession: 'user_blocked',
           });
+          revokedDeviceSessionIds.push(...revoked);
           if (webAuthorityEnabled()) {
             await enqueueUserAuthority(tx, input.userId, {
               kind: 'revoke',
@@ -461,8 +466,15 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           blocked,
           newlyRetired: blocked || !alreadyRetired,
           membershipsRemoved: removedMemberships.length,
+          revokedDeviceSessionIds,
         };
       });
+      for (const sessionId of outcome.revokedDeviceSessionIds) {
+        invalidateDeviceSession(sessionId);
+      }
+      if (outcome.newlyRetired) {
+        evictBotInferenceTokens({ subject: input.userId });
+      }
       if (outcome.newlyRetired || outcome.membershipsRemoved > 0) {
         await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
       }

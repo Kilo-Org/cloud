@@ -31,6 +31,7 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
@@ -116,6 +117,19 @@ describe('admin.users.updateBlockStatus', () => {
     expect(after?.blocked_at).not.toBeNull();
     expect(after?.api_token_pepper).toEqual(expect.any(String));
     expect(after?.api_token_pepper).not.toBe('initial-pepper');
+  });
+
+  test('schedules one realtime close when blocking a user', async () => {
+    const scheduleClose = jest.mocked(scheduleDeviceSessionRealtimeClose);
+    scheduleClose.mockClear();
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser();
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await caller.admin.users.updateBlockStatus({ userId: user.id, blocked_reason: 'abuse' });
+
+    expect(scheduleClose).toHaveBeenCalledTimes(1);
+    expect(scheduleClose).toHaveBeenCalledWith({ kiloUserId: user.id });
   });
 
   test('unblocking clears block fields and leaves the pepper untouched', async () => {

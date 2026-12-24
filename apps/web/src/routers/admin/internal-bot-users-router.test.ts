@@ -62,9 +62,10 @@ const mockEnqueueUserAuthority = jest.fn<
   callOrder.push('enqueueUserAuthority');
 });
 const mockRevokeUserSessions = jest.fn<
-  (tx: unknown, ids: string[], options: unknown) => Promise<void>
+  (tx: unknown, ids: string[], options: unknown) => Promise<string[]>
 >(async () => {
   callOrder.push('revokeUserSessions');
+  return [];
 });
 const mockRevokeReadProxy = jest.fn<(tx: unknown, ids: string[], reason: string) => Promise<void>>(
   async () => {
@@ -654,6 +655,7 @@ describe('admin internal bot users: remove', () => {
     });
     mockRevokeUserSessions.mockReset().mockImplementation(async () => {
       callOrder.push('revokeUserSessions');
+      return [];
     });
     mockRevokeReadProxy.mockReset().mockImplementation(async () => {
       callOrder.push('revokeReadProxy');
@@ -704,6 +706,7 @@ describe('admin internal bot users: remove', () => {
       reason: expect.stringMatching(/^retired-internal-bot at .*: Retired legacy KWF bot$/),
       blockedByKiloUserId: 'admin-user-1',
       dbOrTx: mockTx,
+      revokedDeviceSessionIds: expect.any(Array),
     });
     expect(mockTxUpdateTables).toEqual([cli_sessions_v2, shared_cloud_agent_sessions]);
     expect(mockTxShareUpdateSet).toHaveBeenCalledWith({ public_id: null });

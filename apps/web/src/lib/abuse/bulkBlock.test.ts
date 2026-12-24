@@ -1,4 +1,29 @@
 import '@/tests/setup/mock-device-session-realtime';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
+
 import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
 import { describe, test, expect } from '@jest/globals';
 import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
@@ -10,9 +35,50 @@ import {
   kilocode_users,
   support_access_grant_events,
   support_access_grants,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  isDeviceSessionActive,
+  resetDeviceSessionCacheForTest,
+} from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { count, eq, inArray } from 'drizzle-orm';
+
+const holdEnvKeys = [
+  'VERCEL',
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'UTS_WEB_AUTHORITY_HOLD',
+] as const;
+
+async function withHoldEnv<T>(work: () => Promise<T>, enabled = true): Promise<T> {
+  const saved = Object.fromEntries(holdEnvKeys.map(key => [key, process.env[key]])) as Record<
+    (typeof holdEnvKeys)[number],
+    string | undefined
+  >;
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_TARGET_ENV;
+  process.env.VERCEL_ENV = 'development';
+  process.env.UTS_WEB_AUTHORITY_HOLD = enabled ? 'on' : 'off';
+  try {
+    return await work();
+  } finally {
+    for (const key of holdEnvKeys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else (process.env as Record<string, string | undefined>)[key] = saved[key];
+    }
+  }
+}
+
+async function cleanupHoldFixtures(ids: string[]) {
+  await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
+  await db
+    .delete(uts_web_authority_versions)
+    .where(inArray(uts_web_authority_versions.subject, ids));
+}
 
 describe('bulkBlockUsers (integration)', () => {
   test('blocks 2 via id and 2 via email only when there is no nonsense; with nonsense none are blocked', async () => {
@@ -657,5 +723,83 @@ describe('bulkBlockUsers (integration)', () => {
       where: eq(kilocode_users.id, target.id),
     });
     expect(row?.blocked_reason).toBeNull();
+  });
+
+  test('blocks a mixed hold-enrolled and regular batch and invalidates device session caches', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const heldUser = await insertTestUser({ api_token_pepper: 'bulk-held-pepper' });
+    const regularUser = await insertTestUser({ api_token_pepper: 'bulk-regular-pepper' });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: heldUser.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const [heldSession] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: heldUser.id, user_agent: 'BulkHeld/1.0' })
+      .returning({ id: device_sessions.id });
+    const [regularSession] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: regularUser.id, user_agent: 'BulkRegular/1.0' })
+      .returning({ id: device_sessions.id });
+    resetDeviceSessionCacheForTest();
+    expect(await isDeviceSessionActive(heldSession!.id, heldUser.id, async () => true)).toBe(true);
+    expect(await isDeviceSessionActive(regularSession!.id, regularUser.id, async () => true)).toBe(
+      true
+    );
+    try {
+      const result = await withHoldEnv(() =>
+        bulkBlockUsers([heldUser.id, regularUser.id], 'mixed bulk block', admin.id)
+      );
+      expect(result).toMatchObject({ success: true, updatedCount: 2 });
+      for (const user of [heldUser, regularUser]) {
+        const row = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(row?.blocked_reason).toBe('mixed bulk block');
+        expect(row?.api_token_pepper).not.toBe(user.api_token_pepper);
+      }
+      expect(await isDeviceSessionActive(heldSession!.id, heldUser.id, async () => false)).toBe(
+        false
+      );
+      expect(
+        await isDeviceSessionActive(regularSession!.id, regularUser.id, async () => false)
+      ).toBe(false);
+    } finally {
+      await cleanupHoldFixtures([heldUser.id, regularUser.id]);
+    }
+  });
+
+  test('closes sockets for committed non-hold users when a later held user fails', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const heldUser = await insertTestUser({ api_token_pepper: 'failure-held-pepper' });
+    const regularUser = await insertTestUser({ api_token_pepper: 'failure-regular-pepper' });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: heldUser.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    const close = jest.mocked(closeBlockedAccounts);
+    close.mockClear();
+    try {
+      const result = await withHoldEnv(
+        () => bulkBlockUsers([regularUser.id, heldUser.id], 'mixed failure block', admin.id),
+        false
+      );
+      expect(result.success).toBe(false);
+      expect(close).toHaveBeenCalledWith([regularUser.id], undefined);
+      const regularRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, regularUser.id),
+      });
+      const heldRow = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, heldUser.id),
+      });
+      expect(regularRow?.blocked_reason).toBe('mixed failure block');
+      expect(heldRow?.blocked_reason).toBeNull();
+    } finally {
+      await cleanupHoldFixtures([heldUser.id, regularUser.id]);
+    }
   });
 });

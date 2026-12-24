@@ -387,4 +387,41 @@ describe('cancelAndRefundKiloPassForUser', () => {
     expect(notes[0]?.note_content).toContain('Account is a superadmin and was not blocked.');
     expect(notes[0]?.note_content).not.toContain('was already blocked');
   });
+
+  it('routes the enrollment check and settlement transaction through the supplied database', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockResolvedValue({});
+    const user = await insertTestUser();
+    const stripeSubscriptionId = `sub_supplied_db_${crypto.randomUUID()}`;
+    await insertActiveStripeSubscription(user.id, stripeSubscriptionId);
+    let suppliedTransactions = 0;
+    const suppliedDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return (
+            work: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<unknown>
+          ) => {
+            suppliedTransactions++;
+            return target.transaction(tx => work(tx));
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof db;
+
+    const result = await cancelAndRefundKiloPassForUser({
+      db: suppliedDb,
+      stripe: stripeMock as unknown as Parameters<
+        typeof cancelAndRefundKiloPassForUser
+      >[0]['stripe'],
+      userId: user.id,
+      reason: 'test-reason',
+      adminKiloUserId: user.id,
+      refundLatestPayment: false,
+    });
+
+    expect(result.status).toBe('cancelled');
+    expect(suppliedTransactions).toBeGreaterThan(0);
+  });
 });

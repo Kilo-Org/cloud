@@ -1,6 +1,10 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilo_pass_scheduled_changes, kilocode_users } from '@kilocode/db/schema';
+import {
+  kilo_pass_scheduled_changes,
+  kilocode_users,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { and, inArray, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
@@ -116,14 +120,28 @@ export async function runBulkCancelAndRefundKiloPass({
       id: kilocode_users.id,
       stripe_customer_id: kilocode_users.stripe_customer_id,
       email: sql<string>`lower(${kilocode_users.google_user_email})`,
+      holdEnrolled: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${uts_web_authority_versions}
+        WHERE ${uts_web_authority_versions.stream} = 'user'
+          AND ${uts_web_authority_versions.subject} = ${kilocode_users.id}
+          AND ${uts_web_authority_versions.hold_required} = true
+          AND ${uts_web_authority_versions.deleted} = false
+      )`,
     })
     .from(kilocode_users)
     .where(inArray(sql`lower(${kilocode_users.google_user_email})`, uniqueEmails));
 
-  const usersByEmail = new Map<string, { id: string; stripe_customer_id: string | null }[]>();
+  const usersByEmail = new Map<
+    string,
+    { id: string; stripe_customer_id: string | null; holdEnrolled: boolean }[]
+  >();
   for (const matched of matchedUsers) {
     const existing = usersByEmail.get(matched.email);
-    const user = { id: matched.id, stripe_customer_id: matched.stripe_customer_id };
+    const user = {
+      id: matched.id,
+      stripe_customer_id: matched.stripe_customer_id,
+      holdEnrolled: matched.holdEnrolled,
+    };
     if (existing) {
       existing.push(user);
     } else {
@@ -133,7 +151,8 @@ export async function runBulkCancelAndRefundKiloPass({
 
   const activeIndexes: number[] = [];
   const activeEmails: string[] = [];
-  const activeUsers: { id: string; stripe_customer_id: string | null }[] = [];
+  const activeUsers: { id: string; stripe_customer_id: string | null; holdEnrolled: boolean }[] =
+    [];
 
   for (let index = 0; index < uniqueEmails.length; index++) {
     const email = uniqueEmails[index];
@@ -229,7 +248,7 @@ export async function runBulkCancelAndRefundKiloPass({
         adminKiloUserId,
         refundLatestPayment,
         noteSuffix: '[bulk]',
-        preloaded: { user, subscription, scheduledChange },
+        preloaded: { user, subscription, scheduledChange, holdEnrolled: user.holdEnrolled },
       });
 
       if (result.status === 'skipped') {

@@ -17,6 +17,7 @@ import {
   kilo_pass_welcome_promo_payment_fingerprint_claims,
   user_affiliate_attributions,
   user_affiliate_events,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   ImpactReferralBeneficiaryRole,
@@ -1262,6 +1263,104 @@ describe('handleKiloPassInvoicePaid', () => {
       expect(JSON.stringify(audit?.payload_json)).not.toContain(fingerprint);
     }
   );
+
+  test('duplicate-card cancellation commits the invoice decision when a copy-off target is hold-enrolled', async () => {
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+    const user = await insertTestUser();
+    const subscriptionId = `sub_copyoff_held_${randomUUID()}`;
+    const invoiceId = `in_copyoff_held_${randomUUID()}`;
+    const eventId = `evt_copyoff_held_${randomUUID()}`;
+    const metadata = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: user.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      payment_provider: KiloPassPaymentProvider.Stripe,
+      provider_subscription_id: subscriptionId,
+      stripe_subscription_id: subscriptionId,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+      status: 'active',
+    });
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled,
+      result: KiloPassAuditLogResult.SkippedIdempotent,
+      kilo_user_id: user.id,
+      stripe_event_id: `evt_prior_block_${randomUUID()}`,
+      stripe_invoice_id: invoiceId,
+      stripe_subscription_id: subscriptionId,
+      payload_json: { outcome: 'duplicate_card_blocked' },
+    });
+    const priceId = await getKiloPassPriceId({
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1' as const,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    try {
+      await expect(
+        handleKiloPassInvoicePaid({
+          eventId,
+          invoice: makeStripeInvoice({
+            id: invoiceId,
+            amount_paid_cents: 1900,
+            created_seconds: 1_780_272_000,
+            priceId,
+            subscriptionIdOrExpanded: subscriptionId,
+            metadata,
+            billingReason: 'subscription_create',
+          }),
+          stripe: {
+            subscriptions: {
+              retrieve: jest.fn(async () =>
+                makeStripeSubscription({
+                  id: subscriptionId,
+                  start_date_seconds: 1_780_272_000,
+                  metadata,
+                })
+              ),
+              cancel: jest.fn(),
+            },
+          } as unknown as Stripe,
+        })
+      ).rejects.toThrow('Could not confirm the authority change');
+      await expect(
+        db.query.kilo_pass_subscriptions.findFirst({
+          where: eq(kilo_pass_subscriptions.stripe_subscription_id, subscriptionId),
+        })
+      ).resolves.toMatchObject({ status: 'canceled' });
+      await expect(
+        db.query.kilo_pass_audit_log.findFirst({
+          where: and(
+            eq(kilo_pass_audit_log.stripe_event_id, eventId),
+            eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.DuplicateCardSubscriptionCanceled)
+          ),
+        })
+      ).resolves.toBeDefined();
+      const after = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(after?.blocked_reason).toBeNull();
+    } finally {
+      flags.restore();
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id));
+    }
+  });
 
   test('duplicate-card cancellation closes an existing open pause event', async () => {
     const { handleKiloPassInvoicePaid } =

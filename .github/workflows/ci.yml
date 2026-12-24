@@ -89,6 +89,7 @@ jobs:
             fi
           fi
           have_depth2() {
+            if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then return 1; fi
             git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1 || return 1
             for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
               git -C "$CACHE" rev-list --objects --no-walk "$p" >/dev/null 2>&1 || return 1

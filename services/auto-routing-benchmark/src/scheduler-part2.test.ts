@@ -994,5 +994,4 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(storedChunk(sqlite, claim.id).attempts).toBe(1);
     expect(retryStarts()).toEqual(before);
   });
-
 });

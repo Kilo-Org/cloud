@@ -754,5 +754,4 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(await claimMany(db, config, 1, 'while-deferred', NOW + 59_000)).toEqual([]);
     expect(await startChunk(db, head.id, head.token, NOW + 60_000)).toBe(false);
   });
-
 });

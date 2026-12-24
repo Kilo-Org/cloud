@@ -2660,14 +2660,12 @@ test('the typecheck script caps the native compiler threads per workspace', () =
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // two shards and the node suite in one row.
-  const suites = ['mint', 'rest-1', 'rest-2', 'node'];
+  // four shards and the node suite in two shards.
+  const suites = ['mint', 'rest-1', 'rest-2', 'rest-3', 'rest-4', 'node-1', 'node-2'];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
   assert.doesNotMatch(matrix.run, /suite:"mint-/, 'the per-file mint partitions are gone');
-  assert.doesNotMatch(matrix.run, /suite:"rest-[34]"/, 'the extra rest shards are gone');
-  assert.doesNotMatch(matrix.run, /suite:"node-/, 'the extra node shards are gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',

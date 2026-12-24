@@ -958,5 +958,4 @@ describe('scheduler (production migrations and real SQLite)', () => {
     await deferChunk(db, active.id, active.token, NOW, true);
     expect(storedChunk(sqlite, active.id)).toMatchObject({ status: 'active', token: active.token });
   });
-
 });

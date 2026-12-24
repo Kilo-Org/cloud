@@ -493,6 +493,7 @@ function ignoredTestConfigRanges(text) {
 }
 
 export function relativeReferences(dirs) {
+  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
   let out = '';
   try {
     out = git(
@@ -500,16 +501,17 @@ export function relativeReferences(dirs) {
       '-I',
       '-l',
       '-z',
-      '-E',
-      `['"](\\.\\./)+[^'"\`$ ]*['"]`,
+      '-F',
+      '../',
       '--',
-      ...dirs.flatMap(dir => SOURCE_GLOBS.map(ext => `${dir}/*.${ext}`))
+      ...SOURCE_GLOBS.map(ext => `*.${ext}`)
     );
   } catch (error) {
     if (error.status !== 1) throw error;
   }
   const references = [];
   for (const file of out.split('\0').filter(Boolean)) {
+    if (!ownerSorted(sortedDirs, file)) continue;
     const text = readFileSync(file, 'utf8');
     const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
     for (const match of text.matchAll(/['"]((?:\.\.\/)+[^'"`$ \n]*)['"]/g)) {

@@ -1,11 +1,15 @@
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import {
+  isKiloPassSubscriptionEndedStatus,
+  isTerminalOrganizationSeatPurchaseStatus,
+} from '@kilocode/app-shared/commerce';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { formatKiloClawPlanPrice } from '@/app/(app)/claw/components/billing/billing-types';
 import { isMonthlyCodingPlan } from '@/lib/coding-plans/pricing';
 
 export function isKiloPassTerminal(status: string): boolean {
-  return status === 'canceled' || status === 'incomplete_expired';
+  return isKiloPassSubscriptionEndedStatus(status);
 }
 
 export function isKiloclawTerminal(status: string): boolean {
@@ -113,7 +117,7 @@ export function getKiloclawStatusNote(params: { activationState?: string | null 
 }
 
 export function isSeatsTerminal(status: string): boolean {
-  return status === 'ended' || status === 'canceled';
+  return isTerminalOrganizationSeatPurchaseStatus(status);
 }
 
 export function isWarningStatus(status: string): boolean {

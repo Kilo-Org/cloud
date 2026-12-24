@@ -11,13 +11,21 @@ type CapturedSelection = Record<string, unknown>;
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
+  const whereConditions: unknown[] = [];
+  const joinConditions: unknown[] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
-        innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        innerJoin: jest.fn((_table: unknown, condition: unknown) => {
+          joinConditions.push(condition);
+          return branch;
+        }),
+        where: jest.fn((condition: unknown) => {
+          whereConditions.push(condition);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +36,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, orderByCalls, whereConditions, joinConditions };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -62,6 +70,31 @@ describe('loadEffectiveMembershipRowsForUser', () => {
     for (const row of rows) {
       expect(row).not.toHaveProperty('sourceOrder');
     }
+  });
+
+  it('applies the active service-account predicate to direct and inherited branches', async () => {
+    const { reader, whereConditions, joinConditions } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRowsForUser('user-1', reader as never);
+
+    const dialect = new PgDialect();
+    const directWhere = dialect.sqlToQuery(whereConditions[0] as SQL);
+    const inheritedJoin = dialect.sqlToQuery(joinConditions[2] as SQL);
+    for (const query of [directWhere, inheritedJoin]) {
+      expect(query.sql).toContain('NOT EXISTS (');
+      expect(query.sql).toContain(
+        '"organization_service_accounts" AS "active_membership_service_account"'
+      );
+      expect(query.sql).toContain(`"active_membership_service_account"."status" <> 'active'`);
+    }
+    expect(directWhere.sql).toContain(
+      '"active_membership_service_account"."kilo_user_id" = ' +
+        '"organization_memberships"."kilo_user_id"'
+    );
+    expect(inheritedJoin.sql).toContain(
+      '"active_membership_service_account"."kilo_user_id" = ' +
+        '"organization_memberships"."kilo_user_id"'
+    );
   });
 });
 

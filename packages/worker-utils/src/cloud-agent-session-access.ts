@@ -13,6 +13,7 @@ import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
+  activeServiceAccountMembershipCondition,
   organizationMembershipJoinCondition,
   parentOrganizationJoinCondition,
   parentOrganizationMembershipJoinCondition,
@@ -473,7 +474,8 @@ export async function queryAccessibleCloudAgentSessions(
       organization_memberships,
       and(
         eq(organization_memberships.organization_id, cli_sessions_v2.organization_id),
-        eq(organization_memberships.kilo_user_id, cli_sessions_v2.kilo_user_id)
+        eq(organization_memberships.kilo_user_id, cli_sessions_v2.kilo_user_id),
+        activeServiceAccountMembershipCondition(organization_memberships)
       )
     )
     .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))

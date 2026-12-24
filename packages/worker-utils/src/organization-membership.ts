@@ -4,7 +4,11 @@ import {
   ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -29,6 +33,10 @@ export const parentOrganizationMembershipsTable = alias(
  * `@kilocode/db/schema` tables, so the policy has one definition.
  */
 const activeMemberMembership = alias(organization_memberships, 'active_member_membership');
+const activeMembershipServiceAccount = alias(
+  organization_service_accounts,
+  'active_membership_service_account'
+);
 const activeMemberOrganization = alias(organizations, 'active_member_organization');
 const activeTargetOrganization = alias(organizations, 'active_target_organization');
 const activeParentOrganization = alias(organizations, 'active_parent_organization');
@@ -51,6 +59,28 @@ export function liveOrganizationCondition(organization: OrganizationColumns): SQ
   return isNull(organization.deleted_at);
 }
 
+/**
+ * A membership row belonging to an organization service account is only valid
+ * while that service account is active, not soft-deleted, and scoped to the
+ * same organization. Human users and non-service-account bots have no row and
+ * therefore pass unchanged. Uses a dedicated alias and a literal status so it
+ * never collides with outer service-account joins or changes bind numbering.
+ */
+export function activeServiceAccountMembershipCondition(
+  membership: Pick<OrganizationMembershipColumns, 'organization_id' | 'kilo_user_id'>
+): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1
+    FROM ${organization_service_accounts} AS ${activeMembershipServiceAccount}
+    WHERE ${activeMembershipServiceAccount.kilo_user_id} = ${membership.kilo_user_id}
+      AND (
+        ${activeMembershipServiceAccount.status} <> 'active'
+        OR ${activeMembershipServiceAccount.deleted_at} IS NOT NULL
+        OR ${activeMembershipServiceAccount.organization_id} <> ${membership.organization_id}
+      )
+  )`;
+}
+
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
@@ -60,7 +90,8 @@ function membershipCondition(
   return (
     and(
       eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId)
+      eq(membership.kilo_user_id, kiloUserId),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }
@@ -86,7 +117,8 @@ export function inheritedParentMembershipJoinCondition(
     and(
       eq(membership.organization_id, targetOrganization.parent_organization_id),
       eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES)
+      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
+      activeServiceAccountMembershipCondition(membership)
     ) ?? sql`false`
   );
 }

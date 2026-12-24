@@ -204,7 +204,12 @@ function classifyUnauthorized(): Promise<GlanceableApproveResult> {
  * still waiting, and the next tap has to answer that same session.
  */
 export async function runGlanceableApprove(
-  options: { now?: () => number; target?: GlanceableApproveTarget } = {}
+  options: {
+    now?: () => number;
+    target?: GlanceableApproveTarget;
+    aggregateTarget?: { kiloSessionId: string; permissionId: string };
+    onAggregateMismatch?: () => void;
+  } = {}
 ): Promise<GlanceableApproveResult> {
   // Biometric App Lock runs outside the mounted app tree on the Live Activity
   // and Live Update paths, so approve must refuse in place and let the app
@@ -244,6 +249,17 @@ export async function runGlanceableApprove(
     return result;
   }
   const ask = await readWaitingAsk();
+  if (options.aggregateTarget !== undefined) {
+    const target = options.aggregateTarget;
+    if (
+      ask === null ||
+      ask.kiloSessionId !== target.kiloSessionId ||
+      ask.boundPermissionId !== target.permissionId
+    ) {
+      options.onAggregateMismatch?.();
+      return { kind: 'gone', replaced: true };
+    }
+  }
   if (ask?.status !== 'permission' || !ask.isCloudAgent) {
     return { kind: 'none' };
   }

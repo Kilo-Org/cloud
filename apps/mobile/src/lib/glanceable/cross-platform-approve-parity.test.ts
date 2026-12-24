@@ -167,7 +167,11 @@ const PLATFORMS: readonly PlatformHarness[] = [
   {
     platform: 'android',
     press: async () => {
-      await handleApproveTask();
+      await handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'ses_1',
+        permission_id: 'perm_1',
+      });
     },
     notice: mocks.androidNotice,
     render: mocks.androidRender,

@@ -51,6 +51,7 @@ export function cardFor(snapshot: GlanceableAgentsSnapshot, terminalText?: strin
         )
       : terminalNotificationContent(terminalText);
   const actions = buildNotificationActions(getWaitingAsk(), translate);
+  const offersApprove = terminalText === undefined && !action.approving;
   return {
     title: content.title,
     text: content.text,
@@ -62,7 +63,9 @@ export function cardFor(snapshot: GlanceableAgentsSnapshot, terminalText?: strin
     // A terminal card has nothing to answer, even if a background delivery left
     // an ask recorded, and an answer in flight cannot be sent twice. Open
     // remains the route back; Approve disappears.
-    approveLabel: terminalText === undefined && !action.approving ? actions.approveLabel : null,
+    approveLabel: offersApprove ? actions.approveLabel : null,
+    approveSessionId: offersApprove ? actions.approveSessionId : null,
+    approvePermissionId: offersApprove ? actions.approvePermissionId : null,
     newAgentLabel: content.offersNewAgent ? translate('glanceable.newAgent') : null,
     newAgentUrl: LAUNCHER_NEW_AGENT_URL,
   };

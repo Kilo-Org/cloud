@@ -564,6 +564,59 @@ describe('canonical background browser runtime dependencies', () => {
 });
 
 describe('the cached browser runtime', () => {
+  it('does not resolve a caller dispose until the hold has flushed', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([[60, { id: 60, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const closed: string[] = [];
+    const flush = Promise.withResolvers<void>();
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: (session: string) => {
+        closed.push(session);
+      },
+      drain: () => [],
+      flush: () => flush.promise,
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'no_sign' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const agentCaller = {
+      controllerId: 'controller-1',
+      kind: 'agent',
+      sessionHandle: 'session-1',
+    } as const;
+
+    let settled = false;
+    const pending = (async () => {
+      const response = await handleTabDebuggerRequest({
+        debuggerApi,
+        downloadHold: hold,
+        request: { caller: agentCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      settled = true;
+
+      return response;
+    })();
+
+    await Promise.resolve();
+    expect(closed).toStrictEqual(['session-1']);
+    expect(settled).toBe(false);
+
+    flush.resolve();
+    const response = await pending;
+
+    expect(settled).toBe(true);
+    expect(response).toMatchObject({ ok: true, type: DISPOSE_BROWSER_CALLER_MESSAGE });
+  });
+
   /**
    * The defect this covers: the panel path built the runtime without the hold, and the runtime cache is keyed by the
    * tabs API alone. The agent bridge then reused that runtime for the rest of the worker's life, with no hold: every

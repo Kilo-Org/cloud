@@ -109,7 +109,10 @@ const readHoldRecord = (page: Page): Promise<unknown> =>
  * every write of the session has already landed, so the assertions read one whole record
  * rather than one caught mid-write.
  */
-const settledHoldRecord = async (page: Page): Promise<unknown> => {
+const settledHoldRecord = async (
+  page: Page,
+  settled: (value: unknown) => boolean = () => true
+): Promise<unknown> => {
   const read = async (): Promise<string> => JSON.stringify(await readHoldRecord(page));
   let previous = await read();
 
@@ -121,7 +124,11 @@ const settledHoldRecord = async (page: Page): Promise<unknown> => {
     const next = await read();
 
     if (next === previous) {
-      return JSON.parse(previous) as unknown;
+      const value = JSON.parse(previous) as unknown;
+
+      if (settled(value)) {
+        return value;
+      }
     }
 
     previous = next;
@@ -225,13 +232,19 @@ test('a session whose browser caller was disposed keeps no tab or approval of it
 
     expect(token).not.toBe('');
 
-    const beforeDispose = await settledHoldRecord(sidePanel);
+    const beforeDispose = await settledHoldRecord(
+      sidePanel,
+      record => holdRecordOf(record)[session.sessionHandle] !== undefined
+    );
 
     // 2. The session's browser caller is disposed, which ends the session's downloads: the
     // Record holds nothing for it from here on. The tab group stays, so the next call is admitted.
     const released = await disposeBrowserCaller(sidePanel, session);
 
-    const afterDispose = await settledHoldRecord(sidePanel);
+    const afterDispose = await settledHoldRecord(
+      sidePanel,
+      record => holdRecordOf(record)[session.sessionHandle] === undefined
+    );
 
     // The dispose reached the session the guarded call ran in, and the record holds nothing for
     // It from here on. Its `released` count is the leases the caller still held, and a call gives

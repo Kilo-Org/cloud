@@ -190,6 +190,7 @@ interface FakeStorage {
   /** The session names the last written record holds: what a restart would restore. */
   readonly recordKeys: () => string[];
   readonly release: () => void;
+  readonly releaseWrites: () => void;
   readonly setItem: (key: string, value: unknown) => Promise<void>;
   readonly store: () => unknown;
   /** How many times the record was written: the deterministic measure of storage work. */
@@ -199,14 +200,17 @@ interface FakeStorage {
 /** A `storage.session` stand-in: one value per key, and optionally a deferred read for the hydration race. */
 const makeStorage = ({
   deferred = false,
+  deferredWrites = false,
   initial,
 }: {
   readonly deferred?: boolean;
+  readonly deferredWrites?: boolean;
   readonly initial?: unknown;
 }): FakeStorage => {
   const keys: string[] = [];
   const values = new Map<string, unknown>();
   const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise: writeGate, resolve: releaseWrites } = Promise.withResolvers<void>();
   let writes = 0;
 
   if (initial !== undefined) {
@@ -236,9 +240,16 @@ const makeStorage = ({
     release: (): void => {
       resolve();
     },
+    releaseWrites,
     setItem: async (key: string, value: unknown): Promise<void> => {
       writes += 1;
-      values.set(key, value);
+      const snapshot = structuredClone(value);
+
+      if (deferredWrites) {
+        await writeGate;
+      }
+
+      values.set(key, snapshot);
     },
     store: (): unknown => values.get(DOWNLOAD_HOLD_STATE_KEY),
     writeCount: (): number => writes,
@@ -1283,6 +1294,40 @@ describe('the recorded state', () => {
     expect(downloads.order).toStrictEqual(['suggest']);
   });
 
+  it('flushes queued mirror writes so a close deletion lands and is not replaced', async () => {
+    const storage = makeStorage({ deferredWrites: true });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The first write holds at setItem, so later mutations queue behind it rather than racing it.
+    expect(storage.writeCount()).toBe(1);
+
+    hold.closeSession('session-1');
+
+    let flushed = false;
+    const flushing = (async (): Promise<void> => {
+      await hold.flush?.();
+      flushed = true;
+    })();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flushed).toBe(false);
+    expect(storage.writeCount()).toBe(1);
+
+    storage.releaseWrites();
+    await flushing;
+
+    expect(flushed).toBe(true);
+    expect(storage.writeCount()).toBe(3);
+    expect(storage.recordKeys()).toStrictEqual([]);
+  });
+
   it('lets a detach during the read win over a queued registration', async () => {
     const storage = makeStorage({ deferred: true, initial: {} });
     const downloads = makeDownloads();
@@ -1350,6 +1395,8 @@ describe('the recorded state', () => {
       })
     ).toBe(false);
     expect(firstHold.needOf('session-1')?.kind).toBe('spent');
+    // The queued mirror write lands before the restarted worker reads the record.
+    await vi.advanceTimersByTimeAsync(0);
 
     const second = makeDownloads();
     const secondHold = startChrome(second, storage);

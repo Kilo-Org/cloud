@@ -155,9 +155,21 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           inFlightInvalidations.set(token, active);
         }
         active.add(pending.promise);
+        const clearUnconfirmed = () => {
+          const current = rejectedTokens.get(token);
+          if (
+            myRecord !== undefined &&
+            current === myRecord &&
+            !myRecord.confirmedDrop &&
+            !inFlightInvalidations.has(token)
+          ) {
+            rejectedTokens.delete(token);
+          }
+        };
         // Evict this tracking entry if `sourceInvalidate` hangs past the attempt deadline.
         const release = () => {
           removeInFlight(token, pending.promise);
+          clearUnconfirmed();
           pending.resolve();
         };
         const expiry = clearableTimeout(deadline - Date.now());
@@ -166,18 +178,22 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           const dropped = await sourceInvalidate.call(identity, token);
           const current = rejectedTokens.get(token);
           if (dropped) {
-            if (current !== undefined) current.confirmedDrop = true;
-          } else if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
+            if (current !== undefined) {
+              current.confirmedDrop = true;
+            } else if (myRecord !== undefined) {
+              rejectedTokens.set(token, {
+                generation: myRecord.generation,
+                confirmedDrop: true,
+              });
+            }
+          } else {
             removeInFlight(token, pending.promise);
-            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
+            clearUnconfirmed();
           }
           return dropped;
         } catch (cause) {
-          const current = rejectedTokens.get(token);
-          if (myRecord !== undefined && current === myRecord && !myRecord.confirmedDrop) {
-            removeInFlight(token, pending.promise);
-            if (!inFlightInvalidations.has(token)) rejectedTokens.delete(token);
-          }
+          removeInFlight(token, pending.promise);
+          clearUnconfirmed();
           throw cause;
         } finally {
           expiry.signal.removeEventListener('abort', release);

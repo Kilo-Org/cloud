@@ -10,6 +10,7 @@ import {
   parentRemotePath,
   previewKindOf,
   resolveHomeDirectory,
+  sanitizeRemoteFileName,
   sortEntries,
 } from './paths';
 
@@ -46,6 +47,36 @@ describe('remote paths', () => {
   it('reads the file name of a remote path', () => {
     expect(fileNameOf('/home/user/report.csv')).toBe('report.csv');
     expect(fileNameOf('/home/user/')).toBe('user');
+  });
+});
+
+describe('picker file names', () => {
+  it('keeps only the last segment for either separator and drops control characters', () => {
+    expect(sanitizeRemoteFileName('../../.ssh/authorized_keys')).toBe('authorized_keys');
+    expect(sanitizeRemoteFileName(String.raw`..\..\.ssh\authorized_keys`)).toBe('authorized_keys');
+    expect(sanitizeRemoteFileName('/etc/cron.d/task')).toBe('task');
+    expect(sanitizeRemoteFileName('folder/sub/report.pdf')).toBe('report.pdf');
+    expect(sanitizeRemoteFileName('bad\nname\u0000.txt')).toBe('badname.txt');
+    expect(sanitizeRemoteFileName('bad\u007Fname.txt')).toBe('badname.txt');
+  });
+
+  it('refuses names that name no file', () => {
+    expect(sanitizeRemoteFileName('')).toBeNull();
+    expect(sanitizeRemoteFileName('   ')).toBeNull();
+    expect(sanitizeRemoteFileName('.')).toBeNull();
+    expect(sanitizeRemoteFileName('..')).toBeNull();
+    expect(sanitizeRemoteFileName('../..')).toBeNull();
+    expect(sanitizeRemoteFileName('/')).toBeNull();
+    expect(sanitizeRemoteFileName('\\')).toBeNull();
+    expect(sanitizeRemoteFileName('dir/')).toBeNull();
+    expect(sanitizeRemoteFileName('\n\u0000')).toBeNull();
+  });
+
+  it('leaves valid single-segment names unchanged', () => {
+    expect(sanitizeRemoteFileName('.env')).toBe('.env');
+    expect(sanitizeRemoteFileName('v1..v2.tar.gz')).toBe('v1..v2.tar.gz');
+    expect(sanitizeRemoteFileName('my report draft.pdf')).toBe('my report draft.pdf');
+    expect(sanitizeRemoteFileName('résumé 2026.pdf')).toBe('résumé 2026.pdf');
   });
 });
 

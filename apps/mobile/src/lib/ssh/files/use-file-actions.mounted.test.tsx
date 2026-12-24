@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { fakeFs } from './fake-file-system.test-helpers';
 import { MAX_IMAGE_PREVIEW_BYTES } from './paths';
+import { startUpload } from './transfers';
+import { pickDocuments } from './uploads';
 import { useFileActions } from './use-file-actions';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 
@@ -60,11 +62,13 @@ let actions: {
   openPreview: (entry: typeof image) => Promise<void>;
   closePreview: () => void;
   showPreview: (preview: FilePreview) => void;
+  pick: (source: 'files' | 'photos') => Promise<void>;
 } = {
   preview: null,
   openPreview: () => Promise.resolve(),
   closePreview: vi.fn<() => void>(),
   showPreview: vi.fn<(preview: FilePreview) => void>(),
+  pick: () => Promise.resolve(),
 };
 let mounted: ReactTestRenderer[] = [];
 function Probe() {
@@ -321,4 +325,15 @@ it('keeps a preview another mounted screen still shows', async () => {
   await mountProbe();
 
   expect(fakeFs.files.has(uri)).toBe(true);
+});
+
+it('sanitizes picker names before joining them onto the remote directory', async () => {
+  await mountProbe();
+  vi.mocked(pickDocuments).mockResolvedValue([
+    { uri: 'file:///a', name: '../../.ssh/authorized_keys' },
+  ]);
+  await act(() => actions.pick('files'));
+  expect(startUpload).toHaveBeenCalledWith(
+    expect.objectContaining({ remotePath: '/authorized_keys', name: 'authorized_keys' })
+  );
 });

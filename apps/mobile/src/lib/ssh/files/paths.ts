@@ -12,6 +12,28 @@ export function joinRemotePath(directory: string, name: string): string {
   return `${directory.replace(/\/+$/, '')}/${name}`;
 }
 
+/**
+ * A picker display name reduced to one safe remote file name, or null when it
+ * names no file at all. Control characters are dropped before the last path
+ * segment is taken, so neither separator style can address another directory.
+ */
+export function sanitizeRemoteFileName(name: string): string | null {
+  let withoutControl = '';
+  for (const char of name) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 32 && code !== 127) {
+      withoutControl += char;
+    }
+  }
+  const segments = withoutControl.split(/[\\/]/);
+  const segment = segments.at(-1) ?? '';
+  const trimmed = segment.trim();
+  if (trimmed === '' || trimmed === '.' || trimmed === '..') {
+    return null;
+  }
+  return segment;
+}
+
 /** The directory above `path`; the filesystem root is its own parent. */
 export function parentRemotePath(path: string): string {
   if (path === '/') {

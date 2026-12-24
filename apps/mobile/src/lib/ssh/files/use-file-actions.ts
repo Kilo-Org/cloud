@@ -11,7 +11,7 @@ import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
 import { PREVIEW_TOO_LARGE } from './error-copy';
-import { joinRemotePath, previewByteLimit, previewKindOf } from './paths';
+import { joinRemotePath, previewByteLimit, previewKindOf, sanitizeRemoteFileName } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
@@ -221,14 +221,20 @@ export function useFileActions({
     if (sftpId === null) {
       return;
     }
-    for (const asset of assets) {
-      startUpload({
-        sessionId,
-        sftpId,
-        localUri: asset.uri,
-        remotePath: joinRemotePath(path ?? '/', asset.name),
-        name: asset.name,
-      });
+    const uploads = assets.map(asset => ({ asset, name: sanitizeRemoteFileName(asset.name) }));
+    for (const { asset, name } of uploads) {
+      if (name !== null) {
+        startUpload({
+          sessionId,
+          sftpId,
+          localUri: asset.uri,
+          remotePath: joinRemotePath(path ?? '/', name),
+          name,
+        });
+      }
+    }
+    if (uploads.some(upload => upload.name === null)) {
+      toast.error(t('ssh.files.errors.local'));
     }
   }
 

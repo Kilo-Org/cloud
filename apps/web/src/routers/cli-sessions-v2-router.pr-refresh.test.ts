@@ -454,6 +454,47 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     expect(cliSessionsV2Router._def.procedures).toHaveProperty('refreshAssociatedPullRequest');
   });
 
+  it('verifies a batch with one session query and isolates a failed organization check', async () => {
+    const otherSessionId = 'ses_pr_refresh_other_123456789';
+    const recent = new Date().toISOString();
+    mockLimit.mockResolvedValueOnce([
+      makeCachedRow({
+        session: { pr_link_verified_at: VERIFIED_AT },
+        pr_last_synced_at: recent,
+      }),
+      makeCachedRow({
+        session: {
+          session_id: otherSessionId,
+          organization_id: ORGANIZATION_ID,
+          pr_link_verified_at: VERIFIED_AT,
+        },
+        pr_last_synced_at: recent,
+      }),
+    ]);
+    mockEnsureOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'Organization access denied' })
+    );
+
+    const result = await createCaller({ user }).refreshAssociatedPullRequests({
+      sessionIds: [SESSION_ID, otherSessionId],
+    });
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledTimes(1);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(result.results).toHaveLength(2);
+    expect(result.results[0]).toMatchObject({
+      sessionId: SESSION_ID,
+      associatedPr: { url: PR_URL, number: 7 },
+    });
+    expect(result.results[1]).toEqual({ sessionId: otherSessionId, associatedPr: null });
+  });
+
   it('returns NOT_FOUND before any authorization or GitHub work for a session the caller does not own', async () => {
     mockLimit.mockResolvedValueOnce([]);
 

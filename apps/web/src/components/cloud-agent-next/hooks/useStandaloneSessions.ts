@@ -18,6 +18,7 @@ import {
 } from './sidebar-queries';
 
 export const PR_LINK_ATTEMPT_HISTORY_LIMIT = 1000;
+export const PR_LINK_VERIFICATION_BATCH_LIMIT = 20;
 
 export function recordPrLinkVerificationAttempt(
   attempted: Map<string, string>,
@@ -56,6 +57,26 @@ export function nextPrLinkVerification(
       session.prLinkVerificationKey !== undefined &&
       attempted.get(session.session_id) !== session.prLinkVerificationKey
   );
+}
+
+export function nextPrLinkVerificationBatch<
+  T extends { session_id: string; prLinkVerificationKey?: string },
+>(
+  sessions: readonly T[],
+  attempted: ReadonlyMap<string, string>,
+  limit = PR_LINK_VERIFICATION_BATCH_LIMIT
+): T[] {
+  const candidates: T[] = [];
+  for (const session of sessions) {
+    if (
+      session.prLinkVerificationKey !== undefined &&
+      attempted.get(session.session_id) !== session.prLinkVerificationKey
+    ) {
+      candidates.push(session);
+      if (candidates.length >= limit) break;
+    }
+  }
+  return candidates;
 }
 
 export type SidebarSearchInput = {
@@ -134,25 +155,28 @@ export function useStandaloneSessions({
     refetchInterval: query => getSessionActivityRefetchInterval(query.state.data?.results ?? []),
   });
   const attempted = useRef(new Map<string, string>());
-  const { mutate: verifyPrLink, isPending } = useMutation({
-    ...trpc.cliSessionsV2.refreshAssociatedPullRequest.mutationOptions(),
+  const { mutate: verifyPrLinks, isPending } = useMutation({
+    ...trpc.cliSessionsV2.refreshAssociatedPullRequests.mutationOptions(),
     retry: shouldRetryPrLinkVerification,
     onSuccess: result => {
-      if (result.associatedPr) onPrChanged();
+      if (result.results.some(entry => entry.associatedPr)) onPrChanged();
     },
   });
   const rows = isSearchActive ? search.data?.results : list.data?.cliSessions;
   useEffect(() => {
     if (isPending || !rows) return;
-    const candidate = nextPrLinkVerification(rows, attempted.current);
-    if (!candidate?.prLinkVerificationKey) return;
-    recordPrLinkVerificationAttempt(
-      attempted.current,
-      candidate.session_id,
-      candidate.prLinkVerificationKey
-    );
-    verifyPrLink({ sessionId: candidate.session_id });
-  }, [isPending, rows, verifyPrLink]);
+    const candidates = nextPrLinkVerificationBatch(rows, attempted.current);
+    if (candidates.length === 0) return;
+    for (const candidate of candidates) {
+      if (candidate.prLinkVerificationKey === undefined) continue;
+      recordPrLinkVerificationAttempt(
+        attempted.current,
+        candidate.session_id,
+        candidate.prLinkVerificationKey
+      );
+    }
+    verifyPrLinks({ sessionIds: candidates.map(candidate => candidate.session_id) });
+  }, [isPending, rows, verifyPrLinks]);
   const standaloneSessions = useMemo(
     () =>
       list.data?.cliSessions.map(row => dbSessionToStoredSession(apiSessionToDbSession(row))) ?? [],

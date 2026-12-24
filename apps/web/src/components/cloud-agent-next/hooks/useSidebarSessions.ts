@@ -17,7 +17,9 @@ export * from './sidebar-session-model';
 export { groupSidebarWorkspaces, workspaceRowToSidebarDetails } from './sidebar-workspace-model';
 export {
   nextPrLinkVerification,
+  nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
+  PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
   shouldRetryPrLinkVerification,
 } from './useStandaloneSessions';

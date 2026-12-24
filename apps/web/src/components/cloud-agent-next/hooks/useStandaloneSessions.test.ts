@@ -3,7 +3,9 @@ import {
   getSessionActivityRefetchInterval,
   getStandaloneSessionRefetchInterval,
   nextPrLinkVerification,
+  nextPrLinkVerificationBatch,
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
+  PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
   shouldRetryPrLinkVerification,
 } from './useStandaloneSessions';
@@ -104,6 +106,18 @@ describe('PR verification', () => {
       nextPrLinkVerification([{ session_id: 'ses_1', prLinkVerificationKey: 'changed' }], attempts)
         ?.session_id
     ).toBe('ses_1');
+  });
+  it('batches unattempted sessions together and skips already-attempted keys', () => {
+    const attempts = new Map<string, string>([['ses_1', 'old']]);
+    const sessions = [
+      { session_id: 'ses_1', prLinkVerificationKey: 'old' },
+      { session_id: 'ses_2', prLinkVerificationKey: 'key-2' },
+      { session_id: 'ses_3', prLinkVerificationKey: 'key-3' },
+      { session_id: 'ses_4', prLinkVerificationKey: 'key-4' },
+    ];
+    const candidates = nextPrLinkVerificationBatch(sessions, attempts);
+    expect(candidates.map(session => session.session_id)).toEqual(['ses_2', 'ses_3', 'ses_4']);
+    expect(candidates.length).toBeLessThanOrEqual(PR_LINK_VERIFICATION_BATCH_LIMIT);
   });
   it('retries transport failures only once', () => {
     const error = TRPCClientError.from(new TypeError('Failed to fetch'));

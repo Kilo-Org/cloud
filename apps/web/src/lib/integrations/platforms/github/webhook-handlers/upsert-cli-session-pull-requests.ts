@@ -45,7 +45,7 @@ export type PullRequestSessionEvidence = {
   headSha: string | null;
 };
 
-const UPSERT_ACTIONS: ReadonlySet<string> = new Set([
+export const PULL_REQUEST_UPSERT_ACTIONS: ReadonlySet<string> = new Set([
   GITHUB_ACTION.OPENED,
   GITHUB_ACTION.REOPENED,
   GITHUB_ACTION.EDITED,
@@ -301,7 +301,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
 ): Promise<number> {
   const { action, pull_request, repository } = payload;
 
-  if (!UPSERT_ACTIONS.has(action)) return 0;
+  if (!PULL_REQUEST_UPSERT_ACTIONS.has(action)) return 0;
 
   const branch = pull_request.head.ref;
   if (!branch) return 0;

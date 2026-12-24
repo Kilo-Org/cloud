@@ -148,8 +148,9 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   });
   runAsyncClear(clearRecentPrsBestEffort());
   // Native SSH connections can outlive a JavaScript runtime on Android via the
-  // foreground service; a signed-out launch must disconnect any survivors.
-  runClear(clearSshSessionsBestEffort);
+  // foreground service, and the persisted SQLCipher SSH tables hold the previous
+  // account's credentials; a signed-out launch must clear both.
+  runDurableClear(clearSshSessionsBestEffort, waitForSshClear);
 }
 
 /**
@@ -316,8 +317,9 @@ export function clearSessionScopedState(): void {
   // records.
   runDurableClear(clearScopeNames, waitForScopeNamesClear);
   // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
-  // biometric key unlock state, and native sockets belong to one authenticated
-  // account and must never survive sign-out or be adopted by the next user.
+  // biometric key unlock state, native sockets, and the persisted SQLCipher SSH
+  // tables belong to one authenticated account and must never survive sign-out
+  // or be adopted by the next user.
   runDurableClear(clearSshSessionsBestEffort, waitForSshClear);
 }
 

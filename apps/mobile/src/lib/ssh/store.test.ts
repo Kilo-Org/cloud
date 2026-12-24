@@ -1,12 +1,16 @@
+/* eslint-disable max-lines -- one suite owns the store queries and their account-boundary clear */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type SshDatabase } from './database';
+import { setProtectedDataAvailable } from '@/lib/protected-data';
+
+import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
 import { createSnippet, getSnippet, listSnippets } from './snippets';
+import { clearSshStore } from './store';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -18,12 +22,49 @@ const ids = vi.hoisted(() => {
   };
 });
 
+type RawSshClient = {
+  runSync: (source: string, params?: SqlValue[]) => void;
+  withTransactionSync: (task: () => void) => void;
+  isInTransactionSync: () => boolean;
+};
+
+const persistMock = vi.hoisted(() => ({
+  client: null as RawSshClient | null,
+  encryptedDatabase: vi.fn<() => Promise<RawSshClient | null>>(),
+}));
+
+const telemetryMock = vi.hoisted(() => ({ captureTelemetry: vi.fn() }));
+
 vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: persistMock.encryptedDatabase,
+}));
+vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
+
+function rawClient(
+  database: SshDatabase,
+  isInTransaction: () => boolean = () => false
+): RawSshClient {
+  return {
+    runSync: (source, params = []) => {
+      database.runSync(source, params);
+    },
+    withTransactionSync: task => {
+      database.withTransactionSync(task);
+    },
+    isInTransactionSync: isInTransaction,
+  };
+}
 
 let db: SshDatabase = createSshTestDatabase();
 
 beforeEach(() => {
   db = createSshTestDatabase();
+  persistMock.client = rawClient(db);
+  persistMock.encryptedDatabase.mockReset();
+  persistMock.encryptedDatabase.mockImplementation(() => Promise.resolve(persistMock.client));
+  telemetryMock.captureTelemetry.mockReset();
+  setProtectedDataAvailable(true);
 });
 
 /** Fixture casts cover the rejection paths, which deliberately pass values the input type forbids. */
@@ -58,6 +99,94 @@ describe('the connection', () => {
     expect(db.getAllSync<{ foreign_keys: number }>('PRAGMA foreign_keys', [])).toEqual([
       { foreign_keys: 1 },
     ]);
+  });
+});
+
+describe('account-boundary clear', () => {
+  function seedEverySshTable(): void {
+    const storedKey = key('persisted', { passphrase: 'secret-passphrase' });
+    const storedHost = host('persisted-host', {
+      password: 'secret-password',
+      keyId: storedKey.id,
+      authMethod: 'key',
+    });
+    trustHostKey(db, {
+      hostPattern: 'persisted.example.test',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:persisted',
+    });
+    createSnippet(db, {
+      label: 'persisted-snippet',
+      command: 'make deploy',
+      hostId: storedHost.id,
+    });
+    createForward(db, {
+      hostId: storedHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.test',
+      destinationPort: 5432,
+    });
+  }
+
+  it('deletes every persisted SSH table even while foreign keys are enforced', async () => {
+    seedEverySshTable();
+
+    await clearSshStore();
+
+    expect(listKeys(db)).toEqual([]);
+    expect(listHosts(db)).toEqual([]);
+    expect(listKnownHosts(db)).toEqual([]);
+    expect(listSnippets(db)).toEqual([]);
+    expect(listForwards(db)).toEqual([]);
+  });
+
+  it('waits for an open shared transaction before deleting', async () => {
+    seedEverySshTable();
+    let checks = 0;
+    persistMock.client = rawClient(db, () => {
+      checks += 1;
+      return checks < 3;
+    });
+
+    await clearSshStore();
+
+    expect(checks).toBeGreaterThanOrEqual(3);
+    expect(listKeys(db)).toEqual([]);
+    expect(listForwards(db)).toEqual([]);
+  });
+
+  it('returns promptly without opening the store while protected data is unavailable', async () => {
+    seedEverySshTable();
+    setProtectedDataAvailable(false);
+
+    await clearSshStore();
+
+    expect(persistMock.encryptedDatabase).not.toHaveBeenCalled();
+    expect(listKeys(db).map(row => row.label)).toEqual(['persisted']);
+    expect(listForwards(db)).toHaveLength(1);
+  });
+
+  it('reports a delete failure without rejecting', async () => {
+    const failure = new Error('database is locked');
+    persistMock.client = {
+      runSync: () => {
+        throw failure;
+      },
+      withTransactionSync: task => {
+        task();
+      },
+      isInTransactionSync: () => false,
+    };
+
+    await expect(clearSshStore()).resolves.toBeUndefined();
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-store' },
+    });
   });
 });
 

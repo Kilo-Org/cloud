@@ -9,6 +9,25 @@ const telemetryMock = vi.hoisted(() => ({
   captureTelemetry: vi.fn(),
 }));
 
+type RawSshClient = {
+  runSync: (source: string, params?: (string | number | null)[]) => void;
+  withTransactionSync: (task: () => void) => void;
+  isInTransactionSync: () => boolean;
+};
+
+const persistMock = vi.hoisted(() => {
+  const noopClient: RawSshClient = {
+    runSync: (_source, _params) => {
+      // Tests install a real database client before exercising the wipe.
+    },
+    withTransactionSync: (task: () => void) => {
+      task();
+    },
+    isInTransactionSync: () => false,
+  };
+  return { client: noopClient, noopClient };
+});
+
 const recentPrsMock = vi.hoisted(() => ({
   clearRecentPrs: vi.fn<() => Promise<void>>(),
 }));
@@ -84,6 +103,10 @@ vi.mock('expo-notifications', () => ({
 vi.mock('@/lib/ssh/native', () => ({
   sshPackage: () => Promise.resolve(sshNativeMock),
   nativeErrorCode: () => null,
+}));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: () => Promise.resolve(persistMock.client),
 }));
 
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
@@ -163,6 +186,7 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
+import { createSshTestDatabase } from '@/lib/ssh/database.test-helpers';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
   clearSystemSearchIndexOnSignedOutLaunch,
@@ -395,6 +419,113 @@ async function flushMicrotasks(turns: number): Promise<void> {
   await flushMicrotasks(turns - 1);
 }
 
+type PersistedSshDatabase = ReturnType<typeof createSshTestDatabase>;
+
+function installPersistedSshDatabase(): PersistedSshDatabase {
+  const db = createSshTestDatabase();
+  persistMock.client = {
+    runSync: (source: string, params: (string | number | null)[] = []) => {
+      db.runSync(source, params);
+    },
+    withTransactionSync: (task: () => void) => {
+      db.withTransactionSync(task);
+    },
+    isInTransactionSync: () => false,
+  };
+  return db;
+}
+
+function seedPersistedSshRows(db: PersistedSshDatabase): void {
+  db.withTransactionSync(() => {
+    db.runSync(
+      `insert into ssh_keys (id, label, algorithm, source, private_key_openssh,
+         public_key_openssh, fingerprint_sha256, passphrase, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'persisted-key',
+        'laptop',
+        'ed25519',
+        'generated',
+        'secret-private-key',
+        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5',
+        'SHA256:persisted-key',
+        'secret-passphrase',
+        1,
+      ]
+    );
+    db.runSync(
+      `insert into ssh_hosts (id, label, hostname, port, username, auth_method, password,
+         key_id, jump_host_id, tmux_attach, tmux_session_name, sort_order,
+         created_at, updated_at, last_connected_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'persisted-host',
+        'prod',
+        'prod.example.test',
+        22,
+        'alice',
+        'key',
+        'secret-host-password',
+        'persisted-key',
+        null,
+        0,
+        null,
+        0,
+        1,
+        1,
+        null,
+      ]
+    );
+    db.runSync(
+      `insert into ssh_known_hosts (id, host_pattern, key_algorithm, public_key_base64,
+         fingerprint_sha256, added_at)
+       values (?, ?, ?, ?, ?, ?)`,
+      [
+        'persisted-known-host',
+        'prod.example.test',
+        'ssh-ed25519',
+        'AAAAC3NzaC1lZDI1NTE5',
+        'SHA256:persisted-host',
+        1,
+      ]
+    );
+    db.runSync(
+      `insert into ssh_snippets (id, label, command, append_newline, host_id,
+         sort_order, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['persisted-snippet', 'deploy', 'make deploy', 1, 'persisted-host', 0, 1, 1]
+    );
+    db.runSync(
+      `insert into ssh_forwards (id, host_id, direction, bind_host, bind_port,
+         destination_host, destination_port, auto_start, label)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'persisted-forward',
+        'persisted-host',
+        'local',
+        'bind.example.test',
+        8080,
+        'db.example.test',
+        5432,
+        0,
+        null,
+      ]
+    );
+  });
+}
+
+function persistedSshRowCount(db: PersistedSshDatabase): number {
+  const row = db.getAllSync<{ total: number }>(
+    `select (select count(*) from ssh_forwards)
+       + (select count(*) from ssh_snippets)
+       + (select count(*) from ssh_known_hosts)
+       + (select count(*) from ssh_hosts)
+       + (select count(*) from ssh_keys) as total`,
+    []
+  )[0];
+  return row?.total ?? 0;
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   clearHighlightCacheForTests();
@@ -440,6 +571,7 @@ beforeEach(async () => {
   takeCreatedKeyId();
   await clearSshSessionOwner();
   await waitForSshClear();
+  persistMock.client = persistMock.noopClient;
   vi.clearAllMocks();
 });
 
@@ -706,6 +838,17 @@ describe('clearSessionScopedState', () => {
       });
     });
   });
+
+  it('clears every persisted SQLCipher SSH table at the account boundary', async () => {
+    const persisted = installPersistedSshDatabase();
+    seedPersistedSshRows(persisted);
+    expect(persistedSshRowCount(persisted)).toBe(5);
+
+    clearSessionScopedState();
+    await waitForSessionScopedStateClears();
+
+    expect(persistedSshRowCount(persisted)).toBe(0);
+  });
 });
 
 describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
@@ -891,6 +1034,17 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
     expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+  });
+
+  it('clears every persisted SQLCipher SSH table on a signed-out launch', async () => {
+    const persisted = installPersistedSshDatabase();
+    seedPersistedSshRows(persisted);
+    expect(persistedSshRowCount(persisted)).toBe(5);
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+    await waitForSessionScopedStateClears();
+
+    expect(persistedSshRowCount(persisted)).toBe(0);
   });
 });
 

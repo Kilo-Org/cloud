@@ -5,6 +5,7 @@ import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
+import { clearSshStoreBestEffort } from '../store';
 import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
 import { clearTimer, live, openingNativeSessionIds } from './live';
@@ -81,6 +82,7 @@ export function clearSshSessions(): Promise<void> {
       forwardsTeardown,
       ownerTeardown,
       disconnectTrackedAndRegistry(tracked, openingIds),
+      clearSshStoreBestEffort(),
     ]);
   });
 }

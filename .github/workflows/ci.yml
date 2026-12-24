@@ -343,15 +343,31 @@ jobs:
                 (. + {suite:"mint", runner:$med}),
                 (. + {suite:"rest-1", runner:$med}),
                 (. + {suite:"rest-2", runner:$med}),
-                (. + {suite:"node", runner:$med})
+                (. + {suite:"rest-3", runner:$med}),
+                (. + {suite:"rest-4", runner:$med}),
+                (. + {suite:"node-1", runner:$med}),
+                (. + {suite:"node-2", runner:$med})
               elif $n == "cloudflare-uts" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
+                (. + {suite:"shard-3", runner:$med}),
+                (. + {suite:"shard-4", runner:$med}),
                 (. + {suite:"repo-script", runner:$med})
               elif $n == "auto-routing-benchmark" then
-                (. + {suite:"vitest", runner:$med}),
+                (. + {suite:"vitest-1", runner:$med}),
+                (. + {suite:"vitest-2", runner:$med}),
+                (. + {suite:"vitest-3", runner:$med}),
+                (. + {suite:"vitest-4", runner:$med}),
                 (. + {suite:"deploy", runner:$med}),
                 (. + {suite:"python", runner:$med})
+              elif $n == "kilo-chat" then
+                (. + {suite:"shard-1", runner:$med}),
+                (. + {suite:"shard-2", runner:$med}),
+                (. + {suite:"shard-3", runner:$med})
+              elif $n == "cloudflare-session-sync" then
+                (. + {suite:"shard-1", runner:$med}),
+                (. + {suite:"shard-2", runner:$med}),
+                (. + {suite:"scripts", runner:$med})
               elif ($heavy | index($n)) != null then
                 (. + {runner:$med})
               else
@@ -362,7 +378,7 @@ jobs:
                 and ((($affected.dirs // []) | index("services/sts")) == null)
                 and ((($affected.test_only_dirs // []) | index("services/sts")) != null)
                 and ((($affected.test_only_files // []) | map(select(startswith("services/sts/test/repo/"))) | length) > 0)
-              then .suite == "node"
+              then (.suite | startswith("node-"))
               elif .name == "cloudflare-uts"
                 and ((($affected.dirs // []) | index("services/uts")) == null)
                 and ((($affected.test_only_dirs // []) | index("services/uts")) != null)
@@ -2530,6 +2546,7 @@ jobs:
           matrix.workspace.name != 'cloudflare-uts' &&
           matrix.workspace.name != 'auto-routing-benchmark' &&
           matrix.workspace.name != 'kilo-chat' &&
+          matrix.workspace.name != 'cloudflare-session-sync' &&
           (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -2556,39 +2573,62 @@ jobs:
       - name: Run remaining STS tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
-          SHARD: ${{ matrix.workspace.suite == 'rest-1' && '1' || '2' }}
+          SUITE: ${{ matrix.workspace.suite }}
         run: |
-          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"
+          SHARD="${SUITE#rest-}"
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"
 
       - name: Run STS repo and runtime tests
-        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'node' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter cloudflare-sts run test:node
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#node-}"
+          pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
 
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
-          SHARD: ${{ matrix.workspace.suite == 'shard-1' && '1' || '2' }}
-        run: pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/2"
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/4"
 
       - name: Run UTS repo, script, and unit tests
         if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'
-        run: |
-          if jq -e '.scripts["test:unit"]' services/uts/package.json >/dev/null; then
-            pnpm --filter cloudflare-uts run test:unit
-          fi
-          pnpm --filter cloudflare-uts run test:repo && pnpm --filter cloudflare-uts run test:script
+        run: pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project unit --project repo --project script
 
       - name: Run auto-routing-benchmark vitest tests
-        if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'vitest' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter auto-routing-benchmark exec vitest run
+        if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#vitest-}"
+          pnpm --filter auto-routing-benchmark exec vitest run --shard="$SHARD/4"
 
       - name: Run auto-routing-benchmark deploy tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter auto-routing-benchmark run test:deploy
 
       - name: Run kilo-chat tests
-        if: matrix.workspace.name == 'kilo-chat' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter kilo-chat run test
+        if: matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter kilo-chat exec vitest run --shard="$SHARD/3"
+
+      - name: Run session-sync vitest shards
+        if: matrix.workspace.name == 'cloudflare-session-sync' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter cloudflare-session-sync exec vitest run --shard="$SHARD/2"
+
+      - name: Run session-sync script tests
+        if: matrix.workspace.name == 'cloudflare-session-sync' && matrix.workspace.suite == 'scripts' && steps.check_cache.outputs.cache-hit != 'true'
+        run: node --test services/session-sync/scripts/*.test.mjs
 
       - name: Cache auto-routing Python venv
         id: python_venv

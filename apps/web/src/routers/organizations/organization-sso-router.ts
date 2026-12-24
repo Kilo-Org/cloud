@@ -42,6 +42,7 @@ import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizati
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
 import {
   getWorkOsOrganizationByExternalId,
+  invalidateOrganizationSsoStatus,
   readOrganizationSsoStatus,
 } from '@/lib/organizations/sso-status';
 import {
@@ -222,6 +223,7 @@ export const organizationSsoRouter = createTRPCRouter({
         return created;
       };
       const createdOrg = await createProvider();
+      invalidateOrganizationSsoStatus(organizationId);
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller
@@ -357,6 +359,7 @@ export const organizationSsoRouter = createTRPCRouter({
 
       if (!workOSOrg) await recordLocalDeletion();
       invalidateAllSsoDiscoveryWorkosFallback();
+      invalidateOrganizationSsoStatus(organizationId);
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -557,6 +560,7 @@ export const organizationSsoRouter = createTRPCRouter({
 
       await withWebAuthorityWriter(apply);
       invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+      invalidateOrganizationSsoStatus(organizationId);
 
       return successResult({ message: 'SSO domain added successfully' });
     }),
@@ -626,6 +630,7 @@ export const organizationSsoRouter = createTRPCRouter({
 
       await withWebAuthorityWriter(apply);
       invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+      invalidateOrganizationSsoStatus(organizationId);
 
       return successResult({ message: 'SSO domain removed successfully' });
     }),

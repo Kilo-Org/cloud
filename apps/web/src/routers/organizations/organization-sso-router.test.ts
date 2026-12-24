@@ -46,6 +46,7 @@ import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
 } from '@/lib/organizations/workos-organization-link';
+import { invalidateOrganizationSsoStatus } from '@/lib/organizations/sso-status';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -229,6 +230,7 @@ describe('organization SSO router', () => {
     });
 
     beforeEach(() => {
+      invalidateOrganizationSsoStatus(organization.id);
       getOrganizationByExternalId.mockReset();
       listConnections.mockReset();
       listConnections.mockResolvedValue({ data: [{ id: 'connection_read' }] });
@@ -279,6 +281,10 @@ describe('organization SSO router', () => {
       expect(JSON.stringify(result)).not.toContain('cus_read_sso');
       expect(JSON.stringify(result)).not.toContain('domain-verification-token');
       expect(JSON.stringify(result)).not.toContain('sso-config-creator');
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_read',
+        limit: 1,
+      });
     });
 
     test('returns the provider configuration to an organization owner', async () => {
@@ -430,6 +436,57 @@ describe('organization SSO router', () => {
         hasConnection: true,
         domain: 'read-sso.test',
       });
+    });
+  });
+
+  describe('getConfig cache invalidation', () => {
+    const callers: User[] = [];
+
+    afterAll(async () => {
+      for (const user of callers) {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.kilo_user_id, user.id));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    test('re-reads WorkOS status after a local SSO domain mutation', async () => {
+      const domain = `cache-invalidate-${crypto.randomUUID()}.example.com`;
+      const owner = await insertTestUser({
+        google_user_email: `cache-invalidate-${crypto.randomUUID()}@${domain}`,
+        is_admin: true,
+      });
+      callers.push(owner);
+      const target = await createSsoOrganization(
+        'SSO Cache Invalidation Organization',
+        null,
+        false
+      );
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      invalidateOrganizationSsoStatus(target.id);
+      getOrganizationByExternalId.mockReset();
+      getOrganizationByExternalId.mockResolvedValue(null);
+      const caller = await createSessionCallerForUser(owner.id);
+
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+      await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
+
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
     });
   });
 

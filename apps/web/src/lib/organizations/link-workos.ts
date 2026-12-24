@@ -8,6 +8,7 @@ import {
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
+import { invalidateOrganizationSsoStatus } from '@/lib/organizations/sso-status';
 
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
@@ -130,6 +131,7 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const targetId = target.id.toLowerCase();
   const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
 
+  let affectedOrganizationIds: string[] = [];
   const previousExternalId = await withWebAuthorityWriter(async tx => {
     await lockOrganizationWorkosLink(tx, workosOrgId);
     const observed = (await workos.organizations.getOrganization(workosOrgId)).externalId;
@@ -220,8 +222,8 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
       .where(eq(organizations.id, targetId));
     // The move changes the SSO authority of every organization it empties and of the target, so
     // each one's organization authority version advances in this same transaction.
-    for (const id of [...new Set([...clearedIds, targetId])])
-      await advanceOrganizationAuthorityVersion(tx, id);
+    affectedOrganizationIds = [...new Set([...clearedIds, targetId])];
+    for (const id of affectedOrganizationIds) await advanceOrganizationAuthorityVersion(tx, id);
 
     // Exact equality: an uppercase externalId is repaired to the canonical id.
     if (observed !== targetId)
@@ -233,6 +235,7 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
     return observedId === targetId ? null : observedId;
   });
   invalidateAllSsoDiscoveryWorkosFallback();
+  for (const id of affectedOrganizationIds) invalidateOrganizationSsoStatus(id);
 
   return { id: workosOrgId, previousExternalId };
 }

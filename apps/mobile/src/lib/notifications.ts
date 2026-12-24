@@ -667,6 +667,11 @@ async function classifyGlanceableRefreshRefusal(
     return organizationId !== null ? 'lost_org' : 'privacy';
   }
   const facts = readTrpcRefusalFacts(error);
+  if (facts.code === 'NOT_FOUND') {
+    // A selected organization that was removed answers NOT_FOUND. That ends
+    // the organization scope instead of leaving its snapshot in place.
+    return organizationId !== null ? 'lost_org' : null;
+  }
   if (facts.code !== undefined) {
     return null;
   }

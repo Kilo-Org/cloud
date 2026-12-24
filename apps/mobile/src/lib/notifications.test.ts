@@ -2615,12 +2615,26 @@ describe('runGlanceableBackgroundRefresh', () => {
     ['a procedure-level 401', { data: { code: 'UNAUTHORIZED', httpStatus: 401 } }],
     ['a FORBIDDEN response', { data: { code: 'FORBIDDEN', httpStatus: 403 } }],
     ['a bare HTTP 403', { data: { httpStatus: 403 } }],
+    ['a NOT_FOUND response', { data: { code: 'NOT_FOUND', httpStatus: 404 } }],
+    ['a shaped NOT_FOUND response', { shape: { data: { code: 'NOT_FOUND', httpStatus: 404 } } }],
+    ['a code-only NOT_FOUND response', { data: { code: 'NOT_FOUND' } }],
   ])('blanks an organization scope as lost org on %s', async (_label, error) => {
     const { result, sink } = await refreshFailure(error, 'org-9');
 
     expect(result).toBe(SUCCESS);
     expect(isGlanceableOrgLost()).toBe(true);
     expect(sink.surface.widget).toMatchObject({ status: 'privacy', running: 0 });
+  });
+
+  it('leaves the last snapshot intact on an organization-less NOT_FOUND response', async () => {
+    const { result, sink } = await refreshFailure(
+      { data: { code: 'NOT_FOUND', httpStatus: 404 } },
+      null
+    );
+
+    expect(result).toBe(FAILED);
+    expect(sink.publish).not.toHaveBeenCalled();
+    expect(sink.startOrUpdate).not.toHaveBeenCalled();
   });
 
   it.each([

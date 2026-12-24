@@ -209,6 +209,48 @@ test('ignores content updates past the part limit and trims the transcript budge
   expect(trimmed.changed).toBeUndefined();
 });
 
+test('trims the oldest messages when deltas grow existing messages past the transcript budget', () => {
+  const answers = [1, 2, 3, 4, 5].map((index): NativeSnapshotMessage => ({
+    seq: index,
+    message: {
+      id: `msg_${index}`,
+      type: 'assistant',
+      time: { created: index },
+      content: [],
+    },
+  }));
+  let messages = answers;
+  const full = 'x'.repeat(2 * 1024 * 1024);
+  const partial = 'y'.repeat(1024 * 1024);
+  let seq = 10;
+  let trimmed = false;
+  for (const answer of answers) {
+    const assistantMessageID = answer.message.id;
+    for (let ordinal = 0; ordinal < 8; ordinal += 1) {
+      const before = messages.length;
+      const projection = projectNativeEvent(
+        messages,
+        frame(
+          'session.text.delta',
+          {
+            assistantMessageID,
+            ordinal,
+            delta: ordinal === 7 ? partial : full,
+          },
+          seq++
+        )
+      );
+      messages = projection.messages;
+      if (messages.length < before) {
+        trimmed = true;
+        expect(projection.changed).toBeUndefined();
+      }
+    }
+  }
+  expect(trimmed).toBe(true);
+  expect(messages.map(item => item.message.id)).toEqual(['msg_2', 'msg_3', 'msg_4', 'msg_5']);
+});
+
 test('drops content parts past the limit without reporting a gap', () => {
   const started = startAnswer([], 1)[0];
   if (!started) throw new Error('Expected an answer');

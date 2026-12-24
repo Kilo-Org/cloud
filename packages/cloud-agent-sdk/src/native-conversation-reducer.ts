@@ -1035,8 +1035,8 @@ export function projectNativeEvent(
     if (updated === item) return { messages, changed: [] };
     const replaced = mutable ? messages : messages.slice();
     replaced[index] = updated;
-    if (event.type !== 'session.message.content.updated')
-      return { messages: replaced, changed: [updated] };
+    const grew = (liveLengths.get(updated.message) ?? 0) > (liveLengths.get(item.message) ?? 0);
+    if (!grew) return { messages: replaced, changed: [updated] };
     const fitted = fitTranscript(replaced);
     if (fitted === replaced) return { messages: replaced, changed: [updated] };
     if (mutable) replaced.splice(0, replaced.length - fitted.length);

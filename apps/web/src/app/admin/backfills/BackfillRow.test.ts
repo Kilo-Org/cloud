@@ -225,9 +225,45 @@ it('keeps blacklisted domain counts on their own query and endpoint', async () =
 
   const options = mockUseQuery.mock.calls[0][0];
   expect(options.queryKey).toEqual(['block-blacklisted-domains-counts']);
+  const select = options.select as
+    | ((data: { unblocked: number }) => { unblocked: number })
+    | undefined;
+  if (!select) throw new Error('Expected a domain-row select function');
+  expect(select({ unblocked: 3 })).toEqual({ unblocked: 3 });
   jest.mocked(adminFetch).mockResolvedValue(new Response(JSON.stringify({ unblocked: 3 })));
   const queryFn = options.queryFn;
   if (typeof queryFn !== 'function') throw new Error('Expected a status query function');
   await queryFn({} as Parameters<typeof queryFn>[0]);
   expect(adminFetch).toHaveBeenCalledWith('/admin/api/backfills/block-blacklisted-domains');
+});
+
+it('invalidates the blacklisted domain counts query after a batch completes', async () => {
+  const invalidateQueries = jest.fn();
+  jest.mocked(useQueryClient).mockReturnValue({
+    invalidateQueries,
+  } as unknown as ReturnType<typeof useQueryClient>);
+  mockUseQuery.mockReturnValue({
+    data: { unblocked: 3 },
+    isLoading: false,
+    error: null,
+  } as ReturnType<typeof useQuery>);
+
+  renderToStaticMarkup(
+    React.createElement(BackfillRow, {
+      job: 'block-blacklisted-domains',
+      title: 'Blacklisted domains',
+      children: 'Block matching users.',
+    })
+  );
+
+  const mutationOptions = mockUseMutation.mock.calls[0][0];
+  if (!mutationOptions.onSuccess) throw new Error('Expected a mutation success handler');
+  const onSuccess = mutationOptions.onSuccess as unknown as (data: {
+    processed: number;
+    remaining: boolean;
+  }) => Promise<void>;
+  await onSuccess({ processed: 1, remaining: false });
+  expect(invalidateQueries).toHaveBeenCalledWith({
+    queryKey: ['block-blacklisted-domains-counts'],
+  });
 });

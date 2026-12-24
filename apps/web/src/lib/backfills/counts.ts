@@ -22,28 +22,23 @@ export type MissingBackfillJob = (typeof MISSING_BACKFILL_JOBS)[number];
 export type MissingBackfillCounts = Record<MissingBackfillJob, number>;
 
 export async function countMissingUserBackfills(): Promise<MissingBackfillCounts> {
-  const [result] = await db
-    .select({
-      normalizedEmail:
-        sql<number>`count(*) filter (where ${normalizedEmailBackfillCandidates})`.mapWith(Number),
-      emailDomain: sql<number>`count(*) filter (where ${emailDomainBackfillCandidates})`.mapWith(
-        Number
-      ),
-      blockedAt: sql<number>`count(*) filter (where ${blockedAtBackfillCandidates})`.mapWith(
-        Number
-      ),
-      blockedUserPepper:
-        sql<number>`count(*) filter (where ${blockedUserPepperBackfillCandidates})`.mapWith(Number),
-      safetyIdentifiers:
-        sql<number>`count(*) filter (where ${safetyIdentifierBackfillCandidates})`.mapWith(Number),
-    })
-    .from(kilocode_users);
+  // One round trip, but each count keeps its own WHERE predicate so the planner can use the
+  // matching sparse partial index on kilocode_users instead of scanning the whole table.
+  const { rows } = await db.execute(sql`
+    SELECT
+      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${normalizedEmailBackfillCandidates}) AS normalized_email,
+      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${emailDomainBackfillCandidates}) AS email_domain,
+      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${blockedAtBackfillCandidates}) AS blocked_at,
+      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${blockedUserPepperBackfillCandidates}) AS blocked_user_pepper,
+      (SELECT count(*)::int FROM ${kilocode_users} WHERE ${safetyIdentifierBackfillCandidates}) AS safety_identifiers
+  `);
+  const row = rows[0];
 
   return {
-    'normalized-email': result?.normalizedEmail ?? 0,
-    'email-domain': result?.emailDomain ?? 0,
-    'blocked-at': result?.blockedAt ?? 0,
-    'blocked-user-pepper': result?.blockedUserPepper ?? 0,
-    'safety-identifiers': result?.safetyIdentifiers ?? 0,
+    'normalized-email': Number(row?.normalized_email ?? 0),
+    'email-domain': Number(row?.email_domain ?? 0),
+    'blocked-at': Number(row?.blocked_at ?? 0),
+    'blocked-user-pepper': Number(row?.blocked_user_pepper ?? 0),
+    'safety-identifiers': Number(row?.safety_identifiers ?? 0),
   };
 }

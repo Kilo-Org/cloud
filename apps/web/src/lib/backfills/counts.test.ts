@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -57,10 +59,20 @@ it('computes all five missing counts in a single query over users', async () => 
     blocked_reason: createDeletionInProgressBlockedReason(),
   });
 
-  const selectSpy = jest.spyOn(db, 'select');
+  const executeSpy = jest.spyOn(db, 'execute');
   const counts = await countMissingUserBackfills();
 
-  expect(selectSpy).toHaveBeenCalledTimes(1);
+  expect(executeSpy).toHaveBeenCalledTimes(1);
+  const statement = executeSpy.mock.calls[0]?.[0];
+  expect(statement).toBeDefined();
+  const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
+  expect(text.match(/count\(\*\)::int/gi)).toHaveLength(5);
+  expect(text.match(/\bwhere\b/gi)).toHaveLength(5);
+  expect(text).toMatch(/"normalized_email"\s+is\s+null/i);
+  expect(text).toMatch(/"email_domain"\s+is\s+null/i);
+  expect(text).toMatch(/"blocked_at"\s+is\s+null/i);
+  expect(text).toMatch(/"api_token_pepper"\s+is\s+null/i);
+  expect(text).toMatch(/"openrouter_upstream_safety_identifier"\s+is\s+null/i);
   expect(counts).toEqual({
     'normalized-email': 1,
     'email-domain': 1,
@@ -69,7 +81,7 @@ it('computes all five missing counts in a single query over users', async () => 
     'safety-identifiers': 2,
   });
 
-  selectSpy.mockRestore();
+  executeSpy.mockRestore();
   expect(await countMissingNormalizedEmails()).toBe(counts['normalized-email']);
   expect(await countMissingEmailDomains()).toBe(counts['email-domain']);
   expect(await countMissingBlockedAt()).toBe(counts['blocked-at']);

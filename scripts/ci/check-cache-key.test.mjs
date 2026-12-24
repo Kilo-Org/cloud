@@ -199,7 +199,7 @@ test('group targets hash every workspace in the group', t => {
   const packagesOneArgs = argsFor('packages-1', 'typecheck');
   const packagesTwoArgs = argsFor('packages-2', 'typecheck');
   const packagesLintArgs = argsFor('packages', 'lint');
-  const servicesLintArgs = argsFor('services', 'lint');
+  const servicesLintArgs = argsFor('services-2', 'lint');
   const webLintArgs = argsFor('web', 'lint');
   const trpcLintArgs = argsFor('trpc', 'lint');
   const webBase = run(repo.root, webArgs).key;
@@ -294,9 +294,9 @@ test('group targets hash every workspace in the group', t => {
     'packages lint excludes service workspaces'
   );
   assert.equal(
-    run(repo.root, argsFor('services', 'lint', ['--dirs', '["packages/peer"]'])).cacheable,
+    run(repo.root, argsFor('services-2', 'lint', ['--dirs', '["packages/peer"]'])).cacheable,
     'false',
-    'services lint excludes package workspaces'
+    'services-2 lint excludes package workspaces'
   );
 
   repo.write('packages/peer/src/shared.ts', 'export const peer = 5;\n');

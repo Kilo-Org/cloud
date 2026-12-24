@@ -33,7 +33,7 @@ PATH="node_modules/.bin:$PATH"
 script_dir=$(cd "$(dirname "$0")" && pwd)
 group=""
 case "${1:-}" in
-  --group) group="${2:?--group needs trpc, web, packages or services}" ;;
+  --group) group="${2:?--group needs trpc, web, packages, services-1, services-2 or services}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -54,6 +54,8 @@ in_group() {
     web) [[ "$1" == apps/web ]] ;;
     packages) [[ "$1" != apps/web && "$1" != apps/mobile && "$1" != apps/extension && "$1" != services/* ]] ;;
     services) [[ "$1" == services/* ]] ;;
+    services-1) [[ "$1" == services/* && "$1" < services/h ]] ;;
+    services-2) [[ "$1" == services/* && ! "$1" < services/h ]] ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;
   esac
 }

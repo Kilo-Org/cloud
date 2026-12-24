@@ -2670,8 +2670,8 @@ test('the typecheck script caps the native compiler threads per workspace', () =
   assert.match(source, /export GOMAXPROCS=2/, 'tsgo must not spawn a thread per host CPU');
   assert.match(
     source,
-    /--workspace-concurrency=4/,
-    'four workspace compilers fit an 8-vCPU runner'
+    /--workspace-concurrency="\$\{TYPECHECK_WORKSPACE_CONCURRENCY:-4\}"/,
+    'defaults to four workspace compilers on an 8-vCPU runner and scales via env on 16-vCPU runners'
   );
   assert.doesNotMatch(source, /--workspace-concurrency=8/);
 });
@@ -3533,12 +3533,12 @@ test('the lint groups cover every workspace exactly once', () => {
     assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
   }
   assert.deepEqual(
-    [...byGroup.get('services')].sort(),
+    [...byGroup.get('services-1'), ...byGroup.get('services-2')].sort(),
     workspaces
       .map(({ dir }) => dir)
       .filter(dir => dir.startsWith('services/'))
       .sort(),
-    'the services group covers every workspace under services/'
+    'the services-1 and services-2 groups cover every workspace under services/'
   );
   assert.ok(
     byGroup

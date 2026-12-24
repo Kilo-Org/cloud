@@ -406,16 +406,27 @@ describe('classifyInRegion', () => {
     }
   );
 
-  it.each([{}, { cost: '0' }, { cost: '' }, { marketCost: 'NaN' }, { cost: 0.1 }])(
-    'reports an unknown cost instead of zero for %j',
-    async gateway => {
-      mockFetch(vercelResponse(gateway));
-      await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
-        failureStage: 'invalid_response',
-        cost: null,
-      });
-    }
-  );
+  it('uses the market cost when the other cost is malformed', async () => {
+    mockFetch(vercelResponse({ cost: 'n/a', marketCost: '0.00001' }));
+    await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+      cost: 0.00001,
+    });
+  });
+
+  it.each([
+    {},
+    { marketCost: '1e999' },
+    { cost: '0' },
+    { cost: '' },
+    { marketCost: 'NaN' },
+    { cost: 0.1 },
+  ])('reports an unknown cost instead of zero for %j', async gateway => {
+    mockFetch(vercelResponse(gateway));
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: null,
+    });
+  });
 
   it('keeps the billed cost of an answer it cannot use', async () => {
     mockFetch(

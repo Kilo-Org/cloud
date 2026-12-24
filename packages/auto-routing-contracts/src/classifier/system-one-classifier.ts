@@ -239,7 +239,10 @@ const OpenRouterBillingSchema = z
 const vercelUsd = z
   .string()
   .regex(/^\d+(\.\d+)?(e[+-]?\d+)?$/i)
-  .transform(Number);
+  .transform(Number)
+  .refine(Number.isFinite)
+  .optional()
+  .catch(undefined);
 
 // Vercel serves some requests on a provider key stored in Kilo's Vercel team. It then reports
 // `cost: "0"` and the price only as `marketCost`, so a zero `cost` alone is not a known cost.
@@ -247,8 +250,8 @@ const VercelBillingSchema = z
   .object({
     provider_metadata: z.object({
       gateway: z.object({
-        cost: vercelUsd.optional(),
-        marketCost: vercelUsd.optional(),
+        cost: vercelUsd,
+        marketCost: vercelUsd,
         routing: z
           .object({ finalProvider: z.string().min(1) })
           .optional()

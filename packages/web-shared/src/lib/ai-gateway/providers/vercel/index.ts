@@ -399,7 +399,7 @@ function endpointsAdmitRegion(
 }
 
 /**
- * Where Vercel serves a System One model pinned to the region: the model's Vercel ID and the
+ * Where Vercel serves a resolved (non-alias) System One model pinned to the region: the model's Vercel ID and the
  * providers the settings admit, and whether that is unknown because the metadata is unavailable.
  */
 export async function getRegionalSystemOneRoute(
@@ -407,10 +407,8 @@ export async function getRegionalSystemOneRoute(
   provider: RegionRoutingSettings,
   region: OrganizationDataRegion
 ): Promise<{ vercelModelId: string; providers: string[]; coldDefault: boolean }> {
-  const [vercelModelId, overrides] = await Promise.all([
-    mapModelIdToVercel(modelId),
-    readCachedWithSource(getVercelModelIdOverrides),
-  ]);
+  const overrides = await readCachedWithSource(getVercelModelIdOverrides);
+  const vercelModelId = mapResolvedModelIdToVercel(modelId, overrides.value);
   const { endpoints, coldDefault } = await getCachedVercelModelEndpointsForModelWithSource(
     vercelModelId,
     'evaluation'

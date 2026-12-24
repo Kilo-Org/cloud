@@ -8,12 +8,8 @@
 
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 
-import { getAppLockStatus } from '@/lib/app-lock-state';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { i18n } from '@/i18n';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 import {
   appActionHref,
@@ -21,6 +17,7 @@ import {
   type AppActionResult,
   parseAppActionPayload,
 } from './app-action-contract';
+import { appLockedRefusal, isStartAgentBlockedByAppLock } from './app-lock-guard';
 import { setPendingAppAction } from './pending-app-action';
 import { preflightStartAgent } from './start-agent-preflight';
 
@@ -69,34 +66,6 @@ const defaultDeps: AppActionDispatcherDeps = {
     return startAgent(input);
   },
 };
-
-/**
- * Whether the stored lock switch blocks a run while the preference is still
- * loading.
- *
- * An enabled device refuses, and an unreadable preference fails closed rather
- * than starting an authenticated session behind the lock. An absent or
- * disabled value behaves like the documented default and lets the run proceed.
- */
-async function storedPreferenceBlocks(): Promise<boolean> {
-  try {
-    return (await readStoredValue(APP_UNLOCK_ENABLED_KEY)) === 'enabled';
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
-    return true;
-  }
-}
-
-/** The retryable refusal reported while the device lock stands. */
-function appLockedRefusal(): AppActionResult {
-  return {
-    ok: false,
-    action: 'StartAgent',
-    retryable: true,
-    code: 'app-locked',
-    message: i18n.t('preferences.biometricUnlock'),
-  };
-}
 
 /**
  * Reports one error to Sentry. A failed report is swallowed: it is cosmetic,
@@ -158,8 +127,7 @@ export async function dispatchAppActionRequest(
   deps: AppActionDispatcherDeps = defaultDeps
 ): Promise<AppActionResult> {
   if (request.action === 'StartAgent') {
-    const lock = getAppLockStatus();
-    if (lock === 'locked' || (lock === 'preference-loading' && (await storedPreferenceBlocks()))) {
+    if (await isStartAgentBlockedByAppLock()) {
       return appLockedRefusal();
     }
     const preflight = preflightStartAgent(request);
@@ -238,11 +206,7 @@ async function runStartAgent(
       };
     }
   }
-  const lockAfterResolve = getAppLockStatus();
-  if (
-    lockAfterResolve === 'locked' ||
-    (lockAfterResolve === 'preference-loading' && (await storedPreferenceBlocks()))
-  ) {
+  if (await isStartAgentBlockedByAppLock()) {
     return appLockedRefusal();
   }
   let confirmed = false;
@@ -261,11 +225,7 @@ async function runStartAgent(
   if (!confirmed) {
     return startCancelledResult();
   }
-  const lockBeforeStart = getAppLockStatus();
-  if (
-    lockBeforeStart === 'locked' ||
-    (lockBeforeStart === 'preference-loading' && (await storedPreferenceBlocks()))
-  ) {
+  if (await isStartAgentBlockedByAppLock()) {
     return appLockedRefusal();
   }
   try {

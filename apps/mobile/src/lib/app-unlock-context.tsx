@@ -293,7 +293,8 @@ export function AppUnlockProvider({
 
   useEffect(() => {
     mounted.current = true;
-    appLockState.resetAppLockState(BACKGROUND_LOCK_MS);
+    appLockState.resetAppLockState();
+    appLockState.setAppLockInterval(BACKGROUND_LOCK_MS);
     const onChange = (next: typeof AppState.currentState) => {
       appState.current = next;
       if (next === 'background' && !background.current) {

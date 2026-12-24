@@ -17,6 +17,7 @@ import {
   type AppActionResult,
   type ParsedActionRepository,
 } from '@/lib/app-actions/app-action-contract';
+import { appLockedRefusal, isStartAgentBlockedByAppLock } from '@/lib/app-actions/app-lock-guard';
 import {
   prepareAgentSession,
   type PrepareAgentSessionInput,
@@ -128,11 +129,15 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         ...(input.canManageBilling === undefined
           ? {}
           : { canManageBilling: input.canManageBilling }),
+        shouldAbort: () => isStartAgentBlockedByAppLock(),
         ...runtime.createOutbox(userId),
       }
     );
     if (outcome.ok) {
       return successResult(outcome);
+    }
+    if (outcome.reason === 'aborted') {
+      return appLockedRefusal();
     }
     if (outcome.reason === 'outbox-unreadable') {
       return retryableStartFailure();
@@ -150,7 +155,7 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       action: 'StartAgent',
       code: 'start-failed',
       retryable: false,
-      message: outcome.reason === 'prepare-failed' ? outcome.message : failedToCreate,
+      message: outcome.message,
       ...(outcome.trialRefusal ? { trialRefusal: true } : {}),
     };
   } catch {

@@ -3,11 +3,12 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearAppLockBackgroundWindow,
+  getAppLockStatus,
   handleAppDidBecomeActive,
   recordAppBackgroundedAt,
   resetAppLockState,
   setAppLockEnabled,
-  setAppLockInterval,
   setAppLockStatus,
   syncAppLockState,
 } from '@/lib/app-lock-state';
@@ -62,7 +63,7 @@ const CONFIRMED = Promise.resolve(true);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  resetAppLockState();
+  resetAppLockState(300_000);
   mocks.readStoredValue.mockResolvedValue(null);
   mocks.confirmStart.mockReturnValue(CONFIRMED);
   mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
@@ -416,7 +417,6 @@ describe('biometric App Lock', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     setAppLockStatus('unlocked');
     setAppLockEnabled(true);
-    setAppLockInterval(300_000);
     recordAppBackgroundedAt(1_000);
     now = 301_000;
     const confirmStart = vi.fn();
@@ -436,7 +436,6 @@ describe('biometric App Lock', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     setAppLockStatus('unlocked');
     setAppLockEnabled(true);
-    setAppLockInterval(300_000);
     recordAppBackgroundedAt(10_000);
     now = 9_000;
     const confirmStart = vi.fn();
@@ -456,7 +455,6 @@ describe('biometric App Lock', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     setAppLockStatus('unlocked');
     setAppLockEnabled(true);
-    setAppLockInterval(300_000);
     recordAppBackgroundedAt(10_000);
     now = 10_000 + 299_999;
     const startAgent = vi.fn().mockResolvedValue({
@@ -564,7 +562,6 @@ describe('biometric App Lock', () => {
     setAppLockStatus('locked');
     setAppLockStatus('unlocked');
     setAppLockEnabled(true);
-    setAppLockInterval(300_000);
     recordAppBackgroundedAt(1_000);
     syncAppLockState('unlocked', true);
     now = 301_000;
@@ -585,7 +582,6 @@ describe('biometric App Lock', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     setAppLockStatus('unlocked');
     setAppLockEnabled(true);
-    setAppLockInterval(300_000);
     recordAppBackgroundedAt(1_000);
     now = 301_000;
     handleAppDidBecomeActive();
@@ -602,6 +598,46 @@ describe('biometric App Lock', () => {
     expect(startAgent).not.toHaveBeenCalled();
   });
 
+  it('keeps the foreground lock latched when the clock lands inside the interval later', async () => {
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    recordAppBackgroundedAt(10_000);
+    now = 9_000;
+    handleAppDidBecomeActive();
+    now = 11_000;
+    setAppLockStatus('unlocked');
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    await expect(
+      dispatchAppActionRequest(
+        { action: 'StartAgent', prompt: 'fix the build' },
+        { confirmStart, startAgent }
+      )
+    ).resolves.toEqual(lockedResult);
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+
+    clearAppLockBackgroundWindow();
+    setAppLockStatus('unlocked');
+    expect(getAppLockStatus()).toBe('unlocked');
+  });
+
+  it('clears the lock when the preference is turned off while the window stands', () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    setAppLockStatus('unlocked');
+    setAppLockEnabled(true);
+    recordAppBackgroundedAt(1_000);
+    now = 301_000;
+    handleAppDidBecomeActive();
+    expect(getAppLockStatus()).toBe('locked');
+
+    syncAppLockState('unlocked', false);
+    expect(getAppLockStatus()).toBe('unlocked');
+  });
+
   it('keeps the loading-time background timestamp until the lock is known', async () => {
     let now = 1_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -611,7 +647,6 @@ describe('biometric App Lock', () => {
     handleAppDidBecomeActive();
     setAppLockStatus('unlocked');
     setAppLockEnabled(true);
-    setAppLockInterval(300_000);
     const confirmStart = vi.fn();
     const startAgent = vi.fn();
     await expect(

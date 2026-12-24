@@ -204,23 +204,68 @@ describe('usePendingAppAction', () => {
     renderer.unmount();
   });
 
-  it('suppresses the toast for an app-locked StartAgent refusal', async () => {
+  it('keeps a parked StartAgent request until the app is unlocked', async () => {
+    setAppLockStatus('locked');
     mocks.dispatch.mockResolvedValue({
-      ok: false,
+      ok: true,
       action: 'StartAgent',
-      retryable: true,
-      code: 'app-locked',
-      message: i18n.t('preferences.biometricUnlock'),
+      sessionId: 'ses_lock',
+      message: '',
     });
     setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
     const renderer = mount(SETTLED);
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
+    expect(mocks.toastError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      setAppLockStatus('unlocked');
+      await Promise.resolve();
+    });
     await update(renderer, SETTLED);
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
       action: 'StartAgent',
       prompt: 'fix the build',
     });
     expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.navigate).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('re-parks a StartAgent refused when the lock closes during dispatch', async () => {
+    const request = { action: 'StartAgent' as const, prompt: 'fix the build' };
+    mocks.dispatch
+      .mockImplementationOnce(() => {
+        setAppLockStatus('locked');
+        return {
+          ok: false,
+          action: 'StartAgent',
+          retryable: true,
+          code: 'app-locked',
+          message: i18n.t('preferences.biometricUnlock'),
+        };
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        action: 'StartAgent',
+        sessionId: 'ses_after_unlock',
+        message: '',
+      });
+    setPendingAppAction(request);
+    const renderer = mount(SETTLED);
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+    expect(getPendingAppAction()).toEqual(request);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      setAppLockStatus('unlocked');
+      await Promise.resolve();
+    });
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).toHaveBeenCalledTimes(2);
+    expect(getPendingAppAction()).toBeNull();
+    expect(mocks.toastError).not.toHaveBeenCalled();
     renderer.unmount();
   });
 

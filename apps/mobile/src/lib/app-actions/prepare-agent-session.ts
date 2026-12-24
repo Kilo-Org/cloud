@@ -104,14 +104,12 @@ export type PrepareAgentSessionDeps = {
   /**
    * Re-checked after the safe-retry row is persisted and immediately before
    * the `prepareSession` mutate, while the request is still unsent. `true`
-   * abandons the intent: the caller's editable draft changed after the
-   * snapshot was taken, so the request must not create a session from stale
-   * text. The row and key stay as a retryable refusal leaves them. Only the
-   * new-session form supplies this — its composer stays editable while a
-   * create is in flight; the OS action path and the Continue clone cannot
-   * change under the call and omit it.
+   * abandons the intent: the new-session form's editable draft changed after
+   * the snapshot was taken, or the app lock closed while the action path was
+   * resolving the run. The row and key stay as a retryable refusal leaves
+   * them. The Continue clone cannot change under the call and omits it.
    */
-  shouldAbort?: () => boolean;
+  shouldAbort?: () => boolean | Promise<boolean>;
   /**
    * Whether this caller's reader may change the organization's plan. Prepare is
    * headless and cannot read a role, and only the trial refusal's sentence
@@ -221,7 +219,8 @@ export async function prepareAgentSession(
     // refusal leaves them — nothing reached the server, and a relaunch that
     // still holds a row from an earlier same-intent attempt must keep its
     // dedupe key.
-    if (deps.shouldAbort?.() === true) {
+    const shouldAbort = deps.shouldAbort;
+    if (shouldAbort !== undefined && (await shouldAbort())) {
       return {
         ok: false,
         reason: 'aborted',

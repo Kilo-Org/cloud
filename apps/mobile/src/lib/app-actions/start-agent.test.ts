@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { i18n } from '@/i18n';
+import { resetAppLockState, setAppLockStatus } from '@/lib/app-lock-state';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
@@ -125,6 +126,8 @@ function writtenRow(index = 0): OutboxRow {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetAppLockState();
+  setAppLockStatus('unlocked');
   cryptoMock.next = 0;
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
@@ -321,6 +324,24 @@ describe('startAgent retry semantics', () => {
     expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
     expect(prepareSessionMutate).not.toHaveBeenCalled();
     expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('stops before the create when the app locks after the retry row is saved', async () => {
+    writeOutboxRow.mockImplementationOnce(async () => {
+      setAppLockStatus('locked');
+    });
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toEqual({
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'app-locked',
+      message: i18n.t('preferences.biometricUnlock'),
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(removeOutboxRow).not.toHaveBeenCalled();
   });
 });
 

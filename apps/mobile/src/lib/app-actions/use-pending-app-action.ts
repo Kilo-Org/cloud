@@ -7,9 +7,10 @@
 // contract's refusal for an input that names no destination.
 
 import { useRouter } from 'expo-router';
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { getAppLockStatus, subscribeAppLockState } from '@/lib/app-lock-state';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -17,12 +18,14 @@ import { trialRefusalMessage } from '@/lib/trial-refusal-copy';
 
 import {
   appActionHref,
+  type AppActionRequest,
   type NeedsInputSession,
   resolveNeedsInputHref,
 } from './app-action-contract';
 import { dispatchAppActionRequest, unresolvedOpenActionRefusal } from './app-action-dispatch';
 import {
   getPendingAppAction,
+  setPendingAppAction,
   subscribePendingAppAction,
   takePendingAppAction,
 } from './pending-app-action';
@@ -39,14 +42,17 @@ import {
  * no navigation, because the app is already at the front on the screen it was
  * showing, and correcting the link is the fix.
  *
- * A `StartAgent` the OS asked for through a URL runs once the shell is up. A
- * failure is the app's own feedback — `AGENTS.md` has every failed mutation
- * show `result.message` — because this hook owns no screen of its own to show
- * it. The trial refusal is the one exception: the OS path carries no
- * organization, so it maps the member sentence, and the copy is re-derived
- * here from the same role read that decides the step, keeping both on one
- * reader. The confirmation a run has to pass first shows the person the
- * request, so its cancel answer reports nothing here.
+ * A `StartAgent` the OS asked for through a URL runs once the shell is up and
+ * the lock is open: the request stays parked while the lock stands, and a
+ * refusal reported after the lock closed during the run re-parks until the
+ * next unlock instead of being consumed. A failure is the app's own feedback —
+ * `AGENTS.md` has every failed mutation show `result.message` — because this
+ * hook owns no screen of its own to show it. The trial refusal is the one
+ * exception: the OS path carries no organization, so it maps the member
+ * sentence, and the copy is re-derived here from the same role read that
+ * decides the step, keeping both on one reader. The confirmation a run has to
+ * pass first shows the person the request, so its cancel answer reports
+ * nothing here.
  */
 export function usePendingAppAction({
   attentionHydration,
@@ -70,6 +76,8 @@ export function usePendingAppAction({
   // trial refusal announces on this surface matches the step it offers.
   const canManageBilling = useCanManageBilling();
   const pendingAppAction = useSyncExternalStore(subscribePendingAppAction, getPendingAppAction);
+  const appLockStatus = useSyncExternalStore(subscribeAppLockState, getAppLockStatus);
+  const refusedForUnlock = useRef<AppActionRequest | null>(null);
   useEffect(() => {
     if (pendingAppAction === null) {
       return;
@@ -82,6 +90,9 @@ export function usePendingAppAction({
     const needsInputSettled =
       orgLoaded && (!isLoading || isError) && attentionHydration !== 'loading';
     if (pendingAppAction.action === 'OpenNeedsInput' && !needsInputSettled) {
+      return;
+    }
+    if (pendingAppAction.action === 'StartAgent' && appLockStatus !== 'unlocked') {
       return;
     }
     // Act on what this run consumed, not on the snapshot it rendered with: an
@@ -103,7 +114,19 @@ export function usePendingAppAction({
     if (request.action === 'StartAgent') {
       void (async () => {
         const result = await dispatchAppActionRequest(request);
-        if (!result.ok && result.code !== 'start-cancelled' && result.code !== 'app-locked') {
+        if (!result.ok && result.code === 'app-locked') {
+          // The lock closed while the request was in flight: keep it parked
+          // for the next unlock. The one retry while already unlocked handles
+          // an unlock that landed before the refusal was observed.
+          if (getAppLockStatus() !== 'unlocked' || refusedForUnlock.current !== request) {
+            refusedForUnlock.current = request;
+            if (getPendingAppAction() === null) {
+              setPendingAppAction(request);
+            }
+          }
+          return;
+        }
+        if (!result.ok && result.code !== 'start-cancelled') {
           // The OS path maps the member sentence because it cannot read a
           // role, so a trial refusal's copy is re-derived at announce time
           // from the same role read that decides the step.
@@ -126,6 +149,7 @@ export function usePendingAppAction({
     }
   }, [
     pendingAppAction,
+    appLockStatus,
     orgLoaded,
     isLoading,
     isError,

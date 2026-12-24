@@ -38,7 +38,7 @@ const refreshSnapshotBody = swiftBlock(
 it('awaits the bounded revocation batch before refresh returns on every path', () => {
   // No unstructured fire-and-forget task: WidgetKit may suspend the extension
   // as soon as refresh() returns, cutting an unawaited revocation short.
-  expect(refreshBody).not.toMatch(/\bTask\s*[({]/);
+  expect(refreshBody).not.toMatch(/\bTask(?:\s*<[^>]*>)?(?:\s*\.\s*detached)?\s*[({]/);
 
   // The snapshot fetch and the bounded revocation batch run concurrently under
   // structured concurrency, and the batch is awaited before refresh() finishes.

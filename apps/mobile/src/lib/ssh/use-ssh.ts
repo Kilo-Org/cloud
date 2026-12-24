@@ -6,6 +6,7 @@ import { importSshConfig, type SshConfigPlan } from './config-import';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, listKeys, type SshKeyInput } from './keys';
 import { listKnownHosts, removeKnownHost } from './known-hosts';
+import { getActiveSshAccountUserId } from './session/owner';
 import {
   createSnippet,
   deleteSnippet,
@@ -17,9 +18,11 @@ import { sshDatabase } from './store';
 
 /** Every ssh query lives under this key, so one invalidation refreshes a screen. */
 export const SSH_KEY = ['ssh'] as const;
-const HOSTS_KEY = [...SSH_KEY, 'hosts'] as const;
-const KNOWN_HOSTS_KEY = [...SSH_KEY, 'known-hosts'] as const;
-const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
+
+/** Partitions the ssh cache by the active account so another account never reads it. */
+export function sshQueryKey(...parts: readonly unknown[]) {
+  return [...SSH_KEY, getActiveSshAccountUserId() ?? 'signed-out', ...parts] as const;
+}
 
 /**
  * The stored hosts, in the order the store keeps them.
@@ -30,7 +33,7 @@ const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
  */
 export function useSshHosts() {
   return useQuery({
-    queryKey: HOSTS_KEY,
+    queryKey: sshQueryKey('hosts'),
     networkMode: 'always',
     queryFn: async () => listHosts(await sshDatabase()),
   });
@@ -39,7 +42,7 @@ export function useSshHosts() {
 /** The keys a host can authenticate with, for the editor's picker. */
 export function useSshKnownHosts() {
   return useQuery({
-    queryKey: KNOWN_HOSTS_KEY,
+    queryKey: sshQueryKey('known-hosts'),
     networkMode: 'always',
     queryFn: async () => listKnownHosts(await sshDatabase()),
   });
@@ -51,7 +54,7 @@ export function useSshKnownHosts() {
  */
 export function useSshSnippets() {
   return useQuery({
-    queryKey: SNIPPETS_KEY,
+    queryKey: sshQueryKey('snippets'),
     networkMode: 'always',
     queryFn: async () => listSnippets(await sshDatabase()),
   });
@@ -64,7 +67,7 @@ export function useSshSnippets() {
  */
 export function useSshHostEditor(hostId: string | null) {
   return useQuery({
-    queryKey: [...SSH_KEY, 'editor', hostId],
+    queryKey: sshQueryKey('editor', hostId),
     networkMode: 'always',
     queryFn: async () => {
       const db = await sshDatabase();

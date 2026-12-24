@@ -1,12 +1,33 @@
+/* eslint-disable max-lines -- the SSH store behavior suite shares one SQLite harness across hosts, keys, known hosts, snippets, forwards and account scoping. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
-import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
+import {
+  createForward,
+  deleteForward,
+  getForward,
+  listForwards,
+  type SshForwardInput,
+  updateForward,
+} from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
-import { createSnippet, getSnippet, listSnippets } from './snippets';
+import {
+  createSnippet,
+  deleteSnippet,
+  getSnippet,
+  listSnippets,
+  reorderSnippets,
+  updateSnippet,
+} from './snippets';
+import {
+  claimLegacySshRows,
+  clearSshRowsForSignOut,
+  purgeLegacySshRows,
+  sshDatabase,
+} from './store';
 
 const ids = vi.hoisted(() => {
   let next = 0;
@@ -20,10 +41,36 @@ const ids = vi.hoisted(() => {
 
 vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
 
+const sshStoreEnv = vi.hoisted(() => ({
+  activeUserId: null as string | null,
+  client: undefined as
+    | {
+        getAllSync: <T>(source: string, ...params: (string | number | null)[]) => T[];
+        runSync: (source: string, ...params: (string | number | null)[]) => void;
+        withTransactionSync: (task: () => void) => void;
+      }
+    | undefined,
+}));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: () => {
+    if (!sshStoreEnv.client) {
+      return Promise.reject(new Error('test encrypted database is not configured'));
+    }
+    return Promise.resolve(sshStoreEnv.client);
+  },
+}));
+
+vi.mock('./session/owner', () => ({
+  getActiveSshAccountUserId: () => sshStoreEnv.activeUserId,
+}));
+
 let db: SshDatabase = createSshTestDatabase();
 
 beforeEach(() => {
   db = createSshTestDatabase();
+  sshStoreEnv.activeUserId = null;
+  sshStoreEnv.client = rawClientFor(db);
 });
 
 /** Fixture casts cover the rejection paths, which deliberately pass values the input type forbids. */
@@ -52,6 +99,83 @@ const host = (label: string, extra: Record<string, unknown> = {}) =>
 
 const key = (label: string, extra: Record<string, unknown> = {}) =>
   createKey(db, keyInput(label, extra));
+
+function rawClientFor(database: SshDatabase) {
+  return {
+    getAllSync: <T>(source: string, ...params: (string | number | null)[]): T[] =>
+      database.getAllSync<T>(source, params),
+    runSync: (source: string, ...params: (string | number | null)[]): void => {
+      database.runSync(source, params);
+    },
+    withTransactionSync: (task: () => void): void => {
+      database.withTransactionSync(task);
+    },
+  };
+}
+
+const SSH_TABLE_NAMES = [
+  'ssh_forwards',
+  'ssh_snippets',
+  'ssh_known_hosts',
+  'ssh_hosts',
+  'ssh_keys',
+] as const;
+
+// eslint-disable-next-line max-params -- the seed names its account, fixture suffix and port independently
+function seedAccount(database: SshDatabase, account: string, suffix: string, port: number) {
+  const scoped: SshDatabase = { ...database, userId: account };
+  const createdKey = createKey(scoped, keyInput(`key-${suffix}`));
+  const createdHost = createHost(
+    scoped,
+    hostInput(`host-${suffix}`, { authMethod: 'key', keyId: createdKey.id })
+  );
+  const createdKnownHost = trustHostKey(scoped, {
+    hostPattern: `[${suffix}.example.com]:${port}`,
+    keyAlgorithm: 'ssh-ed25519',
+    publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+    fingerprintSha256: `SHA256:${suffix}`,
+  });
+  const createdSnippet = createSnippet(scoped, {
+    label: `snippet-${suffix}`,
+    command: 'pwd',
+    hostId: createdHost.id,
+  });
+  const createdForward = createForward(scoped, {
+    hostId: createdHost.id,
+    direction: 'local',
+    bindPort: port,
+    destinationHost: 'db.example.com',
+    destinationPort: 5432,
+  });
+  return {
+    key: createdKey,
+    host: createdHost,
+    knownHost: createdKnownHost,
+    snippet: createdSnippet,
+    forward: createdForward,
+  };
+}
+
+function markAccountRowsLegacy(database: SshDatabase, account: string): void {
+  for (const table of SSH_TABLE_NAMES) {
+    database.runSync(`update ${table} set user_id = ? where user_id = ?`, ['', account]);
+  }
+}
+
+function countRows(
+  database: SshDatabase,
+  table: (typeof SSH_TABLE_NAMES)[number],
+  userId?: string
+): number {
+  const rows =
+    userId === undefined
+      ? database.getAllSync<{ count: number }>(`select count(*) as count from ${table}`, [])
+      : database.getAllSync<{ count: number }>(
+          `select count(*) as count from ${table} where user_id = ?`,
+          [userId]
+        );
+  return rows[0]?.count ?? 0;
+}
 
 describe('the connection', () => {
   it('enforces foreign keys once the migrations have run', () => {
@@ -246,6 +370,248 @@ describe('snippets', () => {
     expect(saved.appendNewline).toBe(true);
     expect(getSnippet(db, saved.id)).toEqual(saved);
   });
+});
+
+describe('account isolation', () => {
+  const scopedTo = (userId: string): SshDatabase => ({ ...db, userId });
+
+  const knownHost = {
+    hostPattern: '[shared.example.com]:2222',
+    keyAlgorithm: 'ssh-ed25519',
+    publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+    fingerprintSha256: 'SHA256:shared',
+  };
+
+  it('keeps every SSH collection and reference invisible to another account', () => {
+    const first = scopedTo('account-a');
+    const second = scopedTo('account-b');
+    const createdKey = createKey(first, keyInput('laptop', { passphrase: 'secret' }));
+    const createdHost = createHost(first, {
+      ...hostInput('web', { authMethod: 'key', keyId: createdKey.id }),
+      password: 'host-secret',
+    });
+    const createdKnownHost = trustHostKey(first, knownHost);
+    const createdSnippet = createSnippet(first, {
+      label: 'deploy',
+      command: 'make deploy',
+      hostId: createdHost.id,
+    });
+    const createdForward = createForward(first, {
+      hostId: createdHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.com',
+      destinationPort: 5432,
+    });
+
+    expect(listKeys(first).map(row => row.id)).toEqual([createdKey.id]);
+    expect(listKeys(second)).toEqual([]);
+    expect(getKey(second, createdKey.id)).toBeNull();
+    expect(listHosts(second)).toEqual([]);
+    expect(getHost(second, createdHost.id)).toBeNull();
+    expect(listKnownHosts(second)).toEqual([]);
+    expect(findKnownHosts(second, knownHost.hostPattern)).toEqual([]);
+    expect(listSnippets(second)).toEqual([]);
+    expect(getSnippet(second, createdSnippet.id)).toBeNull();
+    expect(listForwards(second)).toEqual([]);
+    expect(getForward(second, createdForward.id)).toBeNull();
+
+    updateHost(second, createdHost.id, { label: 'hijacked' });
+    updateKey(second, createdKey.id, { label: 'hijacked' });
+    deleteHost(second, createdHost.id);
+    deleteKey(second, createdKey.id);
+    removeKnownHost(second, createdKnownHost.id);
+    expect(listHosts(first)[0]?.label).toBe('web');
+    expect(listKeys(first)[0]?.label).toBe('laptop');
+
+    expect(() =>
+      createHost(second, hostInput('borrow', { authMethod: 'key', keyId: createdKey.id }))
+    ).toThrow();
+    expect(() => createHost(second, hostInput('jump', { jumpHostId: createdHost.id }))).toThrow();
+    expect(() =>
+      createSnippet(second, { label: 'borrow', command: 'id', hostId: createdHost.id })
+    ).toThrow();
+    expect(() =>
+      createForward(second, {
+        hostId: createdHost.id,
+        direction: 'local',
+        bindPort: 9090,
+        destinationHost: 'destination.example.com',
+        destinationPort: 80,
+      })
+    ).toThrow();
+
+    const otherKnownHost = trustHostKey(second, {
+      ...knownHost,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5b3RoZXI',
+      fingerprintSha256: 'SHA256:other',
+    });
+    expect(findKnownHosts(second, knownHost.hostPattern)).toEqual([otherKnownHost]);
+    expect(findKnownHosts(first, knownHost.hostPattern)).toEqual([createdKnownHost]);
+  });
+
+  it('keeps cross-account updates, deletes, reorders and host references inside their own account', () => {
+    const first = scopedTo('account-a');
+    const second = scopedTo('account-b');
+    const firstKey = createKey(first, keyInput('first-key'));
+    const firstHost = createHost(
+      first,
+      hostInput('first-host', { authMethod: 'key', keyId: firstKey.id })
+    );
+    const firstSnippet = createSnippet(first, {
+      label: 'first-snippet',
+      command: 'pwd',
+      hostId: firstHost.id,
+    });
+    const firstSnippet2 = createSnippet(first, {
+      label: 'first-snippet-2',
+      command: 'ls',
+      hostId: firstHost.id,
+      sortOrder: 1,
+    });
+    const firstForward = createForward(first, {
+      hostId: firstHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.com',
+      destinationPort: 5432,
+    });
+    const secondKey = createKey(second, keyInput('second-key'));
+    const secondHost = createHost(
+      second,
+      hostInput('second-host', { authMethod: 'key', keyId: secondKey.id })
+    );
+    const secondSnippet = createSnippet(second, {
+      label: 'second-snippet',
+      command: 'id',
+      hostId: secondHost.id,
+    });
+    const secondForward = createForward(second, {
+      hostId: secondHost.id,
+      direction: 'remote',
+      bindPort: 9090,
+      destinationHost: 'destination.example.com',
+      destinationPort: 3000,
+    });
+    const firstOrder = listSnippets(first).map(row => [row.id, row.sortOrder]);
+
+    expect(updateSnippet(second, firstSnippet.id, { label: 'hijacked' })).toBeNull();
+    expect(getSnippet(first, firstSnippet.id)?.label).toBe('first-snippet');
+    expect(() => updateSnippet(second, secondSnippet.id, { hostId: firstHost.id })).toThrow();
+    deleteSnippet(second, firstSnippet.id);
+    expect(getSnippet(first, firstSnippet.id)).not.toBeNull();
+    expect(() => {
+      reorderSnippets(second, [firstSnippet.id]);
+    }).toThrow();
+    expect(() => {
+      reorderSnippets(second, [secondSnippet.id, firstSnippet2.id]);
+    }).toThrow();
+    expect(listSnippets(first).map(row => [row.id, row.sortOrder])).toEqual(firstOrder);
+
+    expect(() => updateHost(second, secondHost.id, { keyId: firstKey.id })).toThrow();
+    expect(() => updateHost(second, secondHost.id, { jumpHostId: firstHost.id })).toThrow();
+    expect(getHost(second, secondHost.id)).toMatchObject({
+      keyId: secondKey.id,
+      jumpHostId: null,
+    });
+
+    const secondForwardInput = {
+      hostId: secondHost.id,
+      direction: 'remote' as const,
+      bindPort: 9090,
+      destinationHost: 'destination.example.com',
+      destinationPort: 3000,
+      autoStart: false,
+      label: null,
+    };
+    expect(() =>
+      updateForward(second, secondForward.id, { ...secondForwardInput, hostId: firstHost.id })
+    ).toThrow();
+    expect(() => updateForward(second, firstForward.id, secondForwardInput)).toThrow();
+    expect(getForward(second, secondForward.id)?.hostId).toBe(secondHost.id);
+    expect(getForward(first, firstForward.id)?.hostId).toBe(firstHost.id);
+    deleteForward(second, firstForward.id);
+    expect(getForward(first, firstForward.id)).not.toBeNull();
+    deleteForward(second, secondForward.id);
+    expect(getForward(second, secondForward.id)).toBeNull();
+  });
+
+  it('refuses a database handle without an account scope', () => {
+    expect(() => listKeys(scopedTo(''))).toThrow();
+    expect(() => listKeys(scopedTo('   '))).toThrow();
+  });
+});
+
+describe('store account scope', () => {
+  it('fails closed without an active account and binds the database to the active account', async () => {
+    sshStoreEnv.activeUserId = null;
+    await expect(sshDatabase()).rejects.toThrow('no signed-in account');
+
+    sshStoreEnv.activeUserId = 'account-a';
+    const scoped = await sshDatabase();
+    expect(scoped.userId).toBe('account-a');
+  });
+
+  it('claims unscoped legacy rows for the restoring account only', async () => {
+    const legacy = seedAccount(db, 'account-legacy', 'legacy', 8080);
+    markAccountRowsLegacy(db, 'account-legacy');
+    seedAccount(db, 'account-b', 'kept', 8081);
+
+    await expect(claimLegacySshRows('   ')).rejects.toThrow();
+    await claimLegacySshRows('account-c');
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, 'account-c')).toBe(1);
+      expect(countRows(db, table, 'account-b')).toBe(1);
+      expect(countRows(db, table, '')).toBe(0);
+    }
+    expect(listKeys({ ...db, userId: 'account-c' }).map(row => row.id)).toEqual([legacy.key.id]);
+    expect(getHost({ ...db, userId: 'account-c' }, legacy.host.id)).not.toBeNull();
+  });
+
+  it('purges only unscoped legacy rows', async () => {
+    seedAccount(db, 'account-legacy', 'legacy', 8080);
+    markAccountRowsLegacy(db, 'account-legacy');
+    seedAccount(db, 'account-b', 'kept', 8081);
+
+    await purgeLegacySshRows();
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, '')).toBe(0);
+      expect(countRows(db, table, 'account-b')).toBe(1);
+      expect(countRows(db, table)).toBe(1);
+    }
+  });
+
+  it('clears the departing account and legacy rows without touching another account', async () => {
+    seedAccount(db, 'account-a', 'departing', 8080);
+    seedAccount(db, 'account-legacy', 'legacy', 8082);
+    markAccountRowsLegacy(db, 'account-legacy');
+    seedAccount(db, 'account-b', 'kept', 8081);
+
+    await clearSshRowsForSignOut('account-a');
+
+    for (const table of SSH_TABLE_NAMES) {
+      expect(countRows(db, table, 'account-a')).toBe(0);
+      expect(countRows(db, table, '')).toBe(0);
+      expect(countRows(db, table, 'account-b')).toBe(1);
+      expect(countRows(db, table)).toBe(1);
+    }
+  });
+
+  it.each([null, '', '   '])(
+    'deletes every SSH row when the departing account is unknown (%j)',
+    async userId => {
+      seedAccount(db, 'account-a', 'one', 8080);
+      seedAccount(db, 'account-b', 'two', 8081);
+
+      await clearSshRowsForSignOut(userId);
+
+      for (const table of SSH_TABLE_NAMES) {
+        expect(countRows(db, table)).toBe(0);
+      }
+    }
+  );
 });
 
 describe('forwards', () => {

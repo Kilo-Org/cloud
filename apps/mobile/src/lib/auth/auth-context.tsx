@@ -76,8 +76,9 @@ import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
+import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
+import { claimLegacySshRows, clearSshRowsForSignOut } from '@/lib/ssh/store';
 import {
   ACTIVE_USER_ID_KEY,
   ATTEST_KEY_ID_KEY,
@@ -90,10 +91,23 @@ import {
   SESSION_FILTERS_KEY,
 } from '@/lib/storage-keys';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { Platform } from 'react-native';
 import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/context-scope';
+
+async function clearSshRowsForSignOutBestEffort(userId: string | null): Promise<void> {
+  try {
+    await clearSshRowsForSignOut(userId);
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-sign-out' },
+    });
+  }
+}
 
 type AuthContextValue = {
   token: string | undefined;
@@ -215,7 +229,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         })();
       }
       setCurrentDeepLinkUserId(session?.subject.userId ?? null);
-      setActiveSshAccountUserId(session?.subject.userId ?? null);
+      const restoredSshUserId = session?.subject.userId ?? null;
+      setActiveSshAccountUserId(restoredSshUserId);
+      if (restoredSshUserId !== null) {
+        // Pre-scoping rows belong to the account restoring on an upgrade.
+        await claimLegacySshRows(restoredSshUserId).catch(() => undefined);
+      }
       setUtsUserId(session?.subject.userId);
       if (session) {
         // Offline identity: a cold start with no network names the restored account.
@@ -396,8 +415,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         clearAccountBoundPendingDeepLink();
         let sshTeardown: Promise<void> = Promise.resolve();
         try {
+          const departingSshUserId = getActiveSshAccountUserId();
           setActiveSshAccountUserId(null);
-          sshTeardown = clearSshSessions();
+          sshTeardown = (async () => {
+            try {
+              await clearSshSessions();
+            } finally {
+              await clearSshRowsForSignOutBestEffort(departingSshUserId);
+            }
+          })();
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();

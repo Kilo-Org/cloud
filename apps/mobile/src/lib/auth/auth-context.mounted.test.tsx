@@ -33,6 +33,10 @@ const hoisted = vi.hoisted(() => {
     }),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
+    getActiveSshAccountUserId: vi.fn<() => string | null>(() => null),
+    claimLegacySshRows: vi.fn(() => Promise.resolve(undefined)),
+    clearSshRowsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+    captureTelemetry: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     sessionScoped: {
       clearSessionScopedState: vi.fn(),
@@ -181,8 +185,14 @@ vi.mock('@/lib/ssh/session/teardown', () => ({
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+  getActiveSshAccountUserId: hoisted.getActiveSshAccountUserId,
+}));
+vi.mock('@/lib/ssh/store', () => ({
+  claimLegacySshRows: hoisted.claimLegacySshRows,
+  clearSshRowsForSignOut: hoisted.clearSshRowsForSignOut,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
+vi.mock('@/lib/telemetry/error-sink', () => ({ captureTelemetry: hoisted.captureTelemetry }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
 vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
@@ -215,6 +225,7 @@ const session = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hoisted.getActiveSshAccountUserId.mockReset().mockReturnValue(null);
   setSignOutActive(false);
   hoisted.metadata.clear();
   hoisted.protectedData.available = true;
@@ -284,6 +295,86 @@ describe('AuthProvider protected-data restore', () => {
     await waitFor(() => captured?.hasSession === true);
     expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(1);
     expect(captured?.isLoading).toBe(false);
+  });
+});
+
+describe('AuthProvider SSH account boundary', () => {
+  it('claims legacy SSH rows when a signed-in session restores', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+
+    const auth = await mount();
+
+    expect(auth.hasSession).toBe(true);
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenCalledWith(session.subject.userId);
+    expect(hoisted.claimLegacySshRows).toHaveBeenCalledExactlyOnceWith(session.subject.userId);
+  });
+
+  it('does not claim legacy SSH rows when no session restores', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(null);
+
+    const auth = await mount();
+
+    expect(auth.hasSession).toBe(false);
+    expect(hoisted.claimLegacySshRows).not.toHaveBeenCalled();
+  });
+
+  it('clears the departing account SSH rows after session teardown on sign-out', async () => {
+    const auth = await mount();
+    hoisted.setActiveSshAccountUserId.mockClear();
+    hoisted.getActiveSshAccountUserId.mockClear();
+    hoisted.clearSshSessions.mockClear();
+    hoisted.clearSshRowsForSignOut.mockClear();
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce('user-1');
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.clearSshSessions.mockImplementationOnce(() => gate.promise);
+
+    const signingOut = auth.signOut();
+    await vi.waitFor(() => {
+      expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+      expect(hoisted.setActiveSshAccountUserId).toHaveBeenCalledWith(null);
+    });
+    expect(hoisted.getActiveSshAccountUserId).toHaveBeenCalledTimes(1);
+    expect(hoisted.getActiveSshAccountUserId.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.setActiveSshAccountUserId.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+    expect(hoisted.clearSshRowsForSignOut).not.toHaveBeenCalled();
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await signingOut;
+    });
+
+    expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith('user-1');
+    expect(hoisted.clearSshSessions.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.clearSshRowsForSignOut.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+  });
+
+  it('finishes sign-out and reports telemetry when SSH row cleanup fails', async () => {
+    const auth = await mount();
+    hoisted.setActiveSshAccountUserId.mockClear();
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce('user-1');
+    const failure = new Error('protected data unavailable');
+    hoisted.clearSshRowsForSignOut.mockRejectedValueOnce(failure);
+    const flushGate = Promise.withResolvers<undefined>();
+    hoisted.flushLastPostHogEvent.mockImplementationOnce(() => flushGate.promise);
+
+    const signingOut = auth.signOut();
+    await vi.waitFor(() => {
+      expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith('user-1');
+    });
+
+    await act(async () => {
+      flushGate.resolve(undefined);
+      await signingOut;
+    });
+
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
+    expect(hoisted.captureTelemetry).toHaveBeenCalledExactlyOnceWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-sign-out' },
+    });
   });
 });
 

@@ -7,9 +7,11 @@ import {
   portSchema,
   readRow,
   readRows,
+  requireSshUserId,
   type SshDatabase,
   updateRow,
 } from './database';
+import { getHost } from './hosts';
 import { newId } from './id';
 
 const COLUMNS = `
@@ -71,17 +73,32 @@ function assertBindAddressFree(
   forward: z.infer<typeof forwardInputSchema>,
   id: string | null
 ): void {
+  const userId = requireSshUserId(db);
   const taken = readRow({
     db,
     source: `select ${COLUMNS} from ssh_forwards
-      where host_id = ? and direction = ? and bind_host = ? and bind_port = ? and id <> ?`,
-    params: [forward.hostId, forward.direction, forward.bindHost, forward.bindPort, id ?? ''],
+      where user_id = ? and host_id = ? and direction = ? and bind_host = ? and bind_port = ?
+        and id <> ?`,
+    params: [
+      userId,
+      forward.hostId,
+      forward.direction,
+      forward.bindHost,
+      forward.bindPort,
+      id ?? '',
+    ],
     schema: forwardRowSchema,
   });
   if (taken !== null) {
     throw new SshForwardConflictError(
       `ssh_forwards: ${forward.bindHost}:${forward.bindPort} is already forwarded`
     );
+  }
+}
+
+function assertOwnedHost(db: SshDatabase, hostId: string): void {
+  if (getHost(db, hostId) === null) {
+    throw new Error(`ssh_forwards: host ${hostId} does not belong to this account`);
   }
 }
 
@@ -102,18 +119,21 @@ function asForwardWrite<T>(write: () => T): T {
 }
 
 export function listForwards(db: SshDatabase): SshForward[] {
+  const userId = requireSshUserId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_forwards order by host_id, bind_port`,
+    source: `select ${COLUMNS} from ssh_forwards where user_id = ? order by host_id, bind_port`,
+    params: [userId],
     schema: forwardRowSchema,
   });
 }
 
 export function getForward(db: SshDatabase, id: string): SshForward | null {
+  const userId = requireSshUserId(db);
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_forwards where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_forwards where id = ? and user_id = ?`,
+    params: [id, userId],
     schema: forwardRowSchema,
   });
 }
@@ -136,25 +156,30 @@ export function forwardLabel(
 }
 
 export function listForwardsForHost(db: SshDatabase, hostId: string): SshForward[] {
+  const userId = requireSshUserId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_forwards where host_id = ? order by direction, bind_port`,
-    params: [hostId],
+    source: `select ${COLUMNS} from ssh_forwards
+      where user_id = ? and host_id = ? order by direction, bind_port`,
+    params: [userId, hostId],
     schema: forwardRowSchema,
   });
 }
 
 export function createForward(db: SshDatabase, input: SshForwardInput): SshForward {
+  const userId = requireSshUserId(db);
   const forward = forwardInputSchema.parse(input);
+  assertOwnedHost(db, forward.hostId);
   assertBindAddressFree(db, forward, null);
   const id = newId();
   asForwardWrite(() => {
     db.runSync(
-      `insert into ssh_forwards (id, host_id, direction, bind_host, bind_port,
+      `insert into ssh_forwards (id, user_id, host_id, direction, bind_host, bind_port,
        destination_host, destination_port, auto_start, label)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
+        userId,
         forward.hostId,
         forward.direction,
         forward.bindHost,
@@ -174,7 +199,9 @@ export function createForward(db: SshDatabase, input: SshForwardInput): SshForwa
 }
 
 export function updateForward(db: SshDatabase, id: string, input: SshForwardInput): SshForward {
+  requireSshUserId(db);
   const forward = forwardInputSchema.parse(input);
+  assertOwnedHost(db, forward.hostId);
   assertBindAddressFree(db, forward, id);
   asForwardWrite(() => {
     updateRow({
@@ -201,5 +228,6 @@ export function updateForward(db: SshDatabase, id: string, input: SshForwardInpu
 }
 
 export function deleteForward(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_forwards where id = ?', [id]);
+  const userId = requireSshUserId(db);
+  db.runSync('delete from ssh_forwards where id = ? and user_id = ?', [id, userId]);
 }

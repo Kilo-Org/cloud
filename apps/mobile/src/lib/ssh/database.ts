@@ -5,11 +5,21 @@ export type SqlValue = string | number | null;
 
 /** The part of an Expo database these stores use, so a test can supply one. */
 export type SshDatabase = {
+  /** The signed-in account every SSH row is scoped to. */
+  readonly userId: string;
   readonly getAllSync: <T>(source: string, params: SqlValue[]) => T[];
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
   readonly withTransactionSync: (task: () => void) => void;
 };
+
+/** Refuses a database handle that is not bound to an account. */
+export function requireSshUserId(db: SshDatabase): string {
+  if (db.userId.trim().length === 0) {
+    throw new Error('ssh: the database is not scoped to a signed-in account');
+  }
+  return db.userId;
+}
 
 type ReadOptions<S extends z.ZodType> = {
   db: SshDatabase;
@@ -24,6 +34,7 @@ export function readRows<S extends z.ZodType>({
   schema,
   params = [],
 }: ReadOptions<S>): z.infer<S>[] {
+  requireSshUserId(db);
   return db.getAllSync<unknown>(source, params).map(row => schema.parse(row));
 }
 
@@ -45,10 +56,12 @@ export function updateRow({ db, table, id, updates }: UpdateOptions): void {
   if (entries.length === 0) {
     return;
   }
+  const userId = requireSshUserId(db);
   const assignments = entries.map(([column]) => `${column} = ?`).join(', ');
-  db.runSync(`update ${table} set ${assignments} where id = ?`, [
+  db.runSync(`update ${table} set ${assignments} where id = ? and user_id = ?`, [
     ...entries.map(([, value]) => value),
     id,
+    userId,
   ]);
 }
 

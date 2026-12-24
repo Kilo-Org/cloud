@@ -9,7 +9,9 @@ vi.mock('@tanstack/react-query', () => ({
     return {};
   },
 }));
-vi.mock('./use-ssh', () => ({ SSH_KEY: ['ssh'] }));
+vi.mock('./use-ssh', () => ({
+  sshQueryKey: (...parts: unknown[]) => ['ssh', 'signed-out', ...parts],
+}));
 vi.mock('./store', () => ({ sshDatabase: () => Promise.resolve({}) }));
 vi.mock('./backup-payload', () => ({ readSshBackup: () => ({}) }));
 

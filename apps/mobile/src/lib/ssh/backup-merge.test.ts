@@ -5,6 +5,7 @@ import { readSshBackup } from './backup-payload';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, listForwards } from './forwards';
 import { createHost, listHosts } from './hosts';
+import { createKey } from './keys';
 import { listKnownHosts, trustHostKey } from './known-hosts';
 import { createSnippet, listSnippets } from './snippets';
 
@@ -74,6 +75,80 @@ it('keeps hosts that share a label but not a machine apart with their own snippe
   expect(listSnippets(destination).filter(snippet => snippet.hostId === existing.id)).toHaveLength(
     1
   );
+});
+
+it('merges a backup only into the account bound to the database handle', () => {
+  const shared = createSshTestDatabase('account-a');
+  const second = { ...shared, userId: 'account-b' };
+  const createdKey = createKey(
+    shared,
+    {
+      label: 'laptop',
+      algorithm: 'ed25519',
+      source: 'generated',
+      privateKeyOpenssh: 'test-private-key',
+      publicKeyOpenssh: 'ssh-ed25519 fixture',
+      fingerprintSha256: 'SHA256:laptop',
+    },
+    100
+  );
+  const createdHost = createHost(
+    shared,
+    {
+      label: 'web',
+      hostname: 'web.example.com',
+      username: 'igor',
+      authMethod: 'key',
+      keyId: createdKey.id,
+    },
+    101
+  );
+  trustHostKey(
+    shared,
+    {
+      hostPattern: '[web.example.com]:22',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    102
+  );
+  createSnippet(shared, { label: 'deploy', command: 'make deploy', hostId: createdHost.id }, 103);
+  createForward(shared, {
+    hostId: createdHost.id,
+    direction: 'local',
+    bindPort: 8080,
+    destinationHost: 'db.example.com',
+    destinationPort: 5432,
+  });
+  const before = readSshBackup(shared);
+
+  const plan = mergeSshBackup(second, before);
+
+  expect(plan.conflicts).toEqual([]);
+  expect(plan.additions).toMatchObject({
+    keys: expect.arrayContaining([expect.objectContaining({ label: 'laptop' })]),
+    hosts: expect.arrayContaining([expect.objectContaining({ label: 'web' })]),
+    knownHosts: expect.arrayContaining([
+      expect.objectContaining({ hostPattern: '[web.example.com]:22' }),
+    ]),
+    snippets: expect.arrayContaining([expect.objectContaining({ label: 'deploy' })]),
+    forwards: expect.arrayContaining([expect.objectContaining({ bindPort: 8080 })]),
+  });
+  expect(readSshBackup(shared)).toEqual(before);
+  const merged = readSshBackup(second);
+  expect(merged).toMatchObject({
+    keys: [expect.objectContaining({ label: 'laptop' })],
+    hosts: [expect.objectContaining({ label: 'web' })],
+    knownHosts: [expect.objectContaining({ hostPattern: '[web.example.com]:22' })],
+    snippets: [expect.objectContaining({ label: 'deploy' })],
+    forwards: [expect.objectContaining({ bindPort: 8080 })],
+  });
+  expect(merged.hosts[0]?.id).not.toBe(createdHost.id);
+  expect(merged.hosts[0]?.keyId).toBe(merged.keys[0]?.id);
+  expect(merged.snippets[0]?.hostId).toBe(merged.hosts[0]?.id);
+  expect(merged.forwards[0]?.hostId).toBe(merged.hosts[0]?.id);
+  expect(() => mergeSshBackup({ ...shared, userId: '   ' }, before)).toThrow();
 });
 
 it('attaches a skipped host children to the host with the same identity', () => {

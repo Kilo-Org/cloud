@@ -46,6 +46,7 @@ import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
+import { purgeLegacySshRows } from '@/lib/ssh/store';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -150,6 +151,23 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   // Native SSH connections can outlive a JavaScript runtime on Android via the
   // foreground service; a signed-out launch must disconnect any survivors.
   runClear(clearSshSessionsBestEffort);
+  // Rows stored before SSH tables were scoped cannot be claimed by a launch
+  // that restored no session, so drop them before any later account signs in.
+  runAsyncClear(purgeLegacySshRowsBestEffort());
+}
+
+function purgeLegacySshRowsBestEffort(): Promise<void> {
+  return (async () => {
+    try {
+      await purgeLegacySshRows();
+    } catch (error) {
+      captureTelemetry({
+        error,
+        level: 'warning',
+        tags: { 'error.subsystem': 'ssh', 'error.operation': 'purge-legacy' },
+      });
+    }
+  })();
 }
 
 /**
@@ -319,6 +337,10 @@ export function clearSessionScopedState(): void {
   // biometric key unlock state, and native sockets belong to one authenticated
   // account and must never survive sign-out or be adopted by the next user.
   runDurableClear(clearSshSessionsBestEffort, waitForSshClear);
+  // A direct account switch keeps each signed-in account's scoped rows, but
+  // pre-scoping rows belong to no account we can prove and must be dropped
+  // rather than exposed to the incoming user.
+  runAsyncClear(purgeLegacySshRowsBestEffort());
 }
 
 /**

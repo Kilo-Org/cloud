@@ -18,7 +18,7 @@ import {
   subscribeForwards,
 } from './forwards-runtime';
 import { sshDatabase } from './store';
-import { SSH_KEY, useSshInvalidation } from './use-ssh';
+import { sshQueryKey, useSshInvalidation } from './use-ssh';
 
 const EMPTY: ReadonlyMap<string, ForwardStatus> = new Map();
 
@@ -33,7 +33,7 @@ export type SshForwardsQuery = UseQueryResult<SshForward[]>;
 
 export function useSshForwards(hostId: string | null): SshForwardsQuery {
   return useQuery({
-    queryKey: [...SSH_KEY, 'forwards', hostId],
+    queryKey: sshQueryKey('forwards', hostId),
     networkMode: 'always',
     enabled: hostId !== null,
     queryFn: async () => (hostId === null ? [] : listForwardsForHost(await sshDatabase(), hostId)),

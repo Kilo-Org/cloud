@@ -27,6 +27,10 @@ const formDraftMock = vi.hoisted(() => ({
   clearFormDrafts: vi.fn(),
 }));
 
+const sshStoreMock = vi.hoisted(() => ({
+  purgeLegacySshRows: vi.fn<() => Promise<void>>(),
+}));
+
 const shareMock = vi.hoisted(() => ({
   clearAccountStagedSharePayloads: vi.fn(),
   clearAccountStagedShareNavigation: vi.fn(),
@@ -87,6 +91,8 @@ vi.mock('@/lib/ssh/native', () => ({
 }));
 
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
+
+vi.mock('@/lib/ssh/store', () => sshStoreMock);
 
 // The staged share deliveries are the account-bound store this clear owns; its
 // own suites pin which entries survive the boundary and which do not.
@@ -420,6 +426,7 @@ beforeEach(async () => {
   nativeSearchMock.clearSystemSearchIndex.mockResolvedValue(undefined);
   recentPrsMock.clearRecentPrs.mockResolvedValue(undefined);
   sessionCatalogMock.clearNativeSessionCatalog.mockResolvedValue(true);
+  sshStoreMock.purgeLegacySshRows.mockResolvedValue(undefined);
   sshNativeMock.answerHostKey.mockReturnValue(true);
   sshNativeMock.answerPrompts.mockReturnValue(true);
   sshNativeMock.closeShell.mockImplementation(() => undefined);
@@ -550,6 +557,31 @@ describe('clearSessionScopedState', () => {
   it('drops the stored PR recents the index folds into every document set', () => {
     clearSessionScopedState();
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops unscoped legacy SSH rows at the account boundary', () => {
+    clearSessionScopedState();
+    expect(sshStoreMock.purgeLegacySshRows).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a rejected legacy SSH purge without failing the account boundary clear', async () => {
+    const failure = new Error('The legacy SSH rows did not clear.');
+    sshStoreMock.purgeLegacySshRows.mockRejectedValueOnce(failure);
+
+    expect(() => {
+      clearSessionScopedState();
+    }).not.toThrow();
+
+    expect(sshStoreMock.purgeLegacySshRows).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+        error: failure,
+        level: 'warning',
+        tags: { 'error.subsystem': 'ssh', 'error.operation': 'purge-legacy' },
+      });
+    });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    await waitForSessionScopedStateClears();
   });
 
   it('drops the staged share deliveries at the account boundary', () => {
@@ -712,6 +744,30 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
   it('re-runs the idempotent OS search clear for the signed-out launch', () => {
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops unscoped legacy SSH rows on a signed-out launch', () => {
+    clearSystemSearchIndexOnSignedOutLaunch();
+    expect(sshStoreMock.purgeLegacySshRows).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a rejected legacy SSH purge on a signed-out launch without throwing', async () => {
+    const failure = new Error('The legacy SSH rows did not clear.');
+    sshStoreMock.purgeLegacySshRows.mockRejectedValueOnce(failure);
+
+    expect(() => {
+      clearSystemSearchIndexOnSignedOutLaunch();
+    }).not.toThrow();
+
+    expect(sshStoreMock.purgeLegacySshRows).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+        error: failure,
+        level: 'warning',
+        tags: { 'error.subsystem': 'ssh', 'error.operation': 'purge-legacy' },
+      });
+    });
+    await waitForSessionScopedStateClears();
   });
 
   it('re-runs notification dismissal and durable SecureStore clears on signed-out launch', () => {

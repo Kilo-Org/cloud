@@ -155,6 +155,14 @@ changes. Do not use v2 as a read fallback.
   `(id, created_at)` exactly; metadata can be absent. Use
   `@kilocode/db/microdollar-usage-v2`. The gateway consumes the legacy inserts'
   `RETURNING` rows in its existing billing statement. Never debit twice.
+- Every new usage id must be a UUIDv7 from `@kilocode/worker-utils/usage-id`,
+  set explicitly rather than by the legacy column's v4 default. Use
+  `createUsageId()`, or `deterministicUuidV7()` when the id must be derived, with
+  the row's `created_at` as its milliseconds. Never derive an id without that
+  timestamp, for example from a content hash alone.
+- An id must never recur with another `created_at`: v2's key is
+  `(id, created_at)`, so it would accept and bill the second row. Resend a record
+  with both values unchanged. The UUID version alone does not guarantee this.
 - Reflect legacy schema changes in v2, its writer and the schema parity test in
   the same change. Reuse metadata lookup ids. Use bounded `usage_model`,
   `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for

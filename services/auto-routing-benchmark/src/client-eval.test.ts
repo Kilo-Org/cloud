@@ -702,11 +702,16 @@ describe('client eval (real SQLite)', () => {
     expect(profile?.results).toBe(0);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 0 });
 
+    const regradedAt = new Date(Date.now() + 1000);
     expect(
-      await gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+      await gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), {
+        ...deps,
+        now: () => regradedAt,
+      })
     ).toEqual({ score: 0.75 });
-    const usageIds = writeUsage.mock.calls.map(([usage]) => usage.core.id);
-    expect(new Set(usageIds).size).toBe(1);
+    const [unrecorded, regraded] = writeUsage.mock.calls.map(([usage]) => usage.core);
+    expect(regraded?.created_at).toBe(regradedAt.toISOString());
+    expect(regraded?.id).not.toBe(unrecorded?.id);
   });
 
   it('rejects uploads for an older engine, unknown variants, and out-of-range repetitions', async () => {

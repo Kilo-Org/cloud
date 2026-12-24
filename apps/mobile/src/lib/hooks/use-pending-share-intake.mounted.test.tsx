@@ -252,6 +252,29 @@ describe('usePendingShareIntake account scoping', () => {
     });
   });
 
+  it('does not restore another account draft on a cold start', async () => {
+    setSharePersistUserId('u1');
+    const id = putSharePayload({ text: 'belongs to u1', files: [], failedFiles: [] });
+    setPendingShareNavigation({ href: `/(app)/agent-chat/new?shareId=${id}`, shareId: id });
+    await persistSharePayloadsNow();
+    await persistPendingShareIdDraft('u1', id);
+    await persistShareNavigationNow();
+
+    // Process death, then a cold start that resolves to a different account.
+    __resetSharePayloadStoreForTests();
+    __resetPendingShareNavigationForTests();
+
+    const renderer = await mount('u2');
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(peekSharePayload(id)).toBeNull();
+    expect(takePendingShareNavigation()).toBeNull();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('keeps a signed-out share memory-only and out of account cleanup', async () => {
     shareIntentState.hasShareIntent = true;
     shareIntentState.shareIntent = { text: 'signed out', webUrl: null, meta: null, files: [] };

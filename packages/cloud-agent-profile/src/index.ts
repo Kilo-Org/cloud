@@ -18,6 +18,7 @@ export type {
   ProfileMetadata,
   ProfileSummary,
   ProfileSummaryWithOwner,
+  ProfileOverview,
   CombinedProfilesResult,
 } from './types';
 export { MASKED_SECRET_VALUE } from './types';
@@ -64,6 +65,7 @@ export {
   profileMetadataSchema,
   profileSummarySchema,
   profileSummaryWithOwnerSchema,
+  profileOverviewSchema,
   profileVarResponseSchema,
   profileCommandResponseSchema,
   mcpServerLocalConfigSchema,

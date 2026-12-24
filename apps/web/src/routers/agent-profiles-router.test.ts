@@ -1048,6 +1048,7 @@ describe('Agent Profiles Router', () => {
           mcpServerCount: 0,
           kiloCommandCount: 0,
           instructionCount: 0,
+          lastUsedAt: null,
         });
         // The overview answers counts; the collection payloads stay behind
         // `get`, so the response cannot grow with their contents.
@@ -1061,6 +1062,7 @@ describe('Agent Profiles Router', () => {
             'instructionCount',
             'isDefault',
             'kiloCommandCount',
+            'lastUsedAt',
             'mcpServerCount',
             'name',
             'skillCount',
@@ -1068,6 +1070,34 @@ describe('Agent Profiles Router', () => {
             'varCount',
           ].sort()
         );
+      });
+
+      test('should report the latest session activity for a profile overview', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Used Profile',
+        });
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: `${profileId}-older`,
+            kilo_user_id: ownerUser.id,
+            profile_id: profileId,
+            created_at: '2026-04-28 01:16:12.945+00',
+            last_activity_at: '2026-04-29 01:16:12.945+00',
+            updated_at: '2026-05-02 01:16:12.945+00',
+          },
+          {
+            session_id: `${profileId}-latest`,
+            kilo_user_id: ownerUser.id,
+            profile_id: profileId,
+            created_at: '2026-04-29 00:00:00+00',
+            last_activity_at: '2026-04-30 01:16:12.945+00',
+          },
+        ]);
+
+        const overview = await caller.agentProfiles.overview({ profileId });
+
+        expect(overview.lastUsedAt).toBe('2026-04-30T01:16:12.945Z');
       });
 
       test('should throw NOT_FOUND when accessing another user profile', async () => {

@@ -186,6 +186,46 @@ describe('withVerifiedForeignTakeover', () => {
     expect(mockGrantLiveness).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   });
+
+  test('coalesces concurrent liveness checks, then asks again', async () => {
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<ReadonlySet<string>>();
+    let reads = 0;
+    mockGrantLiveness.mockImplementation(() => {
+      started.resolve();
+      return answer.promise;
+    });
+    const write = jest.fn(async () => 'written');
+    const run = () =>
+      withVerifiedForeignTakeover(
+        {
+          utsSid: SID_B,
+          what: 'Push token',
+          lock: async () => {},
+          readForeign: async () => {
+            reads += 1;
+            return [foreignRow];
+          },
+        },
+        write
+      );
+
+    const first = run();
+    const second = run();
+    await started.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reads).toBe(2);
+    expect(mockGrantLiveness).toHaveBeenCalledTimes(1);
+
+    answer.resolve(new Set());
+    await expect(Promise.all([first, second])).resolves.toEqual(['written', 'written']);
+    expect(mockGrantLiveness).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(2);
+
+    mockGrantLiveness.mockResolvedValue(new Set());
+    await expect(run()).resolves.toBe('written');
+    expect(mockGrantLiveness).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('assertVerifiedForeignRegistrations', () => {

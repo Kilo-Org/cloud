@@ -24,6 +24,36 @@ export type ForeignRegistration = {
 /** How long a registration holding the token lock waits for UTS before it refuses. */
 export const GRANT_LIVENESS_DEADLINE_MS = 3_000;
 
+type GrantLivenessAnswer = ReadonlySet<string> | null;
+
+/**
+ * In-flight grant-liveness checks, keyed by the exact set of (user, sid) pairs asked about.
+ * Releasing the token lock before asking UTS keeps the DB transaction short, but concurrent
+ * registrations of one token read the same foreign rows, so they share one in-flight check
+ * instead of each minting a service token and calling UTS. Settled entries are removed at once:
+ * each new registration asks UTS again, and no answer is cached across calls.
+ */
+const inflightLivenessChecks = new Map<string, Promise<GrantLivenessAnswer>>();
+
+function checkGrantLiveness(
+  pairs: readonly GrantPair[],
+  liveness: GrantLiveness
+): Promise<GrantLivenessAnswer> {
+  const key = JSON.stringify(pairs.map(grantPairKey).sort());
+  const inflight = inflightLivenessChecks.get(key);
+  if (inflight !== undefined) return inflight;
+  const check = withDeadline(GRANT_LIVENESS_DEADLINE_MS, signal => liveness(pairs, signal))
+    .catch(error => {
+      if (error instanceof RequestDeadlineError) return null;
+      throw error;
+    })
+    .finally(() => {
+      if (inflightLivenessChecks.get(key) === check) inflightLivenessChecks.delete(key);
+    });
+  inflightLivenessChecks.set(key, check);
+  return check;
+}
+
 async function foreignRegistrationsVerdict(
   rows: readonly ForeignRegistration[],
   liveness: GrantLiveness
@@ -35,16 +65,9 @@ async function foreignRegistrationsVerdict(
     pairs.set(grantPairKey(pair), pair);
   }
   if (pairs.size > UTS_GRANTS_LIVE_MAX_PAIRS) return 'unavailable';
-  try {
-    const live = await withDeadline(GRANT_LIVENESS_DEADLINE_MS, signal =>
-      liveness([...pairs.values()], signal)
-    );
-    if (live === null) return 'unavailable';
-    return live.size === 0 ? 'ended' : 'refused';
-  } catch (error) {
-    if (error instanceof RequestDeadlineError) return 'unavailable';
-    throw error;
-  }
+  const live = await checkGrantLiveness([...pairs.values()], liveness);
+  if (live === null) return 'unavailable';
+  return live.size === 0 ? 'ended' : 'refused';
 }
 
 /**

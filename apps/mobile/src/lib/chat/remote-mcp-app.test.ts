@@ -76,16 +76,29 @@ describe('the policy a view runs under', () => {
         'https://slash.example/',
         'https://смр.example',
       ],
-      resourceDomains: ['http://127.0.0.1:8080', 'https://cdn.example'],
-      baseUriDomains: ['https://[::1]:3000'],
+      resourceDomains: ['https://cdn.example'],
+      baseUriDomains: ['https://[2606:4700::1]:3000'],
     });
     expect(policy).toContain(
       'connect-src https://api.example:8443 wss://socket.example https://slash.example https://смр.example'
     );
-    expect(policy).toContain(
-      "script-src 'unsafe-inline' http://127.0.0.1:8080 https://cdn.example"
-    );
-    expect(policy).toContain('base-uri https://[::1]:3000');
+    expect(policy).toContain("script-src 'unsafe-inline' https://cdn.example;");
+    expect(policy).toContain('base-uri https://[2606:4700::1]:3000');
+  });
+
+  it('drops an origin on the local network and one without encryption', () => {
+    const policy = policyOf({
+      connectDomains: [
+        'http://127.0.0.1:8080',
+        'https://[::1]:3000',
+        'https://localhost:3000',
+        'ws://socket.example',
+        'wss://192.168.1.1',
+        'https://169.254.169.254',
+        'http://api.example',
+      ],
+    });
+    expect(policy).toContain("connect-src 'none'");
   });
 
   it('drops a port no origin can have', () => {

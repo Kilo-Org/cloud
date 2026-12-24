@@ -301,6 +301,8 @@ describe('downloadRemoteFile', () => {
     });
 
     const result = await downloadRemoteFile(downloadInput());
+    // Registered by the download itself: a preview never reaches the share step.
+    expect(tempFileRegistryMock.registerTempFile).toHaveBeenLastCalledWith(result.uri);
 
     const attemptUris = [...fileSystem.records.keys()].filter(uri => uri.includes('.part-'));
     expect(attemptUris).toHaveLength(1);
@@ -318,6 +320,31 @@ describe('downloadRemoteFile', () => {
     // handed, so the reap follows that uri and not the attempt's.
     expect(result.uri).toBe('file:///cache/invoices/shared-a.pdf');
     expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(result.uri);
+  });
+
+  it.each([
+    'http://example.com/a.pdf',
+    'https://127.0.0.1/a.pdf',
+    'https://169.254.169.254/latest/meta-data',
+  ])('refuses %s when the caller names no origin', async url => {
+    const failure = await transferFailure(downloadRemoteFile({ ...downloadInput(), url }));
+
+    expect(failure).toMatchObject({ reason: 'download-url-blocked' });
+    expect(expoFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a redirect into the local network when the caller names no origin', async () => {
+    expoFetchMock.mockResolvedValue({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: 'https://192.168.0.1/a.pdf' }),
+      body: null,
+    });
+
+    const failure = await transferFailure(downloadRemoteFile(downloadInput()));
+
+    expect(failure).toMatchObject({ reason: 'download-url-blocked' });
+    expect(expoFetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('bounds the request with the deadline signal', async () => {
@@ -695,7 +722,9 @@ describe('shareRemoteFile', () => {
     expect(attemptUris).toHaveLength(2);
     expect(new Set(attemptUris).size).toBe(2);
     // Each completed copy is registered under the uri the sheet was handed.
-    expect(destinationUris).toEqual(expoSharingMock.shareAsync.mock.calls.map(([uri]) => uri));
+    expect(new Set(destinationUris)).toEqual(
+      new Set(expoSharingMock.shareAsync.mock.calls.map(([uri]) => uri as string))
+    );
     expect(new Set(destinationUris).size).toBe(2);
   });
 

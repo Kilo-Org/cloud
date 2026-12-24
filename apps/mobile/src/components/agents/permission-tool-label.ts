@@ -1,4 +1,7 @@
+import { displaySafeText } from '@kilocode/app-shared/display-text';
+
 import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
 
 /**
  * Every permission id the CLI can put in a permission request, mapped to the
@@ -64,8 +67,10 @@ function stripNamespace(permission: string): string {
 /**
  * The localized permission subject for interpolation into
  * `agentChat.permissionCard.allowQuestion`. An unknown id — one a newer CLI
- * sends before this app knows it — is returned unchanged, never `capitalize`d,
- * so code never forces English casing onto text the catalog owns.
+ * sends before this app knows it — is never `capitalize`d, so code never forces
+ * English casing onto text the catalog owns. It is untrusted text a person
+ * approves, so its invisible characters are spelled out and its direction is
+ * pinned, as the card does for the command and the patterns.
  */
 export function permissionToolLabel(permission: string): string {
   const stripped = stripNamespace(permission);
@@ -75,5 +80,5 @@ export function permissionToolLabel(permission: string): string {
   const key: string | undefined = Object.hasOwn(LABEL_KEYS, stripped)
     ? LABEL_KEYS[stripped as keyof typeof LABEL_KEYS]
     : undefined;
-  return key ? i18n.t(key) : permission;
+  return key ? i18n.t(key) : isolateLtrBidiText(displaySafeText(permission));
 }

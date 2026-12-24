@@ -8,6 +8,32 @@
 export const LTR_ISOLATE_OPEN = '\u2066';
 export const LTR_ISOLATE_CLOSE = '\u2069';
 
+/** Embeddings, overrides and their pop (U+202A-U+202E); copy never needs one. */
+const BIDI_EMBEDDINGS = /[\u202A-\u202E]/gu;
+const BIDI_ISOLATES = /[\u2066-\u2069]/gu;
+
+/**
+ * Keep the direction controls inside `text` from acting outside its isolate. An
+ * override or embedding is dropped, a close with no open before it is dropped,
+ * and an open left without a close gets one. Balanced isolates stay, because a
+ * caller can wrap a run that already isolates one of its own values.
+ */
+function containBidiControls(text: string): string {
+  let depth = 0;
+  const contained = text.replaceAll(BIDI_EMBEDDINGS, '').replaceAll(BIDI_ISOLATES, control => {
+    if (control !== LTR_ISOLATE_CLOSE) {
+      depth += 1;
+      return control;
+    }
+    if (depth === 0) {
+      return '';
+    }
+    depth -= 1;
+    return control;
+  });
+  return contained + LTR_ISOLATE_CLOSE.repeat(depth);
+}
+
 /**
  * Wrap text that is interpolated into a translated sentence so it renders as
  * an inline run in its own direction: Unicode first-strong isolate (U+2068)
@@ -17,7 +43,7 @@ export const LTR_ISOLATE_CLOSE = '\u2069';
  * punctuation.
  */
 export function isolateBidiText(text: string): string {
-  return `\u2068${text}${LTR_ISOLATE_CLOSE}`;
+  return `\u2068${containBidiControls(text)}${LTR_ISOLATE_CLOSE}`;
 }
 
 /**
@@ -30,5 +56,5 @@ export function isolateBidiText(text: string): string {
  * `5 / 1`.
  */
 export function isolateLtrBidiText(text: string): string {
-  return `${LTR_ISOLATE_OPEN}${text}${LTR_ISOLATE_CLOSE}`;
+  return `${LTR_ISOLATE_OPEN}${containBidiControls(text)}${LTR_ISOLATE_CLOSE}`;
 }

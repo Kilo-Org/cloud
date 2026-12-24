@@ -12,6 +12,7 @@ import {
   extensionForMime,
   getToolCardImageUri,
   isToolCardImagePending,
+  MAX_CACHED_ATTACHMENTS,
   stripDataUrlBase64Prefix,
   useToolCardImageUri,
 } from '@/components/agents/tool-card-image-cache';
@@ -453,6 +454,37 @@ describe('clearToolCardImageCache', () => {
       clearToolCardImageCache();
     }).not.toThrow();
     expect(expoFileSystemMock.directoryDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe('cacheToolAttachment bounds', () => {
+  it('writes nothing for an attachment past the size cap', async () => {
+    const overCap = 'A'.repeat(Math.ceil((25 * 1024 * 1024 + 3) / 3) * 4);
+    cacheToolAttachment('part-huge', {
+      mime: 'image/png',
+      dataUrl: `data:image/png;base64,${overCap}`,
+    });
+    await drainCacheWrites();
+
+    expect(fileInstances).toEqual([]);
+    expect(getToolCardImageUri('part-huge')).toBeUndefined();
+    expect(isToolCardImagePending('part-huge')).toBe(false);
+  });
+
+  it('drops the oldest file once the cache holds its maximum', async () => {
+    for (let index = 0; index <= MAX_CACHED_ATTACHMENTS; index += 1) {
+      cacheToolAttachment(`part-${index}`, {
+        mime: 'image/png',
+        dataUrl: 'data:image/png;base64,QUJD',
+      });
+    }
+
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri(`part-${MAX_CACHED_ATTACHMENTS}`)).toBeDefined();
+    });
+    expect(getToolCardImageUri('part-0')).toBeUndefined();
+    expect(finalInstanceFor('part-0.png')?.delete).toHaveBeenCalledOnce();
+    expect(getToolCardImageUri('part-1')).toBeDefined();
   });
 });
 

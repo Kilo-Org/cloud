@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from './url-authority';
+import { isAllowedArtifactUrl, isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
 
 const R2_HOST = 'abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
 const R2_URL = `https://${R2_HOST}`;
@@ -10,6 +10,50 @@ const DEV_ORIGIN = 'http://example.test:8099';
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+describe('isPublicHttpsUrl', () => {
+  it.each([
+    'https://example.com/a.pdf',
+    'https://files.example.com:8443/a.pdf',
+    'https://смр.example/a',
+    'https://1.1.1.1/a',
+    'https://172.32.0.1/a',
+    'https://[2606:4700:4700::1111]/a',
+  ])('accepts the public host in %s', url => {
+    expect(isPublicHttpsUrl(url)).toBe(true);
+  });
+
+  it.each([
+    'http://example.com/a',
+    'https://user@example.com/a',
+    'https://localhost/a',
+    'https://intranet/a',
+    'https://nas.local/a',
+    'https://metadata.google.internal/a',
+    'https://metadata.google.internal./a',
+    'https://127.0.0.1/a',
+    'https://10.1.2.3/a',
+    'https://172.31.255.255/a',
+    'https://192.168.0.1/a',
+    'https://169.254.169.254/latest',
+    'https://100.64.0.1/a',
+    'https://255.255.255.255/a',
+    'https://2130706433/a',
+    'https://0x7f.1/a',
+    'https://0177.0.0.1/a',
+    'https://１２７.0.0.1/a',
+    'https://127。0。0。1/a',
+    'https://[::1]/a',
+    'https://[::ffff:127.0.0.1]/a',
+    'https://[64:ff9b::7f00:1]/a',
+    'https://[2002:7f00:1::]/a',
+    'https://[2001:db8::1]/a',
+    'https://[fd00::1]/a',
+    'https://[fe80::1]/a',
+  ])('refuses %s', url => {
+    expect(isPublicHttpsUrl(url)).toBe(false);
+  });
 });
 
 describe('resolveAllowedRedirectTarget', () => {

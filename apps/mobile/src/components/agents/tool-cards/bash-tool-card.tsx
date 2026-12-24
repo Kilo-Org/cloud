@@ -14,6 +14,7 @@ import { toolPartHasDetails } from '../tool-card-display';
 import { toolStatusLabel } from '../tool-status-label';
 import { useToolDisplay } from '../use-tool-display';
 import { TOOL_VALUE_SURFACE_CLASS } from './value-surface';
+import { ToolErrorText } from './tool-error-text';
 
 const bashToolInputSchema = z.object({ command: z.string() });
 
@@ -47,7 +48,7 @@ export function BashToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
         </View>
       ) : null}
       {output ? <MonoScrollBlock content={output} textClassName="text-muted-foreground" /> : null}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

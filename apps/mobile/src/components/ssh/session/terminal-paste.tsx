@@ -31,7 +31,8 @@ export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | nul
     if (text.length === 0) {
       return;
     }
-    if (text.includes('\n')) {
+    // A shell runs a line at a carriage return as well as at a line feed.
+    if (/[\r\n]/.test(text)) {
       setPending(text);
       return;
     }

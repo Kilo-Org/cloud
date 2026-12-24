@@ -157,6 +157,114 @@ export function isAllowedArtifactUrl(url: string): boolean {
   return R2_ACCOUNT_LABEL.test(accountLabel);
 }
 
+const PRIVATE_HOSTNAMES = ['localhost', 'local', 'internal', 'localdomain', 'home.arpa'];
+
+/** Every IPv4 block that is not public: its network address and prefix length. */
+const NON_PUBLIC_IPV4_BLOCKS: readonly (readonly [string, number])[] = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+];
+
+/** A dotted-quad IPv4 address as a number, or null for any other spelling. */
+function ipv4ToNumber(hostname: string): number | null {
+  const octets = hostname.split('.');
+  if (octets.length !== 4) {
+    return null;
+  }
+  let address = 0;
+  for (const octet of octets) {
+    // A leading zero is octal to some resolvers, so the spelling is ambiguous.
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(octet) || Number(octet) > 255) {
+      return null;
+    }
+    address = address * 256 + Number(octet);
+  }
+  return address;
+}
+
+function isPublicIpv4(hostname: string): boolean {
+  const address = ipv4ToNumber(hostname);
+  if (address === null) {
+    return false;
+  }
+  return NON_PUBLIC_IPV4_BLOCKS.every(([network, prefix]) => {
+    const size = 2 ** (32 - prefix);
+    return Math.floor(address / size) !== Math.floor((ipv4ToNumber(network) ?? 0) / size);
+  });
+}
+
+/** Whether a bracketed IPv6 literal is global unicast and embeds no other address. */
+function isPublicIpv6(hostname: string): boolean {
+  const groups = /^\[([23][0-9a-f]{3}):([0-9a-f]{0,4})[0-9a-f:]*\]$/.exec(hostname);
+  if (groups === null) {
+    return false;
+  }
+  const first = groups[1] ?? '';
+  // Zero padded, so text order is number order. `::` after the first group is zeros.
+  const second = (groups[2] ?? '').padStart(4, '0');
+  // 6to4 carries an IPv4 address.
+  if (first === '2002') {
+    return false;
+  }
+  // 2001::/23 is protocol assignments (Teredo, ORCHID); 2001:db8::/32 is documentation.
+  if (first === '2001') {
+    return second >= '0200' && second !== '0db8';
+  }
+  // 3fff::/20 is documentation.
+  return first !== '3fff' || second >= '1000';
+}
+
+/**
+ * True only for an `https` URL without userinfo whose host is public by its
+ * spelling: a registered name with a dot, or a public address literal. A name
+ * that resolves to a private address cannot be seen here. The configured
+ * development origin passes in development builds.
+ */
+export function isPublicHttpsUrl(url: string): boolean {
+  const authority = parseHttpUrlAuthority(url);
+  if (authority === null || authority.hasUserInfo) {
+    return false;
+  }
+  if (isAllowedDevOrigin(authority)) {
+    return true;
+  }
+  if (authority.protocol !== 'https') {
+    return false;
+  }
+  if (authority.hostname.startsWith('[')) {
+    return isPublicIpv6(authority.hostname);
+  }
+  // A client folds full-width digits and dots before it connects, so the host is
+  // checked in the folded form.
+  const hostname = authority.hostname
+    .normalize('NFKC')
+    .replaceAll('\u3002', '.')
+    .toLowerCase()
+    .replace(/\.$/, '');
+  const labels = hostname.split('.');
+  // A client reads a host whose last label is a number, in any base, as IPv4.
+  if (/^(?:\d+|0x[0-9a-f]*)$/.test(labels.at(-1) ?? '')) {
+    return isPublicIpv4(hostname);
+  }
+  return (
+    labels.length > 1 &&
+    labels.every(label => label !== '') &&
+    !PRIVATE_HOSTNAMES.some(name => hostname === name || hostname.endsWith(`.${name}`))
+  );
+}
+
 /** The path and query of an `http(s)` URL, with the authority removed. */
 function urlPathOf(url: string): string {
   const schemeEnd = url.indexOf('://');

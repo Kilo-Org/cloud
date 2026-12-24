@@ -166,6 +166,7 @@ export default defineConfig({
             'jose',
             '@sentry/core',
             'jsonc-parser',
+            'hono/body-limit',
           ],
         },
       },

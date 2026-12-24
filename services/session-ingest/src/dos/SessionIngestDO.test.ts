@@ -1033,6 +1033,10 @@ describe('SessionIngestDO live activity + cost persist', () => {
             legacy_item_data: row.cost_usd === null ? row.item_data : null,
           };
         }
+        if (selectKind === 'message_cost' && eqKey !== undefined) {
+          const row = itemRows.get(eqKey);
+          return row === undefined ? undefined : { item_data: row.item_data };
+        }
         if (eqKey !== undefined && meta.has(eqKey)) {
           return { value: meta.get(eqKey) };
         }

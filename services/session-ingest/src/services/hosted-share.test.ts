@@ -410,7 +410,23 @@ describe('hosted share transcript', () => {
         }
         if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
           return Response.json({
-            ...page(requests === 2 ? [sessionEntity] : [], 6, 2),
+            ...page(
+              requests === 2
+                ? [sessionEntity]
+                : [
+                    entity('message', `msg_page_${requests}`, 4, {
+                      seq: requests,
+                      message: {
+                        id: `msg_page_${requests}`,
+                        type: 'user',
+                        time: { created: requests },
+                        text: 'ok',
+                      },
+                    }),
+                  ],
+              6,
+              2
+            ),
             next: `cursor-${requests}`,
           });
         }

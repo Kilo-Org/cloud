@@ -9,6 +9,7 @@ import {
   INGEST_CHUNK_MAX_ITEMS,
   MAX_SINGLE_ITEM_BYTES,
 } from '../util/ingest-limits';
+import { MAX_JSON_NESTING_DEPTH } from './item-extractor';
 import { serializedJsonUtf8ByteLength, validateAndParseIngestPayload } from './validate';
 
 const encoder = new TextEncoder();
@@ -141,10 +142,12 @@ describe('JSON value byte lengths', () => {
     expect(serializedJsonUtf8ByteLength(nestedObject)).toBe(depth * 6 + 1);
   });
 
-  it('validates deeply nested payloads and reports their serialized byte lengths', () => {
-    const depth = 15_000;
-    const nestedArrayJson = `{"nested":${'['.repeat(depth)}1${']'.repeat(depth)}}`;
-    const nestedObjectJson = `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`;
+  it('validates nested payloads up to the nesting limit and reports their serialized byte lengths', () => {
+    // Envelope uses 3 levels: root object (1) -> data array (2) -> item object (3).
+    const arrayDepth = MAX_JSON_NESTING_DEPTH - 4;
+    const objectDepth = MAX_JSON_NESTING_DEPTH - 3;
+    const nestedArrayJson = `{"nested":${'['.repeat(arrayDepth)}1${']'.repeat(arrayDepth)}}`;
+    const nestedObjectJson = `${'{"a":'.repeat(objectDepth)}1${'}'.repeat(objectDepth)}`;
     const payload = encoder.encode(
       `{"data":[{"type":"session","data":${nestedArrayJson}},{"type":"session","data":${nestedObjectJson}}]}`
     );

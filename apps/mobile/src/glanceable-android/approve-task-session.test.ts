@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
+
 import { handleApproveTask, SESSION_DISMISS_ACTION } from './approve-task';
 
 const mocks = vi.hoisted(() => ({
@@ -20,6 +22,16 @@ const mocks = vi.hoisted(() => ({
   }),
   runGlanceableApprove: vi.fn(),
   renderStoredSnapshotWithNotice: vi.fn(),
+  readStoredValue: vi.fn<(key: string) => Promise<string | null>>(async () => {
+    await Promise.resolve();
+    return null;
+  }),
+  reportSecureStoreFailure: vi.fn(),
+}));
+
+vi.mock('@/lib/auth/secure-store-value', () => ({ readStoredValue: mocks.readStoredValue }));
+vi.mock('@/lib/telemetry/secure-store-events', () => ({
+  reportSecureStoreFailure: mocks.reportSecureStoreFailure,
 }));
 
 vi.mock('@/lib/glanceable/session-follow', () => ({
@@ -61,6 +73,7 @@ vi.mock('./register', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.readStoredValue.mockResolvedValue(null);
 });
 
 describe('handleApproveTask for a session notification', () => {
@@ -81,6 +94,64 @@ describe('handleApproveTask for a session notification', () => {
       handleApproveTask({ action: SESSION_DISMISS_ACTION, session_id: 'session-1' })
     ).resolves.toBeUndefined();
   });
+
+  it('does not restore or answer a session Approve when Biometric App Lock is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValue('enabled');
+
+    await handleApproveTask({
+      action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+      session_id: 'session-1',
+      approval_key: 'a'.repeat(64),
+    });
+
+    expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(mocks.restoreFollowedSessionsFromStorage).not.toHaveBeenCalled();
+    expect(mocks.approveFollowedSession).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+  });
+
+  it('fails closed and reports when the unlock preference cannot be read for a session Approve', async () => {
+    const error = new Error('keychain locked');
+    mocks.readStoredValue.mockRejectedValueOnce(error);
+
+    await handleApproveTask({
+      action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+      session_id: 'session-1',
+      approval_key: 'a'.repeat(64),
+    });
+
+    expect(mocks.reportSecureStoreFailure).toHaveBeenCalledWith('read', error);
+    expect(mocks.restoreFollowedSessionsFromStorage).not.toHaveBeenCalled();
+    expect(mocks.approveFollowedSession).not.toHaveBeenCalled();
+  });
+
+  it('still unfollows a dismissed session when Biometric App Lock is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValue('enabled');
+
+    await handleApproveTask({ action: SESSION_DISMISS_ACTION, session_id: 'session-1' });
+
+    expect(mocks.unfollowDismissedSession).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(mocks.approveFollowedSession).not.toHaveBeenCalled();
+    expect(mocks.readStoredValue).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', null] as const)(
+    'answers a session Approve when Biometric App Lock is %s',
+    async unlockValue => {
+      mocks.readStoredValue.mockResolvedValue(unlockValue);
+
+      await handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'session-1',
+        approval_key: 'a'.repeat(64),
+      });
+
+      expect(mocks.approveFollowedSession).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        'a'.repeat(64)
+      );
+    }
+  );
 
   it('answers the explicit request of a session Approve', async () => {
     await handleApproveTask({

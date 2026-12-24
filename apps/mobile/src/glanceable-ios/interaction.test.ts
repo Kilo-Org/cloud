@@ -186,6 +186,19 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
+  it('keeps the ask and shows no failure line when the shared flow is locked', async () => {
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'locked' });
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.approving).toBe(false);
+    expect(mocks.renderedApproving.at(-1)).toBe(false);
+  });
+
   it('routes Approve through the shared flow and republishes the tray', async () => {
     await expect(approveFromCard()).resolves.toEqual({ kind: 'approved' });
 
@@ -452,6 +465,24 @@ describe('handleGlanceableInteraction on a session card', () => {
     // of the same request keeps the line.
     expect(mocks.renderSessionCardPress).toHaveBeenLastCalledWith(expect.anything(), PRESS_KEY);
     expect(pressAttempt.abandon).not.toHaveBeenCalled();
+  });
+
+  it('keeps Approve and shows no failure line when the shared flow is locked', async () => {
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'locked' });
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(pressAttempt.fail).not.toHaveBeenCalled();
+    expect(pressAttempt.abandon).toHaveBeenCalledTimes(1);
+    // Not answered: the card is redrawn with Approve still offered.
+    expect(mocks.renderSessionCardPress).toHaveBeenLastCalledWith(
+      expect.anything(),
+      PRESS_KEY,
+      false
+    );
   });
 
   it('turns an unreadable stored scope into a retryable press with the failure line', async () => {

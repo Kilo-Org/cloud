@@ -163,6 +163,11 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       await showApproveFailed();
       return result;
     }
+    if (result.kind === 'locked') {
+      // Biometric App Lock is enabled: keep the ask and Approve offered, answer
+      // nothing, and do not poll the tray or show a failure line.
+      return result;
+    }
     if (result.kind === 'gone') {
       // Answered elsewhere or no longer pending: dropping the record drops the
       // tap, the same way the Android headless task drops it.
@@ -251,6 +256,12 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
     return result;
   }
   attempt.abandon();
+  if (result.kind === 'locked') {
+    // Biometric App Lock is enabled: clear the Approving… pill while keeping
+    // Approve offered and showing no failure line.
+    await renderSessionCardPress(activity, key, false);
+    return result;
+  }
   await renderSessionCardPress(activity, key, result.kind !== 'none');
   return result;
 }

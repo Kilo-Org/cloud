@@ -9,6 +9,7 @@ import {
   unfollowDismissedSession,
 } from '@/lib/glanceable/session-follow';
 import { runGlanceableApprove } from '@/lib/glanceable/approve-ask';
+import { readHeadlessAppUnlockGate } from '@/lib/glanceable/headless-app-unlock';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
@@ -154,6 +155,13 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
     }
     return;
   }
+  // The headless paths run outside the mounted AppUnlockProvider tree, so the
+  // stored Biometric App Lock preference gates every approval before any ask,
+  // scope, or pending-permission read. A failed read fails closed.
+  const gate = await readHeadlessAppUnlockGate();
+  if (gate !== 'allowed') {
+    return;
+  }
   // A session notification's Approve names its own session and request: the
   // same revalidating answer the aggregate card runs, for that exact session.
   const sessionTarget = readSessionApproveTarget(input);
@@ -177,6 +185,7 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
   // failure (and an unexpected throw) keeps the ask waiting, and the republish
   // has to re-select it so the next tap answers the same session.
   let askEnded = false;
+  let locked = false;
   try {
     // A headless run has no app root, so nothing else applies the stored
     // language — and both the failure line below and the notification the
@@ -203,6 +212,10 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
     } else if (result.kind === 'retryable') {
       // Keep the record: the notification keeps Approve for another tap.
       failed = true;
+    } else if (result.kind === 'locked') {
+      // Biometric App Lock enabled while the tap was in flight: keep the ask
+      // and Approve offered, answer nothing, and do not show a failure line.
+      locked = true;
     }
   } catch {
     // Keep the recorded ask and its Approve; only the failure line is needed.
@@ -211,6 +224,18 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
   // Settled either way: the next draw shows the answer, the failure, or Approve again.
   setGlanceableActionApproving(false);
   if (ask === null) {
+    return;
+  }
+  if (locked) {
+    // Drop the Approving… pill without showing a notice or polling the tray.
+    try {
+      await renderStoredSnapshotWithNotice({
+        userId: ask.userId,
+        organizationId: ask.organizationId,
+      });
+    } catch {
+      // The next publish corrects the surface; the notification keeps Approve.
+    }
     return;
   }
   if (askEnded) {
@@ -248,6 +273,10 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
 export async function runApproveTask(
   approve: ApproveRunner = loadApproveFrontAgent
 ): Promise<void> {
+  const gate = await readHeadlessAppUnlockGate();
+  if (gate !== 'allowed') {
+    return;
+  }
   await applyLanguageBestEffort();
   try {
     await approve();

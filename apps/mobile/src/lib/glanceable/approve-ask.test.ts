@@ -3,6 +3,8 @@
 import { type CloudAgentEvent, type ConnectionConfig } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
+
 // Keep this suite on the pure vitest project: mock every RN / Expo / SDK
 // side-effect import that `approve-ask.ts` pulls transitively before loading the
 // module under test. The record store and the publisher factory are sibling
@@ -57,6 +59,10 @@ const getWaitingAsk = vi.fn(() => null);
 vi.mock('./waiting-ask', () => ({ readWaitingAsk, recordWaitingAsk, getWaitingAsk }));
 const createGlanceablePublisher = vi.fn();
 vi.mock('./create-publisher', () => ({ createGlanceablePublisher }));
+const readStoredValue = vi.fn<(key: string) => Promise<string | null>>();
+vi.mock('@/lib/auth/secure-store-value', () => ({ readStoredValue }));
+const reportSecureStoreFailure = vi.fn();
+vi.mock('@/lib/telemetry/secure-store-events', () => ({ reportSecureStoreFailure }));
 
 const { answerSessionPermission, refreshGlanceableSnapshot, runGlanceableApprove } =
   await import('@/lib/glanceable/approve-ask');
@@ -546,7 +552,69 @@ describe('runGlanceableApprove', () => {
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: 'agent_1' });
     fetchCloudAgentStreamTicket.mockImplementation(resolveTicket);
     createConnection.mockImplementation(fakeStream([connectedFrame(['perm_1'])]).open);
+    readStoredValue.mockResolvedValue(null);
   });
+
+  it('is locked, and answers nothing, when Biometric App Lock is enabled', async () => {
+    readStoredValue.mockResolvedValue('enabled');
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'locked' });
+
+    expect(readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(readWaitingAsk).not.toHaveBeenCalled();
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(fetchCloudAgentStreamTicket).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('is locked before resolving a session card target when Biometric App Lock is enabled', async () => {
+    readStoredValue.mockResolvedValue('enabled');
+
+    await expect(
+      runGlanceableApprove({
+        target: {
+          kiloSessionId: 'ses_1',
+          organizationId: 'org_1',
+          approvalKey: 'a'.repeat(64),
+        },
+      })
+    ).resolves.toEqual({ kind: 'locked' });
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(fetchCloudAgentStreamTicket).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+  });
+
+  it('is retryable, reports the read failure, and answers nothing when the unlock preference is unreadable', async () => {
+    const error = new Error('keychain locked');
+    readStoredValue.mockRejectedValueOnce(error);
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+
+    expect(reportSecureStoreFailure).toHaveBeenCalledWith('read', error);
+    expect(readWaitingAsk).not.toHaveBeenCalled();
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it.each(['disabled', null] as const)(
+    'answers the recorded permission when Biometric App Lock is %s',
+    async unlockValue => {
+      readStoredValue.mockResolvedValue(unlockValue);
+      readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+      answerPermissionMutate.mockResolvedValue({ success: true });
+
+      await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+      expect(answerPermissionMutate).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('is none when no ask is recorded', async () => {
     readWaitingAsk.mockResolvedValue(null);

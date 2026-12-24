@@ -12,6 +12,7 @@ import { whenAskBindingSettled } from './ask-binding';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
 import { createGlanceablePublisher } from './create-publisher';
 import { resolveAnsweredRaises } from './attention-rows';
+import { readHeadlessAppUnlockGate } from './headless-app-unlock';
 import {
   type PendingPermissionTarget,
   readPendingPermissionIds,
@@ -46,6 +47,8 @@ type PermissionResponse = 'once' | 'always' | 'reject';
 export type GlanceableApproveResult =
   | { kind: 'approved' }
   | { kind: 'retryable' }
+  /** Biometric App Lock is enabled; approve must authenticate in the app. */
+  | { kind: 'locked' }
   /**
    * Nothing was answered. `replaced` marks the case the caller proved locally:
    * the ask named a request, and the live request is a different one, so the
@@ -203,6 +206,13 @@ function classifyUnauthorized(): Promise<GlanceableApproveResult> {
 export async function runGlanceableApprove(
   options: { now?: () => number; target?: GlanceableApproveTarget } = {}
 ): Promise<GlanceableApproveResult> {
+  const gate = await readHeadlessAppUnlockGate();
+  if (gate === 'locked') {
+    return { kind: 'locked' };
+  }
+  if (gate === 'unreadable') {
+    return { kind: 'retryable' };
+  }
   if (options.target !== undefined) {
     // A session card names its own session and request; the recorded ask is
     // the aggregate card's and stays as it is. A card's Approve answers a

@@ -58,6 +58,7 @@ const mocks = vi.hoisted(() => ({
   androidRender:
     vi.fn<(ctx: { userId: string; organizationId: string | null }) => void | Promise<void>>(),
   registerHeadlessTask: vi.fn(),
+  readStoredValue: vi.fn<(key: string) => Promise<string | null>>(),
 }));
 
 vi.mock('@/lib/glanceable/waiting-ask', () => ({
@@ -99,9 +100,7 @@ vi.mock('@/glanceable-ios/session-card-press', () => ({
   renderSessionCardPress: vi.fn(),
 }));
 // A session card press reads the stored scope; the native store cannot load here.
-vi.mock('@/lib/auth/secure-store-value', () => ({
-  readStoredValue: vi.fn().mockResolvedValue(null),
-}));
+vi.mock('@/lib/auth/secure-store-value', () => ({ readStoredValue: mocks.readStoredValue }));
 
 vi.mock('@/glanceable-android/android-sink', () => ({
   androidSink: { publish: vi.fn(), endImmediate: vi.fn(), startOrUpdate: vi.fn() },
@@ -173,6 +172,7 @@ beforeEach(async () => {
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
   mocks.iosRender.mockResolvedValue(undefined);
   mocks.androidRender.mockResolvedValue(undefined);
+  mocks.readStoredValue.mockResolvedValue(null);
   // Each case starts from English so the German case below is a real switch.
   await i18n.changeLanguage('en');
 });
@@ -190,6 +190,19 @@ describe('activity Approve parity across platforms', () => {
         answeredKiloSessionId: 'ses_1',
         askEnded: true,
       });
+      expect(harness.notice).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(PLATFORMS)(
+    'keeps the ask with no failure line or tray poll when the shared flow is locked on $platform',
+    async harness => {
+      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+      await harness.press();
+
+      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
       expect(harness.notice).not.toHaveBeenCalled();
     }
   );

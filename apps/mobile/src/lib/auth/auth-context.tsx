@@ -30,6 +30,7 @@ import {
 } from '@/lib/deep-link-launch';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { awaitActivityCleanupSettled } from '@/lib/auth/logout-cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { clearOrganizationSelection } from '@/lib/organization-selection-storage';
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
@@ -38,7 +39,7 @@ import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
-import { type MobileUtsSession } from '@/lib/auth/uts-session';
+import { hasActiveMobileGrant, type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
@@ -173,6 +174,45 @@ async function clearSessionScopedStateBounded(): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Waits for the glanceable activity-token unregister to settle while the grant
+ * and account hint can still authorize it. Bounded so a stalled network call
+ * cannot hold sign-out or an account switch.
+ */
+async function awaitActivityCleanupBounded(): Promise<void> {
+  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    resolve(undefined);
+  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  try {
+    await Promise.race([awaitActivityCleanupSettled(), timeout]);
+  } catch {
+    // Best effort: a failed activity-token unregister must not hold an account boundary.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Refuses a sign-in whose signal aborted or whose auth epoch moved on. */
+function assertSignInCurrent(signal: AbortSignal, epochAtStart: number): void {
+  if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
+    throw new MobileUtsError('superseded');
+  }
+}
+
+/**
+ * Blanks the glanceable surface and waits for its token unregister. Failures are
+ * best effort so credential teardown still runs after a snapshot or network error.
+ */
+async function blankGlanceableSurfaceBestEffort(): Promise<void> {
+  try {
+    writeSignedOutSnapshotAndEnd();
+  } catch {
+    // Best effort: continue with the auth-boundary clearing regardless.
+  }
+  await awaitActivityCleanupBounded();
 }
 
 /**
@@ -363,20 +403,27 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
         const epochAtStart = currentAuthEpoch();
-        if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
-          throw new MobileUtsError('superseded');
-        }
+        assertSignInCurrent(signal, epochAtStart);
         const previousSignOut = isSignOutActive();
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
         };
+        const activeGrant = hasActiveMobileGrant();
+        if (activeGrant) {
+          // Blank the prior account's glanceable surface and wait for its activity
+          // token unregister while the leaving grant, admission, epoch and active
+          // user id still authorize and name the account.
+          await blankGlanceableSurfaceBestEffort();
+          assertSignInCurrent(signal, epochAtStart);
+        }
         setSignOutActive(true);
+        if (!activeGrant) {
+          // No grant is held: close admission first so the cleanup cannot try to
+          // restore a grant and deadlock on the auth-transition queue it is in.
+          await blankGlanceableSurfaceBestEffort();
+          assertSignInCurrent(signal, epochAtStart);
+        }
         await utsStore.persistMobileGrant(session, signal, async () => {
-          // Blank the prior account's glanceable surface before any credential
-          // persist, so a direct account switch never shows the previous account,
-          // and before the active user id goes: the token cleanup this starts
-          // reads it to name the account whose registrations it retires.
-          writeSignedOutSnapshotAndEnd();
           // Revoke the leaving account's ownership and clear its account-bound
           // deep link before any credential persist or clear can observe it.
           beginAuthenticatedOwner();
@@ -500,15 +547,27 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isSignedOutReference.current = true;
         setRestoreFailed(false);
         setIsLoading(false);
-        setSignOutActive(true);
+        const activeGrant = hasActiveMobileGrant();
         try {
+          if (activeGrant) {
+            // Blank the surface and wait for activity-token unregistration while
+            // the grant, admission, epoch and active user id still authorize and
+            // name the leaving account. Cleanup is best effort so admission still
+            // closes and the grant still retires if it fails.
+            await blankGlanceableSurfaceBestEffort();
+          }
+          setSignOutActive(true);
+          if (!activeGrant) {
+            // Close admission first so the cleanup cannot try to restore a grant
+            // and deadlock on the auth-transition queue this sign-out holds.
+            await blankGlanceableSurfaceBestEffort();
+          }
           const { retireMobileGrant } = await import('@/lib/auth/uts-session');
           await retireMobileGrant(() => {
-            // Blank the glanceable surface as soon as this device cannot use the
-            // grant: the remote revocation that follows can take a network timeout,
-            // and widgets, activities and links must not outlive the account.
+            // The glanceable surface is already blanked: remote revocation can take
+            // a network timeout, and widgets, activities and links must not outlive
+            // the account.
             beginAuthenticatedOwner();
-            writeSignedOutSnapshotAndEnd();
             clearAccountBoundPendingDeepLink();
           });
         } catch {

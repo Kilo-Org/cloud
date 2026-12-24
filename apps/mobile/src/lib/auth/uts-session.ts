@@ -97,7 +97,7 @@ function dropActiveMobileGrant(): void {
   activeGeneration += 1;
 }
 
-function hasActiveMobileGrant(): boolean {
+export function hasActiveMobileGrant(): boolean {
   return active !== undefined;
 }
 

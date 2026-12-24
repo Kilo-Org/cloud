@@ -11,13 +11,17 @@ type CapturedSelection = Record<string, unknown>;
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
+  const whereCalls: unknown[][] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
         innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        where: jest.fn((...args: unknown[]) => {
+          whereCalls.push(args);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +32,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, orderByCalls, whereCalls };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -85,5 +89,17 @@ describe('loadEffectiveMembershipNames', () => {
       expect(selection).not.toHaveProperty('membershipOrganizationId');
     }
     expect(rows).toEqual([{ role: 'owner', organizationId: 'org-1', name: 'First' }]);
+  });
+
+  it('excludes suspended and soft-deleted service accounts from direct memberships', async () => {
+    const { reader, whereCalls } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRowsForUser('user-1', reader as never);
+
+    expect(whereCalls).toHaveLength(2);
+    const directWhere = new PgDialect().sqlToQuery(whereCalls[0]![0] as SQL).sql;
+    expect(directWhere).toContain(
+      'not exists (select 1 from "organization_service_accounts" where "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id" and ("organization_service_accounts"."status" <> \'active\' or "organization_service_accounts"."deleted_at" is not null))'
+    );
   });
 });

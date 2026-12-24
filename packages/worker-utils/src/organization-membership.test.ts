@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { organizations } from '@kilocode/db/schema';
 
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
+  parentOrganizationMembershipsTable,
 } from './organization-membership.js';
+
+const sqlDialect = new PgDialect();
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
 
@@ -43,6 +50,38 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('service account membership conditions', () => {
+  it('excludes suspended and soft-deleted service accounts from direct membership checks', () => {
+    const query = sqlDialect.sqlToQuery(
+      directOrganizationMembershipCondition({
+        organizationId: 'org_1',
+        kiloUserId: 'usr_1',
+      })
+    );
+
+    expect(query.sql).toContain('"organization_memberships"."organization_id" = $1');
+    expect(query.sql).toContain('"organization_memberships"."kilo_user_id" = $2');
+    expect(query.sql).toContain(
+      'not exists (select 1 from "organization_service_accounts" where "organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id" and ("organization_service_accounts"."status" <> \'active\' or "organization_service_accounts"."deleted_at" is not null))'
+    );
+    expect(query.params).toEqual(['org_1', 'usr_1']);
+  });
+
+  it('excludes suspended and soft-deleted service accounts from inherited parent memberships', () => {
+    const query = sqlDialect.sqlToQuery(
+      inheritedParentMembershipJoinCondition(
+        parentOrganizationMembershipsTable,
+        organizations,
+        'usr_1'
+      )
+    );
+
+    expect(query.sql).toContain(
+      'not exists (select 1 from "organization_service_accounts" where "organization_service_accounts"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id" and ("organization_service_accounts"."status" <> \'active\' or "organization_service_accounts"."deleted_at" is not null))'
+    );
   });
 });
 

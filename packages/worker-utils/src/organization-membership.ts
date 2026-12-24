@@ -4,7 +4,11 @@ import {
   ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -51,6 +55,15 @@ export function liveOrganizationCondition(organization: OrganizationColumns): SQ
   return isNull(organization.deleted_at);
 }
 
+/**
+ * The membership belongs to a human user or an active, non-deleted service
+ * account. Suspending a service account retains its membership row, so the
+ * service-account status is checked against the caller's `kilo_user_id`.
+ */
+export function activeServiceAccountMembershipCondition(kiloUserId: AnyPgColumn): SQL {
+  return sql`not exists (select 1 from ${organization_service_accounts} where ${organization_service_accounts.kilo_user_id} = ${kiloUserId} and (${organization_service_accounts.status} <> 'active' or ${organization_service_accounts.deleted_at} is not null))`;
+}
+
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
@@ -60,7 +73,8 @@ function membershipCondition(
   return (
     and(
       eq(membership.organization_id, organizationIdColumn),
-      eq(membership.kilo_user_id, kiloUserId)
+      eq(membership.kilo_user_id, kiloUserId),
+      activeServiceAccountMembershipCondition(membership.kilo_user_id)
     ) ?? sql`false`
   );
 }
@@ -86,7 +100,8 @@ export function inheritedParentMembershipJoinCondition(
     and(
       eq(membership.organization_id, targetOrganization.parent_organization_id),
       eq(membership.kilo_user_id, kiloUserId),
-      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES)
+      inArray(membership.role, ORGANIZATION_PARENT_ACCESS_ROLES),
+      activeServiceAccountMembershipCondition(membership.kilo_user_id)
     ) ?? sql`false`
   );
 }

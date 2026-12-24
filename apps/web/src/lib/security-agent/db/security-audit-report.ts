@@ -2,7 +2,11 @@ import 'server-only';
 import { captureException, startSpan } from '@sentry/nextjs';
 import { security_audit_log, security_findings } from '@kilocode/db/schema';
 import { SecurityAuditLogAction, SecurityAuditLogActorType } from '@kilocode/db/schema-types';
-import { isSecuritySeverity, SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import {
+  isSecuritySeverity,
+  SecuritySeverity,
+  SecuritySeveritySchema,
+} from '@kilocode/app-shared/security-agent';
 import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
@@ -71,14 +75,32 @@ function createAuditReportBudget(
   return { requestDeadlineAt: Date.now() + requestMs, queryTimeoutMs: queryMs };
 }
 
+const SecurityAgentAuditReportStateFilterSchema = z.enum([
+  'open',
+  'fixed',
+  'ignored',
+  'closed',
+  'dismissed',
+  'superseded',
+  'deleted',
+]);
+
 export const SecurityAgentAuditReportInputSchema = z.object({
   startDate: DateOnlySchema.optional(),
   endDate: DateOnlySchema.optional(),
+  severity: SecuritySeveritySchema.optional(),
+  state: SecurityAgentAuditReportStateFilterSchema.optional(),
+  repoFullName: z.string().trim().min(1).optional(),
 });
 
 export const SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START = '2026-06-22T00:00:00.000Z';
 
 export type SecurityAgentAuditReportInput = z.infer<typeof SecurityAgentAuditReportInputSchema>;
+
+export type SecurityAgentAuditReportFilters = Pick<
+  SecurityAgentAuditReportInput,
+  'severity' | 'state' | 'repoFullName'
+>;
 
 export type SecurityAgentAuditReportOwner =
   | { type: 'user'; id: string; displayName: string }
@@ -160,6 +182,8 @@ export type SecurityAgentAuditReport = {
   reliableCoverageStart: string;
   evidenceBasis: 'recorded_by_kilo';
   hasLegacySupplementalActivity: boolean;
+  totalFindingCount: number;
+  availableRepositories: string[];
   summary: {
     findingCount: number;
     activityCount: number;
@@ -333,7 +357,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 export function defaultSecurityAgentAuditReportInput(
   now = new Date()
-): Required<SecurityAgentAuditReportInput> {
+): Required<Pick<SecurityAgentAuditReportInput, 'startDate' | 'endDate'>> {
   const endDate = formatUtcDate(startOfUtcDay(now));
   const startDate = formatUtcDate(addUtcDays(parseUtcDateOnly(endDate), -89));
   return { startDate, endDate };
@@ -383,6 +407,11 @@ export async function getSecurityAgentAuditReport(params: {
 }): Promise<SecurityAgentAuditReport> {
   const parsedInput = SecurityAgentAuditReportInputSchema.parse(params.input);
   const period = normalizeSecurityAgentAuditReportPeriod(parsedInput);
+  const filters: SecurityAgentAuditReportFilters = {
+    severity: parsedInput.severity,
+    state: parsedInput.state,
+    repoFullName: parsedInput.repoFullName,
+  };
   const generatedAt = new Date().toISOString();
   const startedAt = Date.now();
   const budget = createAuditReportBudget(params.timeouts ?? {});
@@ -405,6 +434,7 @@ export async function getSecurityAgentAuditReport(params: {
           assembleSecurityAgentAuditReport({
             ...params,
             period,
+            filters,
             generatedAt,
             budget,
             onEventCount: count => {
@@ -447,6 +477,7 @@ export async function getSecurityAgentAuditReport(params: {
 async function assembleSecurityAgentAuditReport(params: {
   owner: SecurityAgentAuditReportOwner;
   period: NormalizedAuditReportPeriod;
+  filters: SecurityAgentAuditReportFilters;
   generatedAt: string;
   isRequestingUserKiloAdmin: boolean;
   budget: AuditReportBudget;
@@ -490,6 +521,7 @@ async function assembleSecurityAgentAuditReport(params: {
   const report = buildSecurityAgentAuditReportFromRows({
     owner: params.owner,
     period: params.period,
+    filters: params.filters,
     generatedAt: params.generatedAt,
     dataThrough,
     rows,
@@ -501,9 +533,74 @@ async function assembleSecurityAgentAuditReport(params: {
   return report;
 }
 
+type AuditReportFindingDescriptor = {
+  findingId: string;
+  rows: AuditReportRow[];
+  cutoffState: AuditReportFindingCutoffState | undefined;
+  currentFindingSnapshot: Record<string, unknown> | undefined;
+  repository: string | null;
+  severity: SecuritySeverity | 'unknown';
+  displayState: string;
+};
+
+function compareAuditReportRows(left: AuditReportRow, right: AuditReportRow): number {
+  return left.effective_at.localeCompare(right.effective_at) || left.id.localeCompare(right.id);
+}
+
+function latestFindingSnapshotInTimelineOrder(
+  rows: AuditReportRow[]
+): Record<string, unknown> | null {
+  let latestRow: AuditReportRow | null = null;
+  for (const row of rows) {
+    if (!row.finding_snapshot) continue;
+    if (!latestRow || compareAuditReportRows(row, latestRow) > 0) latestRow = row;
+  }
+  return latestRow?.finding_snapshot ?? null;
+}
+
+function findDisplayState(
+  deleted: boolean,
+  canonicalFindingId: string | null,
+  status: string | null
+): string {
+  if (deleted) return 'deleted';
+  if (canonicalFindingId) return 'superseded';
+  if (status === 'open') return 'open';
+  if (status === 'fixed') return 'fixed';
+  if (status === 'ignored' || status === 'dismissed') return 'dismissed';
+  return 'unknown';
+}
+
+function describeAuditReportFinding(params: {
+  findingId: string;
+  rows: AuditReportRow[];
+  cutoffState: AuditReportFindingCutoffState | undefined;
+  currentFindingSnapshot: Record<string, unknown> | undefined;
+}): AuditReportFindingDescriptor {
+  const latestSnapshot = latestFindingSnapshotInTimelineOrder(params.rows);
+  const descriptiveSnapshot = mergeSnapshotFallback(latestSnapshot, params.currentFindingSnapshot);
+  const stateSnapshot =
+    params.cutoffState?.snapshot ?? latestSnapshot ?? params.currentFindingSnapshot ?? null;
+  const deleted = params.cutoffState
+    ? params.cutoffState.deleted
+    : params.rows.some(row => row.action === SecurityAuditLogAction.FindingDeleted);
+  const canonicalFindingId = stringFromSnapshot(stateSnapshot, 'canonical_finding_id');
+  return {
+    ...params,
+    repository: stringFromSnapshot(descriptiveSnapshot, 'repo_full_name'),
+    severity: severityFromSnapshot(descriptiveSnapshot),
+    displayState: findDisplayState(
+      deleted,
+      canonicalFindingId,
+      stringFromSnapshot(stateSnapshot, 'status')
+    ),
+  };
+}
+
 export function buildSecurityAgentAuditReportFromRows(params: {
   owner: SecurityAgentAuditReportOwner;
   period: NormalizedAuditReportPeriod;
+  filters?: SecurityAgentAuditReportFilters;
   generatedAt: string;
   dataThrough: string;
   rows: AuditReportRow[];
@@ -526,13 +623,45 @@ export function buildSecurityAgentAuditReportFromRows(params: {
   const currentFindingByFindingId = new Map(
     params.currentFindings?.map(finding => [finding.findingId, finding.snapshot]) ?? []
   );
-  const findings = Array.from(groups.entries()).map(([findingId, rows]) =>
-    buildFindingSection(
+  const descriptors = Array.from(groups.entries()).map(([findingId, rows]) =>
+    describeAuditReportFinding({
       findingId,
       rows,
+      cutoffState: cutoffStateByFindingId.get(findingId),
+      currentFindingSnapshot: currentFindingByFindingId.get(findingId),
+    })
+  );
+  const filters = params.filters ?? {};
+  const hasActiveFilters = Boolean(
+    filters.severity !== undefined ||
+    filters.state !== undefined ||
+    filters.repoFullName !== undefined
+  );
+  const matchingDescriptors = hasActiveFilters
+    ? descriptors.filter(descriptor => {
+        if (filters.severity !== undefined && descriptor.severity !== filters.severity) {
+          return false;
+        }
+        if (filters.repoFullName !== undefined && descriptor.repository !== filters.repoFullName) {
+          return false;
+        }
+        if (filters.state !== undefined) {
+          const matchesState =
+            descriptor.displayState === filters.state ||
+            (filters.state === 'ignored' && descriptor.displayState === 'dismissed');
+          if (!matchesState) return false;
+        }
+        return true;
+      })
+    : descriptors;
+
+  const findings = matchingDescriptors.map(descriptor =>
+    buildFindingSection(
+      descriptor.findingId,
+      descriptor.rows,
       params,
-      cutoffStateByFindingId.get(findingId),
-      currentFindingByFindingId.get(findingId)
+      descriptor.cutoffState,
+      descriptor.currentFindingSnapshot
     )
   );
 
@@ -552,10 +681,20 @@ export function buildSecurityAgentAuditReportFromRows(params: {
     if (finding.severity !== 'unknown') bySeverity[finding.severity] += 1;
   }
 
+  const matchingRows = hasActiveFilters
+    ? matchingDescriptors.flatMap(descriptor => descriptor.rows)
+    : params.rows;
   const byAction: Record<string, number> = {};
-  for (const row of params.rows) {
+  for (const row of matchingRows) {
     byAction[row.action] = (byAction[row.action] ?? 0) + 1;
   }
+  const availableRepositories = Array.from(
+    new Set(
+      descriptors
+        .map(descriptor => descriptor.repository)
+        .filter((repository): repository is string => Boolean(repository))
+    )
+  ).sort((left, right) => left.localeCompare(right));
 
   return {
     reportVersion: SECURITY_AGENT_AUDIT_REPORT_VERSION,
@@ -566,9 +705,11 @@ export function buildSecurityAgentAuditReportFromRows(params: {
     reliableCoverageStart: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START,
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: findings.some(finding => finding.hasLegacySupplementalActivity),
+    totalFindingCount: descriptors.length,
+    availableRepositories,
     summary: {
       findingCount: findings.length,
-      activityCount: params.rows.length,
+      activityCount: matchingRows.length,
       bySeverity,
       byAction,
     },

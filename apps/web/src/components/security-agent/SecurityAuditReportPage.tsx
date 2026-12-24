@@ -61,6 +61,7 @@ import { SeverityBadge } from './SeverityBadge';
 import type {
   SecurityAgentAuditReport,
   SecurityAgentAuditReportEvent,
+  SecurityAgentAuditReportInput,
   SecurityFindingAuditSection,
 } from '@/lib/security-agent/db/security-audit-report';
 
@@ -116,6 +117,10 @@ type AuditReportControlsAction =
     }
   | {
       type: 'clear-filters';
+    }
+  | {
+      type: 'clear-stale-repository';
+      repository: string;
     };
 
 const SEVERITY_ORDER = SECURITY_SEVERITIES;
@@ -283,6 +288,16 @@ export function auditReportControlsReducer(
         draftFilters: ALL_AUDIT_REPORT_FILTERS,
         submittedFilters: ALL_AUDIT_REPORT_FILTERS,
       };
+    case 'clear-stale-repository':
+      if (state.submittedFilters.repository !== action.repository) return state;
+      return {
+        ...state,
+        draftFilters:
+          state.draftFilters.repository === action.repository
+            ? { ...state.draftFilters, repository: null }
+            : state.draftFilters,
+        submittedFilters: { ...state.submittedFilters, repository: null },
+      };
   }
 }
 
@@ -337,12 +352,13 @@ export function SecurityAuditReportPage() {
   const hasOwnerContext = hasSecurityAgentAuditReportOwnerContext(isOrg, organizationId);
   const canLoadReport = hasOwnerContext && canViewAuditReport;
 
+  const queryInput = buildAuditReportQueryInput(submittedRange, submittedFilters);
   const queryOptions = isOrg
     ? trpc.organizations.securityAgent.getAuditReport.queryOptions({
         organizationId: organizationId ?? '',
-        ...submittedRange,
+        ...queryInput,
       })
-    : trpc.securityAgent.getAuditReport.queryOptions(submittedRange);
+    : trpc.securityAgent.getAuditReport.queryOptions(queryInput);
 
   const {
     data: reportQueryData,
@@ -360,28 +376,42 @@ export function SecurityAuditReportPage() {
   const showPermissionNotice = !canViewAuditReport || isPermissionError;
 
   const unfilteredReport = reportQueryData?.status === 'ok' ? reportQueryData.report : null;
-  const repositoryOptions = getAuditReportRepositoryOptions(unfilteredReport?.findings ?? []);
+  const repositoryOptions = unfilteredReport?.availableRepositories ?? [];
   const effectiveDraftFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(draftFilters, repositoryOptions)
     : draftFilters;
   const effectiveSubmittedFilters = unfilteredReport
     ? normalizeAuditReportRepositoryFilter(submittedFilters, repositoryOptions)
     : submittedFilters;
-  const report = unfilteredReport
-    ? filterSecurityAgentAuditReport(unfilteredReport, effectiveSubmittedFilters)
-    : null;
+  const staleSubmittedRepository =
+    unfilteredReport &&
+    submittedFilters.repository !== null &&
+    !repositoryOptions.includes(submittedFilters.repository)
+      ? submittedFilters.repository
+      : null;
+  const report = staleSubmittedRepository ? null : unfilteredReport;
 
   function replaceReportUrl(range: DateRange, filters: AuditReportFilters) {
     const queryString = buildAuditReportSearchParams(searchParams.toString(), range, filters);
     router.replace(`${pathname}?${queryString}`, { scroll: false });
   }
 
+  useEffect(() => {
+    if (staleSubmittedRepository === null) return;
+    dispatchControlsState({
+      type: 'clear-stale-repository',
+      repository: staleSubmittedRepository,
+    });
+    const queryString = buildAuditReportSearchParams(searchParams.toString(), submittedRange, {
+      ...submittedFilters,
+      repository: null,
+    });
+    router.replace(`${pathname}?${queryString}`, { scroll: false });
+  }, [staleSubmittedRepository, submittedFilters, submittedRange, pathname, router, searchParams]);
+
   function handleGenerateReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!completeDraftRange) return;
-    const isSameRange =
-      completeDraftRange.startDate === submittedRange.startDate &&
-      completeDraftRange.endDate === submittedRange.endDate;
 
     dispatchControlsState({
       type: 'submit-report',
@@ -389,7 +419,16 @@ export function SecurityAuditReportPage() {
       filters: effectiveDraftFilters,
     });
     replaceReportUrl(completeDraftRange, effectiveDraftFilters);
-    if (isSameRange) void refetchReport();
+    if (
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: submittedRange,
+        nextRange: completeDraftRange,
+        previousFilters: submittedFilters,
+        nextFilters: effectiveDraftFilters,
+      })
+    ) {
+      void refetchReport();
+    }
   }
 
   function handleDateRangeSelect(_nextRange: DayPickerDateRange | undefined, selectedDate: Date) {
@@ -625,7 +664,7 @@ export function SecurityAuditReportPage() {
       {canLoadReport && !showPermissionNotice && report && unfilteredReport && (
         <AuditReportView
           report={report}
-          totalFindingCount={unfilteredReport.summary.findingCount}
+          totalFindingCount={report.totalFindingCount}
           hasActiveFilters={hasActiveAuditReportFilters(effectiveSubmittedFilters)}
           onClearFilters={handleClearFilters}
         />
@@ -1336,6 +1375,40 @@ export function parseAuditReportFilters(searchParams: SearchParamsReader): Audit
     state: parseAuditReportStateFilter(searchParams.get('state')),
     repository: parseAuditReportRepositoryFilter(searchParams.get('repoFullName')),
   };
+}
+
+export function buildAuditReportQueryInput(
+  range: DateRange,
+  filters: AuditReportFilters
+): SecurityAgentAuditReportInput {
+  const input: SecurityAgentAuditReportInput = {
+    startDate: range.startDate,
+    endDate: range.endDate,
+  };
+  if (filters.severity !== 'all') input.severity = filters.severity;
+  if (filters.state !== 'all') input.state = filters.state;
+  if (filters.repository !== null) input.repoFullName = filters.repository;
+  return input;
+}
+
+function areAuditReportFiltersEqual(left: AuditReportFilters, right: AuditReportFilters): boolean {
+  return (
+    left.severity === right.severity &&
+    left.state === right.state &&
+    left.repository === right.repository
+  );
+}
+
+export function shouldRefetchAuditReportOnSubmit(params: {
+  previousRange: DateRange;
+  nextRange: DateRange;
+  previousFilters: AuditReportFilters;
+  nextFilters: AuditReportFilters;
+}): boolean {
+  const isSameRange =
+    params.previousRange.startDate === params.nextRange.startDate &&
+    params.previousRange.endDate === params.nextRange.endDate;
+  return isSameRange && areAuditReportFiltersEqual(params.previousFilters, params.nextFilters);
 }
 
 function parseAuditReportSeverityFilter(value: string | null): AuditReportSeverityFilter {

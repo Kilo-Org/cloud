@@ -857,6 +857,179 @@ describe('buildSecurityAgentAuditReportFromRows', () => {
     expect(report.findings).toEqual([]);
   });
 
+  it('filters findings server-side while preserving period totals and complete timelines', () => {
+    const matchingFindingId = '00000000-0000-4000-8000-000000000011';
+    const otherFindingId = '00000000-0000-4000-8000-000000000012';
+    const thirdFindingId = '00000000-0000-4000-8000-000000000013';
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      filters: { severity: 'high', state: 'ignored', repoFullName: 'kilo/web' },
+      rows: [
+        row({
+          id: '00000000-0000-4000-8000-000000000003',
+          finding_id: matchingFindingId,
+          resource_id: matchingFindingId,
+          action: SecurityAuditLogAction.FindingDismissed,
+          occurred_at: '2026-06-03T10:00:00.000Z',
+          effective_at: '2026-06-03T10:00:00.000Z',
+          finding_snapshot: {
+            finding_id: matchingFindingId,
+            source: 'dependabot',
+            source_id: '42',
+            repo_full_name: 'kilo/web',
+            title: 'Matching finding',
+            severity: 'high',
+            status: 'ignored',
+          },
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000002',
+          finding_id: matchingFindingId,
+          resource_id: matchingFindingId,
+          action: SecurityAuditLogAction.FindingCreated,
+          occurred_at: '2026-06-01T10:00:00.000Z',
+          effective_at: '2026-06-01T10:00:00.000Z',
+          finding_snapshot: null,
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000004',
+          finding_id: otherFindingId,
+          resource_id: otherFindingId,
+          occurred_at: '2026-06-02T10:00:00.000Z',
+          effective_at: '2026-06-02T10:00:00.000Z',
+          finding_snapshot: {
+            finding_id: otherFindingId,
+            source: 'dependabot',
+            source_id: '43',
+            repo_full_name: 'kilo/api',
+            title: 'Low severity finding',
+            severity: 'low',
+            status: 'open',
+          },
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000005',
+          finding_id: thirdFindingId,
+          resource_id: thirdFindingId,
+          occurred_at: '2026-06-02T11:00:00.000Z',
+          effective_at: '2026-06-02T11:00:00.000Z',
+          finding_snapshot: {
+            finding_id: thirdFindingId,
+            source: 'dependabot',
+            source_id: '44',
+            repo_full_name: 'kilo/web',
+            title: 'Open high severity finding',
+            severity: 'high',
+            status: 'open',
+          },
+        }),
+      ],
+    });
+
+    expect(report.findings.map(finding => finding.findingId)).toEqual([matchingFindingId]);
+    expect(report.findings[0]?.events.map(event => event.id)).toEqual([
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+    ]);
+    expect(report.summary).toEqual({
+      findingCount: 1,
+      activityCount: 2,
+      bySeverity: { critical: 0, high: 1, medium: 0, low: 0 },
+      byAction: {
+        'security.finding.created': 1,
+        'security.finding.dismissed': 1,
+      },
+    });
+    expect(report.totalFindingCount).toBe(3);
+    expect(report.availableRepositories).toEqual(['kilo/api', 'kilo/web']);
+  });
+
+  it('matches deleted, superseded, and dismissed display states with precedence', () => {
+    const deletedFindingId = '00000000-0000-4000-8000-000000000021';
+    const supersededFindingId = '00000000-0000-4000-8000-000000000022';
+    const dismissedFindingId = '00000000-0000-4000-8000-000000000023';
+    const rows = [
+      row({
+        id: '00000000-0000-4000-8000-000000000001',
+        finding_id: deletedFindingId,
+        resource_id: deletedFindingId,
+        finding_snapshot: {
+          finding_id: deletedFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Deleted finding',
+          severity: 'high',
+          status: 'open',
+        },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-000000000002',
+        finding_id: supersededFindingId,
+        resource_id: supersededFindingId,
+        finding_snapshot: {
+          finding_id: supersededFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Superseded finding',
+          severity: 'high',
+          status: 'ignored',
+          canonical_finding_id: '00000000-0000-4000-8000-000000000024',
+        },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-000000000003',
+        finding_id: dismissedFindingId,
+        resource_id: dismissedFindingId,
+        finding_snapshot: {
+          finding_id: dismissedFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Dismissed finding',
+          severity: 'high',
+          status: 'ignored',
+        },
+      }),
+    ];
+    const baseParams = {
+      owner: {
+        type: 'organization' as const,
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows,
+      cutoffStates: [
+        {
+          findingId: deletedFindingId,
+          snapshot: {
+            repo_full_name: 'kilo/web',
+            title: 'Deleted finding',
+            severity: 'high',
+            status: 'open',
+          },
+          deleted: true,
+        },
+      ],
+    };
+
+    const findIds = (state: 'deleted' | 'superseded' | 'ignored') =>
+      buildSecurityAgentAuditReportFromRows({ ...baseParams, filters: { state } }).findings.map(
+        finding => finding.findingId
+      );
+
+    expect(findIds('deleted')).toEqual([deletedFindingId]);
+    expect(findIds('superseded')).toEqual([supersededFindingId]);
+    expect(findIds('ignored')).toEqual([dismissedFindingId]);
+  });
+
   it('groups events deterministically, masks internal actors, and labels legacy rows', () => {
     const report = buildSecurityAgentAuditReportFromRows({
       owner: {

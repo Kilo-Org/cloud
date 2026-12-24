@@ -8,6 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 
 /**
  * Balance alerts go only to people the organization can speak for: its own and its parent's
@@ -41,10 +42,13 @@ export async function assertBalanceAlertRecipientsAllowed(
   ]);
 
   const memberEmails = new Set(members.map(member => member.email.toLowerCase()));
-  const verifiedDomains = new Set(ssoDomains.map(row => row.domain));
+  const verifiedDomains = new Set(
+    ssoDomains.map(row => normalizeSsoDomain(row.domain) ?? row.domain.trim().toLowerCase())
+  );
 
   const refused = added.some(email => {
-    const domain = getLowerDomainFromEmail(email);
+    const rawDomain = getLowerDomainFromEmail(email);
+    const domain = rawDomain === null ? null : normalizeSsoDomain(rawDomain);
     return !memberEmails.has(email) && !(domain && verifiedDomains.has(domain));
   });
   if (refused) {

@@ -75,6 +75,7 @@ import {
   OrganizationSsoDomainMismatchError,
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { isSeatConsumingRoleSql } from './seat-roles';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
@@ -838,7 +839,8 @@ export async function hasPendingWorkosRestorationInvite(
   if (ssoPolicy.status !== 'required' || ssoPolicy.sourceOrganizationId !== organizationId) {
     return false;
   }
-  const userDomain = getLowerDomainFromEmail(user.email);
+  const rawUserDomain = getLowerDomainFromEmail(user.email);
+  const userDomain = rawUserDomain === null ? null : normalizeSsoDomain(rawUserDomain);
   if (userDomain === null || !ssoPolicy.domains.includes(userDomain)) {
     return false;
   }
@@ -1721,7 +1723,8 @@ export async function inviteUserToOrganization(
 
     let authenticationRequirement: 'default' | 'workos' = 'default';
     let ssoSourceOrganizationId: string | null = null;
-    const emailDomain = getLowerDomainFromEmail(email);
+    const rawEmailDomain = getLowerDomainFromEmail(email);
+    const emailDomain = rawEmailDomain === null ? null : normalizeSsoDomain(rawEmailDomain);
     if (policy.status === 'required') {
       if (emailDomain === null || !policy.domains.includes(emailDomain)) {
         throw new OrganizationSsoDomainMismatchError(policy.domains);
@@ -2097,7 +2100,9 @@ export async function acceptOrganizationInvite(
         return failureResult(ORGANIZATION_SSO_MISCONFIGURED_MESSAGE);
       }
 
-      const acceptingUserDomain = getLowerDomainFromEmail(acceptingUser.email);
+      const rawAcceptingUserDomain = getLowerDomainFromEmail(acceptingUser.email);
+      const acceptingUserDomain =
+        rawAcceptingUserDomain === null ? null : normalizeSsoDomain(rawAcceptingUserDomain);
       if (invitation.authentication_requirement === 'workos') {
         if (
           ssoPolicy.status !== 'required' ||

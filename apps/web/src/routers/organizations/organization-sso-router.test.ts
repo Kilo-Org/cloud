@@ -1015,6 +1015,53 @@ describe('organization SSO router', () => {
 
       await expect(readSsoDomains(child.id)).resolves.toEqual([]);
     });
+
+    test('replaces a legacy spelling with the canonical domain instead of adding a second claim', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const prefix = `legacy-add-${crypto.randomUUID()}`;
+      const legacyDomain = `${prefix}.münchen.de`;
+      const canonicalDomain = `${prefix}.xn--mnchen-3ya.de`;
+      const target = await createSsoOrganization('Legacy Spelling Organization', legacyDomain);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
+      await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+        status: 'required',
+        domain: canonicalDomain,
+        sourceOrganizationId: target.id,
+        workosOrganizationId: null,
+      });
+    });
+
+    test('collapses duplicate legacy spellings for one organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const prefix = `legacy-duplicate-${crypto.randomUUID()}`;
+      const composedDomain = `${prefix}.münchen.de`;
+      const decomposedDomain = `${prefix}.mu\u0308nchen.de`;
+      const canonicalDomain = `${prefix}.xn--mnchen-3ya.de`;
+      const target = await createSsoOrganization('Duplicate Legacy Organization', composedDomain);
+      await db.insert(organization_sso_domains).values({
+        organization_id: target.id,
+        domain: decomposedDomain,
+      });
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
+      await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+        status: 'required',
+        domain: canonicalDomain,
+        sourceOrganizationId: target.id,
+        workosOrganizationId: null,
+      });
+    });
   });
 
   describe('addSsoDomain limits and ownership', () => {
@@ -1227,6 +1274,29 @@ describe('organization SSO router', () => {
           message: 'Removed SSO domain not a domain',
         },
       ]);
+    });
+
+    test('removes every equivalent stored spelling and audits each one', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const prefix = `legacy-remove-${crypto.randomUUID()}`;
+      const legacyDomain = `${prefix}.münchen.de`;
+      const canonicalDomain = `${prefix}.xn--mnchen-3ya.de`;
+      const target = await createSsoOrganization('Equivalent Spelling Organization', legacyDomain);
+      await db.insert(organization_sso_domains).values({
+        organization_id: target.id,
+        domain: canonicalDomain,
+      });
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      const audits = await readDomainAudits(target.id);
+      expect(audits.map(entry => entry.message).sort()).toEqual(
+        [`Removed SSO domain ${canonicalDomain}`, `Removed SSO domain ${legacyDomain}`].sort()
+      );
     });
 
     test('rejects enabling SSO when an existing non-bot member is outside the new domain, while allowing widening an already-enforced org', async () => {

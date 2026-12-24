@@ -24,8 +24,8 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   matchesNormalizedSsoDomain,
+  NON_CANONICAL_STORED_SSO_DOMAIN,
   normalizeSsoDomain,
-  ssoDomainStoredForms,
 } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
@@ -83,7 +83,10 @@ function domainClaimProjection() {
 
 function liveDomainClaimPredicate(domains: readonly string[]) {
   return and(
-    inArray(organization_sso_domains.domain, [...domains]),
+    or(
+      inArray(organization_sso_domains.domain, [...domains]),
+      sql`${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}`
+    ),
     isNull(organizations.deleted_at)
   );
 }
@@ -108,16 +111,12 @@ async function loadLiveDomainAuthorities(
   if (domains.length === 0) {
     return [];
   }
-  const storedDomains = [...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain)))];
-  if (storedDomains.length === 0) {
-    return [];
-  }
 
   return dbOrTx
     .select(domainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(liveDomainClaimPredicate(storedDomains));
+    .where(liveDomainClaimPredicate([...new Set(domains)]));
 }
 
 async function resolveAuthorityForNormalizedDomain(
@@ -215,7 +214,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
       uts_web_authority_versions,
       organizationStreamVersionJoin(uts_web_authority_versions, organizations.id)
     )
-    .where(liveDomainClaimPredicate(ssoDomainStoredForms(normalizedDomain)));
+    .where(liveDomainClaimPredicate([normalizedDomain]));
 
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
@@ -226,7 +225,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
   }));
   // Match both canonical A-labels and legacy stored Unicode U-labels for the canonical domain.
   const matches = claims.filter(claim =>
-    matchesNormalizedSsoDomain(claim.matchedDomain, normalizedDomain)
+    matchesNormalizedSsoDomain(claim.domain, normalizedDomain)
   );
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
@@ -278,7 +277,7 @@ export async function resolveSsoAuthoritiesForDomains(
   const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
   for (const [normalized, raws] of rawByNormalized) {
     // Match both canonical A-labels and legacy stored Unicode U-labels for this domain.
-    const matches = rows.filter(row => matchesNormalizedSsoDomain(row.matchedDomain, normalized));
+    const matches = rows.filter(row => matchesNormalizedSsoDomain(row.domain, normalized));
     const authority = domainAuthorityFromClaims(normalized, matches);
     for (const raw of raws) authorities.set(raw, authority);
   }
@@ -321,7 +320,10 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed ON (
+      claimed.domain = requested.domain
+      OR claimed.domain ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}
+    )
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -339,11 +341,10 @@ function organizeOrganizationDomains(rows: readonly OrganizationDomainSource[]) 
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. Any stored value whose
-      // normalization changes it, or any Punycode domain that may have a legacy Unicode
-      // stored claim, uses the fallback that matches both stored forms.
-      if (domain !== rawDomain || ssoDomainStoredForms(domain).length > 1) {
+      // The inline authority read matches the exact stored domain plus any legacy
+      // non-canonical row, so a stored value whose normalization changes it still needs the
+      // fallback to find a canonical claim another organization may hold.
+      if (domain !== rawDomain) {
         edgeNormalizedDomains.add(domain);
       }
     }
@@ -362,7 +363,7 @@ function buildAuthoritiesByDomain(
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
     for (const normalized of normalizedDomains) {
-      if (!matchesNormalizedSsoDomain(authority.matchedDomain, normalized)) continue;
+      if (!matchesNormalizedSsoDomain(authority.domain, normalized)) continue;
       const matches = authoritiesByDomain.get(normalized) ?? [];
       matches.push(authority);
       authoritiesByDomain.set(normalized, matches);

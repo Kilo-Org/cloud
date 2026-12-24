@@ -18,6 +18,7 @@ import {
   resolveOrganizationSsoSnapshotByWorkosOrganizationId,
   resolveSsoAuthoritiesForDomains,
   resolveSsoAuthorityForDomain,
+  resolveSsoAuthoritySnapshotForDomain,
 } from './organization-sso-policy';
 
 const EDGE_SNAPSHOT_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000021';
@@ -668,6 +669,57 @@ describe('organization SSO policy', () => {
       status: 'misconfigured',
       domain: 'example.xn--0xai',
       reason: 'ambiguous_domain',
+    });
+  });
+
+  test('resolves legacy compatibility spellings and mixed decoded labels by canonical form', async () => {
+    const toFullwidth = (domain: string) =>
+      [...domain]
+        .map(char => {
+          const code = char.charCodeAt(0);
+          if (code >= 0x61 && code <= 0x7a) return String.fromCharCode(0xff41 + code - 0x61);
+          if (code >= 0x30 && code <= 0x39) return String.fromCharCode(0xff10 + code - 0x30);
+          if (char === '.') return '\uff0e';
+          if (char === '-') return '\uff0d';
+          return char;
+        })
+        .join('');
+
+    const ascii = `compat-${randomUUID()}.example.test`;
+    const compatibilityOrganization = await createOrganization(
+      { name: 'Compatibility Claim Organization' },
+      [toFullwidth(ascii)]
+    );
+    await expect(resolveSsoAuthoritiesForDomains([ascii])).resolves.toEqual(
+      new Map([
+        [
+          ascii,
+          {
+            status: 'required',
+            domain: ascii,
+            sourceOrganizationId: compatibilityOrganization.id,
+            workosOrganizationId: null,
+          },
+        ],
+      ])
+    );
+    await expect(resolveSsoAuthoritySnapshotForDomain(ascii)).resolves.toMatchObject({
+      status: 'required',
+      domain: ascii,
+      sourceOrganizationId: compatibilityOrganization.id,
+    });
+
+    const suffix = randomUUID();
+    const canonical = `${suffix}.xn--mnchen-3ya.xn--caf-dma.xn--p1ai`;
+    const mixedLegacy = `${suffix}.münchen.café.xn--p1ai`;
+    const mixedOrganization = await createOrganization({ name: 'Mixed Label Organization' }, [
+      mixedLegacy,
+    ]);
+    await expect(resolveSsoAuthorityForDomain(canonical)).resolves.toEqual({
+      status: 'required',
+      domain: canonical,
+      sourceOrganizationId: mixedOrganization.id,
+      workosOrganizationId: null,
     });
   });
 

@@ -29,6 +29,7 @@ import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   resolveSsoAuthorityForDomain,
@@ -934,8 +935,9 @@ export async function browserSessionSsoDecision(
   const domain = getLowerDomainFromEmail(user.google_user_email);
   if (!domain) return { decision: 'refuse', reason: 'email_domain_invalid' };
   if (domain === 'gmail.com') return { decision: 'admit' };
+  const normalizedDomain = normalizeSsoDomain(domain);
   const authority =
-    preloadedAuthority?.domain === domain
+    normalizedDomain !== null && preloadedAuthority?.domain === normalizedDomain
       ? preloadedAuthority
       : await resolveSsoAuthorityForDomain(domain);
   if (authority.status === 'misconfigured')

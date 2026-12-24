@@ -13,6 +13,24 @@ export const INVALID_DOMAIN_MESSAGE = 'Please enter a valid domain (e.g. acme.co
 // and control characters) is rejected before URL parsing.
 const BARE_DOMAIN_INPUT = /^[\p{L}\p{M}\p{N}.-]+$/u;
 
+// Compatibility punctuation that UTS #46 maps before IDNA processing: the label
+// separators all become `.` and the fullwidth hyphen-minus becomes `-`. Normalizing
+// them up front keeps separator splitting and label validation aligned with URL parsing.
+const SSO_DOMAIN_PUNCTUATION_MAP: ReadonlyMap<string, string> = new Map([
+  ['\u3002', '.'],
+  ['\uFF0E', '.'],
+  ['\uFF61', '.'],
+  ['\uFF0D', '-'],
+]);
+
+function normalizeSsoDomainPunctuation(domain: string): string {
+  let normalized = '';
+  for (const character of domain) {
+    normalized += SSO_DOMAIN_PUNCTUATION_MAP.get(character) ?? character;
+  }
+  return normalized;
+}
+
 // A single bare domain label: starts with a letter or number, may contain combining marks
 // and hyphens, and ends with a letter or number (optionally followed by combining marks so
 // NFD-decomposed and combining-mark-final IDN labels are accepted). Applied to both input
@@ -23,6 +41,18 @@ const BARE_DOMAIN_LABEL = /^[\p{L}\p{N}]\p{M}*(?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{N}]
 // either an ASCII TLD or a valid-shaped Punycode label.
 const CANONICAL_SSO_DOMAIN =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])$/;
+
+// Upper bound on the raw input before regex and URL parsing. The canonical A-label contract
+// caps a valid domain at 253 ASCII characters; the extra room covers Unicode spellings that
+// IDNA maps to that form while keeping parsing bounded for arbitrarily long input.
+const MAX_SSO_DOMAIN_INPUT_LENGTH = 1024;
+
+/**
+ * SQL/JS character class for stored SSO domains carrying non-ASCII characters. Exact equality
+ * covers canonical lowercase ASCII rows; a non-ASCII stored spelling is a legacy form that
+ * must be matched by canonicalizing it rather than by enumerating possible variants.
+ */
+export const NON_CANONICAL_STORED_SSO_DOMAIN = '[^ -~]';
 
 /**
  * Decodes a Punycode label (without the `xn--` prefix) per RFC 3492. Returns null when the
@@ -129,25 +159,28 @@ export function isValidDomain(domain: string): boolean {
  * Normalizes an SSO domain to its canonical lowercase ASCII Punycode (A-label) form.
  * Returns the normalized domain, or null if it is not a valid bare domain.
  *
- * Unicode U-labels (including mixed-case and NFD-decomposed forms) and their A-label
- * forms normalize to the same canonical domain. Uses the platform-agnostic WHATWG URL
- * host parser so this stays usable in browsers, Workers and React Native. Legacy
- * Unicode stored claims remain matchable through `ssoDomainStoredForms` and
+ * Unicode U-labels (including mixed-case, NFD-decomposed and compatibility forms) and
+ * their A-label forms normalize to the same canonical domain. Uses the platform-agnostic
+ * WHATWG URL host parser so this stays usable in browsers, Workers and React Native.
+ * Legacy Unicode stored claims remain matchable through `ssoDomainStoredForms` and
  * `matchesNormalizedSsoDomain`.
  *
  * Unlike `normalizeCompanyDomain`, this does NOT accept URLs: an SSO domain is
  * a bare domain (e.g. "acme.com"), and "https://acme.com" is rejected.
  */
 export function normalizeSsoDomain(domain: string): string | null {
+  if (domain.length > MAX_SSO_DOMAIN_INPUT_LENGTH) return null;
   const trimmed = domain.trim();
-  if (trimmed.length === 0 || !BARE_DOMAIN_INPUT.test(trimmed)) return null;
-  const inputLabels = trimmed.split('.');
+  if (trimmed.length === 0 || trimmed.length > MAX_SSO_DOMAIN_INPUT_LENGTH) return null;
+  const normalizedPunctuation = normalizeSsoDomainPunctuation(trimmed);
+  if (!BARE_DOMAIN_INPUT.test(normalizedPunctuation)) return null;
+  const inputLabels = normalizedPunctuation.split('.');
   if (inputLabels.length < 2 || !inputLabels.every(label => BARE_DOMAIN_LABEL.test(label)))
     return null;
 
   let hostname: string;
   try {
-    const url = new URL(`https://${trimmed}`);
+    const url = new URL(`https://${normalizedPunctuation}`);
     // A bare domain must not populate any other URL component, even after parsing.
     if (
       url.username !== '' ||
@@ -196,16 +229,25 @@ export function ssoDomainStoredForms(domain: string): string[] {
 
   const forms = new Set<string>([normalized]);
   const addVariants = (value: string): void => {
-    const candidates = new Set<string>([value]);
-    for (const candidate of [...candidates]) {
-      candidates.add(candidate.toLowerCase());
-      candidates.add(candidate.toUpperCase().toLowerCase());
+    // Legacy storage lowercased whatever the caller supplied. Reconstruct plausible
+    // inputs whose canonical form is this domain, then lowercase them the way the old
+    // writer did so contextual case mappings (such as the Greek final sigma) stay
+    // reachable without admitting a different canonical domain.
+    const inputs = new Set<string>([value, value.toUpperCase()]);
+    const characters = [...value];
+    for (const [index, character] of characters.entries()) {
+      if (/^[A-Za-z]$/.test(character)) continue;
+      const upper = character.toUpperCase();
+      if (upper === character || [...upper].length !== 1) continue;
+      inputs.add([...characters.slice(0, index), upper, ...characters.slice(index + 1)].join(''));
     }
-    for (const candidate of [...candidates]) {
-      candidates.add(candidate.normalize('NFC'));
-      candidates.add(candidate.normalize('NFD'));
+    for (const input of inputs) {
+      if (normalizeSsoDomain(input) !== normalized) continue;
+      const lowered = input.toLowerCase();
+      forms.add(lowered);
+      forms.add(lowered.normalize('NFC'));
+      forms.add(lowered.normalize('NFD'));
     }
-    for (const candidate of candidates) forms.add(candidate);
   };
 
   // Whole-domain decoded form (all Punycode labels decoded), plus case/NFC/NFD variants.
@@ -233,6 +275,26 @@ export function matchesNormalizedSsoDomain(
   if (stored === normalizedDomain) return true;
   if (normalizeSsoDomain(stored) === normalizedDomain) return true;
   return ssoDomainStoredForms(normalizedDomain).includes(stored);
+}
+
+/**
+ * Canonicalizes a domain for SSO comparisons, falling back to trimmed lowercase when the
+ * value is not a valid bare domain. Keeps legacy invalid claims comparable by their old form.
+ */
+export function canonicalizeSsoDomain(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain.trim().toLowerCase();
+}
+
+/**
+ * Whether two domain spellings name the same SSO domain, including legacy stored forms.
+ * Symmetric: either side may be the canonical A-label or a legacy stored spelling.
+ */
+export function ssoDomainsMatch(a: string, b: string): boolean {
+  const normalizedB = normalizeSsoDomain(b);
+  if (normalizedB !== null && matchesNormalizedSsoDomain(a, normalizedB)) return true;
+  const normalizedA = normalizeSsoDomain(a);
+  if (normalizedA !== null && matchesNormalizedSsoDomain(b, normalizedA)) return true;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 /**

@@ -7,7 +7,11 @@ import {
   user_deletion_requests,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  matchesNormalizedSsoDomain,
+  NON_CANONICAL_STORED_SSO_DOMAIN,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import type { AccountImportContinuityRead, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { runAfterResponse } from '@/lib/after-response';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
@@ -155,7 +159,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (
+            ${organization_sso_domains.domain} = (${ownerDomainSql})
+            OR ${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}
+          )
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -181,7 +188,9 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         ASCII_SSO_DOMAIN.test(normalizedDomain)
           ? domainAuthorityFromClaims(
               normalizedDomain,
-              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              (owner.sso_claims ?? []).filter(claim =>
+                matchesNormalizedSsoDomain(claim.domain, normalizedDomain)
+              )
             ).status === 'required'
           : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
@@ -324,7 +333,10 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (
+                  ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  OR ${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}
+                )
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -361,7 +373,9 @@ export async function deliverSnapshot(
       inlineSsoDomain !== null
         ? domainAuthorityFromClaims(
             inlineSsoDomain,
-            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+            (row.sso_claims ?? []).filter(claim =>
+              matchesNormalizedSsoDomain(claim.domain, inlineSsoDomain)
+            )
           )
         : await resolveSsoAuthorityForDomain(domain, txForFallback);
     if (snapshot.sso_authority === null)

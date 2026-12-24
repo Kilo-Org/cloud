@@ -514,6 +514,38 @@ describe('upsertDirectoryOrganization', () => {
     expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
   });
 
+  test.each([
+    ['legacy stored form', `${suffix}.münchen.de`, `${suffix}.xn--mnchen-3ya.de`],
+    ['canonical stored form', `${suffix}.xn--mnchen-3ya.de`, `${suffix}.münchen.de`],
+  ])(
+    'adopts an unbound root matching a verified domain in its %s',
+    async (_label, storedDomain, verifiedDomain) => {
+      const existing = await createOrganization(`IDN Adopted ${suffix}`, null);
+      trackOrganization(existing.id);
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: existing.id, domain: storedDomain });
+      getWorkOsOrganization.mockResolvedValue({
+        id: workOSOrganizationId,
+        externalId: null,
+        domains: [
+          {
+            domain: verifiedDomain.toUpperCase(),
+            state: 'verified',
+            verificationStrategy: 'dns',
+          },
+        ],
+      });
+
+      const adopted = await upsertDirectoryOrganization(directoryId, {
+        workOSOrganizationId,
+        name: `Ignored ${suffix}`,
+      });
+
+      expect(adopted).toEqual({ id: existing.id, created: false });
+    }
+  );
+
   test('does not adopt a root whose matching domain was verified manually', async () => {
     const manuallyVerifiedDomain = `adopt-manual-${suffix}.test`;
     const existing = await createOrganization(`Manual Domain ${suffix}`, null);

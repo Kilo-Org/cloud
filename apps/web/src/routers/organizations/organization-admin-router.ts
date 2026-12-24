@@ -57,6 +57,7 @@ import {
 import { AdminCreditTransactionSchema, OrganizationsApiGetResponseSchema } from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { isValidUUID } from '@/lib/utils';
 import { millisecondsInHour } from 'date-fns/constants';
@@ -1871,19 +1872,25 @@ export const organizationAdminRouter = createTRPCRouter({
         });
       }
 
-      const userDomain = getLowerDomainFromEmail(existingUser.google_user_email);
+      const rawUserDomain = getLowerDomainFromEmail(existingUser.google_user_email);
+      const userDomain = rawUserDomain === null ? null : normalizeSsoDomain(rawUserDomain);
       if (
         !existingUser.is_bot &&
         ssoPolicy.status === 'required' &&
         userDomain !== null &&
         ssoPolicy.domains.includes(userDomain)
       ) {
-        const workosProvider = await db.query.user_auth_provider.findFirst({
+        const workosProviders = await db.query.user_auth_provider.findMany({
           where: and(
             eq(user_auth_provider.kilo_user_id, userId),
-            eq(user_auth_provider.provider, 'workos'),
-            inArray(user_auth_provider.hosted_domain, ssoPolicy.domains)
+            eq(user_auth_provider.provider, 'workos')
           ),
+          columns: { hosted_domain: true },
+        });
+        const workosProvider = workosProviders.find(provider => {
+          if (provider.hosted_domain === null) return false;
+          const domain = normalizeSsoDomain(provider.hosted_domain);
+          return domain !== null && ssoPolicy.domains.includes(domain);
         });
         if (!workosProvider) {
           throw new TRPCError({

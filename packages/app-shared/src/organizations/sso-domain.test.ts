@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { matchesNormalizedSsoDomain, normalizeSsoDomain, ssoDomainStoredForms } from './sso-domain';
+import {
+  matchesNormalizedSsoDomain,
+  normalizeSsoDomain,
+  ssoDomainStoredForms,
+  ssoDomainsMatch,
+} from './sso-domain';
 
 describe('normalizeSsoDomain', () => {
   it('trims and lowercases bare ASCII domains', () => {
@@ -48,6 +53,36 @@ describe('normalizeSsoDomain', () => {
     expect(matchesNormalizedSsoDomain('münchen.de', 'xn--mnchen-3ya.de')).toBe(true);
     expect(matchesNormalizedSsoDomain('example.ος', 'example.xn--0xai')).toBe(true);
     expect(matchesNormalizedSsoDomain('example.com', 'example.net')).toBe(false);
+  });
+
+  it('does not fold a distinct domain into generated case variants', () => {
+    expect(ssoDomainStoredForms('xn--strae-oqa.de')).toContain('straße.de');
+    expect(ssoDomainStoredForms('xn--strae-oqa.de')).not.toContain('strasse.de');
+    expect(matchesNormalizedSsoDomain('strasse.de', 'xn--strae-oqa.de')).toBe(false);
+    expect(ssoDomainsMatch('strasse.de', 'xn--strae-oqa.de')).toBe(false);
+    expect(ssoDomainsMatch('straße.de', 'xn--strae-oqa.de')).toBe(true);
+  });
+
+  it('matches compatibility forms and mixed decoded labels through canonicalization', () => {
+    expect(matchesNormalizedSsoDomain('ａｃｍｅ.ｃｏｍ', 'acme.com')).toBe(true);
+    expect(normalizeSsoDomain('ａｃｍｅ．ｃｏｍ')).toBe('acme.com');
+    expect(normalizeSsoDomain('ａｃｍｅ｡ｃｏｍ')).toBe('acme.com');
+    expect(normalizeSsoDomain('ａｃｍｅ－ｘ．ｃｏｍ')).toBe('acme-x.com');
+    expect(matchesNormalizedSsoDomain('ſ.com', 's.com')).toBe(true);
+    expect(
+      matchesNormalizedSsoDomain('münchen.café.xn--p1ai', 'xn--mnchen-3ya.xn--caf-dma.xn--p1ai')
+    ).toBe(true);
+    expect(matchesNormalizedSsoDomain('example.ßς', 'example.xn--zca29l')).toBe(true);
+    expect(matchesNormalizedSsoDomain('example.ßς', 'example.xn--zca49l')).toBe(true);
+    expect(ssoDomainStoredForms('example.xn--zca49l')).toContain('example.ßς');
+    expect(matchesNormalizedSsoDomain('example.ßΣ', 'example.xn--zca29l')).toBe(false);
+    expect(ssoDomainsMatch('example.ßΣ', 'example.ßσ')).toBe(true);
+    expect(ssoDomainsMatch('example.ßΣ', 'example.ßς')).toBe(true);
+  });
+
+  it('rejects oversized input before parsing it', () => {
+    expect(normalizeSsoDomain(`a${'\u0301'.repeat(5000)}.com`)).toBeNull();
+    expect(normalizeSsoDomain(`${'a'.repeat(2000)}.com`)).toBeNull();
   });
 
   it('matches legacy rows that mix Punycode and Unicode labels', () => {

@@ -14,7 +14,7 @@ import { sendOrgSSOUserJoinedEmail } from '@kilocode/web-shared/lib/email';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl } from '@/lib/auth/redirect-urls';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoDomain, ssoDomainsMatch } from '@kilocode/app-shared/organizations/sso-domain';
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
@@ -107,7 +107,7 @@ export async function verifyWorkOsSignInAuthority(
     !connectionAuthority ||
     connectionAuthority.id !== workOSOrg.id ||
     !connectionAuthority.connectionIds.includes(args.connection_id) ||
-    !connectionAuthority.verifiedDomains.includes(userDomain)
+    !connectionAuthority.verifiedDomains.some(domain => ssoDomainsMatch(domain, userDomain))
   ) {
     throw new Error('SSO sign-in connection does not belong to the domain organization');
   }

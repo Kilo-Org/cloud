@@ -15,10 +15,10 @@ import {
 } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   matchesNormalizedSsoDomain,
+  NON_CANONICAL_STORED_SSO_DOMAIN,
   normalizeSsoDomain,
-  ssoDomainStoredForms,
 } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -41,8 +41,6 @@ async function loadLiveDomainAuthorities(
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
-  const storedDomains = [...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain)))];
-  if (storedDomains.length === 0) return [];
 
   return db
     .select({
@@ -55,7 +53,13 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(inArray(organization_sso_domains.domain, storedDomains), isNull(organizations.deleted_at))
+      and(
+        or(
+          inArray(organization_sso_domains.domain, [...new Set(domains)]),
+          sql`${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}`
+        ),
+        isNull(organizations.deleted_at)
+      )
     );
 }
 
@@ -91,7 +95,10 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed ON (
+      claimed.domain = requested.domain
+      OR claimed.domain ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}
+    )
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -143,11 +150,10 @@ async function effectivePolicyForRows(
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. A stored value whose
-      // normalization changes it, or any Punycode domain that may have a legacy Unicode
-      // stored claim, uses the fallback that matches both stored forms.
-      if (domain !== rawDomain || ssoDomainStoredForms(domain).length > 1) {
+      // The inline authority read matches the exact stored domain plus any legacy
+      // non-canonical row, so a stored value whose normalization changes it still needs the
+      // fallback to find a canonical claim another organization may hold.
+      if (domain !== rawDomain) {
         edgeNormalizedDomains.add(domain);
       }
     }
@@ -159,7 +165,7 @@ async function effectivePolicyForRows(
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
     for (const normalized of normalizedDomains) {
-      if (!matchesNormalizedSsoDomain(authority.matchedDomain, normalized)) continue;
+      if (!matchesNormalizedSsoDomain(authority.domain, normalized)) continue;
       const matches = authoritiesByDomain.get(normalized) ?? [];
       matches.push(authority);
       authoritiesByDomain.set(normalized, matches);

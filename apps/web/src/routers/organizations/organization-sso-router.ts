@@ -16,11 +16,12 @@ import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
-  normalizeSsoDomain,
-  ssoDomainStoredForms,
+  matchesNormalizedSsoDomain,
+  NON_CANONICAL_STORED_SSO_DOMAIN,
+  ssoDomainsMatch,
 } from '@kilocode/app-shared/organizations/sso-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -464,6 +465,76 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         await lockSsoDomainAuthorities(tx, [domain]);
+        // A legacy stored row can name the same canonical domain under a different spelling,
+        // which the unique constraint on the raw text does not catch.
+        const existingClaims = await tx
+          .select({
+            organizationId: organization_sso_domains.organization_id,
+            domain: organization_sso_domains.domain,
+          })
+          .from(organization_sso_domains)
+          .where(
+            or(
+              eq(organization_sso_domains.domain, domain),
+              sql`${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}`
+            )
+          );
+        const matchingClaims = existingClaims.filter(claim =>
+          matchesNormalizedSsoDomain(claim.domain, domain)
+        );
+        if (matchingClaims.some(claim => claim.organizationId !== organizationId)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This SSO domain is already assigned to another organization',
+          });
+        }
+        const alreadyClaimed = matchingClaims.length > 0;
+        if (alreadyClaimed) {
+          // Every matching claim belongs to this organization. Collapse duplicate legacy
+          // spellings onto the canonical domain so authority stays unambiguous.
+          const canonicalClaim = matchingClaims.find(claim => claim.domain === domain);
+          if (canonicalClaim !== undefined) {
+            const duplicates = matchingClaims
+              .filter(claim => claim.domain !== domain)
+              .map(claim => claim.domain);
+            if (duplicates.length > 0) {
+              await tx
+                .delete(organization_sso_domains)
+                .where(
+                  and(
+                    eq(organization_sso_domains.organization_id, organizationId),
+                    inArray(organization_sso_domains.domain, duplicates)
+                  )
+                );
+              await advanceOrganizationAuthorityVersion(tx, organizationId);
+            }
+          } else {
+            const [claimToCanonicalize, ...duplicates] = matchingClaims;
+            if (claimToCanonicalize === undefined) return;
+            await tx
+              .update(organization_sso_domains)
+              .set({ domain })
+              .where(
+                and(
+                  eq(organization_sso_domains.organization_id, organizationId),
+                  eq(organization_sso_domains.domain, claimToCanonicalize.domain)
+                )
+              );
+            if (duplicates.length > 0) {
+              await tx.delete(organization_sso_domains).where(
+                and(
+                  eq(organization_sso_domains.organization_id, organizationId),
+                  inArray(
+                    organization_sso_domains.domain,
+                    duplicates.map(claim => claim.domain)
+                  )
+                )
+              );
+            }
+            await advanceOrganizationAuthorityVersion(tx, organizationId);
+          }
+        }
+
         const existingAuthority = await resolveSsoAuthorityForDomain(domain, tx);
         if (
           existingAuthority.status === 'misconfigured' ||
@@ -477,10 +548,7 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        if (
-          claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
-          !claimedDomains.includes(domain)
-        ) {
+        if (claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION && !alreadyClaimed) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `An organization can claim at most ${MAX_SSO_DOMAINS_PER_ORGANIZATION} SSO domains`,
@@ -492,7 +560,7 @@ export const organizationSsoRouter = createTRPCRouter({
         if (
           provider &&
           ![...new Set([...claimedDomains, domain])].every(claimed =>
-            provider.verifiedDomains.includes(claimed)
+            provider.verifiedDomains.some(verified => ssoDomainsMatch(verified, claimed))
           )
         ) {
           throw new TRPCError({
@@ -500,6 +568,8 @@ export const organizationSsoRouter = createTRPCRouter({
             message: 'Verify the SSO domain before changing sign-in.',
           });
         }
+
+        if (alreadyClaimed) return;
 
         // Enabling SSO for the first time requires all existing non-bot human
         // members (of the org and its direct children) to match the new domain.
@@ -586,14 +656,14 @@ export const organizationSsoRouter = createTRPCRouter({
         if (!organization) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
         }
-        if (organization.deleted_at) return;
+        if (organization.deleted_at) return [];
 
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const normalizedDomain = normalizeSsoDomain(domain);
-        const domainForms = new Set(
-          normalizedDomain === null ? [domain] : [domain, ...ssoDomainStoredForms(normalizedDomain)]
-        );
+        const domainForms = new Set([
+          domain,
+          ...claimedDomains.filter(claimed => ssoDomainsMatch(claimed, domain)),
+        ]);
         const remainingDomains = claimedDomains.filter(claimed => !domainForms.has(claimed));
         if (remainingDomains.length !== claimedDomains.length && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
@@ -617,23 +687,29 @@ export const organizationSsoRouter = createTRPCRouter({
             )
           )
           .returning({ domain: organization_sso_domains.domain });
-        if (removed.length === 0) return;
+        const removedDomains = removed.map(row => row.domain).sort();
+        if (removedDomains.length === 0) return [];
 
         await advanceOrganizationAuthorityVersion(tx, organizationId);
-        await createAuditLog({
-          action: 'organization.sso.remove_domain',
-          actor_email: opts.ctx.user.google_user_email,
-          actor_id: opts.ctx.user.id,
-          actor_name: opts.ctx.user.google_user_name,
-          details: { id: 'sso.domainRemoved', domain },
-          message: `Removed SSO domain ${domain}`,
-          organization_id: organizationId,
-          tx,
-        });
+        for (const removedDomain of removedDomains) {
+          await createAuditLog({
+            action: 'organization.sso.remove_domain',
+            actor_email: opts.ctx.user.google_user_email,
+            actor_id: opts.ctx.user.id,
+            actor_name: opts.ctx.user.google_user_name,
+            details: { id: 'sso.domainRemoved', domain: removedDomain },
+            message: `Removed SSO domain ${removedDomain}`,
+            organization_id: organizationId,
+            tx,
+          });
+        }
+        return removedDomains;
       };
 
-      await withWebAuthorityWriter(apply);
-      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+      const removedDomains = await withWebAuthorityWriter(apply);
+      for (const removedDomain of new Set([domain, ...removedDomains])) {
+        invalidateSsoDiscoveryWorkosFallbackDomain(removedDomain);
+      }
 
       return successResult({ message: 'SSO domain removed successfully' });
     }),

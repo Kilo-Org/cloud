@@ -1,4 +1,5 @@
 import { getWorkOSOrganization } from '@/lib/user';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 
 export const SSO_DISCOVERY_WORKOS_FALLBACK_MAX_ENTRIES = 100;
 export const SSO_DISCOVERY_WORKOS_FALLBACK_TTL_MS = 60_000;
@@ -27,6 +28,10 @@ let epoch = 0;
 
 function normalizeDomain(domain: string): string {
   return domain.trim().toLowerCase();
+}
+
+function cacheKeyForDomain(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain;
 }
 
 async function lookupWithTimeout(
@@ -77,21 +82,22 @@ export function resolveSsoDiscoveryWorkosOrganization(
 ): Promise<SsoDiscoveryWorkosOrganization | null> {
   const normalized = normalizeDomain(domain);
   if (!normalized) return Promise.resolve(null);
+  const cacheKey = cacheKeyForDomain(normalized);
 
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? SSO_DISCOVERY_WORKOS_FALLBACK_TIMEOUT_MS;
 
-  const cached = cache.get(normalized);
+  const cached = cache.get(cacheKey);
   if (cached) {
     if (cached.expiresAt > now()) {
-      cache.delete(normalized);
-      cache.set(normalized, cached);
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
       return Promise.resolve(cached.organization);
     }
-    cache.delete(normalized);
+    cache.delete(cacheKey);
   }
 
-  const existing = inFlight.get(normalized);
+  const existing = inFlight.get(cacheKey);
   if (existing) return existing.promise;
 
   const startedEpoch = epoch;
@@ -102,16 +108,16 @@ export function resolveSsoDiscoveryWorkosOrganization(
   const promise = (async () => {
     try {
       const organization = await lookupWithTimeout(normalized, timeoutMs);
-      if (organization && epoch === startedEpoch && inFlight.get(normalized) === entry) {
-        storeCacheEntry(normalized, organization, now);
+      if (organization && epoch === startedEpoch && inFlight.get(cacheKey) === entry) {
+        storeCacheEntry(cacheKey, organization, now);
       }
       return organization;
     } finally {
-      if (inFlight.get(normalized) === entry) inFlight.delete(normalized);
+      if (inFlight.get(cacheKey) === entry) inFlight.delete(cacheKey);
     }
   })();
   entry.promise = promise;
-  inFlight.set(normalized, entry);
+  inFlight.set(cacheKey, entry);
   return promise;
 }
 
@@ -119,9 +125,10 @@ export function resolveSsoDiscoveryWorkosOrganization(
 export function invalidateSsoDiscoveryWorkosFallbackDomain(domain: string): void {
   const normalized = normalizeDomain(domain);
   if (!normalized) return;
+  const cacheKey = cacheKeyForDomain(normalized);
   epoch += 1;
-  cache.delete(normalized);
-  inFlight.delete(normalized);
+  cache.delete(cacheKey);
+  inFlight.delete(cacheKey);
 }
 
 /** Invalidate every cached fallback lookup and any in-flight cache writes. */

@@ -1,3 +1,4 @@
+import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { hasPagesVerifiedPrimaryAddress } from './pages-verified-email';
 import type { MailboxMethod } from '@/lib/user/verified-address';
 
@@ -47,6 +48,25 @@ describe('hasPagesVerifiedPrimaryAddress', () => {
   test('matches domain-verified WorkOS SSO when primaryEmail has mixed case', () => {
     expect(
       hasPagesVerifiedPrimaryAddress('Ada@Kilo.TEST', [row('workos', 'ada@kilo.test', 'kilo.test')])
+    ).toBe(true);
+  });
+
+  test.each([
+    [
+      'Unicode primary domain and canonical hosted_domain',
+      'ada@münchen.example.com',
+      'xn--mnchen-3ya.example.com',
+    ],
+    [
+      'canonical primary domain and Unicode hosted_domain',
+      'ada@xn--mnchen-3ya.example.com',
+      'münchen.example.com',
+    ],
+  ])('matches domain-verified WorkOS SSO across %s', (_label, primaryEmail, hostedDomain) => {
+    expect(
+      hasPagesVerifiedPrimaryAddress(primaryEmail, [
+        row('workos', getDeliveredEmailAddress(primaryEmail), hostedDomain),
+      ])
     ).toBe(true);
   });
 

@@ -27,6 +27,7 @@ import {
 } from '@/lib/organizations/workos-authority';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getWorkOsClient } from '@/lib/workos';
+import { ssoDomainsMatch } from '@kilocode/app-shared/organizations/sso-domain';
 
 /**
  * The live organization SSO authority, read by UTS on a cold login, a grant binding or a consent
@@ -141,7 +142,11 @@ async function answerSnapshot(
     if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
     // A policy domain the provider has not verified would route its sign-ins to a connection that
     // does not serve them.
-    if (!snapshot.policyDomains.every(domain => live.authority.verifiedDomains.includes(domain)))
+    if (
+      !snapshot.policyDomains.every(domain =>
+        live.authority.verifiedDomains.some(verified => ssoDomainsMatch(verified, domain))
+      )
+    )
       return misconfigured('domain_not_workos_verified');
     return authority({
       appOrganizationId: snapshot.sourceOrganizationId,

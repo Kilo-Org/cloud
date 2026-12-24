@@ -3,6 +3,7 @@ import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
+import { canonicalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   hasProvenPrimaryAddress,
   hasTrustedMethodObservation,
@@ -41,12 +42,15 @@ export function hasPagesVerifiedPrimaryAddress(
   const primary = getDeliveredEmailAddress(primaryEmail);
   const primaryDomain = getLowerDomainFromEmail(primary);
   if (primaryDomain === null) return false;
+  const canonicalPrimaryDomain = canonicalizeSsoDomain(primaryDomain);
 
   return providers.some(
     row =>
       row.provider === 'workos' &&
       getDeliveredEmailAddress(row.email) === primary &&
-      row.hosted_domain === primaryDomain &&
+      row.hosted_domain !== null &&
+      row.hosted_domain === row.hosted_domain.toLowerCase() &&
+      canonicalizeSsoDomain(row.hosted_domain) === canonicalPrimaryDomain &&
       hasTrustedMethodObservation(row, options)
   );
 }

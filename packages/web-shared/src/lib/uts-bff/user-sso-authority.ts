@@ -6,7 +6,11 @@ import {
   organizations,
   type User,
 } from '@kilocode/db/schema';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  matchesNormalizedSsoDomain,
+  NON_CANONICAL_STORED_SSO_DOMAIN,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
   ASCII_SSO_DOMAIN,
@@ -55,7 +59,7 @@ export function ssoAuthorityForUser(
     return undefined;
   return domainAuthorityFromClaims(
     normalized,
-    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
+    (claims ?? []).filter(claim => matchesNormalizedSsoDomain(claim.domain, normalized))
   );
 }
 
@@ -85,7 +89,7 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, userEmailDomain),
+        sql`(${organization_sso_domains.domain} = ${userEmailDomain} OR ${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN})`,
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

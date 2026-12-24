@@ -37,7 +37,11 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  matchesNormalizedSsoDomain,
+  NON_CANONICAL_STORED_SSO_DOMAIN,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -654,7 +658,7 @@ async function readSnapshotRows(
     passkeys: PasskeyRow[] | null;
     sso_domain: string | null;
     sso_claims: SsoAuthorityRow[] | null;
-    membership_role: string | null;
+    sso_memberships: { domain: string; organizationId: string; role: string }[] | null;
   };
   const ownerRows = (
     await tx.execute<CombinedOwnerRow>(sql`
@@ -689,7 +693,7 @@ async function readSnapshotRows(
         COALESCE(p.passkeys, '[]'::jsonb) AS passkeys,
         (${domainSql}) AS sso_domain,
         ssoClaims.claims AS sso_claims,
-        claimingMembership.membership_role AS membership_role
+        claimingMembership.sso_memberships AS sso_memberships
       FROM unnest(ARRAY[${idsSql}]::text[]) AS owner(user_id)
       LEFT JOIN ${kilocode_users}
         ON ${kilocode_users.id} = owner.user_id
@@ -698,22 +702,31 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+          ${organization_sso_domains.domain} = (${domainSql})
+          OR ${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}
+        )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
       LEFT JOIN LATERAL (
-        SELECT ${organization_memberships.role} AS membership_role
+        SELECT jsonb_agg(jsonb_build_object(
+          'domain', ${organization_sso_domains.domain},
+          'organizationId', ${organization_sso_domains.organization_id},
+          'role', ${organization_memberships.role}
+        )) AS sso_memberships
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
         INNER JOIN ${organization_memberships}
           ON ${organization_memberships.organization_id} = ${organizations.id}
           AND ${organization_memberships.kilo_user_id} = owner.user_id
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+          ${organization_sso_domains.domain} = (${domainSql})
+          OR ${organization_sso_domains.domain} ~ ${NON_CANONICAL_STORED_SSO_DOMAIN}
+        )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
-        LIMIT 1
       ) AS claimingMembership ON true
       ${
         authorityOn
@@ -801,11 +814,14 @@ async function readSnapshotRows(
   const domainByUser = new Map<string, string>();
   const sqlDomainByUser = new Map<string, string | null>();
   const claimsByUser = new Map<string, SsoAuthorityRow[]>();
-  const roleByUser = new Map<string, string | null>();
+  const membershipsByUser = new Map<
+    string,
+    { domain: string; organizationId: string; role: string }[]
+  >();
   for (const r of ownerRows) {
     sqlDomainByUser.set(r.owner_id, r.sso_domain);
     claimsByUser.set(r.owner_id, r.sso_claims ?? []);
-    roleByUser.set(r.owner_id, r.membership_role);
+    membershipsByUser.set(r.owner_id, r.sso_memberships ?? []);
     const entry = rowsFor(rows, r.owner_id);
     if (r.auth_present) {
       entry.authority = {
@@ -852,12 +868,19 @@ async function readSnapshotRows(
     ) {
       const authority = domainAuthorityFromClaims(
         domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
+        (claimsByUser.get(userId) ?? []).filter(claim =>
+          matchesNormalizedSsoDomain(claim.domain, domain)
+        )
       );
       const entry = rowsFor(rows, userId);
       entry.sso = authority;
       if (authority.status === 'required') {
-        const role = OrgRoleSchema.safeParse(roleByUser.get(userId)).data;
+        const membership = (membershipsByUser.get(userId) ?? []).find(
+          candidate =>
+            candidate.organizationId === authority.sourceOrganizationId &&
+            matchesNormalizedSsoDomain(candidate.domain, domain)
+        );
+        const role = OrgRoleSchema.safeParse(membership?.role).data;
         if (role !== undefined) entry.ssoAdmission = true;
       }
     } else {

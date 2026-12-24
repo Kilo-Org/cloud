@@ -118,6 +118,24 @@ describe('resolveSsoDiscoveryWorkosOrganization', () => {
     }
   });
 
+  it('shares cache entries between legacy Unicode and canonical spellings', async () => {
+    mockGetWorkOSOrganization.mockResolvedValue(organization('workos-org-idn'));
+
+    await expect(resolveSsoDiscoveryWorkosOrganization('münchen.de')).resolves.toEqual({
+      id: 'workos-org-idn',
+    });
+    await expect(resolveSsoDiscoveryWorkosOrganization('xn--mnchen-3ya.de')).resolves.toEqual({
+      id: 'workos-org-idn',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledTimes(1);
+
+    invalidateSsoDiscoveryWorkosFallbackDomain('xn--mnchen-3ya.de');
+    await expect(resolveSsoDiscoveryWorkosOrganization('münchen.de')).resolves.toEqual({
+      id: 'workos-org-idn',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledTimes(2);
+  });
+
   it('invalidates a single domain and a global invalidation clears every domain', async () => {
     mockGetWorkOSOrganization.mockImplementation(async domain => organization(`workos-${domain}`));
 

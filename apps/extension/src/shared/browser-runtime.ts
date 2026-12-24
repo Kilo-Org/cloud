@@ -2123,6 +2123,9 @@ export const createBrowserRuntime = ({
   const sessionOwnedTabs = new Set<number>();
   /** The opened tabs whose session is still being worked out. Disposing the tab drops its entry, so nothing is set up for it later. */
   const openingTabs = new Set<{ readonly tabId: number }>();
+  /** Sessions opened in this worker. Any other one comes from storage, and its tabs are proven only once {@link restoreSessions} checked them. */
+  const sessionsOpenedHere = new Set<string>();
+  let storedTabsChecked = false;
   // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
   const autoAttachedTabs = new Set<number>();
   /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
@@ -6877,9 +6880,7 @@ export const createBrowserRuntime = ({
 
     try {
       // A session already in memory is read without an await: its popup must be guarded before anything else runs.
-      const inMemory = groups.sessionForTab(openerTabId) !== undefined;
-
-      if (!inMemory) {
+      if (groups.sessionForTab(openerTabId) === undefined) {
         // Only the stored groups say whether this is a session's popup or the user's own tab, which nothing may attach
         // To. That one read is all the guard waits for; the check of every stored tab comes after it.
         await groups.restore();
@@ -6893,7 +6894,8 @@ export const createBrowserRuntime = ({
 
       guardOpenedTab({ openerTabId, session: openerSession, tabId });
 
-      if (!inMemory) {
+      // The controller reads the stored groups on its own, so a session in memory can still name tabs that are gone.
+      if (!storedTabsChecked && !sessionsOpenedHere.has(openerSession)) {
         await restoreSessions();
 
         if (closed()) {
@@ -7000,6 +7002,7 @@ export const createBrowserRuntime = ({
         const get = tabsApi.get?.bind(tabsApi);
 
         if (get === undefined) {
+          storedTabsChecked = true;
           return;
         }
 
@@ -7034,6 +7037,7 @@ export const createBrowserRuntime = ({
             }
           })
         );
+        storedTabsChecked = true;
       } catch (error) {
         console.warn('Failed to restore browser agent sessions:', error);
       }
@@ -7046,6 +7050,7 @@ export const createBrowserRuntime = ({
     adoptEnded: input => groups.adoptEnded(input),
     claimTab,
     closeSession: async input => {
+      sessionsOpenedHere.delete(input.sessionHandle);
       beginSessionCleanup(input.sessionHandle);
 
       try {
@@ -7074,6 +7079,7 @@ export const createBrowserRuntime = ({
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);
+      sessionsOpenedHere.add(input.sessionHandle);
 
       return groups.openSession(input);
     },

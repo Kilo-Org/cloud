@@ -11,6 +11,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import type {
   CloudAgentSessionId,
+  CreateSessionManagerConfig,
   FetchedSessionData,
   JotaiStore,
   KiloSessionId,
@@ -33,12 +34,25 @@ const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
 /** Match the mobile `SPAWNED_NOT_FOUND_MAX_ATTEMPTS` for NOT_FOUND retry parity. */
 const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
 /**
- * Safety cap for the running-session history retry. The retry normally ends
- * when the persisted page carries messages or the session stops running (see
- * `ACTIVE_HISTORY_RECHECK_INTERVAL`); this bound only limits how long a
- * genuinely long-running turn can hold the initial history read open.
+ * Initial and maximum delay for the snapshot history and liveness polling
+ * loops. Delays double per attempt up to the cap so a long-running or idle
+ * empty page issues far fewer repeated reads while initial recovery stays fast.
  */
-const ACTIVE_HISTORY_MAX_RETRIES = 120;
+const SNAPSHOT_RETRY_INITIAL_DELAY_MS = 1000;
+const SNAPSHOT_RETRY_MAX_DELAY_MS = 8000;
+/** Short freshness window for per-manager session and active-session caches. */
+const SESSION_METADATA_CACHE_TTL_MS = 5000;
+const SESSION_KIND_CACHE_TTL_MS = 5000;
+const ACTIVE_SESSIONS_CACHE_TTL_MS = 5000;
+const SESSION_METADATA_CACHE_MAX_ENTRIES = 100;
+const SESSION_KIND_CACHE_MAX_ENTRIES = 100;
+const ACTIVE_SESSIONS_CACHE_MAX_ENTRIES = 8;
+/**
+ * Safety cap for the running-session history retry. With the bounded
+ * exponential backoff below this keeps the original roughly two-minute
+ * recovery window while issuing far fewer repeated transcript reads.
+ */
+const ACTIVE_HISTORY_MAX_RETRIES = 16;
 /** Re-verify the session is still running every N retry reads. */
 const ACTIVE_HISTORY_RECHECK_INTERVAL = 5;
 /**
@@ -66,7 +80,42 @@ type SessionMessagesPageResult = Awaited<
   ReturnType<TrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>
 >;
 /** Shape of the `activeSessions.list` query result used for liveness rechecks. */
-type ActiveSessionsResult = Awaited<ReturnType<TrpcClient['activeSessions']['list']['query']>>;
+export type ExtensionActiveSessionsResult = Awaited<
+  ReturnType<TrpcClient['activeSessions']['list']['query']>
+>;
+type ActiveSessionsResult = ExtensionActiveSessionsResult;
+
+interface ActiveSessionsLiveness {
+  readonly sessions: readonly { readonly id: string; readonly status: string }[];
+}
+
+function snapshotRetryDelayMs(attempt: number): number {
+  return Math.min(SNAPSHOT_RETRY_INITIAL_DELAY_MS * 2 ** attempt, SNAPSHOT_RETRY_MAX_DELAY_MS);
+}
+
+interface CacheEntry<Value> {
+  readonly expiresAt: number;
+  readonly value: Value;
+}
+
+function evictCacheEntries<Value>(
+  entries: Map<string, CacheEntry<Value>>,
+  now: number,
+  maxEntries: number
+): void {
+  for (const [key, entry] of entries) {
+    if (entry.expiresAt <= now) {
+      entries.delete(key);
+    }
+  }
+  while (entries.size >= maxEntries) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    entries.delete(oldest);
+  }
+}
 
 const stringSchema = z.string();
 
@@ -209,16 +258,16 @@ async function readActiveHistoryWithRetry(
     signal,
   }: {
     queryPage: () => Promise<SessionMessagesPageResult>;
-    fetchActiveSessions: () => Promise<ActiveSessionsResult>;
-    isSessionWorking: (active: ActiveSessionsResult) => boolean;
+    fetchActiveSessions: (forceRefresh: boolean) => Promise<ActiveSessionsLiveness>;
+    isSessionWorking: (active: ActiveSessionsLiveness) => boolean;
     signal?: AbortSignal | undefined;
   }
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
   for (let attempt = 0; attempt < ACTIVE_HISTORY_MAX_RETRIES; attempt += 1) {
     signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- retry persistence after a fixed delay
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    // eslint-disable-next-line no-await-in-loop -- retry persistence after a backoff delay
+    await defaultFetchSessionSleep(snapshotRetryDelayMs(attempt), signal);
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- retries must observe ordered history
     result = await queryPage();
@@ -228,7 +277,7 @@ async function readActiveHistoryWithRetry(
     }
     if ((attempt + 1) % ACTIVE_HISTORY_RECHECK_INTERVAL === 0) {
       // eslint-disable-next-line no-await-in-loop -- ordered liveness recheck between retries
-      const current = await fetchActiveSessions();
+      const current = await fetchActiveSessions(true);
       signal?.throwIfAborted();
       if (!isSessionWorking(current)) {
         return readPageInEndGraceWindow(result, queryPage, signal);
@@ -253,7 +302,7 @@ async function readPageInEndGraceWindow(
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    await defaultFetchSessionSleep(snapshotRetryDelayMs(grace), signal);
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
     result = await queryPage();
@@ -289,8 +338,8 @@ async function readActiveHistoryWithLivenessGrace(
     queryPage,
     signal,
   }: {
-    fetchActiveSessions: () => Promise<ActiveSessionsResult>;
-    isSessionWorking: (active: ActiveSessionsResult) => boolean;
+    fetchActiveSessions: (forceRefresh: boolean) => Promise<ActiveSessionsLiveness>;
+    isSessionWorking: (active: ActiveSessionsLiveness) => boolean;
     queryPage: () => Promise<SessionMessagesPageResult>;
     signal?: AbortSignal | undefined;
   }
@@ -298,7 +347,7 @@ async function readActiveHistoryWithLivenessGrace(
   for (let attempt = 0; attempt < ACTIVE_HISTORY_LIVENESS_GRACE_READS; attempt += 1) {
     signal?.throwIfAborted();
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    await defaultFetchSessionSleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS, signal);
+    await defaultFetchSessionSleep(snapshotRetryDelayMs(attempt), signal);
     signal?.throwIfAborted();
     /*
      * A rejected grace liveness read leaves the session's working state
@@ -307,7 +356,7 @@ async function readActiveHistoryWithLivenessGrace(
      * rejection block the transcript.
      */
     // eslint-disable-next-line no-await-in-loop -- bounded liveness re-reads before latching empty
-    const current = await fetchActiveSessions().catch((error: unknown) => {
+    const current = await fetchActiveSessions(true).catch((error: unknown) => {
       if (signal?.aborted === true) {
         throw error;
       }
@@ -390,6 +439,16 @@ async function fetchExtensionSessionSnapshotPage(
     cursor?: string;
     organizationId: string | null;
     signal?: AbortSignal | undefined;
+    /**
+     * Read the organization's active-session roster. `forceRefresh` bypasses
+     * the short-TTL cache for liveness rechecks inside the retry loops.
+     */
+    fetchActiveSessions: (
+      forceRefresh: boolean,
+      signal?: AbortSignal
+    ) => Promise<ActiveSessionsLiveness>;
+    /** True when resolve/fetch already classified the session as Cloud Agent. */
+    isKnownCloudAgentSession: boolean;
   }
 ): Promise<SessionSnapshotPageOutcome | null> {
   const { signal } = options;
@@ -403,16 +462,34 @@ async function fetchExtensionSessionSnapshotPage(
       ? trpcClient.cliSessionsV2.getSessionMessagesPage.query(input)
       : trpcClient.cliSessionsV2.getSessionMessagesPage.query(input, { signal });
   };
-  const fetchActiveSessions = (): Promise<ActiveSessionsResult> => {
-    const input = {
-      includeCloudAgentSessions: true,
-      organizationId: options.organizationId,
-    };
-    return signal === undefined
-      ? trpcClient.activeSessions.list.query(input)
-      : trpcClient.activeSessions.list.query(input, { signal });
+  const fetchActiveSessions = (
+    forceRefresh: boolean,
+    activeSignal?: AbortSignal
+  ): Promise<ActiveSessionsLiveness> => {
+    if (!options.isKnownCloudAgentSession) {
+      return options.fetchActiveSessions(forceRefresh, activeSignal ?? signal);
+    }
+    /*
+     * A known Cloud Agent session's liveness is a single-row lookup. Calling
+     * activeSessions.list with includeCloudAgentSessions fans out across the
+     * whole organization and session ingest; the session row already carries
+     * the status this liveness check needs.
+     */
+    const input = { session_id: kiloSessionId };
+    const query =
+      signal === undefined
+        ? trpcClient.cliSessionsV2.get.query(input)
+        : trpcClient.cliSessionsV2.get.query(input, { signal });
+    return query.then(session => ({
+      sessions: [
+        {
+          id: kiloSessionId,
+          status: session.status ?? 'idle',
+        },
+      ],
+    }));
   };
-  const isSessionWorking = (active: ActiveSessionsResult): boolean =>
+  const isSessionWorking = (active: ActiveSessionsLiveness): boolean =>
     active.sessions.some(session => session.id === kiloSessionId && session.status !== 'idle');
 
   let result = await queryPage();
@@ -448,9 +525,9 @@ async function fetchExtensionSessionSnapshotPage(
      * expires. A rejected liveness read leaves the working state unknown, so
      * the empty page is resolved without the probe.
      */
-    let active: ActiveSessionsResult | null = null;
+    let active: ActiveSessionsLiveness | null = null;
     try {
-      active = await fetchActiveSessions();
+      active = await fetchActiveSessions(false, signal);
     } catch (error) {
       if (signal?.aborted === true) {
         throw error;
@@ -532,6 +609,528 @@ async function fetchExtensionSessionSnapshotPage(
   return history;
 }
 
+type SessionManagerConfig = CreateSessionManagerConfig;
+type SessionManagerApi = SessionManagerConfig['api'];
+
+interface ExtensionSessionManagerDependencies {
+  trpcClient: TrpcClient;
+  organizationId: string | null;
+  apiBaseUrl: string;
+  getToken: (scope: ExtensionUtsScope) => string | Promise<string>;
+  getCachedActiveSessions?: (() => ExtensionActiveSessionsResult | null | undefined) | undefined;
+}
+
+class ExtensionSessionLookup {
+  private readonly metadataEntries = new Map<string, CacheEntry<SessionWithRuntimeState>>();
+  private readonly kindEntries = new Map<string, CacheEntry<ResolvedSession>>();
+  private activeEntries: Map<string, CacheEntry<ActiveSessionsResult>> | undefined;
+  private readonly metadataInFlight = new Map<string, Promise<SessionWithRuntimeState>>();
+  private activeInFlight: Map<string, Promise<ActiveSessionsResult>> | undefined;
+  private readonly trpcClient: TrpcClient;
+  private readonly organizationId: string | null;
+  private readonly apiBaseUrl: string;
+  private readonly getToken: (scope: ExtensionUtsScope) => string | Promise<string>;
+  private readonly getCachedActiveSessions:
+    | (() => ExtensionActiveSessionsResult | null | undefined)
+    | undefined;
+  private originalDestroy: (() => void) | undefined;
+  private readonly activeSessionsCacheKey: string;
+
+  constructor({
+    trpcClient,
+    organizationId,
+    apiBaseUrl,
+    getToken,
+    getCachedActiveSessions,
+  }: ExtensionSessionManagerDependencies) {
+    this.trpcClient = trpcClient;
+    this.organizationId = organizationId;
+    this.apiBaseUrl = apiBaseUrl;
+    this.getToken = getToken;
+    this.getCachedActiveSessions = getCachedActiveSessions;
+    this.activeSessionsCacheKey = organizationId ?? 'personal';
+  }
+
+  clear(): void {
+    this.metadataEntries.clear();
+    this.kindEntries.clear();
+    this.activeEntries?.clear();
+    this.metadataInFlight.clear();
+    this.activeInFlight?.clear();
+  }
+
+  fetchActiveSessions(forceRefresh: boolean, signal?: AbortSignal): Promise<ActiveSessionsResult> {
+    if (!forceRefresh) {
+      const cached = this.readActiveSessionsEntry();
+      if (cached !== undefined) {
+        return Promise.resolve(cached);
+      }
+      const external = this.getCachedActiveSessions?.();
+      if (external !== undefined && external !== null) {
+        this.cacheActiveSessionsEntry(external);
+        return Promise.resolve(external);
+      }
+      if (signal === undefined) {
+        const inFlight = this.activeInFlight?.get(this.activeSessionsCacheKey);
+        if (inFlight !== undefined) {
+          return inFlight;
+        }
+      }
+    }
+    const input = (
+      this.organizationId === null
+        ? { organizationId: null }
+        : { organizationId: this.organizationId }
+    ) as { organizationId: string | null };
+    const query =
+      signal === undefined
+        ? this.trpcClient.activeSessions.list.query(input)
+        : this.trpcClient.activeSessions.list.query(input, { signal });
+    const trackInFlight = !forceRefresh && signal === undefined;
+    const request = this.trackActiveSessionsRequest(query, trackInFlight);
+    if (trackInFlight) {
+      (this.activeInFlight ??= new Map<string, Promise<ActiveSessionsResult>>()).set(
+        this.activeSessionsCacheKey,
+        request
+      );
+    }
+    return request;
+  }
+
+  private readActiveSessionsEntry(): ActiveSessionsResult | undefined {
+    const entry = this.activeEntries?.get(this.activeSessionsCacheKey);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if (entry.expiresAt <= Date.now()) {
+      this.activeEntries?.delete(this.activeSessionsCacheKey);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  private cacheActiveSessionsEntry(value: ActiveSessionsResult): void {
+    const now = Date.now();
+    const entries = (this.activeEntries ??= new Map<string, CacheEntry<ActiveSessionsResult>>());
+    entries.delete(this.activeSessionsCacheKey);
+    if (entries.size >= ACTIVE_SESSIONS_CACHE_MAX_ENTRIES) {
+      evictCacheEntries(entries, now, ACTIVE_SESSIONS_CACHE_MAX_ENTRIES);
+    }
+    entries.set(this.activeSessionsCacheKey, {
+      expiresAt: now + ACTIVE_SESSIONS_CACHE_TTL_MS,
+      value,
+    });
+  }
+
+  private async trackActiveSessionsRequest(
+    query: Promise<ActiveSessionsResult>,
+    trackInFlight: boolean
+  ): Promise<ActiveSessionsResult> {
+    try {
+      const result = await query;
+      this.cacheActiveSessionsEntry(result);
+      return result;
+    } finally {
+      if (trackInFlight) {
+        this.activeInFlight?.delete(this.activeSessionsCacheKey);
+      }
+    }
+  }
+
+  querySessionMetadata(kiloSessionId: KiloSessionId): Promise<SessionWithRuntimeState> {
+    const inFlight = this.metadataInFlight.get(kiloSessionId);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+    const request = this.queryAndCacheSessionMetadata(kiloSessionId);
+    this.metadataInFlight.set(kiloSessionId, request);
+    return request;
+  }
+
+  private async queryAndCacheSessionMetadata(
+    kiloSessionId: KiloSessionId
+  ): Promise<SessionWithRuntimeState> {
+    try {
+      const result = await this.trpcClient.cliSessionsV2.getWithRuntimeState.query({
+        session_id: kiloSessionId,
+      });
+      this.cacheMetadataEntry(kiloSessionId, result);
+      return result;
+    } finally {
+      this.metadataInFlight.delete(kiloSessionId);
+    }
+  }
+
+  private cacheMetadataEntry(kiloSessionId: KiloSessionId, value: SessionWithRuntimeState): void {
+    const now = Date.now();
+    this.metadataEntries.delete(kiloSessionId);
+    if (this.metadataEntries.size >= SESSION_METADATA_CACHE_MAX_ENTRIES) {
+      evictCacheEntries(this.metadataEntries, now, SESSION_METADATA_CACHE_MAX_ENTRIES);
+    }
+    this.metadataEntries.set(kiloSessionId, {
+      expiresAt: now + SESSION_METADATA_CACHE_TTL_MS,
+      value,
+    });
+  }
+
+  private cacheKindEntry(kiloSessionId: KiloSessionId, value: ResolvedSession): void {
+    const now = Date.now();
+    this.kindEntries.delete(kiloSessionId);
+    if (this.kindEntries.size >= SESSION_KIND_CACHE_MAX_ENTRIES) {
+      evictCacheEntries(this.kindEntries, now, SESSION_KIND_CACHE_MAX_ENTRIES);
+    }
+    this.kindEntries.set(kiloSessionId, {
+      expiresAt: now + SESSION_KIND_CACHE_TTL_MS,
+      value,
+    });
+  }
+
+  private readMetadataEntry(kiloSessionId: KiloSessionId): SessionWithRuntimeState | undefined {
+    const entry = this.metadataEntries.get(kiloSessionId);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if (entry.expiresAt <= Date.now()) {
+      this.metadataEntries.delete(kiloSessionId);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  private readKindEntry(kiloSessionId: KiloSessionId): ResolvedSession | undefined {
+    const entry = this.kindEntries.get(kiloSessionId);
+    if (entry === undefined) {
+      return undefined;
+    }
+    if (entry.expiresAt <= Date.now()) {
+      this.kindEntries.delete(kiloSessionId);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  takeSessionMetadata(kiloSessionId: KiloSessionId): SessionWithRuntimeState | undefined {
+    const entry = this.metadataEntries.get(kiloSessionId);
+    if (entry === undefined) {
+      return undefined;
+    }
+    this.metadataEntries.delete(kiloSessionId);
+    if (entry.expiresAt <= Date.now()) {
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  forgetSessionKind(kiloSessionId: KiloSessionId): void {
+    this.kindEntries.delete(kiloSessionId);
+  }
+
+  rememberCloudAgentKind(kiloSessionId: KiloSessionId, cloudAgentSessionId: string): void {
+    this.cacheKindEntry(kiloSessionId, {
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+      cloudAgentSessionId: cloudAgentSessionId as CloudAgentSessionId,
+      kiloSessionId,
+      type: 'cloud-agent',
+    });
+  }
+
+  isKnownCloudAgentSession(kiloSessionId: KiloSessionId): boolean {
+    if (this.readKindEntry(kiloSessionId)?.type === 'cloud-agent') {
+      return true;
+    }
+    const metadata = this.readMetadataEntry(kiloSessionId);
+    return (
+      metadata !== undefined &&
+      metadata.cloud_agent_session_id !== null &&
+      metadata.cloud_agent_session_id !== ''
+    );
+  }
+
+  private resolveSessionKind(kiloSessionId: KiloSessionId): Promise<ResolvedSession> {
+    const cachedKind = this.readKindEntry(kiloSessionId);
+    if (cachedKind !== undefined) {
+      return Promise.resolve(cachedKind);
+    }
+    return this.resolveSessionUncached(kiloSessionId);
+  }
+
+  private async resolveSessionUncached(kiloSessionId: KiloSessionId): Promise<ResolvedSession> {
+    const session =
+      this.readMetadataEntry(kiloSessionId) ?? (await this.querySessionMetadata(kiloSessionId));
+    if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
+      const resolved: ResolvedSession = {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+        cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId,
+        kiloSessionId,
+        type: 'cloud-agent',
+      };
+      this.cacheKindEntry(kiloSessionId, resolved);
+      return resolved;
+    }
+    const active = await this.fetchActiveSessions(false);
+    const activeSession = active.sessions.find(item => item.id === kiloSessionId);
+    const resolved: ResolvedSession = activeSession
+      ? {
+          kiloSessionId,
+          type: 'remote',
+          ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
+        }
+      : { kiloSessionId, type: 'read-only' };
+    this.cacheKindEntry(kiloSessionId, resolved);
+    return resolved;
+  }
+  attachManager(manager: SessionManager): void {
+    this.originalDestroy = manager.destroy.bind(manager);
+    manager.destroy = this.destroyManager.bind(this);
+  }
+
+  private destroyManager(): void {
+    this.clear();
+    this.originalDestroy?.();
+  }
+
+  async answer(payload: Parameters<SessionManagerApi['answer']>[0]): Promise<void> {
+    const input = {
+      answers: payload.answers,
+      questionId: payload.requestId,
+      sessionId: payload.sessionId,
+    };
+    if (this.organizationId !== null) {
+      await this.trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
+        { ...input, organizationId: this.organizationId },
+        skipBatchOptions
+      );
+      return;
+    }
+    await this.trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+  }
+
+  async interrupt(payload: Parameters<SessionManagerApi['interrupt']>[0]): Promise<void> {
+    if (this.organizationId !== null) {
+      await this.trpcClient.organizations.cloudAgentNext.interruptSession.mutate(
+        { organizationId: this.organizationId, sessionId: payload.sessionId },
+        skipBatchOptions
+      );
+      return;
+    }
+    await this.trpcClient.cloudAgentNext.interruptSession.mutate(
+      { sessionId: payload.sessionId },
+      skipBatchOptions
+    );
+  }
+
+  async reject(payload: Parameters<SessionManagerApi['reject']>[0]): Promise<void> {
+    const input = {
+      questionId: payload.requestId,
+      sessionId: payload.sessionId,
+    };
+    if (this.organizationId !== null) {
+      await this.trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
+        { ...input, organizationId: this.organizationId },
+        skipBatchOptions
+      );
+      return;
+    }
+    await this.trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+  }
+
+  async respondToPermission(
+    payload: Parameters<SessionManagerApi['respondToPermission']>[0]
+  ): Promise<void> {
+    const input = {
+      permissionId: payload.requestId,
+      response: payload.response,
+      sessionId: payload.sessionId,
+    };
+    if (this.organizationId !== null) {
+      await this.trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
+        { ...input, organizationId: this.organizationId },
+        skipBatchOptions
+      );
+      return;
+    }
+    await this.trpcClient.cloudAgentNext.answerPermission.mutate(input, skipBatchOptions);
+  }
+
+  async send(payload: Parameters<SessionManagerApi['send']>[0]): Promise<void> {
+    const baseInput = {
+      autoCommit: true,
+      cloudAgentSessionId: payload.sessionId as string,
+      messageId: payload.messageId,
+      payload: payload.payload,
+      ...(payload.attachments ? { attachments: payload.attachments } : {}),
+    };
+    if (this.organizationId !== null) {
+      await this.trpcClient.organizations.cloudAgentNext.sendMessage.mutate(
+        { ...baseInput, organizationId: this.organizationId },
+        skipBatchOptions
+      );
+      return;
+    }
+    await this.trpcClient.cloudAgentNext.sendMessage.mutate(baseInput, skipBatchOptions);
+  }
+
+  fetchCloudSession(
+    sessionId: Parameters<NonNullable<SessionManagerConfig['fetchCloudSession']>>[0]
+  ) {
+    return this.organizationId === null
+      ? this.trpcClient.cloudAgentNext.getSession.query({ cloudAgentSessionId: sessionId })
+      : this.trpcClient.organizations.cloudAgentNext.getSession.query({
+          cloudAgentSessionId: sessionId,
+          organizationId: this.organizationId,
+        });
+  }
+
+  fetchCloudSnapshotPage(
+    sessionId: Parameters<NonNullable<SessionManagerConfig['fetchCloudSnapshotPage']>>[0],
+    options: Parameters<NonNullable<SessionManagerConfig['fetchCloudSnapshotPage']>>[1]
+  ) {
+    return this.organizationId === null
+      ? this.trpcClient.cloudAgentNext.getSessionMessagesPage.query({ ...options, sessionId })
+      : this.trpcClient.organizations.cloudAgentNext.getSessionMessagesPage.query({
+          ...options,
+          organizationId: this.organizationId,
+          sessionId,
+        });
+  }
+
+  async fetchSession(kiloSessionId: KiloSessionId): Promise<FetchedSessionData> {
+    const cachedMetadata = this.takeSessionMetadata(kiloSessionId);
+    const sessionResult =
+      cachedMetadata ??
+      (await fetchSessionWithNotFoundRetry(kiloSessionId, {
+        query: id => this.querySessionMetadata(id),
+      }));
+    if (
+      sessionResult.cloud_agent_session_id !== null &&
+      sessionResult.cloud_agent_session_id !== ''
+    ) {
+      this.rememberCloudAgentKind(kiloSessionId, sessionResult.cloud_agent_session_id);
+    } else {
+      this.forgetSessionKind(kiloSessionId);
+    }
+    const rs = sessionResult.runtimeState;
+    return {
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC output type differs from SDK type
+      associatedPr: (sessionResult.associatedPr ?? null) as FetchedSessionData['associatedPr'],
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+      cloudAgentSessionId: sessionResult.cloud_agent_session_id as CloudAgentSessionId | null,
+      ...(sessionResult.created_on_platform === null
+        ? {}
+        : { createdOnPlatform: sessionResult.created_on_platform }),
+      gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
+      gitUrl: sessionResult.git_url,
+      initialMessageId: rs?.initialMessageId ?? null,
+      isInitiated: Boolean(rs?.initiatedAt),
+      isPreparingAsync: Boolean(
+        rs !== null &&
+        (rs.preparedAt === undefined || rs.preparedAt === null || rs.preparedAt === 0)
+      ),
+      kiloSessionId,
+      mode: rs?.mode ?? null,
+      model: rs?.model ?? null,
+      organizationId: sessionResult.organization_id,
+      profileId: sessionResult.profile_id,
+      prompt: rs?.prompt ?? null,
+      repository: rs?.githubRepo ?? null,
+      ...(rs?.runtimeAgents === undefined ? {} : { runtimeAgents: rs.runtimeAgents }),
+      title: sessionResult.title,
+      ...(sessionResult.total_cost_microdollars === null
+        ? {}
+        : { totalCostMicrodollars: sessionResult.total_cost_microdollars }),
+      variant: rs?.variant ?? null,
+    };
+  }
+
+  fetchSnapshotPage(
+    kiloSessionId: KiloSessionId,
+    options: Parameters<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>[1]
+  ): Promise<SessionSnapshotPageOutcome | null> {
+    return fetchExtensionSessionSnapshotPage(this.trpcClient, kiloSessionId, {
+      ...options,
+      fetchActiveSessions: this.fetchActiveSessions.bind(this),
+      isKnownCloudAgentSession: this.isKnownCloudAgentSession(kiloSessionId),
+      organizationId: this.organizationId,
+    });
+  }
+
+  async getTicket(sessionId: CloudAgentSessionId): Promise<{ ticket: string; expiresAt: number }> {
+    const token = await this.getToken(EXTENSION_UTS_SCOPES.cloudAgentRead);
+    const response = await fetch(`${this.apiBaseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
+      body: JSON.stringify(
+        buildStreamTicketRequestBody(sessionId, this.organizationId ?? undefined)
+      ),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token === undefined || token === '' ? {} : { Authorization: `Bearer ${token}` }),
+      },
+      method: 'POST',
+    });
+    if (!response.ok) {
+      throw new Error(
+        (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
+      );
+    }
+    const parsed = parseStreamTicketResponse(await response.json());
+    if (!parsed.ok) {
+      throw new Error(
+        parsed.reason === 'ticket'
+          ? 'Missing ticket in stream-ticket response'
+          : 'Missing expiresAt in stream-ticket response'
+      );
+    }
+    return { expiresAt: parsed.expiresAt, ticket: parsed.ticket };
+  }
+
+  async initiate(input: Parameters<SessionManagerConfig['initiate']>[0]): Promise<void> {
+    if (this.organizationId !== null) {
+      await this.trpcClient.organizations.cloudAgentNext.initiateFromPreparedSession.mutate(
+        { cloudAgentSessionId: input.cloudAgentSessionId, organizationId: this.organizationId },
+        skipBatchOptions
+      );
+      return;
+    }
+    await this.trpcClient.cloudAgentNext.initiateFromPreparedSession.mutate(
+      { cloudAgentSessionId: input.cloudAgentSessionId },
+      skipBatchOptions
+    );
+  }
+
+  async prepare(
+    input: Parameters<SessionManagerConfig['prepare']>[0]
+  ): Promise<{ cloudAgentSessionId: CloudAgentSessionId; kiloSessionId: KiloSessionId }> {
+    // Reject initialPayload with a clear v1 error before any tRPC call.
+    if (input.initialPayload) {
+      throw new Error(
+        'initialPayload is not supported in extension v1 sessions. ' +
+          'Start with a plain text prompt or /command instead.'
+      );
+    }
+    const result =
+      this.organizationId === null
+        ? await this.trpcClient.cloudAgentNext.prepareSession.mutate(
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- SDK input differs from tRPC input
+            input as never,
+            skipBatchOptions
+          )
+        : await this.trpcClient.organizations.cloudAgentNext.prepareSession.mutate(
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- org mutation shape differs from SDK input type
+            { ...input, organizationId: this.organizationId } as never,
+            skipBatchOptions
+          );
+    return {
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+      cloudAgentSessionId: result.cloudAgentSessionId as CloudAgentSessionId,
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
+      kiloSessionId: result.kiloSessionId as KiloSessionId,
+    };
+  }
+
+  resolveSession(kiloSessionId: KiloSessionId): Promise<ResolvedSession> {
+    return this.resolveSessionKind(kiloSessionId);
+  }
+}
+
 interface CreateExtensionAgentSessionManagerOptions {
   store: JotaiStore;
   trpcClient: TrpcClient;
@@ -542,6 +1141,12 @@ interface CreateExtensionAgentSessionManagerOptions {
   /** Kilo API base URL (injected so tests can provide a test origin). */
   apiBaseUrl: string;
   userWebConnection: UserWebConnection;
+  /**
+   * Optional fresh, non-invalidated active-sessions snapshot supplied by the
+   * host (for example the side panel's React Query cache). Used only for
+   * non-force reads; liveness rechecks always bypass it.
+   */
+  getCachedActiveSessions?: () => ExtensionActiveSessionsResult | null | undefined;
 }
 
 /**
@@ -561,250 +1166,41 @@ export function createExtensionAgentSessionManager({
   getToken,
   apiBaseUrl,
   userWebConnection,
+  getCachedActiveSessions,
 }: Readonly<CreateExtensionAgentSessionManagerOptions>): SessionManager {
-  return createSessionManager({
+  const lookup = new ExtensionSessionLookup({
+    apiBaseUrl,
+    getCachedActiveSessions,
+    getToken,
+    organizationId,
+    trpcClient,
+  });
+
+  const manager = createSessionManager({
     api: {
-      answer: async payload => {
-        const input = {
-          answers: payload.answers,
-          questionId: payload.requestId,
-          sessionId: payload.sessionId,
-        };
-        if (organizationId !== null) {
-          await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
-            { ...input, organizationId },
-            skipBatchOptions
-          );
-          return;
-        }
-        await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
-      },
-      interrupt: async payload => {
-        if (organizationId !== null) {
-          await trpcClient.organizations.cloudAgentNext.interruptSession.mutate(
-            { organizationId, sessionId: payload.sessionId },
-            skipBatchOptions
-          );
-          return;
-        }
-        await trpcClient.cloudAgentNext.interruptSession.mutate(
-          { sessionId: payload.sessionId },
-          skipBatchOptions
-        );
-      },
-      reject: async payload => {
-        const input = {
-          questionId: payload.requestId,
-          sessionId: payload.sessionId,
-        };
-        if (organizationId !== null) {
-          await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
-            { ...input, organizationId },
-            skipBatchOptions
-          );
-          return;
-        }
-        await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
-      },
-      respondToPermission: async payload => {
-        const input = {
-          permissionId: payload.requestId,
-          response: payload.response,
-          sessionId: payload.sessionId,
-        };
-        if (organizationId !== null) {
-          await trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
-            { ...input, organizationId },
-            skipBatchOptions
-          );
-          return;
-        }
-        await trpcClient.cloudAgentNext.answerPermission.mutate(input, skipBatchOptions);
-      },
-      send: async input => {
-        const baseInput = {
-          autoCommit: true,
-          cloudAgentSessionId: input.sessionId as string,
-          messageId: input.messageId,
-          payload: input.payload,
-          ...(input.attachments ? { attachments: input.attachments } : {}),
-        };
-        if (organizationId !== null) {
-          await trpcClient.organizations.cloudAgentNext.sendMessage.mutate(
-            { ...baseInput, organizationId },
-            skipBatchOptions
-          );
-          return;
-        }
-        await trpcClient.cloudAgentNext.sendMessage.mutate(baseInput, skipBatchOptions);
-      },
+      answer: lookup.answer.bind(lookup),
+      interrupt: lookup.interrupt.bind(lookup),
+      reject: lookup.reject.bind(lookup),
+      respondToPermission: lookup.respondToPermission.bind(lookup),
+      send: lookup.send.bind(lookup),
     },
-
-    fetchCloudSession: sessionId =>
-      organizationId === null
-        ? trpcClient.cloudAgentNext.getSession.query({ cloudAgentSessionId: sessionId })
-        : trpcClient.organizations.cloudAgentNext.getSession.query({
-            cloudAgentSessionId: sessionId,
-            organizationId,
-          }),
-
-    fetchCloudSnapshotPage: (sessionId, options) =>
-      organizationId === null
-        ? trpcClient.cloudAgentNext.getSessionMessagesPage.query({ ...options, sessionId })
-        : trpcClient.organizations.cloudAgentNext.getSessionMessagesPage.query({
-            ...options,
-            organizationId,
-            sessionId,
-          }),
-
-    fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
-      const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId, {
-        query: id => trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: id }),
-      });
-      const rs = sessionResult.runtimeState;
-      return {
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC output type differs from SDK type
-        associatedPr: (sessionResult.associatedPr ?? null) as FetchedSessionData['associatedPr'],
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-        cloudAgentSessionId: sessionResult.cloud_agent_session_id as CloudAgentSessionId | null,
-        ...(sessionResult.created_on_platform === null
-          ? {}
-          : { createdOnPlatform: sessionResult.created_on_platform }),
-        gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
-        gitUrl: sessionResult.git_url,
-        initialMessageId: rs?.initialMessageId ?? null,
-        isInitiated: Boolean(rs?.initiatedAt),
-        isPreparingAsync: Boolean(
-          rs !== null &&
-          (rs.preparedAt === undefined || rs.preparedAt === null || rs.preparedAt === 0)
-        ),
-        kiloSessionId,
-        mode: rs?.mode ?? null,
-        model: rs?.model ?? null,
-        organizationId: sessionResult.organization_id,
-        profileId: sessionResult.profile_id,
-        prompt: rs?.prompt ?? null,
-        repository: rs?.githubRepo ?? null,
-        ...(rs?.runtimeAgents === undefined ? {} : { runtimeAgents: rs.runtimeAgents }),
-        title: sessionResult.title,
-        ...(sessionResult.total_cost_microdollars === null
-          ? {}
-          : { totalCostMicrodollars: sessionResult.total_cost_microdollars }),
-        variant: rs?.variant ?? null,
-      };
-    },
-
-    fetchSnapshotPage: (kiloSessionId, options) =>
-      fetchExtensionSessionSnapshotPage(trpcClient, kiloSessionId, {
-        ...options,
-        organizationId,
-      }),
-
-    getTicket: async (
-      sessionId: CloudAgentSessionId
-    ): Promise<{ ticket: string; expiresAt: number }> => {
-      const token = await getToken(EXTENSION_UTS_SCOPES.cloudAgentRead);
-      const response = await fetch(`${apiBaseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
-        body: JSON.stringify(buildStreamTicketRequestBody(sessionId, organizationId ?? undefined)),
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token === undefined || token === '' ? {} : { Authorization: `Bearer ${token}` }),
-        },
-        method: 'POST',
-      });
-      if (!response.ok) {
-        throw new Error(
-          (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
-        );
-      }
-      const parsed = parseStreamTicketResponse(await response.json());
-      if (!parsed.ok) {
-        throw new Error(
-          parsed.reason === 'ticket'
-            ? 'Missing ticket in stream-ticket response'
-            : 'Missing expiresAt in stream-ticket response'
-        );
-      }
-      return { expiresAt: parsed.expiresAt, ticket: parsed.ticket };
-    },
-
-    initiate: async input => {
-      if (organizationId !== null) {
-        await trpcClient.organizations.cloudAgentNext.initiateFromPreparedSession.mutate(
-          { cloudAgentSessionId: input.cloudAgentSessionId, organizationId },
-          skipBatchOptions
-        );
-        return;
-      }
-      await trpcClient.cloudAgentNext.initiateFromPreparedSession.mutate(
-        { cloudAgentSessionId: input.cloudAgentSessionId },
-        skipBatchOptions
-      );
-    },
-
+    fetchCloudSession: lookup.fetchCloudSession.bind(lookup),
+    fetchCloudSnapshotPage: lookup.fetchCloudSnapshotPage.bind(lookup),
+    fetchSession: lookup.fetchSession.bind(lookup),
+    fetchSnapshotPage: lookup.fetchSnapshotPage.bind(lookup),
+    getTicket: lookup.getTicket.bind(lookup),
+    initiate: lookup.initiate.bind(lookup),
     lifecycleHooks: createBrowserLifecycleHooks(),
-
     // Tool attachment bytes are stripped before storage; keep the images here.
     onToolAttachment: rememberToolImage,
-
-    prepare: async input => {
-      // Reject initialPayload with a clear v1 error before any tRPC call.
-      if (input.initialPayload) {
-        throw new Error(
-          'initialPayload is not supported in extension v1 sessions. ' +
-            'Start with a plain text prompt or /command instead.'
-        );
-      }
-      const result =
-        organizationId === null
-          ? // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- SDK input differs from tRPC input
-            await trpcClient.cloudAgentNext.prepareSession.mutate(input as never, skipBatchOptions)
-          : // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- org endpoint adds organizationId
-            await trpcClient.organizations.cloudAgentNext.prepareSession.mutate(
-              // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- org mutation shape differs from SDK input type
-              { ...input, organizationId } as never,
-              skipBatchOptions
-            );
-      return {
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-        cloudAgentSessionId: result.cloudAgentSessionId as CloudAgentSessionId,
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-        kiloSessionId: result.kiloSessionId as KiloSessionId,
-      };
-    },
-
-    resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
-      // CliSessionsV2.get first. A failed query propagates — it must NOT
-      // Be silently classified as read-only.
-      const session = await trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
-      if (session.cloud_agent_session_id !== null && session.cloud_agent_session_id !== '') {
-        return {
-          // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated branded string
-          cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId,
-          kiloSessionId,
-          type: 'cloud-agent',
-        };
-      }
-
-      // Same-org activeSessions.list
-      const listInput = organizationId === null ? { organizationId: null } : { organizationId };
-      const active = await trpcClient.activeSessions.list.query(
-        listInput as { organizationId: string | null }
-      );
-      const activeSession = active.sessions.find(item => item.id === kiloSessionId);
-      if (!activeSession) {
-        return { kiloSessionId, type: 'read-only' };
-      }
-      return {
-        kiloSessionId,
-        type: 'remote',
-        ...(activeSession.capabilities ? { capabilities: activeSession.capabilities } : {}),
-      };
-    },
-
+    prepare: lookup.prepare.bind(lookup),
+    resolveSession: lookup.resolveSession.bind(lookup),
     spawnedSessionOpen: { graceMs: 20_000, maxAttempts: 13, retryDelayMs: 1500 },
     store,
     userWebConnection,
     websocketBaseUrl: getCloudAgentWsUrl(),
   });
+
+  lookup.attachManager(manager);
+  return manager;
 }

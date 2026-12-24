@@ -683,11 +683,12 @@ describe('handleGatewayProfileRequest', () => {
       balance: { credits: 4, isDepleted: false },
     });
 
-    // A soft-deleted service account does not use the member allowance; its direct membership
-    // still grants effective access, so the full organization ledger balance applies.
+    // A soft-deleted service account is filtered out of the membership join, so the row carries
+    // no effective role and the request is refused rather than disclosing the org balance.
     mockOrgRows.mockResolvedValue([
       {
         ...limitedMemberRow,
+        directRole: null,
         serviceAccountId: '44444444-4444-4444-8444-444444444444',
         serviceAccountStatus: 'active',
         serviceAccountDeletedAt: '2026-12-01T00:00:00.000Z',
@@ -696,16 +697,18 @@ describe('handleGatewayProfileRequest', () => {
     const deletedServiceAccountResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
-    expect(deletedServiceAccountResponse.status).toBe(200);
-    await expect(deletedServiceAccountResponse.json()).resolves.toMatchObject({
-      balance: { credits: 37.5, isDepleted: false },
+    expect(deletedServiceAccountResponse.status).toBe(403);
+    await expect(deletedServiceAccountResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
     });
 
-    // A suspended service account does not use the member allowance; its direct membership
-    // still grants effective access, so the full organization ledger balance applies.
+    // A suspended service account is filtered out of the membership join, so the row carries
+    // no effective role and the request is refused rather than disclosing the org balance.
     mockOrgRows.mockResolvedValue([
       {
         ...limitedMemberRow,
+        directRole: null,
         serviceAccountId: '44444444-4444-4444-8444-444444444444',
         serviceAccountStatus: 'suspended',
       },
@@ -713,9 +716,10 @@ describe('handleGatewayProfileRequest', () => {
     const suspendedResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
-    expect(suspendedResponse.status).toBe(200);
-    await expect(suspendedResponse.json()).resolves.toMatchObject({
-      balance: { credits: 37.5, isDepleted: false },
+    expect(suspendedResponse.status).toBe(403);
+    await expect(suspendedResponse.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
     });
 
     // Billing managers have no member balance and fall back to the organization balance.

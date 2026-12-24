@@ -390,6 +390,17 @@ describe('queryAccessibleCloudAgentSessions', () => {
     expect(legacy.sql).toContain('"parent_organizations"');
     expect(legacy.sql).toContain('"parent_organization_memberships"');
     expect(captures[1]!.joins).toHaveLength(4);
+    const legacyMembershipJoin = dialect.sqlToQuery(captures[1]!.joins[0]?.condition as never);
+    expect(legacyMembershipJoin.sql).toContain('NOT EXISTS (');
+    expect(legacyMembershipJoin.sql).toContain(
+      '"organization_service_accounts" AS "active_membership_service_account"'
+    );
+    expect(legacyMembershipJoin.sql).toContain(
+      `"active_membership_service_account"."status" <> 'active'`
+    );
+    expect(legacyMembershipJoin.sql).toContain(
+      '"active_membership_service_account"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
     expect(legacy.params).toEqual(
       expect.arrayContaining([
         'usr_1',

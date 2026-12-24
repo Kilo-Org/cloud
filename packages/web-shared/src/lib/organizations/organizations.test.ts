@@ -13,6 +13,7 @@ import {
   organization_memberships,
   organization_membership_removals,
   organization_seats_purchases,
+  organization_service_accounts,
   organization_user_limits,
   shared_cloud_agent_sessions,
   kilocode_users,
@@ -395,6 +396,34 @@ describe('Organizations', () => {
       const [row] = await getUserOrganizationsWithSeats(user.id);
 
       expect(row?.isTrialExpiredForEnforcement).toBe(false);
+    });
+
+    test('excludes memberships whose service account is suspended, deleted, or in another organization', async () => {
+      const user = await insertTestUser({ is_bot: true });
+      const organization = await createOrganization('Service Account Home Orgs', user.id);
+      const otherOrganization = await createOrganization('Other Member Org', user.id);
+      await db.insert(organization_service_accounts).values({
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        name: 'Seats Lookup Service Account',
+        status: 'active',
+      });
+
+      const active = await getUserOrganizationsWithSeats(user.id);
+      expect(active.map(row => row.organizationId)).toEqual([organization.id]);
+      expect(active.map(row => row.organizationId)).not.toContain(otherOrganization.id);
+
+      await db
+        .update(organization_service_accounts)
+        .set({ status: 'suspended' })
+        .where(eq(organization_service_accounts.kilo_user_id, user.id));
+      await expect(getUserOrganizationsWithSeats(user.id)).resolves.toEqual([]);
+
+      await db
+        .update(organization_service_accounts)
+        .set({ status: 'active', deleted_at: new Date().toISOString() })
+        .where(eq(organization_service_accounts.kilo_user_id, user.id));
+      await expect(getUserOrganizationsWithSeats(user.id)).resolves.toEqual([]);
     });
   });
 

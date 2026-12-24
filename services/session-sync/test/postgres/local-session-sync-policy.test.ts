@@ -38,8 +38,8 @@ beforeAll(async () => {
   }
   adminUrl = connectionString;
   admin = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
-  // The account, membership and SSO columns the Worker already reads, plus the one new grant on the
-  // policy projection. The role never gets organizations.settings.
+  // The account, membership, service-account and SSO columns the Worker already reads, plus the
+  // one new grant on the policy projection. The role never gets organizations.settings.
   await admin.db.execute(
     sql.raw(`DO $$ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${READER}') THEN
@@ -50,6 +50,7 @@ beforeAll(async () => {
   for (const statement of [
     `GRANT SELECT (id, api_token_pepper, blocked_at, blocked_reason) ON kilocode_users TO ${READER}`,
     `GRANT SELECT (id, kilo_user_id, organization_id) ON organization_memberships TO ${READER}`,
+    `GRANT SELECT (kilo_user_id, organization_id, status, deleted_at) ON organization_service_accounts TO ${READER}`,
     `GRANT SELECT (id, deleted_at, parent_organization_id, external_org_id) ON organizations TO ${READER}`,
     `GRANT SELECT (organization_id, domain) ON organization_sso_domains TO ${READER}`,
     `GRANT SELECT ON organization_local_session_sync_policy TO ${READER}`,
@@ -283,6 +284,91 @@ describe('local session sync policy against the account database', () => {
         scratch.db.transaction(async tx => {
           await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));
           await tx.execute(sql`SELECT settings FROM public.organizations LIMIT 1`);
+        })
+      ).rejects.toThrow();
+    } finally {
+      await scratch.pool.end();
+      await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));
+      if (createdRole) {
+        await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
+      }
+    }
+  });
+
+  it('grants the reader the service-account membership columns when migration 0563 runs with session_sync_reader present', async () => {
+    const migrationPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../packages/db/src/migrations/0563_session_sync_reader_service_account_columns.sql'
+    );
+    const statements = readFileSync(migrationPath, 'utf8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(Boolean);
+    expect(statements.length).toBeGreaterThanOrEqual(1);
+
+    const scratchDb = `session_sync_0563_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const existingRole = await admin.db.execute(
+      sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
+    );
+    const createdRole = existingRole.rows.length === 0;
+    if (createdRole) {
+      await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
+    }
+
+    await admin.db.execute(sql.raw(`CREATE DATABASE "${scratchDb}"`));
+    const scratchUrl = new URL(adminUrl);
+    scratchUrl.pathname = `/${scratchDb}`;
+    const scratch = createDrizzleClient({
+      connectionString: scratchUrl.toString(),
+      poolConfig: { max: 1 },
+      ssl: false,
+    });
+    try {
+      await scratch.db.execute(sql`
+        CREATE TABLE public.organization_service_accounts (
+          id uuid PRIMARY KEY,
+          organization_id uuid NOT NULL,
+          kilo_user_id text NOT NULL,
+          name text NOT NULL,
+          status text NOT NULL,
+          deleted_at timestamptz
+        )
+      `);
+
+      await scratch.db.transaction(async tx => {
+        for (const statement of statements) {
+          await tx.execute(sql.raw(statement));
+        }
+      });
+
+      const privileges = await scratch.db.execute(sql`
+        SELECT
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'kilo_user_id', 'SELECT') AS kilo_user_id,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'organization_id', 'SELECT') AS organization_id,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'status', 'SELECT') AS status,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'deleted_at', 'SELECT') AS deleted_at,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'name', 'SELECT') AS name
+      `);
+      expect(privileges.rows[0]).toEqual({
+        kilo_user_id: true,
+        organization_id: true,
+        status: true,
+        deleted_at: true,
+        name: false,
+      });
+
+      await scratch.db.transaction(async tx => {
+        await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));
+        const rows = await tx.execute(
+          sql`SELECT kilo_user_id, organization_id, status, deleted_at FROM public.organization_service_accounts LIMIT 1`
+        );
+        expect(rows.rows).toEqual([]);
+      });
+
+      await expect(
+        scratch.db.transaction(async tx => {
+          await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));
+          await tx.execute(sql`SELECT * FROM public.organization_service_accounts LIMIT 1`);
         })
       ).rejects.toThrow();
     } finally {

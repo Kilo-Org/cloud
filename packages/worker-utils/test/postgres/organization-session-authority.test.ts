@@ -1,7 +1,12 @@
 import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { signModernKiloToken } from '../../src/kilo-token-policy';
 import { hasEffectiveOrganizationAccess } from '../../src/organization-membership';
 import { createRuntimeAuthorization } from '../../src/runtime-authorization';
@@ -28,6 +33,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!client) return;
+  if (createdUserIds.length > 0) {
+    await client.db
+      .delete(organization_service_accounts)
+      .where(inArray(organization_service_accounts.kilo_user_id, createdUserIds));
+  }
   if (createdOrganizationIds.length > 0) {
     await client.db
       .delete(organization_memberships)
@@ -87,6 +97,22 @@ async function insertMembership(
   const id = rows.rows[0]?.id;
   if (!id) throw new Error('The membership insert returned no row');
   return id;
+}
+
+async function insertServiceAccount(organizationId: string, kiloUserId: string): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO organization_service_accounts (organization_id, kilo_user_id, name, status)
+    VALUES (${organizationId}, ${kiloUserId}, ${`Service Account ${kiloUserId}`}, 'active')
+  `);
+}
+
+async function setServiceAccountStatus(
+  kiloUserId: string,
+  status: 'active' | 'suspended'
+): Promise<void> {
+  await client.db.execute(sql`
+    UPDATE organization_service_accounts SET status = ${status} WHERE kilo_user_id = ${kiloUserId}
+  `);
 }
 
 /** Mint a human-api admission credential for the user and the organization. */
@@ -247,6 +273,35 @@ describe('organization session authority', () => {
 
       await expectReadAccess(userId, false);
 
+      await expect(
+        delegate(
+          await mintToken({ userId, pepper, organizationId: childOrganizationId }),
+          childOrganizationId
+        )
+      ).rejects.toThrow('Invalid runtime admission');
+    });
+  });
+
+  describe('service account membership state', () => {
+    it('a suspended service account neither reads nor receives a runtime delegation', async () => {
+      const pepper = `pepper-${crypto.randomUUID()}`;
+      const userId = await insertUser(pepper);
+      const membershipId = await insertMembership(childOrganizationId, userId, 'member');
+      await insertServiceAccount(childOrganizationId, userId);
+
+      await expectReadAccess(userId, true);
+      const active = await delegate(
+        await mintToken({ userId, pepper, organizationId: childOrganizationId }),
+        childOrganizationId
+      );
+      expect(active.authorization.bindings).toMatchObject({
+        userMembershipId: membershipId,
+        authorizationUserMembershipId: membershipId,
+      });
+
+      await setServiceAccountStatus(userId, 'suspended');
+
+      await expectReadAccess(userId, false);
       await expect(
         delegate(
           await mintToken({ userId, pepper, organizationId: childOrganizationId }),

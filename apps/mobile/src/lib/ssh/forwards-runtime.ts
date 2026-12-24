@@ -21,6 +21,7 @@ const sessions = new Map<string, SessionForwards>();
 const listeners = new Set<() => void>();
 let snapshot: ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> = new Map();
 let clearGeneration = 0;
+const pendingStops = new Set<Promise<void>>();
 
 export function subscribeForwards(listener: () => void): () => void {
   listeners.add(listener);
@@ -162,11 +163,12 @@ export async function autoStartForwards(
  * no forward, so every listener of that connection is marked failed: the
  * session-level failure is what took them down.
  */
-export function handleForwardError(nativeSessionId: string): void {
+export async function handleForwardError(nativeSessionId: string): Promise<void> {
   const entry = [...sessions.values()].find(item => item.nativeSessionId === nativeSessionId);
   if (entry === undefined) {
     return;
   }
+  const handles = [...entry.handles.values()];
   entry.handles.clear();
   for (const [forwardId, status] of entry.statuses) {
     if (status.kind === 'listening' || status.kind === 'starting') {
@@ -174,6 +176,7 @@ export function handleForwardError(nativeSessionId: string): void {
     }
   }
   publish();
+  await Promise.all(handles.map(handle => stopQuietly(handle)));
 }
 
 /** A listener that survived a JavaScript reload, already paired with its row. */
@@ -245,14 +248,28 @@ export async function clearAllSessionForwards(): Promise<void> {
     sessions.clear();
     publish();
   }
-  await Promise.all(handles.map(handle => stopQuietly(handle)));
+  const inFlight = [...pendingStops];
+  await Promise.all([...handles.map(handle => stopQuietly(handle)), ...inFlight]);
 }
 
-async function stopQuietly(handle: Forward): Promise<void> {
+function stopQuietly(handle: Forward): Promise<void> {
+  const stop = (async () => {
+    try {
+      await handle.stop();
+    } catch {
+      // The connection the listener ran on is already gone.
+    }
+  })();
+  pendingStops.add(stop);
+  void removePendingStop(stop);
+  return stop;
+}
+
+async function removePendingStop(stop: Promise<void>): Promise<void> {
   try {
-    await handle.stop();
-  } catch {
-    // The connection the listener ran on is already gone.
+    await stop;
+  } finally {
+    pendingStops.delete(stop);
   }
 }
 

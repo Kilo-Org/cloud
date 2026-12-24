@@ -5453,6 +5453,7 @@
       "outputLimit": "Naredba je proizvela više izlaznih podataka nego što aplikacija može zadržati u memoriji. Preusmjerite izlaz u datoteku ili suzite opseg naredbe",
       "bindTaken": "Ta adresa se već prosljeđuje drugim prosljeđivanjem na ovom hostu.",
       "invalidPort": "Koristite port od 1 do 65535",
+      "invalidCharacters": "Ovo polje sadrži znakove koji se ne mogu koristiti.",
       "jumpCycle": "Taj host već ide preko ovog."
     },
     "import": {

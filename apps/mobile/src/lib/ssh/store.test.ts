@@ -98,6 +98,32 @@ describe('hosts', () => {
     expect(getHost(db, created.id)?.port).toBe(22);
   });
 
+  it('rejects control characters in the tmux session name on create and update', () => {
+    expect(() => host('bad', { tmuxSessionName: 'work\u0003session' })).toThrow();
+    const created = host('web', { tmuxSessionName: 'work' });
+
+    expect(() => updateHost(db, created.id, { tmuxSessionName: 'work\u001Bsession' })).toThrow();
+    expect(getHost(db, created.id)?.tmuxSessionName).toBe('work');
+  });
+
+  it('accepts printable tmux session names', () => {
+    expect(host('a', { tmuxSessionName: "my 'work' café" }).tmuxSessionName).toBe("my 'work' café");
+    expect(host('b', { tmuxSessionName: '' }).tmuxSessionName).toBe('');
+    expect(host('c', { tmuxSessionName: null }).tmuxSessionName).toBeNull();
+  });
+
+  it('still reads a stored row whose tmux session name contains control characters', () => {
+    db.runSync(
+      `insert into ssh_hosts (
+        id, label, hostname, port, username, auth_method, tmux_attach, tmux_session_name,
+        sort_order, created_at, updated_at
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['legacy', 'legacy', 'legacy.test', 22, 'igor', 'password', 1, 'work\u0003session', 0, 1, 1]
+    );
+
+    expect(getHost(db, 'legacy')?.tmuxSessionName).toBe('work\u0003session');
+  });
+
   it('keeps the fields a patch does not name', () => {
     const created = host('web', { password: 'hunter2', tmuxAttach: true, tmuxSessionName: 'work' });
 

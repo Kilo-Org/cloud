@@ -96,7 +96,13 @@ export function HostEditorForm({
     if (kind === undefined) {
       return undefined;
     }
-    return kind === 'invalidPort' ? t('ssh.errors.invalidPort') : t('ssh.editor.fieldRequired');
+    if (kind === 'invalidPort') {
+      return t('ssh.errors.invalidPort');
+    }
+    if (kind === 'invalidCharacters') {
+      return t('ssh.errors.invalidCharacters');
+    }
+    return t('ssh.editor.fieldRequired');
   }
 
   const authOptions: { value: SshAuthMethod; label: string }[] = [

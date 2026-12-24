@@ -5359,6 +5359,7 @@
       "outputLimit": "Əmr tətbiqin yaddaşında saxlaya biləcəyindən çox çıxış yaratdı. Çıxışı fayla yönləndirin və ya əmrin əhatəsini daraldın",
       "bindTaken": "Həmin ünvan bu hostdakı digər yönləndirmə tərəfindən artıq yönləndirilib.",
       "invalidPort": "1–65535 aralığında port istifadə edin",
+      "invalidCharacters": "Bu sahədə istifadə edilə bilməyən simvollar var.",
       "jumpCycle": "Həmin host artıq bunun vasitəsilə keçid edir."
     },
     "import": {

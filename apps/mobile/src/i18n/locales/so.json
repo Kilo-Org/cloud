@@ -5359,6 +5359,7 @@
       "outputLimit": "Amarku wuxuu soo saaray xog ka badan inta abku qaadi karo. U weeci xogta fayl ama yaree baaxadda amarka",
       "bindTaken": "Cinwaankaas mar hore ayuu wareejin kale oo host-kan ku yaal u wareejiyay.",
       "invalidPort": "Isticmaal port u dhexeeya 1 iyo 65535",
+      "invalidCharacters": "Goobtan waxaa ku jira xarfo aan la isticmaali karin.",
       "jumpCycle": "Host-kaas mar hore ayuu kan ka booday."
     },
     "import": {

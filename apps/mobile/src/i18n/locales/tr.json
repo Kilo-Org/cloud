@@ -5359,6 +5359,7 @@
       "outputLimit": "Komut, uygulamanın belleğinde tutabileceğinden daha fazla çıktı üretti. Çıktıyı bir dosyaya yönlendirin veya komutun kapsamını daraltın",
       "bindTaken": "Bu adres zaten bu host üzerindeki başka bir yönlendirme tarafından yönlendiriliyor.",
       "invalidPort": "1 ile 65535 arasında bir port kullanın",
+      "invalidCharacters": "Bu alan kullanılamayan karakterler içeriyor.",
       "jumpCycle": "O host zaten bu host üzerinden atlıyor."
     },
     "import": {

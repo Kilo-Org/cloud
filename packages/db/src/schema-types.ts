@@ -4773,7 +4773,8 @@ export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
  * outside them, after `reasoning_effort_map` applies, skips the partner up front.
  */
 export const CustomLlmPartnerSchema = z.object({
-  /** The provider slug the partner serves the model as. Organization provider allow
+  /** The provider slug the partner serves the model as. The models-by-provider snapshot lists the
+   * model under it, synthesizing the provider when it does not exist. Organization provider allow
    * lists and request provider settings decide whether the partner may serve. */
   inference_provider: CustomLlmInferenceProviderSlugSchema,
 });

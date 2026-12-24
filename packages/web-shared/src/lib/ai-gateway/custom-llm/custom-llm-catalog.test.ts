@@ -181,10 +181,11 @@ describe('custom LLM catalog', () => {
     try {
       await expect(findCustomLlm('acme/disabled-model')).resolves.toBeNull();
       await expect(findPartnerCustomLlm('acme/disabled-partner')).resolves.toBeNull();
-      const fetched = await fetchCustomLlmsFromDatabase();
-      expect(fetched.map(customLlm => customLlm.public_id)).toEqual(
-        expect.not.arrayContaining(['acme/disabled-model'])
+      const fetchedIds = (await fetchCustomLlmsFromDatabase()).map(
+        customLlm => customLlm.public_id
       );
+      expect(fetchedIds).not.toContain('acme/disabled-model');
+      expect(fetchedIds).not.toContain('acme/disabled-partner');
       await expect(isCustomLlm('acme/private-model')).resolves.toBe(true);
     } finally {
       await deleteCustomLlmForTest('acme/disabled-model');
@@ -217,7 +218,7 @@ describe('custom LLM catalog', () => {
       await expect(getPublicCustomLlmInferenceProviders('acme/partner-model')).resolves.toBeNull();
     });
 
-    test('keeps partners out of the parsed rows and the database fetch', async () => {
+    test('keeps partners out of the parsed rows but includes them in the database fetch', async () => {
       const rows = await readDb.select().from(custom_llm2);
       expect(rows.map(row => row.public_id)).toContain('Acme/Partner-Model');
 
@@ -229,7 +230,7 @@ describe('custom LLM catalog', () => {
       );
       const fetched = await fetchCustomLlmsFromDatabase();
       expect(fetched.map(customLlm => customLlm.public_id)).toEqual(
-        expect.not.arrayContaining(['Acme/Partner-Model'])
+        expect.arrayContaining(['Acme/Partner-Model', 'Acme/Public-Model'])
       );
     });
 

@@ -1,6 +1,12 @@
 import { describe, expect, it, beforeEach } from '@jest/globals';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { custom_llm2, type User } from '@kilocode/db/schema';
+import {
+  ai_gateway_metadata_cache,
+  custom_llm2,
+  modelsByProvider,
+  type User,
+} from '@kilocode/db/schema';
+import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -76,6 +82,43 @@ describe('adminCustomLlmRouter', () => {
     const caller = await createSessionCallerForUser(nonAdmin.id);
     await expect(caller.admin.customLlm.list()).rejects.toMatchObject({
       code: 'FORBIDDEN',
+    });
+  });
+
+  describe('listProviderSlugs', () => {
+    const listProviderSlugs = async () =>
+      (await createSessionCallerForUser(admin.id)).admin.customLlm.listProviderSlugs();
+    const provider = (slug: string) => ({
+      name: slug,
+      displayName: slug,
+      slug,
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    });
+
+    it('returns null before the first provider sync', async () => {
+      await expect(listProviderSlugs()).resolves.toBeNull();
+    });
+
+    it('lists snapshot and OpenRouter providers but not BYOK-only ones', async () => {
+      await db.insert(modelsByProvider).values({
+        data: {
+          providers: [
+            { ...provider('deepinfra'), models: [] },
+            { ...provider('synthetic'), byokOnly: true, models: [] },
+          ],
+          total_providers: 2,
+          total_models: 0,
+          generated_at: '2026-12-24T00:00:00.000Z',
+        },
+      });
+      await expect(listProviderSlugs()).resolves.toEqual(['deepinfra']);
+
+      const openRouterSlugs = Array.from({ length: 10 }, (_, index) => `idle-${index}`);
+      await db.insert(ai_gateway_metadata_cache).values({
+        url: openRouterProvidersSource.url,
+        data: { data: openRouterSlugs.map(provider) },
+      });
+      await expect(listProviderSlugs()).resolves.toEqual(['deepinfra', ...openRouterSlugs]);
     });
   });
 

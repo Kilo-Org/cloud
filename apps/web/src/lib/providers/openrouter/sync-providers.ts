@@ -81,6 +81,7 @@ import {
   getModelDisplayPricing,
   getUndiscountedDisplayRates,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getVercelModelIdOverrides,
@@ -97,7 +98,11 @@ import {
   fetchCustomLlmsFromDatabase,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
+import { buildPartnerSnapshotModels } from '@/lib/providers/openrouter/partner-custom-llm-snapshot';
+import {
+  buildPublicCustomLlmSnapshotModels,
+  type SnapshotExtraModel,
+} from '@/lib/providers/openrouter/public-custom-llm-snapshot';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
 import {
   fetchVercelProviderLogos,
@@ -275,6 +280,45 @@ function removeUnavailableModelVariants(
   }
 }
 
+/** Lists each model under its provider, synthesizing the providers that do not exist. */
+function addExtraModels(
+  providerModelData: ProviderModelData,
+  extraModels: readonly SnapshotExtraModel[]
+): void {
+  for (const [slug, extras] of Map.groupBy(extraModels, extra => extra.provider.slug)) {
+    const models = extras.map(extra => extra.model);
+    const existing = providerModelData.find(
+      data => normalizeInferenceProviderId(data.provider.slug) === slug
+    );
+    if (existing) {
+      existing.models.unshift(...models);
+      continue;
+    }
+    const { name } = extras[0].provider;
+    providerModelData.push({
+      provider: {
+        name,
+        displayName: name,
+        slug,
+        dataPolicy: {
+          training: extras.some(extra => extra.provider.training),
+          retainsPrompts: extras.some(extra => extra.provider.retainsPrompts),
+          canPublish: false,
+        },
+        headquarters: 'Unknown',
+        datacenters: ['Global'],
+        icon: {
+          url: `https://placehold.co/100?text=${slug.slice(0, 2).toUpperCase()}&font=roboto`,
+          className: 'rounded-sm',
+        },
+      },
+      models,
+      // The provider policy summarizes all its models, so each model keeps its own.
+      trainingPolicySource: 'endpoints',
+    });
+  }
+}
+
 /**
  * The snapshot the given alias targets produce. The injection helpers below rewrite the fan-out in
  * place, so every call works on its own copy: a refused promotion re-renders the snapshot from the
@@ -322,27 +366,21 @@ export async function renderProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
+  const publicCustomLlmModels = await buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()
   );
 
-  for (const extraModel of mappedExtraModels) {
-    const providerData = providerModelData.find(
-      data => data.provider.slug === extraModel.provider.slug
-    );
-    if (providerData) {
-      console.log(
-        `Found existing ${extraModel.provider.slug} provider from OpenRouter, adding extra model ${extraModel.model.slug}`
-      );
-      providerData.models.splice(0, 0, extraModel.model);
-    }
-  }
-
   // Remove before virtual model discovery and family deduplication so an unavailable
   // :free card cannot hide or replace an available standard offering.
   removeUnavailableModelVariants(providerModelData, unavailableModelIds);
+
+  // Before virtual model discovery, so a latest alias is also listed under a partner of its target.
+  addExtraModels(providerModelData, [
+    ...publicCustomLlmModels,
+    ...(await buildPartnerSnapshotModels(customLlms, providerModelData)),
+  ]);
 
   injectVirtualModels({
     providerModelData,
@@ -400,41 +438,10 @@ export async function renderProviders(params: {
     };
   });
 
-  const allProviders = [...normalizedProviders];
-
-  // Synthesize providers referenced by extra models that aren't already present
-  const missingProviders = new Map(
-    mappedExtraModels
-      .map(m => m.provider)
-      .filter(provider => !allProviders.some(p => p.slug === provider.slug))
-      .map(provider => [provider.slug, provider])
-  );
-
-  for (const provider of missingProviders.values()) {
-    const iconInitials = provider.slug.slice(0, 2).toUpperCase();
-    allProviders.push({
-      name: provider.name,
-      displayName: provider.name,
-      slug: provider.slug,
-      dataPolicy: {
-        noTraining: provider.noTraining,
-        zdr: provider.zdr,
-        canPublish: false,
-      },
-      headquarters: 'Unknown',
-      datacenters: ['Global'],
-      icon: {
-        url: `https://placehold.co/100?text=${iconInitials}&font=roboto`,
-        className: 'rounded-sm',
-      },
-      models: mappedExtraModels.filter(m => m.provider.slug === provider.slug).map(m => m.model),
-    });
-  }
-
   // Sort providers by name
-  const sortedProviders = (await injectDirectByokProviders(allProviders, openRouterModels)).sort(
-    (a, b) => a.name.localeCompare(b.name)
-  );
+  const sortedProviders = (
+    await injectDirectByokProviders(normalizedProviders, openRouterModels)
+  ).sort((a, b) => a.name.localeCompare(b.name));
 
   // Calculate total models across all providers
   const totalModels = sortedProviders.reduce((sum, provider) => sum + provider.models.length, 0);

@@ -229,7 +229,9 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   requests from those countries.
 - **Partner:** `partner: { inference_provider }` plus `pricing`, without `public`,
   `organization_ids`, `group_ids`, or `country_deny_list`. The `public_id` is the existing
-  OpenRouter catalog id it serves, which the admin page requires. Kilo-paid requests try an
+  OpenRouter catalog id it serves, which the admin page requires. The provider sync lists the
+  model under `inference_provider`, so use the OpenRouter provider slug when one exists; an unknown
+  slug becomes a synthesized provider. Kilo-paid requests try an
   eligible partner first (`resolvePartnerRoute` in `providers/get-provider.ts` lists the skip
   reasons) and fall back to the regular route on an unsuccessful status, unless the client went
   away or the time budget is spent, so an upstream rejection shows up only as a fallback in the

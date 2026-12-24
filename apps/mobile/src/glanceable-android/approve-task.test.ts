@@ -221,7 +221,7 @@ describe('handleApproveTask', () => {
       return { kind: 'locked' };
     });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(approvingDuringAnswer).toBe(true);
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
@@ -511,7 +511,7 @@ describe('handleApproveTask', () => {
   it('refuses to approve when Biometric App Lock is enabled', async () => {
     mocks.readStoredValue.mockResolvedValueOnce('enabled');
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -526,7 +526,7 @@ describe('handleApproveTask', () => {
     const error = new Error('keychain locked');
     mocks.readStoredValue.mockRejectedValueOnce(error);
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();

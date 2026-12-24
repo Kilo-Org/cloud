@@ -206,17 +206,9 @@ export function browserAuthorityCookiePrefixes(secure: boolean): BrowserAuthorit
   };
 }
 
-/**
- * Whether browser-authority cookies are Secure and `__Host-` prefixed: when a browser-session
- * setup is given, its exact app origin decides; otherwise the serving runtime does, matching the
- * app URL resolution (Vercel serves HTTPS, confirmed production does, an HTTPS override does, and
- * a production `NODE_ENV` defaults to the HTTPS app origin).
- */
-export function isSecureBrowserAuthority(
-  setup?: { appOrigin: string } | null,
-  runtime: Readonly<Record<string, string | undefined>> = process.env
+function runtimeServesSecureBrowserAuthority(
+  runtime: Readonly<Record<string, string | undefined>>
 ): boolean {
-  if (setup !== undefined && setup !== null) return setup.appOrigin.startsWith('https://');
   if (runtime.VERCEL !== undefined) return true;
   if (runtime.VERCEL_ENV === 'production' && runtime.VERCEL_TARGET_ENV === 'production') {
     return true;
@@ -230,6 +222,25 @@ export function isSecureBrowserAuthority(
     }
   }
   return runtime.NODE_ENV === 'production';
+}
+
+/**
+ * Whether browser-authority cookies are Secure and `__Host-` prefixed: an HTTPS browser-session
+ * setup origin always is. An HTTP setup origin cannot weaken the serving runtime: in a production
+ * process without deployment labels it is the local development loopback setup, while the app URL
+ * still resolves to HTTPS. Without a setup the serving runtime decides, matching the app URL
+ * resolution (Vercel serves HTTPS, confirmed production does, an HTTPS override does, and a
+ * production `NODE_ENV` defaults to the HTTPS app origin). Presence checks and the strict parser
+ * both use this decision.
+ */
+export function isSecureBrowserAuthority(
+  setup?: { appOrigin: string } | null,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  if (setup !== undefined && setup !== null && setup.appOrigin.startsWith('https://')) {
+    return true;
+  }
+  return runtimeServesSecureBrowserAuthority(runtime);
 }
 
 export type BrowserAuthorityCookiePairMatch = {
@@ -277,7 +288,9 @@ function hasBrowserAuthorityCookie(
   runtime: Readonly<Record<string, string | undefined>>
 ): boolean {
   if (header === null) return false;
-  const bareAllowed = runtime.VERCEL === undefined;
+  // Presence uses the same secure decision as the strict parser, so a bare planted cookie on an
+  // HTTPS deployment never selects a refusal-only branch over a real session.
+  const bareAllowed = !isSecureBrowserAuthority(undefined, runtime);
   return header.split(';').some(pair => {
     const match = matchBrowserAuthorityCookiePair(pair);
     return (

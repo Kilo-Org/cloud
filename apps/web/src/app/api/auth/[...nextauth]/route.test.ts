@@ -353,9 +353,9 @@ describe('GET /api/auth/[...nextauth]', () => {
     [
       'an ended authority',
       'ended',
-      'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
+      '__Host-kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
     ],
-    ['an unbound orphan authority', 'unbound', 'kilo-web-authority-fixture=value'],
+    ['an unbound orphan authority', 'unbound', '__Host-kilo-web-authority-fixture=value'],
   ])('a retired sign-up magic link restarts from %s', async (_case, kind, cookie) => {
     mockReadBrowserAuthority.mockResolvedValue({ kind });
     const callbackUrl = '/users/after-sign-in?signup=true';
@@ -551,7 +551,7 @@ describe('GET /api/auth/[...nextauth]', () => {
     async kind => {
       mockReadBrowserAuthority.mockResolvedValue({ kind });
       const response = await linkSignInPost(
-        'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value'
+        '__Host-kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value'
       );
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
@@ -569,7 +569,7 @@ describe('GET /api/auth/[...nextauth]', () => {
         Response.json({}, { status: 503 })
       );
       const response = await linkSignInPost(
-        'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value'
+        '__Host-kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value'
       );
       expect(response.status).toBe(503);
       expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
@@ -586,11 +586,31 @@ describe('GET /api/auth/[...nextauth]', () => {
       Response.json({}, { status: 503 })
     );
     const response = await linkSignInPost(
-      'account-linking-session=fixture; kilo-web-authority-fixture=value; ' +
+      'account-linking-session=fixture; __Host-kilo-web-authority-fixture=value; ' +
         '__Host-kilo-web-binding-fixture=value'
     );
     expect(response.status).toBe(503);
     expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe('link');
+  });
+
+  test('a production process without deployment labels keeps authority cookies Secure', async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
+    delete env.VERCEL;
+    delete env.VERCEL_ENV;
+    delete env.VERCEL_TARGET_ENV;
+    delete env.APP_URL_OVERRIDE;
+    const replaced = jest.replaceProperty(process, 'env', env);
+    try {
+      mockReadBrowserAuthority.mockResolvedValue({ kind: 'stale' });
+      const response = await linkSignInPost('__Host-kilo-web-binding-fixture=value');
+      expect(response.status).toBe(200);
+      expect(mockReadBrowserAuthority).toHaveBeenCalledWith(
+        '__Host-kilo-web-binding-fixture=value',
+        true
+      );
+    } finally {
+      replaced.restore();
+    }
   });
 
   test('a magic link POST reaches the NextAuth email callback inside an issue attempt', async () => {
@@ -647,7 +667,7 @@ describe('GET /api/auth/[...nextauth]', () => {
           method: 'POST',
           headers: {
             origin: 'https://app.kilo.ai',
-            cookie: 'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
+            cookie: '__Host-kilo-web-authority-x=v; __Host-kilo-web-binding-x=v',
           },
           body: new URLSearchParams({ token: 'fixture-token', callbackUrl: '/profile' }),
         }),
@@ -674,7 +694,7 @@ describe('GET /api/auth/[...nextauth]', () => {
       ...env,
     });
     try {
-      for (const cookie of ['', 'kilo-web-authority-fixture=value']) {
+      for (const cookie of ['', '__Host-kilo-web-authority-fixture=value']) {
         const response = await GET(
           new NextRequest('https://app.kilo.ai/api/auth/error?error=bad%0d%0avalue', {
             headers: { cookie },
@@ -694,7 +714,7 @@ describe('GET /api/auth/[...nextauth]', () => {
   test('a scoped browser reaches the NextAuth error page', async () => {
     const response = await GET(
       new NextRequest('https://app.kilo.ai/api/auth/error?error=Configuration', {
-        headers: { cookie: 'kilo-web-authority-fixture=value' },
+        headers: { cookie: '__Host-kilo-web-authority-fixture=value' },
       }),
       context(['error'])
     );
@@ -704,7 +724,7 @@ describe('GET /api/auth/[...nextauth]', () => {
 
   test.each([
     ['unscoped single segment', '', ['_log'], true],
-    ['scoped single segment', 'kilo-web-authority-fixture=value', ['_log'], true],
+    ['scoped single segment', '__Host-kilo-web-authority-fixture=value', ['_log'], true],
     ['extra path segment', '', ['_log', 'extra'], true],
     ['legacy non-UTS mode', '', ['_log'], false],
   ] as const)(
@@ -774,7 +794,7 @@ describe('GET /api/auth/[...nextauth]', () => {
   test.each(['providers', 'csrf'])('a scoped browser can read %s before linking', async action => {
     mockNextAuthHttpHandler.mockResolvedValueOnce(Response.json({ [action]: 'fixture' }));
     const request = new NextRequest(`https://app.kilo.ai/api/auth/${action}`, {
-      headers: { cookie: 'kilo-web-authority-fixture=value' },
+      headers: { cookie: '__Host-kilo-web-authority-fixture=value' },
     });
     const response = await GET(request, context([action]));
     expect(response.status).toBe(200);
@@ -785,7 +805,7 @@ describe('GET /api/auth/[...nextauth]', () => {
     const response = await POST(
       new NextRequest('https://app.kilo.ai/api/auth/signout', {
         method: 'POST',
-        headers: { cookie: 'kilo-web-authority-fixture=value' },
+        headers: { cookie: '__Host-kilo-web-authority-fixture=value' },
       }),
       context(['signout'])
     );

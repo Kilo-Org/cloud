@@ -69,10 +69,30 @@ describe('cookieValues', () => {
 
 describe('isSecureBrowserAuthority', () => {
   test('derives the flag from the setup origin when a setup is given', () => {
-    expect(isSecureBrowserAuthority({ appOrigin: 'https://app.kilo.ai' }, {})).toBe(true);
+    expect(isSecureBrowserAuthority({ appOrigin: 'https://app.example.test' }, {})).toBe(true);
     expect(
       isSecureBrowserAuthority({ appOrigin: 'http://app.example.test' }, { VERCEL: '1' })
-    ).toBe(false);
+    ).toBe(true);
+    expect(isSecureBrowserAuthority({ appOrigin: 'http://app.example.test' }, {})).toBe(false);
+  });
+
+  test('keeps a production process Secure even when its development setup uses an HTTP origin', () => {
+    expect(
+      isSecureBrowserAuthority({ appOrigin: 'http://app.example.test' }, { NODE_ENV: 'production' })
+    ).toBe(true);
+    expect(
+      isSecureBrowserAuthority(
+        { appOrigin: 'http://app.example.test' },
+        { NODE_ENV: 'production', VERCEL_ENV: 'development' }
+      )
+    ).toBe(true);
+    expect(
+      isSecureBrowserAuthority(
+        { appOrigin: 'http://app.example.test' },
+        { APP_URL_OVERRIDE: 'https://app.example.test' }
+      )
+    ).toBe(true);
+    expect(isSecureBrowserAuthority({ appOrigin: 'http://app.example.test' }, {})).toBe(false);
   });
 
   test('falls back to the serving runtime without a setup', () => {
@@ -158,6 +178,23 @@ describe('browser authority cookie rules', () => {
     expect(hasScopedBrowserAuthorityCookie('kilo-web-authority-0000=v', {})).toBe(true);
     expect(hasBrowserBindingCookie(null, secure)).toBe(false);
     expect(hasScopedBrowserAuthorityCookie(null, secure)).toBe(false);
+  });
+
+  test.each([
+    ['confirmed production labels', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }],
+    ['production NODE_ENV', { NODE_ENV: 'production' }],
+    ['an HTTPS app origin override', { APP_URL_OVERRIDE: 'https://app.example.test' }],
+  ])('presence ignores bare planted cookies on an HTTPS runtime (%s)', (_label, runtime) => {
+    expect(hasBrowserBindingCookie('kilo-web-binding-abc=1', runtime)).toBe(false);
+    expect(hasBrowserBindingCookie('__Host-kilo-web-binding-abc=1', runtime)).toBe(true);
+    expect(hasScopedBrowserAuthorityCookie('kilo-web-authority-0000=v', runtime)).toBe(false);
+    expect(hasScopedBrowserAuthorityCookie('__Host-kilo-web-authority-0000=v', runtime)).toBe(true);
+  });
+
+  test('presence keeps bare cookies when an explicit HTTP override serves development', () => {
+    const runtime = { NODE_ENV: 'production', APP_URL_OVERRIDE: 'http://app.example.test' };
+    expect(hasBrowserBindingCookie('kilo-web-binding-abc=1', runtime)).toBe(true);
+    expect(hasScopedBrowserAuthorityCookie('kilo-web-authority-0000=v', runtime)).toBe(true);
   });
 });
 

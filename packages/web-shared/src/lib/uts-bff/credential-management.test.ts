@@ -270,6 +270,25 @@ it('derives the authority cookie security flag from the browser session setup or
   expect(mockBrowserAuthority).toHaveBeenCalledWith(null, true);
 });
 
+it('keeps the authority cookie secure with a production runtime and loopback setup', async () => {
+  setupAppOrigin = WEB;
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ pats: [] }));
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
+  delete env.VERCEL;
+  delete env.VERCEL_ENV;
+  delete env.VERCEL_TARGET_ENV;
+  delete env.APP_URL_OVERRIDE;
+  const replaced = jest.replaceProperty(process, 'env', env);
+  try {
+    const response = await manage(request(), pat, list);
+    expect(response.status).toBe(200);
+    expect(mockBrowserAuthority).toHaveBeenCalledWith(null, true);
+  } finally {
+    replaced.restore();
+  }
+});
+
 it('returns only the deliberate PAT create value, then lists and revokes without it in management mode', async () => {
   const bearer = await accountBearer(PAT_SCOPE);
   mockMint.mockResolvedValue({ kind: 'ok', value: bearer });

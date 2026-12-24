@@ -5585,6 +5585,7 @@
       "upload": "Ladda upp",
       "fromFiles": "Välj filer",
       "fromPhotos": "Välj foton",
+      "invalidFileName": "Ogiltigt filnamn.",
       "pickFailed": "Väljaren kunde inte öppnas.",
       "share": "Dela fil",
       "shareFailed": "Filen kunde inte delas.",

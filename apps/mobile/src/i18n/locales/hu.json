@@ -5585,6 +5585,7 @@
       "upload": "Feltöltés",
       "fromFiles": "Fájlok kiválasztása",
       "fromPhotos": "Fotók kiválasztása",
+      "invalidFileName": "Érvénytelen fájlnév.",
       "pickFailed": "A kiválasztót nem sikerült megnyitni.",
       "share": "Fájl megosztása",
       "shareFailed": "A fájlt nem sikerült megosztani.",

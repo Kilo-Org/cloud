@@ -5867,6 +5867,7 @@
       "upload": "Ittella'",
       "fromFiles": "Agħżel fajls",
       "fromPhotos": "Agħżel ritratti",
+      "invalidFileName": "Isem tal-fajl mhux validu.",
       "pickFailed": "Il-picker ma setax jinfetaħ.",
       "share": "Aqsam il-fajl",
       "shareFailed": "Il-fajl ma setax jinqasam.",

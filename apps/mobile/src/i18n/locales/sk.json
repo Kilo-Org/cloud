@@ -5773,6 +5773,7 @@
       "upload": "Nahrať",
       "fromFiles": "Vybrať súbory",
       "fromPhotos": "Vybrať fotky",
+      "invalidFileName": "Neplatný názov súboru.",
       "pickFailed": "Výber sa nepodarilo otvoriť.",
       "share": "Zdieľať súbor",
       "shareFailed": "Súbor sa nepodarilo zdieľať.",

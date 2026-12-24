@@ -5585,6 +5585,7 @@
       "upload": "Last opp",
       "fromFiles": "Velg filer",
       "fromPhotos": "Velg bilder",
+      "invalidFileName": "Ugyldig filnavn.",
       "pickFailed": "Velgeren kunne ikke åpnes.",
       "share": "Del fil",
       "shareFailed": "Filen kunne ikke deles.",

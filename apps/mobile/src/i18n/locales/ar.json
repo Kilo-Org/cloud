@@ -5961,6 +5961,7 @@
       "upload": "رفع",
       "fromFiles": "اختيار ملفات",
       "fromPhotos": "اختيار صور",
+      "invalidFileName": "اسم الملف غير صالح.",
       "pickFailed": "تعذر فتح المنتقي.",
       "share": "مشاركة الملف",
       "shareFailed": "تعذرت مشاركة الملف.",

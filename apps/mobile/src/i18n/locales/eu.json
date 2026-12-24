@@ -5585,6 +5585,7 @@
       "upload": "Kargatu",
       "fromFiles": "Aukeratu fitxategiak",
       "fromPhotos": "Aukeratu argazkiak",
+      "invalidFileName": "Fitxategi-izen baliogabea.",
       "pickFailed": "Ezin izan da hautatzailea ireki.",
       "share": "Partekatu fitxategia",
       "shareFailed": "Ezin izan da fitxategia partekatu.",

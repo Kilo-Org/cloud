@@ -5498,6 +5498,7 @@
       "upload": "アップロード",
       "fromFiles": "ファイルを選択",
       "fromPhotos": "写真を選択",
+      "invalidFileName": "ファイル名が無効です。",
       "pickFailed": "選択画面を開けませんでした。",
       "share": "ファイルを共有",
       "shareFailed": "ファイルを共有できませんでした。",

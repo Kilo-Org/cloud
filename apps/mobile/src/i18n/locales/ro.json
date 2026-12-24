@@ -5679,6 +5679,7 @@
       "upload": "Încarcă",
       "fromFiles": "Alege fișierele",
       "fromPhotos": "Alege pozele",
+      "invalidFileName": "Nume de fișier nevalid.",
       "pickFailed": "Selectorul nu a putut fi deschis.",
       "share": "Partajează fișierul",
       "shareFailed": "Fișierul nu a putut fi partajat.",

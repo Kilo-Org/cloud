@@ -5585,6 +5585,7 @@
       "upload": "Tải lên",
       "fromFiles": "Chọn tệp",
       "fromPhotos": "Chọn ảnh",
+      "invalidFileName": "Tên tệp không hợp lệ.",
       "pickFailed": "Không thể mở trình chọn.",
       "share": "Chia sẻ tệp",
       "shareFailed": "Không thể chia sẻ tệp.",

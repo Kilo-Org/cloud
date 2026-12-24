@@ -5501,6 +5501,7 @@
       "upload": "Unggah",
       "fromFiles": "Pilih file",
       "fromPhotos": "Pilih foto",
+      "invalidFileName": "Nama berkas tidak valid.",
       "pickFailed": "Pemilih file tidak dapat dibuka.",
       "share": "Bagikan file",
       "shareFailed": "File tidak dapat dibagikan.",

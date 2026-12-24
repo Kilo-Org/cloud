@@ -5585,6 +5585,7 @@
       "upload": "Enviar",
       "fromFiles": "Escoller ficheiros",
       "fromPhotos": "Escoller fotos",
+      "invalidFileName": "Nome de ficheiro non válido.",
       "pickFailed": "Non se puido abrir o selector.",
       "share": "Compartir ficheiro",
       "shareFailed": "Non se puido compartir o ficheiro.",

@@ -5585,6 +5585,7 @@
       "upload": "Lataa",
       "fromFiles": "Valitse tiedostot",
       "fromPhotos": "Valitse kuvat",
+      "invalidFileName": "Virheellinen tiedostonimi.",
       "pickFailed": "Valitsinta ei voitu avata.",
       "share": "Jaa tiedosto",
       "shareFailed": "Tiedostoa ei voitu jakaa.",

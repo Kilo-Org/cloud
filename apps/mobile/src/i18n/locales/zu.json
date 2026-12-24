@@ -5585,6 +5585,7 @@
       "upload": "Layisha",
       "fromFiles": "Khetha amafayela",
       "fromPhotos": "Khetha izithombe",
+      "invalidFileName": "Igama lefayela alilungile.",
       "pickFailed": "Isikhethi asikwazanga ukuvulwa.",
       "share": "Yabelana ngefayela",
       "shareFailed": "Akukwazekanga ukwabelana ngefayela.",

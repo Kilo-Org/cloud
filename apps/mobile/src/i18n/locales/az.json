@@ -5585,6 +5585,7 @@
       "upload": "Yüklə",
       "fromFiles": "Fayl seç",
       "fromPhotos": "Foto seç",
+      "invalidFileName": "Etibarsız fayl adı.",
       "pickFailed": "Seçici açıla bilmədi.",
       "share": "Faylı paylaş",
       "shareFailed": "Fayl paylaşıla bilmədi.",

@@ -5773,6 +5773,7 @@
       "upload": "Įkelti",
       "fromFiles": "Pasirinkti failus",
       "fromPhotos": "Pasirinkti nuotraukas",
+      "invalidFileName": "Neteisingas failo pavadinimas.",
       "pickFailed": "Nepavyko atidaryti parinkiklio.",
       "share": "Bendrinti failą",
       "shareFailed": "Nepavyko bendrinti failo.",

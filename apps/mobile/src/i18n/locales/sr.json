@@ -5679,6 +5679,7 @@
       "upload": "Otpremi",
       "fromFiles": "Izaberi datoteke",
       "fromPhotos": "Izaberi fotografije",
+      "invalidFileName": "Nevažeće ime datoteke.",
       "pickFailed": "Birač nije mogao da se otvori.",
       "share": "Podeli datoteku",
       "shareFailed": "Datoteka nije mogla da se podeli.",

@@ -8,6 +8,7 @@ import {
   MAX_IMAGE_PREVIEW_BYTES,
   MAX_PREVIEW_BYTES,
   parentRemotePath,
+  pickerFileName,
   previewKindOf,
   resolveHomeDirectory,
   sortEntries,
@@ -25,7 +26,7 @@ describe('remote paths', () => {
   it('joins a directory and a name, including the root', () => {
     expect(joinRemotePath('/home/user', 'notes.txt')).toBe('/home/user/notes.txt');
     expect(joinRemotePath('/home/user/', 'notes.txt')).toBe('/home/user/notes.txt');
-    expect(joinRemotePath('/', '.ssh')).toBe('/.ssh');
+    expect(joinRemotePath('/', '.config')).toBe('/.config');
   });
 
   it('walks to the parent, and the root is its own parent', () => {
@@ -46,6 +47,42 @@ describe('remote paths', () => {
   it('reads the file name of a remote path', () => {
     expect(fileNameOf('/home/user/report.csv')).toBe('report.csv');
     expect(fileNameOf('/home/user/')).toBe('user');
+  });
+});
+
+describe('picker file names', () => {
+  it('keeps only the last segment for either separator and drops non-printing characters', () => {
+    expect(pickerFileName('../../archive/notes.txt')).toBe('notes.txt');
+    expect(pickerFileName(String.raw`..\..\archive\notes.txt`)).toBe('notes.txt');
+    expect(pickerFileName('/srv/exports/summary.pdf')).toBe('summary.pdf');
+    expect(pickerFileName('folder/sub/report.pdf')).toBe('report.pdf');
+    expect(pickerFileName('bad\nname\u0000.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u001Fname\u0080.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u007Fname.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u0085name\u009F.txt')).toBe('badname.txt');
+    expect(pickerFileName('bad\u00A0name.txt')).toBe('bad\u00A0name.txt');
+  });
+
+  it('refuses names that name no file', () => {
+    expect(pickerFileName('')).toBeNull();
+    expect(pickerFileName('   ')).toBeNull();
+    expect(pickerFileName('.')).toBeNull();
+    expect(pickerFileName('..')).toBeNull();
+    expect(pickerFileName('../..')).toBeNull();
+    expect(pickerFileName('/')).toBeNull();
+    expect(pickerFileName('\\')).toBeNull();
+    expect(pickerFileName('dir/')).toBeNull();
+    expect(pickerFileName('\n\u0000')).toBeNull();
+    expect(pickerFileName('. ')).toBeNull();
+    expect(pickerFileName('.. ')).toBeNull();
+  });
+
+  it('keeps valid single-segment names and returns the trimmed name', () => {
+    expect(pickerFileName('.env')).toBe('.env');
+    expect(pickerFileName('v1..v2.tar.gz')).toBe('v1..v2.tar.gz');
+    expect(pickerFileName('my report draft.pdf')).toBe('my report draft.pdf');
+    expect(pickerFileName('résumé 2026.pdf')).toBe('résumé 2026.pdf');
+    expect(pickerFileName(' notes.txt ')).toBe('notes.txt');
   });
 });
 

@@ -5679,6 +5679,7 @@
       "upload": "Puja",
       "fromFiles": "Tria fitxers",
       "fromPhotos": "Tria fotos",
+      "invalidFileName": "Nom de fitxer no vàlid.",
       "pickFailed": "No s'ha pogut obrir el selector.",
       "share": "Comparteix el fitxer",
       "shareFailed": "No s'ha pogut compartir el fitxer.",

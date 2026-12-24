@@ -52252,6 +52252,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "cursor": {
+          "type": "string"
         }
       },
       "required": [
@@ -52265,9 +52268,10 @@
       "getrequestlogs",
       "triggerid",
       "requestid",
-      "organizationid"
+      "organizationid",
+      "cursor"
     ],
-    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid triggerId requestId organizationId"
+    "searchBlob": "webhookTriggers.getRequestLogs Retrieve the log details for a specific webhook request received by a trigger, including what happened during that delivery. Use to inspect or debug an individual incoming webhook call. webhooktriggers getrequestlogs triggerid requestid organizationid cursor triggerId requestId organizationId cursor"
   },
   "webhookTriggers.invoke": {
     "path": "webhookTriggers.invoke",

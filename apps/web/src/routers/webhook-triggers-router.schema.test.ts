@@ -413,6 +413,28 @@ describe('webhook trigger variant inputs', () => {
     );
   });
 
+  it('forwards the optional request log cursor', async () => {
+    mockGetWebhookRequestLogs.mockResolvedValue({
+      logs: [],
+      transcript: null,
+      processStatus: 'captured',
+      logsReady: true,
+      nextCursor: 'k1:cursor',
+    });
+    await createCaller({ user }).getRequestLogs({
+      triggerId: 'trigger-id',
+      requestId: '00000000-0000-4000-8000-000000000005',
+      cursor: 'k1:cursor',
+    });
+    expect(mockGetWebhookRequestLogs).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      '00000000-0000-4000-8000-000000000005',
+      { cursor: 'k1:cursor' }
+    );
+  });
+
   it('requires admin session viewing permission for request logs', async () => {
     mockFindAdmin.mockResolvedValue({
       id: user.id,

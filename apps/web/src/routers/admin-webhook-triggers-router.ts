@@ -149,7 +149,11 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   }),
 
   getRequestLogs: sessionViewerProcedure
-    .input(AdminTriggerGetInput.and(z.object({ requestId: z.string().uuid() })))
+    .input(
+      AdminTriggerGetInput.and(
+        z.object({ requestId: z.string().uuid(), cursor: z.string().optional() })
+      )
+    )
     .query(async ({ input, ctx }) => {
       const { scope, id } = resolveScope(input);
       const [trigger] = await db
@@ -175,12 +179,20 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
         message: 'Viewed webhook trigger request logs',
         metadata: { triggerId: input.triggerId, requestId: input.requestId },
       });
-      return getWebhookRequestLogs(
-        scope === 'user' ? id : undefined,
-        scope === 'org' ? id : undefined,
-        input.triggerId,
-        input.requestId
-      );
+      return input.cursor !== undefined
+        ? getWebhookRequestLogs(
+            scope === 'user' ? id : undefined,
+            scope === 'org' ? id : undefined,
+            input.triggerId,
+            input.requestId,
+            { cursor: input.cursor }
+          )
+        : getWebhookRequestLogs(
+            scope === 'user' ? id : undefined,
+            scope === 'org' ? id : undefined,
+            input.triggerId,
+            input.requestId
+          );
     }),
 
   listRequests: sessionViewerProcedure

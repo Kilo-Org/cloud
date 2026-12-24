@@ -1722,6 +1722,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           triggerId: triggerIdSchema,
           requestId: z.string().uuid(),
           organizationId: z.string().uuid().optional(),
+          cursor: z.string().optional(),
         })
         .strict()
     )
@@ -1747,13 +1748,25 @@ export const webhookTriggersRouter = createTRPCRouter({
         assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
       }
       const scopeUserId = input.organizationId ? undefined : ctx.user.id;
-      return executionUserId
+      if (executionUserId) {
+        return getWebhookRequestLogs(
+          scopeUserId,
+          input.organizationId,
+          input.triggerId,
+          input.requestId,
+          {
+            executionUserId,
+            ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+          }
+        );
+      }
+      return input.cursor !== undefined
         ? getWebhookRequestLogs(
             scopeUserId,
             input.organizationId,
             input.triggerId,
             input.requestId,
-            { executionUserId }
+            { cursor: input.cursor }
           )
         : getWebhookRequestLogs(
             scopeUserId,

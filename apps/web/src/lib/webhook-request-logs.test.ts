@@ -966,3 +966,128 @@ it('returns empty when a v1 blob is missing', async () => {
   expect(result.logsReady).toBe(false);
   expect(result.transcript).toBeNull();
 });
+
+it('returns incremental deltas for matching cursors and falls back on invalid cursors', async () => {
+  let lookup = 0;
+  mockLimit.mockImplementation(async () =>
+    lookup++ % 2 === 0 ? [] : [{ sessionId: 'ses_logs', userId: 'owner' }]
+  );
+  const firstMessage = {
+    info: {
+      id: 'msg_1',
+      sessionID: 'ses_logs',
+      role: 'user',
+      time: { created: 1 },
+      agent: 'build',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+    },
+    parts: [
+      {
+        id: 'prt_1',
+        sessionID: 'ses_logs',
+        messageID: 'msg_1',
+        type: 'text',
+        text: 'first request',
+      },
+    ],
+  };
+  const secondMessage = {
+    info: {
+      id: 'msg_2',
+      sessionID: 'ses_logs',
+      parentID: 'msg_1',
+      role: 'assistant',
+      time: { created: 2 },
+      modelID: 'fixture',
+      providerID: 'fixture',
+      mode: 'build',
+      agent: 'build',
+      path: { cwd: '/workspace', root: '/workspace' },
+      cost: 0,
+      tokens: {
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    },
+    parts: [
+      {
+        id: 'prt_2',
+        sessionID: 'ses_logs',
+        messageID: 'msg_2',
+        type: 'text',
+        text: 'first response',
+      },
+    ],
+  };
+  const thirdMessage = {
+    info: {
+      id: 'msg_3',
+      sessionID: 'ses_logs',
+      role: 'user',
+      time: { created: 3 },
+      agent: 'build',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+    },
+    parts: [
+      {
+        id: 'prt_3',
+        sessionID: 'ses_logs',
+        messageID: 'msg_3',
+        type: 'text',
+        text: 'follow up',
+      },
+    ],
+  };
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({
+    info: { id: 'ses_logs' },
+    messages: [firstMessage, secondMessage],
+  } as never);
+
+  const first = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId);
+  expect(first.logsReady).toBe(true);
+  expect(first.incremental).toBe(false);
+  expect(first.nextCursor).toBeTruthy();
+
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({
+    info: { id: 'ses_logs' },
+    messages: [firstMessage, secondMessage, thirdMessage],
+  } as never);
+
+  const next = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: first.nextCursor,
+  });
+  expect(next.incremental).toBe(true);
+  expect(next.fromIndex).toBe(2);
+  expect(next.logFromIndex).toBe(2);
+  expect(next.transcript?.messages).toEqual([thirdMessage]);
+  expect(next.logs).toEqual([expect.objectContaining({ message: 'follow up' })]);
+
+  const unchanged = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: next.nextCursor,
+  });
+  expect(unchanged.incremental).toBe(true);
+  expect(unchanged.fromIndex).toBe(3);
+  expect(unchanged.transcript?.messages).toEqual([]);
+  expect(unchanged.logs).toEqual([]);
+
+  const fallback = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: 'malformed',
+  });
+  expect(fallback.incremental).toBe(false);
+  expect(fallback.fromIndex).toBe(0);
+  expect(fallback.transcript?.messages).toEqual([firstMessage, secondMessage, thirdMessage]);
+});
+
+it('not-ready responses never include cursor fields on fallback', async () => {
+  const result = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: 'malformed',
+  });
+  expect(result).toEqual({
+    logs: [],
+    transcript: null,
+    processStatus: 'inprogress',
+    logsReady: false,
+  });
+});

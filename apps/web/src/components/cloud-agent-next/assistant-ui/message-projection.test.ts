@@ -854,3 +854,38 @@ it('matches fresh projection across incremental updates and full-rebuild fallbac
   ]);
   check(parentProject, { messages: [x, y, late], isStreaming: false });
 });
+
+describe('Consecutive assistant grouping mode', () => {
+  it('groups consecutive assistants across session and parent boundaries incrementally', () => {
+    const project = createCloudMessageProjector();
+    const a = assistant('a', { sessionID: 's1', parentID: 'p1' }, [text('p1', 'a', 'A')]);
+    const b = assistant('b', { sessionID: 's2', parentID: 'p2' }, [text('p2', 'b', 'B')]);
+    const prompt: StoredMessage = {
+      info: {
+        id: 'u1',
+        role: 'user',
+        sessionID: 's1',
+        time: { created: 1 },
+        agent: 'code',
+        model: { providerID: 'fixture', modelID: 'fixture' },
+      },
+      parts: [],
+    };
+    const first = project({
+      messages: [prompt, a, b],
+      groupingMode: 'consecutive-assistant',
+      isStreaming: true,
+    });
+    expect(first.map(row => row.presentation.messageIds)).toEqual([['u1'], ['a', 'b']]);
+
+    const c = assistant('c', { sessionID: 's3', parentID: 'p3' }, [text('p3', 'c', 'C')]);
+    const next = project({
+      messages: [prompt, a, b, c],
+      groupingMode: 'consecutive-assistant',
+      isStreaming: true,
+    });
+    expect(next.map(row => row.presentation.messageIds)).toEqual([['u1'], ['a', 'b', 'c']]);
+    expect(next[0]).toBe(first[0]);
+    expect(next[0].presentation.messageIds).toEqual(['u1']);
+  });
+});

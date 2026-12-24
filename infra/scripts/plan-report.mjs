@@ -15,6 +15,9 @@ import {
 const CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
 // Exit code 2 means "the plan has changes" and nothing else, so failures must never use it.
 const USAGE_EXIT = 64;
+// Only `tofu plan` and `tofu apply` call the provider APIs, so no other command receives a token.
+const PROVIDER_TOKENS = ['CLOUDFLARE_API_TOKEN', 'VERCEL_API_TOKEN'];
+const PROVIDER_COMMANDS = ['plan', 'apply'];
 // Provider text can imitate any shape, so a permission also needs a known Google Cloud service.
 const PERMISSION =
   '((?:artifactregistry|bigquery|cloudkms|cloudscheduler|compute|iam|logging|monitoring|pubsub|resourcemanager|run|secretmanager|serviceusage|storage)\\.[A-Za-z]+\\.[A-Za-z]+)';
@@ -54,8 +57,9 @@ function runTofu(root, args, logDir, name, stdoutPath = join(logDir, `${name}.st
     const env = { ...process.env };
     delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
     delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    // Colored output prefixes every line, which would hide the failing address from the report.
     const [command, ...rest] = args;
+    if (!PROVIDER_COMMANDS.includes(command)) for (const name of PROVIDER_TOKENS) delete env[name];
+    // Colored output prefixes every line, which would hide the failing address from the report.
     result = spawnSync(process.env.TOFU_BIN || 'tofu', [command, '-no-color', ...rest], {
       cwd: root,
       env,

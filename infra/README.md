@@ -12,6 +12,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
    It prints `clean`, `drift` or `unchecked`, action counts, changed attribute names, and sanitized addresses; failures print only stage, strict-shape status/permission/address, and the real exit code.
    A `for_each` key prints only when its literal appears in the root's `.tf` files (quoted or identifier before `=`); others print `["<redacted>"]`. `TF_LOG` set fails the script.
    Guards run directly on the saved plan; `infra-plan.yml` keeps normal `tofu init`/`tofu validate` output for PR contributors.
+6. **Provider tokens stay in plan and apply:** `infra-apply.yml` passes a provider token to its plan and apply steps only, and `plan-report.mjs` removes it from `tofu init` and `tofu show`.
 
 ## Ownership Boundaries (Single Source of Truth)
 
@@ -22,6 +23,21 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 |Database schema & RLS|Drizzle migrations (`packages/db/src/migrations/`)|Never manage tables, schemas, or RLS in OpenTofu|
 |Worker deploys & bindings|`services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml`|OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads|
 
+## Vercel root (`infra/vercel`)
+
+The root declares five projects with their crons, deployment retention, rolling releases, analytics and domains, plus the team settings and Blob stores. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
+
+These settings stay outside this public repository, whatever their live value:
+
+|Setting|Reason|
+|---|---|
+|Environment variables, Blob store connections|`config/env/*.yaml` owns env vars; a Blob connection creates them|
+|Firewall config and bypasses|`packages/web-shared/src/lib/vercel-firewall-rules.json` owns the rate-limit rules; the provider writes the whole config at once, including IP addresses|
+|Deployment protection mode, protection bypasses|Access posture and secrets; the provider keeps the live value|
+|Log drains|Endpoints and headers are not public|
+|Trusted sources|OIDC claims of other repositories are not public; the provider keeps the live value|
+|Static IPs|Egress addresses are not public|
+
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 
 Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:
@@ -29,7 +45,7 @@ Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONME
 |Platform|Provider `source`|Tier|Manage in OpenTofu|Keep outside OpenTofu|
 |---|---|---|---|---|
 |**Cloudflare** (35+ Workers, D1, R2, KV, Queues, DO, Hyperdrive, Vectorize, Pipelines, Turnstile, Logpush)|`cloudflare/cloudflare`|Partner (v5)|D1, R2, KV, Queues, Hyperdrive, DNS/Zones, Logpush, Access, Turnstile, Pipelines|Worker scripts/bindings (`wrangler.jsonc`), secrets (Infisical/STS), vars (`workers.yaml`)|
-|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, environments, Firewall/WAF, Blob stores, OIDC policy refs|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS)|
+|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, team settings, Blob stores|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root"|
 |**GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust)|`integrations/github`|Partner|Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions|Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML|
 |**GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN)|`hashicorp/google`|Official|WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions|SA keys (use WIF only), ephemeral dev VMs|
 |**AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap)|`hashicorp/aws`|Official|IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs|Customer-delivered BYOC CloudFormation templates (shipped product)|

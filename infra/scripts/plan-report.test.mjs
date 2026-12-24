@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +24,9 @@ cmd="\${1:-}"
 shift || true
 has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
 has_arg -no-color "$@" || exit 97
+if [ -n "\${FAKE_ENV_LOG:-}" ]; then
+  echo "$cmd cloudflare=\${CLOUDFLARE_API_TOKEN-unset} vercel=\${VERCEL_API_TOKEN-unset}" >> "$FAKE_ENV_LOG"
+fi
 is_saved_plan() { [ "\${1##*/}" = tfplan ] && cmp -s "$1" "$FAKE_PLAN_JSON"; }
 case "$cmd" in
   init)
@@ -632,6 +643,25 @@ test('canary near permission, address, credential, and status words never leaks'
     assert.equal(result.stdout.includes('resource:'), false);
     assert.equal(result.stdout.includes('permission='), false);
     assert.equal(result.stdout.includes('http_'), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('only tofu plan and tofu apply receive the provider tokens', () => {
+  const fixture = setup();
+  const log = join(fixture.base, 'env.log');
+  const env = { FAKE_ENV_LOG: log, CLOUDFLARE_API_TOKEN: 'cf-test', VERCEL_API_TOKEN: 'vc-test' };
+  const args = ['--root', fixture.root, '--plan-dir', fixture.planDir];
+  try {
+    assert.equal(run(fixture, ['plan', ...args], env).status, 0);
+    assert.equal(run(fixture, ['apply', ...args], env).status, 0);
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+      'init cloudflare=unset vercel=unset',
+      'plan cloudflare=cf-test vercel=vc-test',
+      'show cloudflare=unset vercel=unset',
+      'apply cloudflare=cf-test vercel=vc-test',
+    ]);
   } finally {
     cleanup(fixture);
   }

@@ -366,6 +366,27 @@ describe('indexCatalogModelIdsByCanonicalId', () => {
     });
   });
 
+  test('breaks equal-length ties lexicographically independent of catalog order', () => {
+    const catalog = (ids: string[]) => ({
+      openrouter: {
+        models: Object.fromEntries(
+          ids.map(id => [id, { id, canonical_model_id: 'zhipuai/glm-5.2' }])
+        ),
+      },
+    });
+
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-b', 'z-ai/glm-5.2-a']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-a', 'z-ai/glm-5.2-b']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+  });
+
   test('returns an empty index when models.dev lacks the openrouter provider', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     expect(indexCatalogModelIdsByCanonicalId({}).size).toBe(0);

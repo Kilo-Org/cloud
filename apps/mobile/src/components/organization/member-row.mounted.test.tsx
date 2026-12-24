@@ -82,6 +82,7 @@ async function renderRow(overrides: Partial<Parameters<typeof MemberRow>[0]> = {
       callerRole="owner"
       canManageBilling={false}
       enableUsageLimits
+      enableMonthlyUsageLimits
       isSalesDemo={false}
       organizationId="org-1"
       {...overrides}
@@ -176,9 +177,10 @@ describe('MemberRow menu', () => {
     expect(menu.options.map(option => option.label)).toEqual([
       i18n.t('organization.members.changeRole'),
       i18n.t('organization.members.setDailyUsageLimit'),
+      i18n.t('organization.members.setMonthlyUsageLimit'),
       i18n.t('organization.members.removeMember'),
     ]);
-    expect(menu.options[2]?.destructive).toBe(true);
+    expect(menu.options[3]?.destructive).toBe(true);
     expect(menu.options[0]?.destructive).toBeUndefined();
   });
 
@@ -208,7 +210,7 @@ describe('MemberRow menu', () => {
     );
   });
 
-  it('offers an admin the daily limit alone on an owner row', async () => {
+  it('offers an admin only limit actions on an owner row', async () => {
     const owner = { ...member, role: 'owner' } as unknown as Parameters<
       typeof MemberRow
     >[0]['member'];
@@ -220,6 +222,7 @@ describe('MemberRow menu', () => {
     expect(actionsMenu().visible).toBe(true);
     expect(actionsMenu().options.map(option => option.label)).toEqual([
       i18n.t('organization.members.setDailyUsageLimit'),
+      i18n.t('organization.members.setMonthlyUsageLimit'),
     ]);
   });
 
@@ -232,6 +235,7 @@ describe('MemberRow menu', () => {
     expect(actionsMenu().options.map(option => option.label)).toEqual([
       i18n.t('organization.members.changeRole'),
       i18n.t('organization.members.setDailyUsageLimit'),
+      i18n.t('organization.members.setMonthlyUsageLimit'),
       i18n.t('organization.members.removeMember'),
     ]);
   });
@@ -245,13 +249,25 @@ describe('MemberRow menu', () => {
     ).toContain('Member E2E');
   });
 
-  it('hides the daily-limit option when usage limits are off', async () => {
+  it('hides both limit actions when usage limits are off', async () => {
     const renderer = await renderRow({ enableUsageLimits: false });
     await act(() => {
       (renderer.root.findByType('Pressable').props.onPress as () => void)();
     });
     expect(actionsMenu().options.map(option => option.label)).toEqual([
       i18n.t('organization.members.changeRole'),
+      i18n.t('organization.members.removeMember'),
+    ]);
+  });
+
+  it('only offers a daily limit in a non-seat organization', async () => {
+    const renderer = await renderRow({ enableMonthlyUsageLimits: false });
+    await act(() => {
+      (renderer.root.findByType('Pressable').props.onPress as () => void)();
+    });
+    expect(actionsMenu().options.map(option => option.label)).toEqual([
+      i18n.t('organization.members.changeRole'),
+      i18n.t('organization.members.setDailyUsageLimit'),
       i18n.t('organization.members.removeMember'),
     ]);
   });
@@ -280,6 +296,24 @@ describe('MemberRow menu', () => {
     expect(mocks.updateMember.mutate).not.toHaveBeenCalled();
   });
 
+  it('opens the monthly-limit sheet route once the menu is gone', async () => {
+    const renderer = await renderRow();
+    await act(() => {
+      (renderer.root.findByType('Pressable').props.onPress as () => void)();
+    });
+    await act(() => {
+      actionsMenu().onSelect(2);
+    });
+    expect(mocks.push).not.toHaveBeenCalled();
+
+    await act(() => {
+      actionsMenu().onDismiss();
+    });
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/(tabs)/(3_profile)/organization/member-limit?memberId=membership-1&period=monthly'
+    );
+  });
+
   it('drops the chosen action when the menu dismisses itself while closing', async () => {
     const renderer = await renderRow();
     await act(() => {
@@ -304,7 +338,7 @@ describe('MemberRow menu', () => {
       (renderer.root.findByType('Pressable').props.onPress as () => void)();
     });
     await act(() => {
-      actionsMenu().onSelect(2);
+      actionsMenu().onSelect(3);
     });
     await act(() => {
       actionsMenu().onDismiss();
@@ -491,10 +525,9 @@ describe('MemberRow menu', () => {
     await act(() => {
       (view.root.findByType('Pressable').props.onPress as () => void)();
     });
-    // Remove member is the actions menu's third row; the confirm mock confirms
-    // in place, so the attempt starts when the confirm lands.
+    // The confirm mock confirms in place, so the attempt starts on dismissal.
     await act(() => {
-      actionsMenu().onSelect(2);
+      actionsMenu().onSelect(3);
     });
     await act(() => {
       actionsMenu().onDismiss();
@@ -556,7 +589,7 @@ describe('MemberRow menu', () => {
       (view.root.findByType('Pressable').props.onPress as () => void)();
     });
     await act(() => {
-      actionsMenu().onSelect(2);
+      actionsMenu().onSelect(3);
     });
     await act(() => {
       actionsMenu().onDismiss();
@@ -664,5 +697,41 @@ describe('MemberRow daily spend', () => {
       ].join(', ')
     );
     expect(label).not.toContain(limitOnly);
+  });
+});
+
+describe('MemberRow monthly spend', () => {
+  const monthlyMember = { ...member, monthlyUsageLimitUsd: 50 };
+  const monthlyLimit = isolateLtrBidiText(formatPrefixedMoney(50, i18n.language));
+  const monthlyLine = i18n.t('organization.members.limitPerMonth', { amount: monthlyLimit });
+
+  it('speaks a monthly-only limit when usage is withheld', async () => {
+    const renderer = await renderRow({ member: monthlyMember, isSalesDemo: true });
+    expect(textsOf(renderer)).toContain(monthlyLine);
+    expect(renderer.root.findByType('Pressable').props.accessibilityLabel).toContain(monthlyLine);
+  });
+
+  it('labels both periods when pairing recorded spend with each limit', async () => {
+    const renderer = await renderRow({
+      member: {
+        ...monthlyMember,
+        dailyUsageLimitUsd: 10,
+        currentDailyUsageUsd: 2,
+        currentMonthlyUsageUsd: 15,
+      },
+      isSalesDemo: true,
+    });
+    const money = (usd: number) => isolateLtrBidiText(formatPrefixedMoney(usd, i18n.language));
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        i18n.t('organization.members.limitPerDay', { amount: `${money(2)} / ${money(10)}` }),
+        i18n.t('organization.members.limitPerMonth', { amount: `${money(15)} / ${monthlyLimit}` }),
+      ])
+    );
+  });
+
+  it('does not display a monthly limit for a non-seat organization', async () => {
+    const renderer = await renderRow({ member: monthlyMember, enableMonthlyUsageLimits: false });
+    expect(textsOf(renderer)).not.toContain(monthlyLine);
   });
 });

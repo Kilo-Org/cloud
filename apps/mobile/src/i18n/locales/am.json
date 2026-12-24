@@ -3694,15 +3694,21 @@
       "thresholdError": "ከ0 የሚበልጥ መጠን ያስገቡ።"
     },
     "memberLimit": {
+      "guardrailDescription": "እነዚህ ገደቦች ወጪን ለመቆጣጠር ይረዳሉ፣ ግን ሊታለፉ ይችላሉ። በእያንዳንዱ የተቀመጠ ገደብ ሥር ያልተጠቀሙበት መጠን እስካለ ድረስ አዲስ ጥያቄዎች ሊጀመሩ ይችላሉ። በሂደት ላይ ያሉ ጥያቄዎች ወይም የአጠቃቀም ሪፖርት መዘግየት ወጪው ገደቡን እንዲያልፍ ሊያደርጉ ይችላሉ። የአጠቃቀም ጊዜያት የUTC የቀን መቁጠሪያን ይከተላሉ።",
+      "trackedByokDescription": "ድርጅትዎ የተገመቱ የBYOK ወጪዎችንም ይቆጥራል። ይህ የሚመለከተው በBYOK ቅንብሮች ውስጥ ለወጪ ክትትል ምልክት የተደረገባቸውን ሞዴሎች ብቻ ነው።",
       "limitLabel": "የቀን ገደብ (USD)",
+      "monthlyLimitLabel": "የወር ገደብ (USD)",
       "memberNotFound": "አባሉ አልተገኘም።",
       "noLimitPlaceholder": "ገደብ የለም",
       "permissionDenied": "የአጠቃቀም ገደቦችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት ወይም አስተዳዳሪ ብቻ ናቸው።",
       "removeLimit": "ገደቡን ያስወግዱ",
       "title": "የዕለት አጠቃቀም ገደብ",
+      "monthlyTitle": "ወርሃዊ የአጠቃቀም ገደብ",
+      "unavailable": "ይህ የአጠቃቀም ገደብ ለዚህ አባል አይገኝም።",
       "blankError": "መጠን ያስገቡ፣ ወይም ከታች «ገደቡን ያስወግዱ»ን ይንኩ።",
       "blankWithoutLimitError": "በ0 እና {{max}} መካከል ያለ የቀን ገደብ ያስገቡ።",
-      "rangeError": "በ0 እና {{max}} መካከል ያለ መጠን ያስገቡ።"
+      "rangeError": "በ0 እና {{max}} መካከል ያለ መጠን ያስገቡ።",
+      "centPrecisionError": "ከአንድ ሳንቲም ያነሰ ክፍልፋይ የሌለው መጠን ያስገቡ።"
     },
     "members": {
       "changeRole": "ሚናውን ይቀይሩ",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "እስካሁን አባላት የሉም",
       "invitedDate": "ግብዣ የተላከበት፦ {{date}}",
       "limitPerDay": "{{amount}}/ቀን",
+      "limitPerMonth": "{{amount}}/ወር",
       "manageA11y": "{{name}}ን ያስተዳድሩ",
       "manageInvitationA11y": "ለ{{email}} የተላከውን ግብዣ ያስተዳድሩ",
       "removeMember": "አባል ማስወገድ",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "ግብዣ መሰረዝ",
       "revokeInvitationMessage": "ወደ {{email}} የተላከውን ግብዣ መሰረዝ ይፈልጋሉ?",
       "setDailyUsageLimit": "የዕለት አጠቃቀም ገደብ ያዘጋጁ",
+      "setMonthlyUsageLimit": "ወርሃዊ የአጠቃቀም ገደብ ያዘጋጁ",
       "title": "አባላት",
       "roles": {
         "owner": "ባለቤት",

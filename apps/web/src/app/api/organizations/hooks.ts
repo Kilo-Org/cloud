@@ -509,13 +509,17 @@ export function useEnableOssSponsorship() {
   );
 }
 
-export function useUpdateDailyUsageLimitUsd() {
+export function useUpdateMemberSpendLimits() {
   const trpc = useTRPC();
-  const onSuccess = useInvalidateOrganizationAndMembers();
+  const queryClient = useQueryClient();
 
   return useMutation(
     trpc.organizations.members.update.mutationOptions({
-      onSuccess,
+      // The dialog reads its initial values from this list. Don't close it on stale limits.
+      onSuccess: (_, { organizationId }) =>
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+        }),
     })
   );
 }

@@ -3694,15 +3694,21 @@
       "thresholdError": "له 0 څخه زیاته اندازه ولیکئ."
     },
     "memberLimit": {
+      "guardrailDescription": "دا حدونه د لګښت په کنټرول کې مرسته کوي، خو مطلق حدونه نه دي. تر هغه چې د هر ټاکل شوي حد له مخې د لګولو لپاره اندازه پاتې وي، نوې غوښتنې پیل کېدای شي. روانې غوښتنې او د کارونې راپور ورکولو ځنډ ښايي لګښت له حد څخه واړوي. د کارونې دورې د UTC جنتري له مخې ټاکل کېږي.",
+      "trackedByokDescription": "ستاسو سازمان د BYOK اټکل شوي لګښتونه هم حسابوي، خو یوازې د هغو ماډلونو لپاره چې د BYOK په ترتیباتو کې د لګښت څارنې نښه لري.",
       "limitLabel": "حد (په ورځ کې USD)",
+      "monthlyLimitLabel": "حد (په میاشت کې USD)",
       "memberNotFound": "غړی ونه موندل شو.",
       "noLimitPlaceholder": "هیڅ حد نشته",
       "permissionDenied": "یوازې د سازمان مالک یا مدیر کولای شي د کارولو حدونه اداره کړي.",
       "removeLimit": "حد لرې کړئ",
       "title": "د ورځني کارولو حد",
+      "monthlyTitle": "د میاشتني کارولو حد",
+      "unavailable": "د کارولو دا حد د دې غړي لپاره نشته.",
       "blankError": "یوه اندازه ولیکئ، یا لاندې د «حد لرې کړئ» تڼۍ وکاروئ.",
       "blankWithoutLimitError": "د 0 او {{max}} ترمنځ ورځنی حد ولیکئ.",
-      "rangeError": "د 0 او {{max}} ترمنځ یوه اندازه ولیکئ."
+      "rangeError": "د 0 او {{max}} ترمنځ یوه اندازه ولیکئ.",
+      "centPrecisionError": "اندازه په بشپړو سینټونو کې دننه کړئ."
     },
     "members": {
       "changeRole": "دنده بدله کړئ",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "لا هیڅ غړی نشته",
       "invitedDate": "په {{date}} بلنه ورکړل شوې",
       "limitPerDay": "{{amount}}/ورځ",
+      "limitPerMonth": "{{amount}}/میاشت",
       "manageA11y": "{{name}} اداره کړئ",
       "manageInvitationA11y": "د {{email}} بلنه اداره کړئ",
       "removeMember": "غړی لرې کړئ",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "بلنه لغوه کړئ",
       "revokeInvitationMessage": "{{email}} ته لېږل شوې بلنه لغوه کړم؟",
       "setDailyUsageLimit": "د ورځني کارولو حد تنظیم کړئ",
+      "setMonthlyUsageLimit": "د میاشتني کارولو حد تنظیم کړئ",
       "title": "غړي",
       "roles": {
         "owner": "مالک",

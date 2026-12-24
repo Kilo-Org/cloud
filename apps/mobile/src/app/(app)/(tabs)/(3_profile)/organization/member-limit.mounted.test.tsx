@@ -99,4 +99,16 @@ describe('MemberLimitRoute valid memberId', () => {
       renderer.unmount();
     });
   });
+
+  it('selects the monthly editor when reached from the monthly row action', () => {
+    useLocalSearchParamsMock.mockReturnValue({ memberId: 'm-1', period: 'monthly' });
+    const renderer = mountRoute();
+
+    const [screen] = findByType(renderer.root, 'MemberLimitSheet');
+    expect(propOf(screen, 'period')).toBe('monthly');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });

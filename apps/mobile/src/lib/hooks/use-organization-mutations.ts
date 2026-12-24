@@ -67,6 +67,11 @@ type UseOrganizationMutationsOptions = {
   silenceMemberToast?: boolean;
 };
 
+type UpdateMemberInput = Omit<
+  Parameters<typeof trpcClient.organizations.members.update.mutate>[0],
+  'organizationId'
+>;
+
 export function useOrganizationMutations(
   organizationId: string,
   { silenceMemberToast }: UseOrganizationMutationsOptions = {}
@@ -203,12 +208,9 @@ export function useOrganizationMutations(
 
     updateMember: useMutation({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-      mutationFn: (input: {
-        memberId: string;
-        role?: OrgRole;
-        dailyUsageLimitUsd?: number | null;
-      }) => trpcClient.organizations.members.update.mutate({ organizationId, ...input }),
-      ...optimistic<{ memberId: string; role?: OrgRole; dailyUsageLimitUsd?: number | null }>(
+      mutationFn: (input: UpdateMemberInput) =>
+        trpcClient.organizations.members.update.mutate({ organizationId, ...input }),
+      ...optimistic<UpdateMemberInput>(
         (old, input) =>
           mapMembers(old, member =>
             member.status === 'active' && member.id === input.memberId
@@ -217,6 +219,9 @@ export function useOrganizationMutations(
                   ...(input.role !== undefined && { role: input.role }),
                   ...(input.dailyUsageLimitUsd !== undefined && {
                     dailyUsageLimitUsd: input.dailyUsageLimitUsd,
+                  }),
+                  ...(input.monthlyUsageLimitUsd !== undefined && {
+                    monthlyUsageLimitUsd: input.monthlyUsageLimitUsd,
                   }),
                 }
               : member

@@ -794,7 +794,7 @@ describe('organization sub-organizations router', () => {
     ]);
   });
 
-  it('filters inherited access, child roles, and child daily limits with targeted queries', async () => {
+  it('filters inherited access, child roles, and child spending limits with targeted queries', async () => {
     const caller = await createCallerForUser(owner.id);
     const botOnlyChild = await createOrganization('Gamma child', null);
     await db
@@ -831,6 +831,12 @@ describe('organization sub-organizations router', () => {
         },
         {
           organization_id: childA.id,
+          kilo_user_id: childBillingManager.id,
+          limit_type: 'monthly',
+          microdollar_limit: 15_000_000,
+        },
+        {
+          organization_id: childA.id,
           kilo_user_id: bot.id,
           limit_type: 'daily',
           microdollar_limit: 4_444_444,
@@ -840,6 +846,12 @@ describe('organization sub-organizations router', () => {
           kilo_user_id: owner.id,
           limit_type: 'daily',
           microdollar_limit: 3_333_333,
+        },
+        {
+          organization_id: botOnlyChild.id,
+          kilo_user_id: bot.id,
+          limit_type: 'monthly',
+          microdollar_limit: 50_000_000,
         },
       ]),
     ]);
@@ -872,21 +884,39 @@ describe('organization sub-organizations router', () => {
             kiloUserId: childMember.id,
             limitMicrodollars: 1_500_000,
             enforcedForRole: true,
-            enforcedForSeatMode: false,
+            enforcedForSeatMode: true,
           }),
           expect.objectContaining({
             kiloUserId: childBillingManager.id,
             limitMicrodollars: 2_500_000,
             enforcedForRole: false,
-            enforcedForSeatMode: false,
+            enforcedForSeatMode: true,
           }),
         ])
       );
       expect(alpha?.dailyUserLimits).toHaveLength(2);
       expect(alpha?.dailyUserLimits.some(limit => limit.kiloUserId === member.id)).toBe(false);
+      expect(alpha?.monthlyUserLimits).toHaveLength(2);
+      expect(alpha?.monthlyUserLimits).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kiloUserId: childMember.id,
+            limitMicrodollars: 9_999_999,
+            enforcedForRole: true,
+            enforcedForSeatMode: true,
+          }),
+          expect.objectContaining({
+            kiloUserId: childBillingManager.id,
+            limitMicrodollars: 15_000_000,
+            enforcedForRole: false,
+            enforcedForSeatMode: true,
+          }),
+        ])
+      );
 
       const beta = result.children.find(child => child.id === childB.id);
       expect(beta?.dailyUserLimits).toEqual([]);
+      expect(beta?.monthlyUserLimits).toEqual([]);
 
       const gamma = result.children.find(child => child.id === botOnlyChild.id);
       expect(gamma?.roleBreakdown).toEqual({
@@ -896,6 +926,7 @@ describe('organization sub-organizations router', () => {
         member: 0,
       });
       expect(gamma?.hasIndependentOwner).toBe(false);
+      expect(gamma?.monthlyUserLimits).toEqual([]);
 
       const unrelatedCaller = await createCallerForUser(unrelatedOwner.id);
       const emptyResult = await unrelatedCaller.organizations.subOrganizations.permissions({
@@ -908,7 +939,12 @@ describe('organization sub-organizations router', () => {
         .delete(organization_user_limits)
         .where(
           and(
-            inArray(organization_user_limits.organization_id, [parent.id, childA.id, childB.id]),
+            inArray(organization_user_limits.organization_id, [
+              parent.id,
+              childA.id,
+              childB.id,
+              botOnlyChild.id,
+            ]),
             inArray(organization_user_limits.kilo_user_id, [
               owner.id,
               member.id,
@@ -939,7 +975,7 @@ describe('organization sub-organizations router', () => {
     }
   });
 
-  it('does not fetch additional rows for regular members without daily limits', async () => {
+  it('does not fetch additional rows for regular members without spending limits', async () => {
     const addedUser = await insertTestUser({
       google_user_email: `suborg-extra-${crypto.randomUUID()}@example.com`,
     });

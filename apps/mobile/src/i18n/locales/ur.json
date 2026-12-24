@@ -3694,15 +3694,21 @@
       "thresholdError": "0 سے زیادہ رقم درج کریں۔"
     },
     "memberLimit": {
+      "guardrailDescription": "یہ حدیں اخراجات کو قابو میں رکھنے میں مدد دیتی ہیں، لیکن ان سے تجاوز ہو سکتا ہے۔ جب تک ہر مقررہ حد کے تحت کچھ رقم باقی ہو، نئی درخواستیں شروع کی جا سکتی ہیں۔ زیرِ عمل درخواستوں اور استعمال کی اطلاع میں تاخیر کی وجہ سے اخراجات کسی حد سے بڑھ سکتے ہیں۔ استعمال کے دورانیے UTC کیلنڈر کے مطابق ہیں۔",
+      "trackedByokDescription": "آپ کی تنظیم BYOK کے تخمینی اخراجات بھی شمار کرتی ہے، مگر صرف ان ماڈلز کے لیے جن پر BYOK کی ترتیبات میں اخراجات کی نگرانی کا نشان لگا ہے۔",
       "limitLabel": "حد (USD فی دن)",
+      "monthlyLimitLabel": "حد (USD فی ماہ)",
       "memberNotFound": "رکن نہیں ملا۔",
       "noLimitPlaceholder": "کوئی حد نہیں",
       "permissionDenied": "صرف تنظیم کا مالک یا منتظم استعمال کی حدوں کا انتظام کر سکتا ہے۔",
       "removeLimit": "حد ہٹائیں",
       "title": "روزانہ استعمال کی حد",
+      "monthlyTitle": "ماہانہ استعمال کی حد",
+      "unavailable": "اس رکن کے لیے استعمال کی یہ حد دستیاب نہیں ہے۔",
       "blankError": "رقم درج کریں یا نیچے «حد ہٹائیں» پر ٹیپ کریں۔",
       "blankWithoutLimitError": "0 اور {{max}} کے درمیان روزانہ حد درج کریں۔",
-      "rangeError": "0 اور {{max}} کے درمیان رقم درج کریں۔"
+      "rangeError": "0 اور {{max}} کے درمیان رقم درج کریں۔",
+      "centPrecisionError": "رقم پورے سینٹس میں درج کریں۔"
     },
     "members": {
       "changeRole": "کردار تبدیل کریں",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "ابھی کوئی رکن نہیں",
       "invitedDate": "{{date}} کو دعوت دی گئی",
       "limitPerDay": "{{amount}}/دن",
+      "limitPerMonth": "{{amount}}/ماہ",
       "manageA11y": "{{name}} کے اختیارات کھولیں",
       "manageInvitationA11y": "{{email}} کے لیے دعوت کے اختیارات کھولیں",
       "removeMember": "رکن ہٹائیں",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "دعوت منسوخ کریں",
       "revokeInvitationMessage": "{{email}} کو بھیجی گئی دعوت منسوخ کریں؟",
       "setDailyUsageLimit": "روزانہ استعمال کی حد مقرر کریں",
+      "setMonthlyUsageLimit": "ماہانہ استعمال کی حد مقرر کریں",
       "title": "اراکین",
       "roles": {
         "owner": "مالک",

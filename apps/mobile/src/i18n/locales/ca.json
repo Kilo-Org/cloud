@@ -3762,15 +3762,21 @@
       "thresholdError": "Introdueix un import superior a 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Aquests límits ajuden a controlar la despesa, però es poden superar. Es poden iniciar sol·licituds noves mentre quedi un import disponible en cadascun dels límits configurats. Les sol·licituds en curs i els retards en el registre de l'ús poden fer que la despesa superi algun límit. Els períodes d'ús segueixen el calendari en UTC.",
+      "trackedByokDescription": "La teva organització també compta els costos estimats de BYOK, però només per als models amb una marca de verificació de seguiment de costos a la configuració de BYOK.",
       "limitLabel": "Límit (USD per dia)",
+      "monthlyLimitLabel": "Límit (USD per mes)",
       "memberNotFound": "No s'ha trobat el membre.",
       "noLimitPlaceholder": "Sense límit",
       "permissionDenied": "Només un propietari o administrador de l'organització pot gestionar els límits d'ús.",
       "removeLimit": "Treu el límit",
       "title": "Límit d'ús diari",
+      "monthlyTitle": "Límit d'ús mensual",
+      "unavailable": "Aquest límit d'ús no està disponible per a aquest membre.",
       "blankError": "Introdueix un import o treu el límit amb el botó de sota.",
       "blankWithoutLimitError": "Introdueix un límit diari entre 0 i {{max}}.",
-      "rangeError": "Introdueix un import entre 0 i {{max}}."
+      "rangeError": "Introdueix un import entre 0 i {{max}}.",
+      "centPrecisionError": "Introdueix un import sense fraccions de cèntim."
     },
     "members": {
       "changeRole": "Canvia el rol",
@@ -3779,6 +3785,7 @@
       "emptyTitle": "Encara no hi ha membres",
       "invitedDate": "Convidat el {{date}}",
       "limitPerDay": "{{amount}}/dia",
+      "limitPerMonth": "{{amount}}/mes",
       "manageA11y": "Gestiona {{name}}",
       "manageInvitationA11y": "Gestiona la invitació de {{email}}",
       "removeMember": "Treu el membre",
@@ -3787,6 +3794,7 @@
       "revokeInvitation": "Revoca la invitació",
       "revokeInvitationMessage": "Vols revocar la invitació enviada a {{email}}?",
       "setDailyUsageLimit": "Defineix el límit d'ús diari",
+      "setMonthlyUsageLimit": "Defineix el límit d'ús mensual",
       "title": "Membres",
       "roles": {
         "owner": "Propietari",

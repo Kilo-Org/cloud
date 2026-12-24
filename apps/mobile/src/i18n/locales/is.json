@@ -3694,15 +3694,21 @@
       "thresholdError": "Sláðu inn upphæð sem er hærri en 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Þessi hámörk eiga að halda útgjöldum í skefjum en hægt er að fara yfir þau. Hægt er að hefja nýjar beiðnir á meðan svigrúm er eftir undir hverju hámarki sem hefur verið sett. Beiðnir í vinnslu og tafir á skráningu notkunar geta valdið því að útgjöld fari yfir hámark. Notkunartímabil miðast við dagatal í UTC.",
+      "trackedByokDescription": "Félagið þitt telur einnig með áætlaðan BYOK-kostnað, en aðeins fyrir líkön sem eru merkt með haki fyrir kostnaðarvöktun í BYOK-stillingum.",
       "limitLabel": "Hámark (USD á dag)",
+      "monthlyLimitLabel": "Hámark (USD á mánuði)",
       "memberNotFound": "Meðlimurinn fannst ekki.",
       "noLimitPlaceholder": "Ekkert hámark",
       "permissionDenied": "Aðeins eigandi eða stjórnandi félagsins getur stjórnað notkunarhámarki.",
       "removeLimit": "Fjarlægja hámark",
       "title": "Daglegt notkunarhámark",
+      "monthlyTitle": "Mánaðarlegt notkunarhámark",
+      "unavailable": "Þetta notkunarhámark er ekki tiltækt fyrir þennan meðlim.",
       "blankError": "Sláðu inn upphæð eða fjarlægðu hámarkið hér að neðan.",
       "blankWithoutLimitError": "Sláðu inn daglegt hámark milli 0 og {{max}}.",
-      "rangeError": "Sláðu inn upphæð milli 0 og {{max}}."
+      "rangeError": "Sláðu inn upphæð milli 0 og {{max}}.",
+      "centPrecisionError": "Sláðu inn upphæð í heilum sentum."
     },
     "members": {
       "changeRole": "Breyta hlutverki",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Engir meðlimir ennþá",
       "invitedDate": "Boðið {{date}}",
       "limitPerDay": "{{amount}}/dag",
+      "limitPerMonth": "{{amount}}/mánuð",
       "manageA11y": "Breyta stillingum fyrir {{name}}",
       "manageInvitationA11y": "Stjórna boði fyrir {{email}}",
       "removeMember": "Fjarlægja meðlim",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Afturkalla boð",
       "revokeInvitationMessage": "Viltu afturkalla boðið sem var sent til {{email}}?",
       "setDailyUsageLimit": "Setja daglegt notkunarhámark",
+      "setMonthlyUsageLimit": "Setja mánaðarlegt notkunarhámark",
       "title": "Meðlimir",
       "roles": {
         "owner": "Eigandi",

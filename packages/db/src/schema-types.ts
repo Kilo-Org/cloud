@@ -1985,8 +1985,9 @@ const OrganizationSettingsSchema = z.object({
   default_model: z.string().optional(),
   org_auto_model: OrganizationAutoModelSettingsSchema.optional(),
   data_collection: z.enum(['allow', 'deny']).nullable().optional(),
-  // null means they were grandfathered in and so they have usage limits enabled
+  // Seat-based organizations opt in. Non-seat organizations always enforce saved member limits.
   enable_usage_limits: z.boolean().optional(),
+  include_byok_in_usage_limits: z.boolean().optional(),
   code_indexing_enabled: z.boolean().optional(),
   projects_ui_enabled: z.boolean().optional(),
   minimum_balance: z.number().optional(),

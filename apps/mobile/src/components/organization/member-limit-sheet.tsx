@@ -1,4 +1,7 @@
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  memberSpendLimitsEnabled,
+} from '@kilocode/app-shared/organizations';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { useRef, useState } from 'react';
@@ -9,6 +12,7 @@ import { CenteredState } from '@/components/centered-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import {
   limitError,
+  type MemberLimitPeriod,
   parseLimit,
   saveErrorCopy,
 } from '@/components/organization/member-limit-validators';
@@ -41,36 +45,51 @@ import { firstNonEmpty } from '@/lib/utils';
 
 type MemberLimitFormProps = Readonly<{
   memberId: string;
-  organizationId: string | null;
+  organizationId: string;
   member: ActiveOrgMember;
+  period: MemberLimitPeriod;
+  includeByok: boolean;
   /** Whether this reader may change the plan, which picks the refusal copy. */
   canManageBilling: boolean;
 }>;
+
+const titleKeys = {
+  daily: 'organization.memberLimit.title',
+  monthly: 'organization.memberLimit.monthlyTitle',
+} as const;
 
 function MemberLimitForm({
   memberId,
   organizationId,
   member,
+  period,
+  includeByok,
   canManageBilling,
 }: MemberLimitFormProps) {
   const { t } = useTranslation();
   const closeSheet = usePopOnce();
   const headerTopInset = useFormSheetHeaderTopInset();
-  const mutations = useOrganizationMutations(organizationId ?? '', {
+  const mutations = useOrganizationMutations(organizationId, {
     silenceMemberToast: true,
   });
-  const currentLimit = member.dailyUsageLimitUsd;
-  const hasCurrentLimit = currentLimit != null;
+  const isMonthly = period === 'monthly';
+  const [initialLimit] = useState(() =>
+    isMonthly ? member.monthlyUsageLimitUsd : member.dailyUsageLimitUsd
+  );
+  const hasCurrentLimit = initialLimit != null;
 
   const initialValue =
-    currentLimit == null ? '' : formatNumber(currentLimit, i18n.language, { useGrouping: false });
+    initialLimit == null
+      ? ''
+      : formatNumber(initialLimit, i18n.language, { useGrouping: false, maximumFractionDigits: 6 });
   const limitRef = useRef(initialValue);
   // Live validation, not FormField's blur-only `validate`: Save is already
   // disabled while the value is invalid, so the reason has to be on screen then,
   // not after the person gives up and taps elsewhere. The message waits for the
-  // first edit or blur so the sheet does not open showing an error.
+  // first edit or blur for a new limit. Show it immediately for a saved legacy
+  // amount that has sub-cent precision, so the disabled Save is explained.
   const [fieldError, setFieldError] = useState<string | null>(() =>
-    limitError(initialValue, hasCurrentLimit)
+    limitError(initialValue, hasCurrentLimit, period)
   );
   const [fieldTouched, setFieldTouched] = useState(false);
   const canSave = fieldError === null;
@@ -78,7 +97,8 @@ function MemberLimitForm({
   // it. The copy and the step are chosen for this reader's role: only the plan
   // refusal offers a step, and only to a role the server would let take it.
   const saveFailure = mutations.updateMember.isError ? mutations.updateMember.error : null;
-  const saveError = saveFailure == null ? null : saveErrorCopy(saveFailure, canManageBilling);
+  const saveError =
+    saveFailure == null ? null : saveErrorCopy(saveFailure, canManageBilling, period);
   const trialRefusalAction = useTrialRefusalAction(
     isTrialExpiredRefusal(saveFailure),
     organizationId
@@ -90,8 +110,8 @@ function MemberLimitForm({
     }
   };
 
-  const touchedFieldError = fieldTouched ? fieldError : null;
-  const limitFieldError = saveError?.field === 'limit' ? saveError.message : touchedFieldError;
+  const visibleFieldError = fieldTouched || hasCurrentLimit ? fieldError : null;
+  const limitFieldError = saveError?.field === 'limit' ? saveError.message : visibleFieldError;
 
   const onSaved = () => {
     notificationHaptic(Haptics.NotificationFeedbackType.Success);
@@ -100,22 +120,22 @@ function MemberLimitForm({
     closeSheet();
   };
 
-  const onSave = () => {
-    if (!canSave) {
-      return;
-    }
-    const parsed = parseLimit(limitRef.current);
-    mutations.updateMember.mutate({ memberId, dailyUsageLimitUsd: parsed }, { onSuccess: onSaved });
+  const updateLimit = (limit: number | null) => {
+    const update = isMonthly ? { monthlyUsageLimitUsd: limit } : { dailyUsageLimitUsd: limit };
+    mutations.updateMember.mutate({ memberId, ...update }, { onSuccess: onSaved });
   };
 
-  const onRemove = () => {
-    mutations.updateMember.mutate({ memberId, dailyUsageLimitUsd: null }, { onSuccess: onSaved });
+  const onSave = () => {
+    const parsed = parseLimit(limitRef.current);
+    if (canSave && parsed !== null) {
+      updateLimit(parsed);
+    }
   };
 
   return (
     <>
       <SheetHeader
-        title={t('organization.memberLimit.title')}
+        title={t(titleKeys[period])}
         eyebrow={firstNonEmpty(member.name, member.email)}
         onDone={onSave}
         onCancel={closeSheet}
@@ -131,7 +151,11 @@ function MemberLimitForm({
         keyboardShouldPersistTaps="handled"
       >
         <FormField
-          label={t('organization.memberLimit.limitLabel')}
+          label={
+            isMonthly
+              ? t('organization.memberLimit.monthlyLimitLabel')
+              : t('organization.memberLimit.limitLabel')
+          }
           required
           placeholder={t('organization.memberLimit.noLimitPlaceholder')}
           keyboardType="decimal-pad"
@@ -139,7 +163,7 @@ function MemberLimitForm({
           error={limitFieldError ?? undefined}
           onChangeText={value => {
             limitRef.current = value;
-            setFieldError(limitError(value, hasCurrentLimit));
+            setFieldError(limitError(value, hasCurrentLimit, period));
             setFieldTouched(true);
             clearSaveError();
           }}
@@ -158,24 +182,36 @@ function MemberLimitForm({
           className="text-sm"
         />
 
-        {currentLimit != null && (
+        {hasCurrentLimit && (
           // Removing the limit keeps the destructive ink and paints no fill of
           // its own: the header's Save stays the only filled control.
           <Button
             variant="outline-destructive"
             disabled={mutations.updateMember.isPending}
-            onPress={onRemove}
+            onPress={() => {
+              updateLimit(null);
+            }}
           >
             {t('organization.memberLimit.removeLimit')}
           </Button>
         )}
+        <View className="gap-2">
+          <Text variant="muted">{t('organization.memberLimit.guardrailDescription')}</Text>
+          {includeByok && (
+            <Text variant="muted">{t('organization.memberLimit.trackedByokDescription')}</Text>
+          )}
+        </View>
       </SheetScrollView>
     </>
   );
 }
 
-export function MemberLimitSheet({ memberId }: Readonly<{ memberId: string }>) {
+export function MemberLimitSheet({
+  memberId,
+  period = 'daily',
+}: Readonly<{ memberId: string; period?: MemberLimitPeriod }>) {
   const { t } = useTranslation();
+  const title = t(titleKeys[period]);
   const headerTopInset = useFormSheetHeaderTopInset();
   const closeSheet = usePopOnce();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
@@ -194,12 +230,7 @@ export function MemberLimitSheet({ memberId }: Readonly<{ memberId: string }>) {
   if (isResolving || (organizationId != null && orgWithMembers.isPending)) {
     return (
       <>
-        <SheetHeader
-          title={t('organization.memberLimit.title')}
-          variant="close"
-          onDone={closeSheet}
-          topInset={headerTopInset}
-        />
+        <SheetHeader title={title} variant="close" onDone={closeSheet} topInset={headerTopInset} />
         <SheetScrollView
           className="flex-1 bg-background"
           contentContainerClassName={SCREEN_BODY_CLASS}
@@ -221,12 +252,7 @@ export function MemberLimitSheet({ memberId }: Readonly<{ memberId: string }>) {
   if (!canManageOrganization(role)) {
     return (
       <View className="flex-1 bg-background">
-        <SheetHeader
-          title={t('organization.memberLimit.title')}
-          variant="close"
-          onDone={closeSheet}
-          topInset={headerTopInset}
-        />
+        <SheetHeader title={title} variant="close" onDone={closeSheet} topInset={headerTopInset} />
         <PermissionDenied
           description={t('organization.memberLimit.permissionDenied')}
           showBack={false}
@@ -235,18 +261,19 @@ export function MemberLimitSheet({ memberId }: Readonly<{ memberId: string }>) {
     );
   }
 
+  const requireSeats = orgWithMembers.data?.require_seats;
+  const usageLimitsEnabled = memberSpendLimitsEnabled(
+    requireSeats ?? true,
+    orgWithMembers.data?.settings.enable_usage_limits
+  );
+  const periodAvailable = usageLimitsEnabled && (period === 'daily' || requireSeats === true);
   const loadFailed = orgWithMembers.isError && !orgWithMembers.data;
-  if (loadFailed || !member) {
+  if (loadFailed || !member || !periodAvailable || member.role === 'billing_manager') {
     return (
       <>
         {/* Nothing to commit without the member, so the header only closes; a
             failed read still names its retry below. */}
-        <SheetHeader
-          title={t('organization.memberLimit.title')}
-          variant="close"
-          onDone={closeSheet}
-          topInset={headerTopInset}
-        />
+        <SheetHeader title={title} variant="close" onDone={closeSheet} topInset={headerTopInset} />
         {loadFailed ? (
           <QueryError
             className="bg-background"
@@ -256,7 +283,9 @@ export function MemberLimitSheet({ memberId }: Readonly<{ memberId: string }>) {
         ) : (
           <CenteredState className="bg-background" contentContainerClassName="px-4">
             <Text variant="muted" className="text-center">
-              {t('organization.memberLimit.memberNotFound')}
+              {member
+                ? t('organization.memberLimit.unavailable')
+                : t('organization.memberLimit.memberNotFound')}
             </Text>
           </CenteredState>
         )}
@@ -266,9 +295,14 @@ export function MemberLimitSheet({ memberId }: Readonly<{ memberId: string }>) {
 
   return (
     <MemberLimitForm
+      key={`${organizationId}:${memberId}:${period}`}
       memberId={memberId}
       organizationId={organizationId}
       member={member}
+      period={period}
+      includeByok={
+        requireSeats === true && orgWithMembers.data?.settings.include_byok_in_usage_limits === true
+      }
       canManageBilling={isMoneyRole(role)}
     />
   );

@@ -3694,15 +3694,21 @@
       "thresholdError": "Sartu 0 baino handiagoa den zenbateko bat."
     },
     "memberLimit": {
+      "guardrailDescription": "Muga hauek gastua kontrolatzen laguntzen dute, baina gainditu egin daitezke. Eskaera berriak abiaraz daitezke ezarritako muga bakoitzean gastatzeko zenbatekoa geratzen den bitartean. Abian diren eskaeren eta erabilera erregistratzeko atzerapenen ondorioz, gastuak muga bat gaindi dezake. Erabilera-aldiek UTC egutegiari jarraitzen diote.",
+      "trackedByokDescription": "Zure erakundeak BYOK kostu zenbatetsiak ere kontuan hartzen ditu, baina BYOK ezarpenetan kostuen jarraipena egiteko marka duten ereduetan soilik.",
       "limitLabel": "Muga (USD eguneko)",
+      "monthlyLimitLabel": "Muga (USD hileko)",
       "memberNotFound": "Ez da kidea aurkitu.",
       "noLimitPlaceholder": "Mugarik gabe",
       "permissionDenied": "Erakundearen jabeak edo administratzaileak soilik kudea ditzake erabilera-mugak.",
       "removeLimit": "Kendu muga",
       "title": "Eguneko erabilera-muga",
+      "monthlyTitle": "Hileko erabilera-muga",
+      "unavailable": "Erabilera-muga hau ez dago kide honentzat erabilgarri.",
       "blankError": "Sartu zenbateko bat edo sakatu beheko Kendu muga botoia.",
       "blankWithoutLimitError": "Sartu eguneroko muga bat 0 eta {{max}} artean.",
-      "rangeError": "Sartu 0 eta {{max}} arteko zenbateko bat."
+      "rangeError": "Sartu 0 eta {{max}} arteko zenbateko bat.",
+      "centPrecisionError": "Sartu zentimo baten zatirik gabeko zenbatekoa."
     },
     "members": {
       "changeRole": "Aldatu rola",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Oraindik ez dago kiderik",
       "invitedDate": "Gonbidapen-data: {{date}}",
       "limitPerDay": "{{amount}}/egun",
+      "limitPerMonth": "{{amount}}/hilabete",
       "manageA11y": "Kudeatu {{name}}",
       "manageInvitationA11y": "Kudeatu helbide honetarako gonbidapena: {{email}}",
       "removeMember": "Kendu kidea",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Baliogabetu gonbidapena",
       "revokeInvitationMessage": "Baliogabetu helbide honetara bidalitako gonbidapena: {{email}}?",
       "setDailyUsageLimit": "Ezarri eguneko erabilera-muga",
+      "setMonthlyUsageLimit": "Ezarri hileko erabilera-muga",
       "title": "Kideak",
       "roles": {
         "owner": "Jabea",

@@ -3762,15 +3762,21 @@
       "thresholdError": "Unesi iznos veći od 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Ova ograničenja služe za kontrolu potrošnje i mogu se premašiti. Novi zahtjevi mogu se pokrenuti sve dok u okviru svakog postavljenog ograničenja još ima sredstava. Zahtjevi u tijeku i kašnjenja u izvješćivanju o korištenju mogu dovesti do prekoračenja ograničenja potrošnje. Razdoblja potrošnje određuju se prema kalendaru u vremenskoj zoni UTC.",
+      "trackedByokDescription": "Tvoja organizacija uračunava i procijenjene troškove BYOK-a, ali samo za modele uz koje je u postavkama BYOK-a označeno praćenje troškova.",
       "limitLabel": "Ograničenje (USD dnevno)",
+      "monthlyLimitLabel": "Ograničenje (USD mjesečno)",
       "memberNotFound": "Član nije pronađen.",
       "noLimitPlaceholder": "Bez ograničenja",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može upravljati ograničenjima potrošnje.",
       "removeLimit": "Ukloni ograničenje",
       "title": "Dnevno ograničenje potrošnje",
+      "monthlyTitle": "Mjesečno ograničenje potrošnje",
+      "unavailable": "Ovo ograničenje potrošnje nije dostupno za ovog člana.",
       "blankError": "Unesi iznos ili ukloni ograničenje s pomoću gumba u nastavku.",
       "blankWithoutLimitError": "Unesi dnevno ograničenje između 0 i {{max}}.",
-      "rangeError": "Unesi iznos između 0 i {{max}}."
+      "rangeError": "Unesi iznos između 0 i {{max}}.",
+      "centPrecisionError": "Unesi iznos u cijelim centima."
     },
     "members": {
       "changeRole": "Promijeni ulogu",
@@ -3779,6 +3785,7 @@
       "emptyTitle": "Još nema članova",
       "invitedDate": "Pozvan {{date}}",
       "limitPerDay": "{{amount}}/dan",
+      "limitPerMonth": "{{amount}}/mjesec",
       "manageA11y": "Upravljaj članom: {{name}}",
       "manageInvitationA11y": "Upravljaj pozivnicom za {{email}}",
       "removeMember": "Ukloni člana",
@@ -3787,6 +3794,7 @@
       "revokeInvitation": "Opozovi pozivnicu",
       "revokeInvitationMessage": "Opozovati pozivnicu poslanu na {{email}}?",
       "setDailyUsageLimit": "Postavi dnevno ograničenje potrošnje",
+      "setMonthlyUsageLimit": "Postavi mjesečno ograničenje potrošnje",
       "title": "Članovi",
       "roles": {
         "owner": "Vlasnik",

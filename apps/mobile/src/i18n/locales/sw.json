@@ -3694,15 +3694,21 @@
       "thresholdError": "Weka kiasi kikubwa kuliko 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Vikomo hivi husaidia kudhibiti gharama, lakini vinaweza kuvukwa. Unaweza kuanza ombi jipya mradi bado kuna kiasi kilichosalia chini ya kila kikomo kilichowekwa. Gharama zinaweza kuzidi kikomo kutokana na maombi yanayoshughulikiwa au kuchelewa kuripoti matumizi. Vipindi vya matumizi hufuata kalenda kwa saa za UTC.",
+      "trackedByokDescription": "Shirika lako pia huhesabu makadirio ya gharama za BYOK, lakini kwa modeli zilizo na alama ya tiki ya ufuatiliaji wa gharama katika mipangilio ya BYOK pekee.",
       "limitLabel": "Kikomo (USD kwa siku)",
+      "monthlyLimitLabel": "Kikomo (USD kwa mwezi)",
       "memberNotFound": "Mwanachama hakupatikana.",
       "noLimitPlaceholder": "Hakuna kikomo",
       "permissionDenied": "Ni mmiliki au msimamizi wa shirika pekee anayeweza kusimamia vikomo vya matumizi.",
       "removeLimit": "Ondoa kikomo",
       "title": "Kikomo cha matumizi ya kila siku",
+      "monthlyTitle": "Kikomo cha matumizi ya kila mwezi",
+      "unavailable": "Kikomo hiki cha matumizi hakipatikani kwa mwanachama huyu.",
       "blankError": "Weka kiasi au uguse Ondoa kikomo hapa chini.",
       "blankWithoutLimitError": "Weka kikomo cha kila siku kati ya 0 na {{max}}.",
-      "rangeError": "Weka kiasi kati ya 0 na {{max}}."
+      "rangeError": "Weka kiasi kati ya 0 na {{max}}.",
+      "centPrecisionError": "Weka kiasi kisicho na sehemu ya senti."
     },
     "members": {
       "changeRole": "Badilisha jukumu",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Bado hakuna wanachama",
       "invitedDate": "Alialikwa {{date}}",
       "limitPerDay": "{{amount}}/siku",
+      "limitPerMonth": "{{amount}}/mwezi",
       "manageA11y": "Simamia {{name}}",
       "manageInvitationA11y": "Simamia mwaliko kwa {{email}}",
       "removeMember": "Ondoa mwanachama",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Batilisha mwaliko",
       "revokeInvitationMessage": "Ungependa kubatilisha mwaliko uliotumwa kwa {{email}}?",
       "setDailyUsageLimit": "Weka kikomo cha matumizi ya kila siku",
+      "setMonthlyUsageLimit": "Weka kikomo cha matumizi ya kila mwezi",
       "title": "Wanachama",
       "roles": {
         "owner": "Mmiliki",

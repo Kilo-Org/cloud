@@ -3698,15 +3698,21 @@
       "thresholdError": "Voer een bedrag groter dan 0 in."
     },
     "memberLimit": {
+      "guardrailDescription": "Deze limieten helpen de uitgaven te beheersen en zijn geen harde bovengrenzen. Nieuwe verzoeken kunnen worden gestart zolang er onder elke ingestelde limiet nog budget over is. Lopende verzoeken en vertraagde gebruiksrapportage kunnen ervoor zorgen dat de uitgaven een limiet overschrijden. Gebruiksperioden volgen de UTC-kalender.",
+      "trackedByokDescription": "Uw organisatie telt ook geschatte BYOK-kosten mee, maar alleen voor modellen met een vinkje voor kostenregistratie in de BYOK-instellingen.",
       "limitLabel": "Limiet (USD per dag)",
+      "monthlyLimitLabel": "Limiet (USD per maand)",
       "memberNotFound": "Het lid is niet gevonden.",
       "noLimitPlaceholder": "Geen limiet",
       "permissionDenied": "Alleen een eigenaar of beheerder van de organisatie kan gebruikslimieten beheren.",
       "removeLimit": "Limiet verwijderen",
       "title": "Dagelijkse gebruikslimiet",
+      "monthlyTitle": "Maandelijkse gebruikslimiet",
+      "unavailable": "Deze gebruikslimiet is niet beschikbaar voor dit lid.",
       "blankError": "Voer een bedrag in of tik hieronder op Limiet verwijderen.",
       "blankWithoutLimitError": "Voer een dagelijkse limiet tussen 0 en {{max}} in.",
-      "rangeError": "Voer een bedrag tussen 0 en {{max}} in."
+      "rangeError": "Voer een bedrag tussen 0 en {{max}} in.",
+      "centPrecisionError": "Voer een bedrag in hele centen in."
     },
     "members": {
       "changeRole": "Rol wijzigen",
@@ -3715,6 +3721,7 @@
       "emptyTitle": "Nog geen leden",
       "invitedDate": "Uitgenodigd op {{date}}",
       "limitPerDay": "{{amount}}/dag",
+      "limitPerMonth": "{{amount}}/maand",
       "manageA11y": "{{name}} beheren",
       "manageInvitationA11y": "Uitnodiging voor {{email}} beheren",
       "removeMember": "Lid verwijderen",
@@ -3723,6 +3730,7 @@
       "revokeInvitation": "Uitnodiging intrekken",
       "revokeInvitationMessage": "Wil je de uitnodiging aan {{email}} intrekken?",
       "setDailyUsageLimit": "Dagelijkse gebruikslimiet instellen",
+      "setMonthlyUsageLimit": "Maandelijkse gebruikslimiet instellen",
       "title": "Leden",
       "roles": {
         "owner": "Eigenaar",

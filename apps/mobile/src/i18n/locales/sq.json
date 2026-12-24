@@ -3694,15 +3694,21 @@
       "thresholdError": "Shkruaj një shumë më të madhe se 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Këta kufij ndihmojnë për të kontrolluar shpenzimet, por mund të tejkalohen. Kërkesat e reja mund të nisin për sa kohë që mbetet një shumë pozitive për secilin kufi të caktuar. Kërkesat në përpunim dhe raportimi i vonuar i përdorimit mund të bëjnë që shpenzimet ta kalojnë një kufi. Periudhat e përdorimit ndjekin kalendarin sipas UTC.",
+      "trackedByokDescription": "Organizata jote llogarit edhe kostot e vlerësuara të BYOK, por vetëm për modelet që kanë shenjën e ndjekjes së kostove te cilësimet e BYOK.",
       "limitLabel": "Kufiri (USD në ditë)",
+      "monthlyLimitLabel": "Kufiri (USD në muaj)",
       "memberNotFound": "Anëtari nuk u gjet.",
       "noLimitPlaceholder": "Pa kufi",
       "permissionDenied": "Vetëm pronari ose administratori i organizatës mund të menaxhojë kufijtë e përdorimit.",
       "removeLimit": "Hiq kufirin",
       "title": "Kufiri ditor i përdorimit",
+      "monthlyTitle": "Kufiri mujor i përdorimit",
+      "unavailable": "Ky kufi përdorimi nuk është i disponueshëm për këtë anëtar.",
       "blankError": "Shkruaj një shumë ose përdor «Hiq kufirin» më poshtë.",
       "blankWithoutLimitError": "Shkruaj një kufi ditor midis 0 dhe {{max}}.",
-      "rangeError": "Shkruaj një shumë midis 0 dhe {{max}}."
+      "rangeError": "Shkruaj një shumë midis 0 dhe {{max}}.",
+      "centPrecisionError": "Shkruaj një shumë në centë të plotë."
     },
     "members": {
       "changeRole": "Ndrysho rolin",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Ende nuk ka anëtarë",
       "invitedDate": "Ftuar më {{date}}",
       "limitPerDay": "{{amount}}/ditë",
+      "limitPerMonth": "{{amount}}/muaj",
       "manageA11y": "Menaxho {{name}}",
       "manageInvitationA11y": "Menaxho ftesën për {{email}}",
       "removeMember": "Hiq anëtarin",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Tërhiq ftesën",
       "revokeInvitationMessage": "Të tërhiqet ftesa e dërguar te {{email}}?",
       "setDailyUsageLimit": "Cakto kufirin ditor të përdorimit",
+      "setMonthlyUsageLimit": "Cakto kufirin mujor të përdorimit",
       "title": "Anëtarët",
       "roles": {
         "owner": "Pronar",

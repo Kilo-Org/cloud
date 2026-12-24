@@ -27,6 +27,7 @@ import {
   accountBalanceMicrodollars,
   createEmailDomainBlacklistCache,
   organizationMemberBalance,
+  memberSpendSettings,
   requestOrganizationId,
 } from '@kilocode/worker-utils/account-access';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -177,6 +178,9 @@ type CallerOrganizationRow = CallerUserRow & {
   organization_total_microdollars_acquired: number | null;
   organization_microdollars_used: number | null;
   organization_require_seats: boolean | null;
+  settings: typeof organizations.$inferSelect.settings;
+  byok_microdollar_usage: number | null;
+  monthly_byok_microdollar_usage: number | null;
   organization_domains: string[];
   parent_id: string | null;
   parent_deleted_at: string | null;
@@ -222,6 +226,9 @@ async function loadCallerOrganizationRow(
       organization_total_microdollars_acquired: organizations.total_microdollars_acquired,
       organization_microdollars_used: organizations.microdollars_used,
       organization_require_seats: organizations.require_seats,
+      settings: memberSpendSettings,
+      byok_microdollar_usage: organization_user_usage.byok_microdollar_usage,
+      monthly_byok_microdollar_usage: monthlyUserUsage.byok_microdollar_usage,
       organization_domains: organizationSsoDomainsSql(organizations.id),
       parent_id: parentOrganizationsTable.id,
       parent_deleted_at: parentOrganizationsTable.deleted_at,
@@ -323,6 +330,9 @@ function organizationMemberBalanceMicrodollars(row: CallerOrganizationRow): numb
     return 0;
   }
   return organizationMemberBalance({
+    settings: row.settings,
+    byok_microdollar_usage: row.byok_microdollar_usage,
+    monthly_byok_microdollar_usage: row.monthly_byok_microdollar_usage,
     microdollar_limit: row.microdollar_limit,
     microdollar_usage: row.microdollar_usage,
     monthly_microdollar_limit: row.monthly_microdollar_limit,

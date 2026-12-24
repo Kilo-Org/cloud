@@ -29,8 +29,10 @@ const query = vi.hoisted(() => ({
           name?: string | null;
           email?: string | null;
           dailyUsageLimitUsd?: number | null;
+          monthlyUsageLimitUsd?: number | null;
         }[];
-        settings: object;
+        require_seats?: boolean;
+        settings: { enable_usage_limits?: boolean; include_byok_in_usage_limits?: boolean };
       }
     | undefined,
   isLoading: false,
@@ -245,7 +247,22 @@ describe('MemberLimitSheet role gate', () => {
   );
 });
 
-async function mountLimitForm(dailyUsageLimitUsd: number | null) {
+async function mountLimitForm(
+  dailyUsageLimitUsd: number | null,
+  {
+    period = 'daily',
+    monthlyUsageLimitUsd,
+    requireSeats = true,
+    enabled = true,
+    includeByok = false,
+  }: {
+    period?: 'daily' | 'monthly';
+    monthlyUsageLimitUsd?: number | null;
+    requireSeats?: boolean;
+    enabled?: boolean;
+    includeByok?: boolean;
+  } = {}
+) {
   query.data = {
     members: [
       {
@@ -254,12 +271,14 @@ async function mountLimitForm(dailyUsageLimitUsd: number | null) {
         name: 'Dana Member',
         email: 'dana@example.com',
         dailyUsageLimitUsd,
+        monthlyUsageLimitUsd,
       },
     ],
-    settings: {},
+    require_seats: requireSeats,
+    settings: { enable_usage_limits: enabled, include_byok_in_usage_limits: includeByok },
   };
   const mounted = await renderWithProviders(
-    createElement(MemberLimitSheet, { memberId: 'member-1' })
+    createElement(MemberLimitSheet, { memberId: 'member-1', period })
   );
   return mounted;
 }
@@ -278,7 +297,7 @@ function saveButton(renderer: TestRenderer.ReactTestRenderer): Record<string, un
   // Save moved into the shared header, so the control's unavailable state is
   // the header's own `doneDisabled`.
   const header = renderer.root.find(node => String(node.type) === 'SheetHeader');
-  return { disabled: propsOf(header).doneDisabled };
+  return { disabled: propsOf(header).doneDisabled, onPress: propsOf(header).onDone };
 }
 
 const rangeMessage = i18n.t('organization.memberLimit.rangeError', {
@@ -362,6 +381,16 @@ describe('MemberLimitSheet pending membership read', () => {
 });
 
 describe('MemberLimitSheet validation', () => {
+  it('preserves a legacy sub-cent amount in the editor and explains why it cannot be saved', async () => {
+    const { renderer, unmount } = await mountLimitForm(12.000001, { monthlyUsageLimitUsd: 50 });
+
+    expect(formField(renderer).defaultValue).toBe('12.000001');
+    expect(formField(renderer).error).toBe(i18n.t('organization.memberLimit.centPrecisionError'));
+    expect(saveButton(renderer).disabled).toBe(true);
+    expect(updateMember.mutate).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('shows the range error on an above-maximum amount and keeps save disabled', async () => {
     const { renderer, unmount } = await mountLimitForm(1200);
 
@@ -421,6 +450,72 @@ describe('MemberLimitSheet validation', () => {
 
     expect(formField(renderer).error).toBe(blankWithoutLimitMessage);
     expect(saveButton(renderer).disabled).toBe(true);
+    unmount();
+  });
+});
+
+describe('MemberLimitSheet monthly guardrail', () => {
+  it('saves a monthly amount in cents without modifying the daily limit', async () => {
+    const { renderer, unmount } = await mountLimitForm(1200, {
+      period: 'monthly',
+      monthlyUsageLimitUsd: 12_500.25,
+    });
+    expect(formField(renderer).label).toBe(i18n.t('organization.memberLimit.monthlyLimitLabel'));
+    expect(formField(renderer).defaultValue).toBe('12500.25');
+
+    act(() => {
+      (formField(renderer).onChangeText as (value: string) => void)('99999.99');
+    });
+    expect(saveButton(renderer).disabled).toBe(false);
+    act(() => {
+      (saveButton(renderer).onPress as () => void)();
+    });
+    expect(updateMember.mutate).toHaveBeenCalledExactlyOnceWith(
+      { memberId: 'member-1', monthlyUsageLimitUsd: 99_999.99 },
+      expect.objectContaining({ onSuccess: expect.any(Function) })
+    );
+    unmount();
+  });
+
+  it('removes only the selected monthly limit', async () => {
+    const { renderer, unmount } = await mountLimitForm(1200, {
+      period: 'monthly',
+      monthlyUsageLimitUsd: 0,
+    });
+    const remove = renderer.root.find(node => String(node.type) === 'Button');
+    act(() => {
+      (propsOf(remove).onPress as () => void)();
+    });
+    expect(updateMember.mutate).toHaveBeenCalledExactlyOnceWith(
+      { memberId: 'member-1', monthlyUsageLimitUsd: null },
+      expect.objectContaining({ onSuccess: expect.any(Function) })
+    );
+    unmount();
+  });
+
+  it.each([{ requireSeats: false }, { enabled: false }])(
+    'withholds the monthly editor on a deep link when unavailable (%j)',
+    async options => {
+      const { renderer, unmount } = await mountLimitForm(1200, { period: 'monthly', ...options });
+      expect(renderer.root.findAll(node => String(node.type) === 'FormField')).toHaveLength(0);
+      expect(updateMember.mutate).not.toHaveBeenCalled();
+      unmount();
+    }
+  );
+
+  it.each([false, true])('describes BYOK counting only when enabled (%s)', async includeByok => {
+    const { renderer, unmount } = await mountLimitForm(1200, { period: 'monthly', includeByok });
+    const texts = renderer.root
+      .findAll(node => String(node.type) === 'Text')
+      .map(node => propsOf(node));
+    expect(texts.map(text => text.children)).toContain(
+      i18n.t('organization.memberLimit.guardrailDescription')
+    );
+    expect(
+      texts.some(
+        text => text.children === i18n.t('organization.memberLimit.trackedByokDescription')
+      )
+    ).toBe(includeByok);
     unmount();
   });
 });

@@ -3694,15 +3694,21 @@
       "thresholdError": "Adj meg 0-nál nagyobb összeget."
     },
     "memberLimit": {
+      "guardrailDescription": "Ezek a korlátok a költés szabályozását segítik, és túlléphetők. Új kérés akkor indulhat, ha minden beállított korlát alatt maradt felhasználható keret. A folyamatban lévő kérések és a használati adatok késedelmes jelentése miatt a költés meghaladhatja a korlátot. A használati időszakok az UTC szerinti naptárhoz igazodnak.",
+      "trackedByokDescription": "A szervezeted a becsült BYOK-költségeket is beleszámítja, de csak azoknál a modelleknél, amelyeknél a BYOK-beállításokban pipa jelzi a költségkövetést.",
       "limitLabel": "Korlát (USD naponta)",
+      "monthlyLimitLabel": "Korlát (USD havonta)",
       "memberNotFound": "A tag nem található.",
       "noLimitPlaceholder": "Nincs korlát",
       "permissionDenied": "A használati korlátokat csak a szervezet tulajdonosa vagy adminisztrátora kezelheti.",
       "removeLimit": "Korlát eltávolítása",
       "title": "Napi használati korlát",
+      "monthlyTitle": "Havi használati korlát",
+      "unavailable": "Ez a használati korlát ennél a tagnál nem érhető el.",
       "blankError": "Adj meg egy összeget, vagy koppints az alábbi Korlát eltávolítása gombra.",
       "blankWithoutLimitError": "Adj meg egy napi korlátot 0 és {{max}} között.",
-      "rangeError": "Adj meg 0 és {{max}} közötti összeget."
+      "rangeError": "Adj meg 0 és {{max}} közötti összeget.",
+      "centPrecisionError": "Az összeget egész centekben add meg."
     },
     "members": {
       "changeRole": "Szerepkör módosítása",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Még nincs tag",
       "invitedDate": "Meghívva: {{date}}",
       "limitPerDay": "{{amount}}/nap",
+      "limitPerMonth": "{{amount}}/hó",
       "manageA11y": "{{name}} kezelése",
       "manageInvitationA11y": "Meghívó kezelése: {{email}}",
       "removeMember": "Tag eltávolítása",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Meghívó visszavonása",
       "revokeInvitationMessage": "Visszavonod az erre a címre küldött meghívót: {{email}}?",
       "setDailyUsageLimit": "Napi használati korlát beállítása",
+      "setMonthlyUsageLimit": "Havi használati korlát beállítása",
       "title": "Tagok",
       "roles": {
         "owner": "Tulajdonos",

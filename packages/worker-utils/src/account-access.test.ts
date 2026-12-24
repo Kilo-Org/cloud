@@ -15,7 +15,7 @@ import {
   requestOrganizationId,
 } from './account-access';
 
-const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000 };
+const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000, settings: {} };
 
 describe('account access rules', () => {
   it('lets a signed organization claim win over the mutable header', () => {
@@ -24,17 +24,76 @@ describe('account access rules', () => {
     expect(requestOrganizationId(undefined, null)).toBeUndefined();
   });
 
-  it('ignores member limits for seat-based organizations and unlimited members', () => {
-    const limited = { microdollar_limit: 500, microdollar_usage: 500 };
-    expect(organizationMemberBalance({ ...organization, ...limited, require_seats: true })).toEqual(
-      { balanceMicrodollars: 4_000, limitedByUserAllowance: false }
+  it.each([
+    { require_seats: true, settings: {}, enforced: false },
+    { require_seats: true, settings: { enable_usage_limits: false }, enforced: false },
+    { require_seats: true, settings: { enable_usage_limits: true }, enforced: true },
+    { require_seats: false, settings: { enable_usage_limits: false }, enforced: true },
+  ])('applies the human daily limit policy: %j', ({ require_seats, settings, enforced }) => {
+    const member = {
+      ...organization,
+      require_seats,
+      settings,
+      is_bot: false,
+      microdollar_limit: 500,
+      microdollar_usage: 300,
+      monthly_microdollar_limit: null,
+    };
+    expect(organizationMemberBalance(member)).toEqual({
+      balanceMicrodollars: enforced ? 200 : 4_000,
+      limitedByUserAllowance: false,
+    });
+    expect(organizationMemberBalance({ ...member, microdollar_usage: 500 })).toEqual({
+      balanceMicrodollars: enforced ? 0 : 4_000,
+      limitedByUserAllowance: enforced,
+    });
+  });
+
+  it('applies the tightest UTC period and only includes recorded estimates when opted in', () => {
+    const member = {
+      ...organization,
+      require_seats: true,
+      is_bot: false,
+      settings: { enable_usage_limits: true, include_byok_in_usage_limits: true },
+      microdollar_limit: 500,
+      microdollar_usage: 100,
+      byok_microdollar_usage: 50,
+      monthly_microdollar_limit: 1000,
+      monthly_microdollar_usage: 800,
+      monthly_byok_microdollar_usage: 210,
+    };
+    expect(organizationMemberBalance(member)).toEqual({
+      balanceMicrodollars: -10,
+      limitedByUserAllowance: true,
+    });
+    expect(
+      organizationMemberBalance({ ...member, microdollar_limit: null }).limitedByUserAllowance
+    ).toBe(true);
+    expect(
+      organizationMemberBalance({ ...member, monthly_microdollar_limit: null }).balanceMicrodollars
+    ).toBe(350);
+    expect(
+      organizationMemberBalance({ ...member, settings: { enable_usage_limits: true } })
+        .balanceMicrodollars
+    ).toBe(200);
+    expect(organizationMemberBalance({ ...member, is_bot: true }).balanceMicrodollars).toBe(200);
+    expect(
+      organizationMemberBalance({ ...member, settings: { include_byok_in_usage_limits: true } })
+        .balanceMicrodollars
+    ).toBe(4000);
+    expect(organizationMemberBalance({ ...member, require_seats: false }).balanceMicrodollars).toBe(
+      400
     );
+  });
+
+  it('leaves a human with no limits unrestricted even when seat-based limits are on', () => {
     expect(
       organizationMemberBalance({
         ...organization,
         microdollar_limit: null,
         microdollar_usage: null,
-        require_seats: false,
+        require_seats: true,
+        settings: { enable_usage_limits: true },
       })
     ).toEqual({ balanceMicrodollars: 4_000, limitedByUserAllowance: false });
   });
@@ -71,6 +130,7 @@ describe('account access rules', () => {
       organizationMemberBalance({
         ...organization,
         require_seats: true,
+        settings: { enable_usage_limits: false },
         is_bot: true,
         microdollar_limit: 1_500,
         microdollar_usage: 500,

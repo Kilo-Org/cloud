@@ -389,7 +389,7 @@ export async function handleUsageEndpointRequest<Body>(
       user: caller.user,
       organizationId,
       account,
-      exempt: usageContext.is_free || !!userByok,
+      funding: usageContext.is_free ? 'exempt' : userByok ? 'tracked-byok' : 'credits',
       organizationBot: caller.botId !== undefined && isOrganizationBot(caller.botId),
     });
     if (creditsBlocked) return await creditsBlocked();

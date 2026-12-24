@@ -3766,15 +3766,21 @@
       "thresholdError": "Saisissez un montant supérieur à 0"
     },
     "memberLimit": {
+      "guardrailDescription": "Ces limites servent à encadrer les dépenses, mais elles peuvent être dépassées. De nouvelles requêtes peuvent démarrer tant qu'il reste un montant disponible pour chaque limite définie. Les requêtes en cours et les délais de remontée des données d'utilisation peuvent entraîner un dépassement. Les périodes d'utilisation suivent le calendrier en UTC.",
+      "trackedByokDescription": "Votre organisation prend aussi en compte les coûts BYOK estimés, uniquement pour les modèles dont la case de suivi des coûts est cochée dans les paramètres BYOK.",
       "limitLabel": "Limite (USD par jour)",
+      "monthlyLimitLabel": "Limite (USD par mois)",
       "memberNotFound": "Ce membre est introuvable",
       "noLimitPlaceholder": "Aucune limite",
       "permissionDenied": "Seul un propriétaire ou un administrateur de l'organisation peut gérer les limites d'utilisation.",
       "removeLimit": "Supprimer la limite",
       "title": "Limite d'utilisation quotidienne",
+      "monthlyTitle": "Limite d'utilisation mensuelle",
+      "unavailable": "Cette limite d'utilisation n'est pas disponible pour ce membre.",
       "blankError": "Saisissez un montant ou touchez Supprimer la limite ci-dessous",
       "blankWithoutLimitError": "Saisissez une limite quotidienne comprise entre 0 et {{max}}",
-      "rangeError": "Saisissez un montant compris entre 0 et {{max}}"
+      "rangeError": "Saisissez un montant compris entre 0 et {{max}}",
+      "centPrecisionError": "Saisissez un montant sans fraction de centime."
     },
     "members": {
       "changeRole": "Changer le rôle",
@@ -3783,6 +3789,7 @@
       "emptyTitle": "Aucun membre pour le moment",
       "invitedDate": "Invité le {{date}}",
       "limitPerDay": "{{amount}}/jour",
+      "limitPerMonth": "{{amount}}/mois",
       "manageA11y": "Gérer {{name}}",
       "manageInvitationA11y": "Gérer l'invitation pour {{email}}",
       "removeMember": "Retirer le membre",
@@ -3791,6 +3798,7 @@
       "revokeInvitation": "Révoquer l'invitation",
       "revokeInvitationMessage": "Révoquer l'invitation envoyée à {{email}} ?",
       "setDailyUsageLimit": "Définir la limite d'utilisation quotidienne",
+      "setMonthlyUsageLimit": "Définir la limite d'utilisation mensuelle",
       "title": "Membres",
       "roles": {
         "owner": "Propriétaire",

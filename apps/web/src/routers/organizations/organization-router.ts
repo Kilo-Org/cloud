@@ -508,9 +508,9 @@ export const organizationsRouter = createTRPCRouter({
       // - organization.stripe_customer_id (payment identifier; rendered only in
       //   the admin dashboard, OrganizationInfoCard.tsx).
       // - invited member inviteToken/inviteUrl (the accept-invite secret).
-      // - member currentDailyUsageUsd (no member-role consumer).
+      // - member currentDailyUsageUsd/currentMonthlyUsageUsd (admin usage data).
       //
-      // Compatibility: inviteId, dailyUsageLimitUsd, emailStatus, and
+      // Compatibility: inviteId, spending limits, emailStatus, and
       // childOrganizationMemberships are kept for member-facing consumers
       // (OrganizationMembersCard, mobile members screen); remove when those
       // consumers migrate to organizations.members.listPublic.
@@ -537,16 +537,17 @@ export const organizationsRouter = createTRPCRouter({
       if (callerRole === 'member' || opts.ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE) {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;
         const memberPayload = membersWithChildOrganizations.map(member => {
-          if (member.status === 'active') {
-            const { currentDailyUsageUsd: _currentDailyUsageUsd, ...activeMember } = member;
-            return activeMember;
-          }
+          const {
+            currentDailyUsageUsd: _currentDailyUsageUsd,
+            currentMonthlyUsageUsd: _currentMonthlyUsageUsd,
+            ...memberWithoutUsage
+          } = member;
+          if (memberWithoutUsage.status === 'active') return memberWithoutUsage;
           const {
             inviteToken: _inviteToken,
             inviteUrl: _inviteUrl,
-            currentDailyUsageUsd: _currentDailyUsageUsd,
             ...invitedMember
-          } = member;
+          } = memberWithoutUsage;
           return invitedMember;
         });
 

@@ -619,7 +619,7 @@ export async function handleLlmProxyRequest(
     organizationGroupPolicyPromise,
     managedRoutesOnly: Boolean(benchmark),
     isolated,
-    // Only a benchmark call may rotate: an ordinary request keeps its generic 402.
+    // Only a benchmark call may rotate to another payer.
     markPayerRefusal: benchmark
       ? (reason: 'payment_refused' | 'payer_unavailable') => benchmarkRefusalResponse(reason, false)
       : undefined,

@@ -3694,15 +3694,21 @@
       "thresholdError": "Voer 'n bedrag groter as 0 in."
     },
     "memberLimit": {
+      "guardrailDescription": "Hierdie perke help om besteding te beheer, maar stel nie vaste plafonne nie. Nuwe versoeke kan begin solank daar by elke ingestelde perk nog 'n bedrag beskikbaar is. Versoeke wat reeds aan die gang is en vertragings in gebruiksverslae kan veroorsaak dat besteding 'n perk oorskry. Gebruikstydperke volg die UTC-kalender.",
+      "trackedByokDescription": "Jou organisasie tel ook geraamde BYOK-koste mee, maar net vir modelle waarvan die koste-opsporing in die BYOK-instellings afgemerk is.",
       "limitLabel": "Perk (USD per dag)",
+      "monthlyLimitLabel": "Perk (USD per maand)",
       "memberNotFound": "Die lid kon nie gevind word nie.",
       "noLimitPlaceholder": "Geen perk nie",
       "permissionDenied": "Slegs 'n eienaar of administrateur van die organisasie kan gebruiksperke bestuur.",
       "removeLimit": "Verwyder perk",
       "title": "Daaglikse gebruiksperk",
+      "monthlyTitle": "Maandelikse gebruiksperk",
+      "unavailable": "Dié gebruiksperk is nie vir hierdie lid beskikbaar nie.",
       "blankError": "Voer 'n bedrag in of tik hieronder op Verwyder perk.",
       "blankWithoutLimitError": "Voer 'n daaglikse perk tussen 0 en {{max}} in.",
-      "rangeError": "Voer 'n bedrag tussen 0 en {{max}} in."
+      "rangeError": "Voer 'n bedrag tussen 0 en {{max}} in.",
+      "centPrecisionError": "Voer 'n bedrag in sonder breukdele van 'n sent."
     },
     "members": {
       "changeRole": "Verander rol",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Nog geen lede nie",
       "invitedDate": "Genooi op {{date}}",
       "limitPerDay": "{{amount}}/dag",
+      "limitPerMonth": "{{amount}}/maand",
       "manageA11y": "Bestuur {{name}}",
       "manageInvitationA11y": "Bestuur uitnodiging vir {{email}}",
       "removeMember": "Verwyder lid",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Herroep uitnodiging",
       "revokeInvitationMessage": "Wil jy die uitnodiging wat na {{email}} gestuur is, herroep?",
       "setDailyUsageLimit": "Stel daaglikse gebruiksperk in",
+      "setMonthlyUsageLimit": "Stel maandelikse gebruiksperk in",
       "title": "Lede",
       "roles": {
         "owner": "Eienaar",

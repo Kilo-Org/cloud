@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { memberSpendLimitsEnabled } from '@kilocode/app-shared/organizations';
 import {
   blacklisted_domains,
   credit_transactions,
@@ -218,6 +219,8 @@ export type OrganizationMemberBalanceRow = Pick<
   OrganizationPayerFamily & {
     microdollar_limit: number | null;
     microdollar_usage: number | null;
+    byok_microdollar_usage?: number | null;
+    monthly_byok_microdollar_usage?: number | null;
     monthly_microdollar_limit?: number | null;
     monthly_microdollar_usage?: number | null;
     is_bot?: boolean;
@@ -226,7 +229,7 @@ export type OrganizationMemberBalanceRow = Pick<
 /**
  * The fields a balance display reads: the organization's own ledger totals, its next credit
  * expiry, the seat rule, the caller's bot status, and the caller's daily/monthly allowance
- * facts. It carries no payer-family or organization configuration fields.
+ * facts. Only the two guardrail settings are needed, not the full configuration.
  */
 export type OrganizationMemberDisplayBalanceRow = Pick<
   Organization,
@@ -239,10 +242,22 @@ export type OrganizationMemberDisplayBalanceRow = Pick<
   microdollar_usage: number | null;
   monthly_microdollar_limit: number | null;
   monthly_microdollar_usage: number | null;
+  byok_microdollar_usage: number | null;
+  monthly_byok_microdollar_usage: number | null;
+  settings: Organization['settings'];
   is_bot: boolean;
 };
 
+// Keep the full settings JSON out of display and routing reads.
+export const memberSpendSettings = sql<Organization['settings']>`jsonb_build_object(
+  'enable_usage_limits', ${organizations.settings} @> '{"enable_usage_limits":true}'::jsonb,
+  'include_byok_in_usage_limits', ${organizations.settings} @> '{"include_byok_in_usage_limits":true}'::jsonb
+)`;
+
 const memberDisplayBalanceSelection = {
+  settings: memberSpendSettings,
+  byok_microdollar_usage: organization_user_usage.byok_microdollar_usage,
+  monthly_byok_microdollar_usage: monthlyUserUsage.byok_microdollar_usage,
   microdollar_limit: organization_user_limits.microdollar_limit,
   microdollar_usage: organization_user_usage.microdollar_usage,
   monthly_microdollar_limit: monthlyUserLimits.microdollar_limit,
@@ -371,33 +386,50 @@ export type OrganizationMemberBalance = {
   limitedByUserAllowance: boolean;
 };
 
-// Seat-based organizations ignore member limits for human members, but enforce daily and monthly
-// caps for bot users (service accounts). Otherwise a caller spends the smallest of any active
-// remaining allowances and the organization balance; values can be negative.
+// Moving an organization off seats can leave both saved settings in place.
+export function memberLimitIncludesByok(
+  row: Pick<OrganizationMemberBalanceRow, 'is_bot' | 'require_seats' | 'settings'>
+) {
+  return !row.is_bot && row.require_seats && row.settings?.include_byok_in_usage_limits === true;
+}
+
+// Seat-based organizations opt into human limits. Other organizations keep their daily policy.
+// Bots always use both limits, without estimates. Remaining allowances can be negative.
 export function organizationMemberBalance(
   row: Pick<
     OrganizationMemberBalanceRow,
     | 'microdollar_limit'
     | 'microdollar_usage'
+    | 'byok_microdollar_usage'
+    | 'monthly_byok_microdollar_usage'
+    | 'monthly_microdollar_limit'
+    | 'monthly_microdollar_usage'
+    | 'is_bot'
     | 'require_seats'
+    | 'settings'
     | 'total_microdollars_acquired'
     | 'microdollars_used'
-  > & {
-    monthly_microdollar_limit?: number | null;
-    monthly_microdollar_usage?: number | null;
-    is_bot?: boolean;
-  }
+  >
 ): OrganizationMemberBalance {
   const organizationBalance = accountBalanceMicrodollars(row);
-  if (row.require_seats && !row.is_bot) {
+  if (
+    !row.is_bot &&
+    !memberSpendLimitsEnabled(row.require_seats, row.settings?.enable_usage_limits)
+  ) {
     return { balanceMicrodollars: organizationBalance, limitedByUserAllowance: false };
   }
   const activeAllowances: number[] = [];
+  const includeByok = memberLimitIncludesByok(row);
   if (row.microdollar_limit != null) {
-    activeAllowances.push(row.microdollar_limit - (row.microdollar_usage ?? 0));
+    const used =
+      (row.microdollar_usage ?? 0) + (includeByok ? (row.byok_microdollar_usage ?? 0) : 0);
+    activeAllowances.push(row.microdollar_limit - used);
   }
-  if (row.is_bot && row.monthly_microdollar_limit != null) {
-    activeAllowances.push(row.monthly_microdollar_limit - (row.monthly_microdollar_usage ?? 0));
+  if ((row.is_bot || row.require_seats) && row.monthly_microdollar_limit != null) {
+    const used =
+      (row.monthly_microdollar_usage ?? 0) +
+      (includeByok ? (row.monthly_byok_microdollar_usage ?? 0) : 0);
+    activeAllowances.push(row.monthly_microdollar_limit - used);
   }
   if (activeAllowances.length === 0) {
     return { balanceMicrodollars: organizationBalance, limitedByUserAllowance: false };

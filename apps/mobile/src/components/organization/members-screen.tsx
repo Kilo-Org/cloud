@@ -1,6 +1,7 @@
 import {
   canManageOrganization,
   canManageOrganizationOwners,
+  memberSpendLimitsEnabled,
 } from '@kilocode/app-shared/organizations';
 import { FlashList } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
@@ -127,7 +128,10 @@ export function OrganizationMembersScreen() {
   // invariant low-balance-alert-screen states for the same read).
   const isMembersPending = orgWithMembers.isPending;
   const isError = orgWithMembers.isError && !orgWithMembers.data;
-  const enableUsageLimits = orgWithMembers.data?.settings.enable_usage_limits !== false;
+  const enableUsageLimits = memberSpendLimitsEnabled(
+    orgWithMembers.data?.require_seats ?? true,
+    orgWithMembers.data?.settings.enable_usage_limits
+  );
   // Web's member card only pairs spend with the limit for a sales-demo
   // organization, so the row takes the same flag rather than deciding itself.
   const isSalesDemo = orgWithMembers.data?.settings.is_sales_demo === true;
@@ -199,7 +203,8 @@ export function OrganizationMembersScreen() {
               canManageLimit={canManageRow && item.member.id !== currentUserId}
               canManageBilling={isMoneyRole(role)}
               callerRole={role}
-              enableUsageLimits={enableUsageLimits}
+              enableUsageLimits={enableUsageLimits && item.member.role !== 'billing_manager'}
+              enableMonthlyUsageLimits={orgWithMembers.data?.require_seats === true}
               isSalesDemo={isSalesDemo}
               organizationId={organizationId}
               removalFailure={readRemovalFailure(removals.snapshot, item.member.id)}

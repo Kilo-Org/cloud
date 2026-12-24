@@ -93,6 +93,27 @@ function validRequest() {
 }
 
 describe('UsageRecordRequestSchema', () => {
+  test('preserves BYOK guardrail eligibility on the wire without changing the charge', () => {
+    const request = validRequest();
+    const record = UsageRecordRequestSchema.parse({
+      ...request,
+      core: { ...request.core, cost: 0 },
+      metadata: {
+        ...request.metadata,
+        is_user_byok: true,
+        byok_cost_tracked: true,
+        market_cost: 725,
+      },
+    });
+    expect(
+      UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(toUsageRecordWireBody(record))))
+    ).toMatchObject({
+      core: { cost: 0 },
+      metadata: { byok_cost_tracked: true, market_cost: 725 },
+    });
+    expect(UsageRecordRequestSchema.parse(request).metadata.byok_cost_tracked).toBeUndefined();
+  });
+
   test('optional future routing codes do not reject or change the billing record', () => {
     const original = validRequest();
     const parsed = UsageRecordRequestSchema.parse({

@@ -16,6 +16,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import {
+  memberSpendLimitsEnabled,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
@@ -254,6 +255,13 @@ const EffectiveSsoPolicySchema = z.discriminatedUnion('status', [
   }),
 ]);
 
+const SubOrganizationUserLimitSchema = PersonSchema.extend({
+  role: OrganizationRoleSchema,
+  limitMicrodollars: z.number().int().nonnegative(),
+  enforcedForRole: z.boolean(),
+  enforcedForSeatMode: z.boolean(),
+});
+
 const SubOrganizationPermissionsOutputSchema = z.object({
   children: z.array(
     z.object({
@@ -270,14 +278,8 @@ const SubOrganizationPermissionsOutputSchema = z.object({
         projectsUiEnabled: z.boolean().nullable(),
         dataCollection: z.enum(['allow', 'deny']).nullable(),
       }),
-      dailyUserLimits: z.array(
-        PersonSchema.extend({
-          role: OrganizationRoleSchema,
-          limitMicrodollars: z.number().int().nonnegative(),
-          enforcedForRole: z.boolean(),
-          enforcedForSeatMode: z.boolean(),
-        })
-      ),
+      dailyUserLimits: z.array(SubOrganizationUserLimitSchema),
+      monthlyUserLimits: z.array(SubOrganizationUserLimitSchema),
     })
   ),
   inheritedAccess: z.object({
@@ -1123,15 +1125,16 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
         role: (typeof organization_memberships.$inferSelect)['role'];
         count: number;
       };
-      type ChildDailyLimitRow = {
+      type ChildUserLimitRow = {
         organizationId: string;
         kiloUserId: string;
         name: string;
         email: string;
         role: (typeof organization_memberships.$inferSelect)['role'];
-        limitMicrodollars: number | null;
+        limitMicrodollars: number;
+        limitType: (typeof organization_user_limits.$inferSelect)['limit_type'];
       };
-      const [inheritedRows, childRoleCountRows, childDailyLimitRows, ssoPolicies, childDomainRows] =
+      const [inheritedRows, childRoleCountRows, childUserLimitRows, ssoPolicies, childDomainRows] =
         await Promise.all([
           db
             .select({
@@ -1178,6 +1181,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
                   email: kilocode_users.google_user_email,
                   role: organization_memberships.role,
                   limitMicrodollars: organization_user_limits.microdollar_limit,
+                  limitType: organization_user_limits.limit_type,
                 })
                 .from(organization_user_limits)
                 .innerJoin(
@@ -1197,11 +1201,10 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
                 .where(
                   and(
                     inArray(organization_user_limits.organization_id, childIds),
-                    eq(organization_user_limits.limit_type, 'daily'),
                     eq(kilocode_users.is_bot, false)
                   )
                 )
-            : Promise.resolve([] as ChildDailyLimitRow[]),
+            : Promise.resolve([] as ChildUserLimitRow[]),
           resolveEffectiveOrganizationSsoPolicies(childIds),
           childIds.length > 0
             ? db
@@ -1215,7 +1218,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             : Promise.resolve([] as { organizationId: string; domain: string }[]),
         ]);
       const roleCountsByOrganization = Map.groupBy(childRoleCountRows, row => row.organizationId);
-      const dailyLimitsByOrganization = Map.groupBy(childDailyLimitRows, row => row.organizationId);
+      const limitsByOrganization = Map.groupBy(childUserLimitRows, row => row.organizationId);
       const domainsByOrganization = Map.groupBy(childDomainRows, row => row.organizationId);
       const inheritedUsers = inheritedRows
         .flatMap(row => {
@@ -1240,11 +1243,33 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
       return {
         children: children.map(child => {
           const roleBreakdown = emptyRoleBreakdown();
+          const limitsEnabled = memberSpendLimitsEnabled(
+            child.requireSeats,
+            child.settings.enable_usage_limits
+          );
           for (const row of roleCountsByOrganization.get(child.id) ?? []) {
             roleBreakdown[row.role] += row.count;
           }
           const effectiveSsoPolicy = ssoPolicies.get(child.id);
           if (!effectiveSsoPolicy) throw new Error(`SSO policy missing for ${child.id}`);
+          const limits = limitsByOrganization.get(child.id) ?? [];
+          const limitsForPeriod = (limitType: ChildUserLimitRow['limitType']) =>
+            limits
+              .filter(row => row.limitType === limitType)
+              .map(row => ({
+                kiloUserId: row.kiloUserId,
+                name: row.name,
+                email: row.email,
+                role: row.role,
+                limitMicrodollars: row.limitMicrodollars,
+                enforcedForRole: row.role !== 'billing_manager',
+                enforcedForSeatMode: limitsEnabled && (limitType === 'daily' || child.requireSeats),
+              }))
+              .sort(
+                (left, right) =>
+                  left.name.localeCompare(right.name) ||
+                  left.kiloUserId.localeCompare(right.kiloUserId)
+              );
           return {
             id: child.id,
             name: child.name,
@@ -1254,30 +1279,13 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             companyDomain: child.companyDomain,
             effectiveSsoPolicy,
             featureSettings: {
-              enableUsageLimits: child.settings.enable_usage_limits ?? null,
+              enableUsageLimits: limitsEnabled,
               codeIndexingEnabled: child.settings.code_indexing_enabled ?? null,
               projectsUiEnabled: child.settings.projects_ui_enabled ?? null,
               dataCollection: child.settings.data_collection ?? null,
             },
-            dailyUserLimits: (dailyLimitsByOrganization.get(child.id) ?? [])
-              .filter(
-                (row): row is typeof row & { limitMicrodollars: number } =>
-                  row.limitMicrodollars !== null
-              )
-              .map(row => ({
-                kiloUserId: row.kiloUserId,
-                name: row.name,
-                email: row.email,
-                role: row.role,
-                limitMicrodollars: row.limitMicrodollars,
-                enforcedForRole: row.role !== 'billing_manager',
-                enforcedForSeatMode: !child.requireSeats,
-              }))
-              .sort(
-                (left, right) =>
-                  left.name.localeCompare(right.name) ||
-                  left.kiloUserId.localeCompare(right.kiloUserId)
-              ),
+            dailyUserLimits: limitsForPeriod('daily'),
+            monthlyUserLimits: limitsForPeriod('monthly'),
           };
         }),
         inheritedAccess: {

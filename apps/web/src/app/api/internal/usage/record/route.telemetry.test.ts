@@ -39,6 +39,7 @@ const payload = UsageRecordRequestSchema.parse({
     id,
     created_at: createdAt,
     is_user_byok: false,
+    byok_cost_tracked: false,
     http_x_forwarded_for: 'sensitive-address',
   },
   prior_microdollar_usage: 42,

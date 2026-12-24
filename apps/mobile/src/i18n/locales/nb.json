@@ -3694,15 +3694,21 @@
       "thresholdError": "Angi et beløp større enn 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Disse grensene bidrar til å holde kostnadene under kontroll. De er ikke absolutte tak. Nye forespørsler kan startes så lenge det gjenstår et beløp under hver av de angitte grensene. Pågående forespørsler og forsinket bruksrapportering kan føre til at kostnadene overstiger en grense. Bruksperiodene følger UTC-kalenderen.",
+      "trackedByokDescription": "Organisasjonen din regner også med anslåtte BYOK-kostnader, men bare for modeller som er merket med en hake for kostnadssporing i BYOK-innstillingene.",
       "limitLabel": "Grense (USD per dag)",
+      "monthlyLimitLabel": "Grense (USD per måned)",
       "memberNotFound": "Fant ikke medlemmet.",
       "noLimitPlaceholder": "Ingen grense",
       "permissionDenied": "Kun en eier eller administrator i organisasjonen kan administrere bruksgrenser.",
       "removeLimit": "Fjern grense",
       "title": "Daglig bruksgrense",
+      "monthlyTitle": "Månedlig bruksgrense",
+      "unavailable": "Denne bruksgrensen er ikke tilgjengelig for dette medlemmet.",
       "blankError": "Angi et beløp, eller fjern grensen med knappen nedenfor.",
       "blankWithoutLimitError": "Angi en daglig grense mellom 0 og {{max}}.",
-      "rangeError": "Angi et beløp mellom 0 og {{max}}."
+      "rangeError": "Angi et beløp mellom 0 og {{max}}.",
+      "centPrecisionError": "Skriv inn et beløp i hele cent."
     },
     "members": {
       "changeRole": "Endre rolle",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Ingen medlemmer ennå",
       "invitedDate": "Invitert {{date}}",
       "limitPerDay": "{{amount}}/dag",
+      "limitPerMonth": "{{amount}}/måned",
       "manageA11y": "Administrer {{name}}",
       "manageInvitationA11y": "Administrer invitasjon for {{email}}",
       "removeMember": "Fjern medlem",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Tilbakekall invitasjon",
       "revokeInvitationMessage": "Vil du tilbakekalle invitasjonen som ble sendt til {{email}}?",
       "setDailyUsageLimit": "Angi daglig bruksgrense",
+      "setMonthlyUsageLimit": "Angi månedlig bruksgrense",
       "title": "Medlemmer",
       "roles": {
         "owner": "Eier",

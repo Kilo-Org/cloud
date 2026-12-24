@@ -216,6 +216,7 @@ describe('applySalesDemoOrganizationUsage', () => {
     expect(await readUserUsage(organizationId, human.id)).toEqual([
       { limit_type: 'daily', usage_date: '2026-08-10', microdollar_usage: 40 },
       { limit_type: 'daily', usage_date: '2026-08-11', microdollar_usage: 60 },
+      { limit_type: 'monthly', usage_date: '2026-08-01', microdollar_usage: 100 },
     ]);
     expect(await readUserUsage(organizationId, nonMember.id)).toEqual([]);
 
@@ -312,11 +313,18 @@ describe('populateSalesDemoUsage', () => {
     expect(result.executeCount).toBeLessThanOrEqual(5);
 
     const usageRows = await db
-      .select({ microdollar_usage: organization_user_usage.microdollar_usage })
+      .select({
+        microdollar_usage: organization_user_usage.microdollar_usage,
+        period: organization_user_usage.limit_type,
+      })
       .from(organization_user_usage)
       .where(eq(organization_user_usage.organization_id, organizationId));
-    const usageSum = usageRows.reduce((acc, row) => acc + Number(row.microdollar_usage), 0);
-    expect(usageSum).toBe(result.populated.seededMicrodollars);
+    for (const period of ['daily', 'monthly']) {
+      const usageSum = usageRows
+        .filter(row => row.period === period)
+        .reduce((acc, row) => acc + Number(row.microdollar_usage), 0);
+      expect(usageSum).toBe(result.populated.seededMicrodollars);
+    }
 
     const seededRows = await db
       .select({

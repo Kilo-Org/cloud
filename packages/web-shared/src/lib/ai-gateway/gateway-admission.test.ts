@@ -236,31 +236,66 @@ describe('readGatewayBalance', () => {
 
 describe('paidUsageRejection', () => {
   it.each([
-    { balance: 0.01, exempt: false },
-    { balance: 0, exempt: true },
-    { balance: -1, exempt: true },
-  ])('admits balance $balance when exempt is $exempt', ({ balance, exempt }) => {
+    { balance: 0.01, funding: 'credits' },
+    { balance: 0, funding: 'exempt' },
+    { balance: -1, funding: 'exempt' },
+  ] as const)('admits balance $balance for $funding', ({ balance, funding }) => {
     expect(
-      paidUsageRejection({ user, organizationId: undefined, account: { balance }, exempt })
+      paidUsageRejection({ user, organizationId: undefined, account: { balance }, funding })
     ).toBeNull();
   });
 
-  it('blocks a spent balance with the credits response', async () => {
-    const creditsBlocked = paidUsageRejection({
-      user,
-      organizationId: 'org-1',
-      account: { balance: 0, balanceLimitedByUserAllowance: true },
-      exempt: false,
-    });
+  it.each([
+    { include: true, exhausted: false, blocked: false },
+    { include: false, exhausted: true, blocked: false },
+    { include: true, exhausted: true, blocked: true },
+  ])(
+    'checks tracked BYOK against the member allowance alone: %j',
+    async ({ include, exhausted, blocked }) => {
+      const rejection = paidUsageRejection({
+        user,
+        organizationId: 'org-1',
+        funding: 'tracked-byok',
+        account: {
+          balance: -1,
+          byokIncludedInUserAllowance: include,
+          balanceLimitedByUserAllowance: exhausted,
+        },
+      });
+      if (blocked) expect((await rejection?.())?.status).toBe(402);
+      else expect(rejection).toBeNull();
+    }
+  );
 
-    expect(creditsBlocked).not.toBeNull();
-    const response = await creditsBlocked?.();
-    expect(response?.status).toBe(402);
-    await expect(response?.json()).resolves.toMatchObject({
-      error: { balance: 0 },
-      error_type: ProxyErrorType.usage_limit_exceeded,
-    });
-  });
+  it.each([false, true])(
+    'explains an exhausted member limit without selling credits (bot=%s)',
+    async is_bot => {
+      const creditsBlocked = paidUsageRejection({
+        user: { ...user, is_bot },
+        organizationId: 'org-1',
+        account: { balance: 0, balanceLimitedByUserAllowance: true },
+        funding: 'credits',
+      });
+
+      expect(creditsBlocked).not.toBeNull();
+      const response = await creditsBlocked?.();
+      expect(response?.status).toBe(402);
+      const body = await response?.json();
+      expect(body).toMatchObject({
+        error: { balance: 0 },
+        error_type: ProxyErrorType.usage_limit_exceeded,
+      });
+      expect(body.error).not.toHaveProperty('buyCreditsUrl');
+      expect(body.error.message).not.toMatch(/add credits/i);
+      if (is_bot) {
+        expect(body.error.message).toMatch(/spending limit/i);
+        expect(body.error.message).not.toMatch(/daily|midnight/i);
+      } else {
+        expect(body.error.message).toMatch(/daily limits.*monthly limits/i);
+        expect(body.error.message).toMatch(/midnight UTC/);
+      }
+    }
+  );
 });
 
 describe('organizationProviderPreferences', () => {

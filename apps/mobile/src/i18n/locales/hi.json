@@ -3698,15 +3698,21 @@
       "thresholdError": "0 से अधिक राशि दर्ज करें"
     },
     "memberLimit": {
+      "guardrailDescription": "ये सीमाएँ खर्च को नियंत्रित करने के लिए हैं, लेकिन इन्हें पार करना संभव है। नए अनुरोध तब तक शुरू हो सकते हैं, जब तक तय की गई हर सीमा में कुछ राशि बाकी हो। जारी अनुरोधों और उपयोग की रिपोर्ट में देरी की वजह से खर्च सीमा से ज़्यादा हो सकता है। उपयोग की अवधियाँ UTC कैलेंडर के अनुसार तय होती हैं।",
+      "trackedByokDescription": "आपका संगठन अनुमानित BYOK लागत भी गिनता है, लेकिन सिर्फ़ उन मॉडलों की जिनके लिए BYOK सेटिंग में लागत ट्रैक करने का चेकमार्क लगा है।",
       "limitLabel": "सीमा (USD प्रति दिन)",
+      "monthlyLimitLabel": "सीमा (USD प्रति माह)",
       "memberNotFound": "सदस्य नहीं मिला",
       "noLimitPlaceholder": "कोई सीमा नहीं",
       "permissionDenied": "केवल संगठन का मालिक या एडमिन उपयोग की सीमाएँ प्रबंधित कर सकते हैं।",
       "removeLimit": "सीमा हटाएँ",
       "title": "रोज़ाना उपयोग की सीमा",
+      "monthlyTitle": "मासिक उपयोग की सीमा",
+      "unavailable": "इस सदस्य के लिए यह उपयोग सीमा उपलब्ध नहीं है।",
       "blankError": "राशि दर्ज करें या नीचे ‘सीमा हटाएँ’ पर टैप करें।",
       "blankWithoutLimitError": "0 और {{max}} के बीच की दैनिक सीमा दर्ज करें।",
-      "rangeError": "0 और {{max}} के बीच की राशि दर्ज करें।"
+      "rangeError": "0 और {{max}} के बीच की राशि दर्ज करें।",
+      "centPrecisionError": "राशि पूरे सेंट में दर्ज करें।"
     },
     "members": {
       "changeRole": "भूमिका बदलें",
@@ -3715,6 +3721,7 @@
       "emptyTitle": "अभी कोई सदस्य नहीं",
       "invitedDate": "{{date}} को आमंत्रित",
       "limitPerDay": "{{amount}}/दिन",
+      "limitPerMonth": "{{amount}}/माह",
       "manageA11y": "{{name}} को प्रबंधित करें",
       "manageInvitationA11y": "{{email}} के लिए आमंत्रण प्रबंधित करें",
       "removeMember": "सदस्य हटाएँ",
@@ -3723,6 +3730,7 @@
       "revokeInvitation": "आमंत्रण वापस लें",
       "revokeInvitationMessage": "{{email}} को भेजा गया आमंत्रण वापस लें?",
       "setDailyUsageLimit": "रोज़ाना उपयोग की सीमा तय करें",
+      "setMonthlyUsageLimit": "मासिक उपयोग की सीमा तय करें",
       "title": "सदस्य",
       "roles": {
         "owner": "मालिक",

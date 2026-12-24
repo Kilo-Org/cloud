@@ -13,7 +13,9 @@ import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import {
   isDelegatedBillingProvider,
   isPromotionalModelProvider,
+  tracksByokCost,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import { recordMemberByokUsage } from '@kilocode/worker-utils/organization-usage';
 import { db, isUSRegion } from '../drizzle';
 import { recordUsageInPrimaryRegion } from './usage-record-client';
 import { after } from 'next/server';
@@ -218,6 +220,10 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     api_kind: usageContext.api_kind,
     machine_id: usageContext.machine_id,
     is_user_byok: usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider),
+    ...(usageContext.organizationId &&
+      usageContext.user_byok &&
+      !usageContext.is_free &&
+      tracksByokCost(usageContext.provider, !!usageContext.pricing) && { byok_cost_tracked: true }),
     has_tools: usageContext.has_tools,
     feature: usageContext.feature,
     session_id: anonymous ? null : usageContext.session_id,
@@ -841,9 +847,14 @@ async function insertUsageTransaction(
   bouncerUsageEvent: BouncerUsageEventEnqueue | null,
   priorMicrodollarUsage: number | null
 ): Promise<UsageTransactionResult> {
+  // A free or unpriced route can still report a market cost. Count only supported BYOK models.
+  const byokEstimate =
+    metadataFields.byok_cost_tracked && metadataFields.is_user_byok && !metadataFields.is_free
+      ? (metadataFields.market_cost ?? 0)
+      : 0;
   const requiresTransaction =
     bouncerUsageEvent !== null ||
-    (coreUsageFields.organization_id != null && coreUsageFields.cost !== 0);
+    (coreUsageFields.organization_id != null && (coreUsageFields.cost !== 0 || byokEstimate > 0));
   if (!requiresTransaction) {
     const inserted = await insertUsageAndMetadataWithBalanceUpdate(
       db,
@@ -885,6 +896,16 @@ async function insertUsageTransaction(
         inserted.organizationUsage = consumption.organizationUsage;
       } else if (coreUsageFields.cost < 0) {
         inserted.organizationUsage = await mutateOrganizationUsage(tx, coreUsageFields);
+      } else if (byokEstimate > 0) {
+        await recordMemberByokUsage(
+          tx,
+          {
+            organization_id: coreUsageFields.organization_id,
+            kilo_user_id: coreUsageFields.kilo_user_id,
+            created_at: coreUsageFields.created_at,
+          },
+          byokEstimate
+        );
       }
     }
     return { inserted };

@@ -3694,15 +3694,21 @@
       "thresholdError": "Hamma 0 caalu galchi."
     },
     "memberLimit": {
+      "guardrailDescription": "Daangaaleen kun baasii to'achuuf gargaaru malee daangaa cimaa miti. Daangaa kaa'ame hunda keessatti maallaqni itti fayyadamuu dandeessu hafee yoo jiraate, gaaffii haaraa jalqabuun ni danda'ama. Sababa gaaffiiwwan adeemsa irra jiranii fi gabaasa fayyadamaa tureen, baasiin daangaa darbuu danda'a. Yeroon fayyadamaa kalaandarii UTC hordofa.",
+      "trackedByokDescription": "Dhaabbanni kee baasii BYOK tilmaamames ni lakkaa'a, garuu moodeelota qindaa'ina BYOK keessatti mallattoo hordoffii baasii qabaniif qofa.",
       "limitLabel": "Daangaa (USD guyyaatti)",
+      "monthlyLimitLabel": "Daangaa (USD ji'atti)",
       "memberNotFound": "Miseensi hin argamne.",
       "noLimitPlaceholder": "Daangaa hin qabu",
       "permissionDenied": "Abbaa dhaabbataa ykn bulchaa qofatu daangaa fayyadamaa bulchuu danda'a.",
       "removeLimit": "Daangaa baasi",
       "title": "Daangaa fayyadama guyyaa",
+      "monthlyTitle": "Daangaa fayyadama ji'aa",
+      "unavailable": "Daangaan fayyadamaa kun miseensa kanaaf hin argamu.",
       "blankError": "Hamma galchi yookaan gadiitti Daangaa baasi tuqi.",
       "blankWithoutLimitError": "Daangaa guyyaa 0 fi {{max}} gidduu jiru galchi.",
-      "rangeError": "Hamma 0 fi {{max}} gidduu jiru galchi."
+      "rangeError": "Hamma 0 fi {{max}} gidduu jiru galchi.",
+      "centPrecisionError": "Hanga maallaqaa saantima guutuudhaan galchi."
     },
     "members": {
       "changeRole": "Gahee jijjiiri",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Hanga ammaatti miseensonni hin jiran",
       "invitedDate": "{{date}} affeerame",
       "limitPerDay": "{{amount}}/guyyaa",
+      "limitPerMonth": "{{amount}}/ji'a",
       "manageA11y": "{{name}} bulchi",
       "manageInvitationA11y": "Affeerraa {{email}} bulchi",
       "removeMember": "Miseensa baasi",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Affeerraa haqi",
       "revokeInvitationMessage": "Affeerraa gara {{email}} ergamte haqxaa?",
       "setDailyUsageLimit": "Daangaa fayyadama guyyaa kaa'i",
+      "setMonthlyUsageLimit": "Daangaa fayyadama ji'aa kaa'i",
       "title": "Miseensoota",
       "roles": {
         "owner": "Abbaa dhaabbataa",

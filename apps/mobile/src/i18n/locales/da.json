@@ -3694,15 +3694,21 @@
       "thresholdError": "Angiv et beløb over 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Grænserne hjælper med at styre forbruget, men kan overskrides. Nye anmodninger kan startes, så længe der er et beløb tilbage under hver af de angivne grænser. Igangværende anmodninger og forsinket rapportering af forbrug kan få udgifterne til at overstige en grænse. Forbrugsperioderne følger kalenderen i UTC.",
+      "trackedByokDescription": "Din organisation medregner også estimerede BYOK-udgifter, men kun for modeller med flueben ved udgiftssporing i BYOK-indstillingerne.",
       "limitLabel": "Grænse (USD pr. dag)",
+      "monthlyLimitLabel": "Grænse (USD pr. måned)",
       "memberNotFound": "Medlemmet blev ikke fundet.",
       "noLimitPlaceholder": "Ingen grænse",
       "permissionDenied": "Kun en ejer eller administrator i organisationen kan administrere forbrugsgrænser.",
       "removeLimit": "Fjern grænse",
       "title": "Daglig forbrugsgrænse",
+      "monthlyTitle": "Månedlig forbrugsgrænse",
+      "unavailable": "Denne forbrugsgrænse er ikke tilgængelig for dette medlem.",
       "blankError": "Angiv et beløb, eller tryk på Fjern grænse nedenfor.",
       "blankWithoutLimitError": "Angiv en daglig grænse mellem 0 og {{max}}.",
-      "rangeError": "Angiv et beløb mellem 0 og {{max}}."
+      "rangeError": "Angiv et beløb mellem 0 og {{max}}.",
+      "centPrecisionError": "Angiv et beløb uden brøkdele af en cent."
     },
     "members": {
       "changeRole": "Skift rolle",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Ingen medlemmer endnu",
       "invitedDate": "Inviteret {{date}}",
       "limitPerDay": "{{amount}}/dag",
+      "limitPerMonth": "{{amount}}/måned",
       "manageA11y": "Administrer {{name}}",
       "manageInvitationA11y": "Administrer invitationen til {{email}}",
       "removeMember": "Fjern medlem",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Tilbagekald invitation",
       "revokeInvitationMessage": "Vil du tilbagekalde invitationen til {{email}}?",
       "setDailyUsageLimit": "Angiv daglig forbrugsgrænse",
+      "setMonthlyUsageLimit": "Angiv månedlig forbrugsgrænse",
       "title": "Medlemmer",
       "roles": {
         "owner": "Ejer",

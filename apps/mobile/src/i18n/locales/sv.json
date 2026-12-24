@@ -3694,15 +3694,21 @@
       "thresholdError": "Ange ett belopp större än 0."
     },
     "memberLimit": {
+      "guardrailDescription": "De här gränserna hjälper till att hålla nere kostnaderna, men är inga absoluta tak. Nya begäranden kan startas så länge det finns utrymme kvar under varje inställd gräns. Pågående begäranden och fördröjd användningsrapportering kan göra att en gräns överskrids. Användningsperioderna följer kalendern enligt UTC.",
+      "trackedByokDescription": "Din organisation räknar även in uppskattade BYOK-kostnader, men bara för modeller som har en bock för kostnadsspårning i BYOK-inställningarna.",
       "limitLabel": "Gräns (USD per dag)",
+      "monthlyLimitLabel": "Gräns (USD per månad)",
       "memberNotFound": "Medlemmen hittades inte.",
       "noLimitPlaceholder": "Ingen gräns",
       "permissionDenied": "Endast organisationens ägare eller administratörer kan hantera användningsgränser.",
       "removeLimit": "Ta bort gräns",
       "title": "Daglig användningsgräns",
+      "monthlyTitle": "Månatlig användningsgräns",
+      "unavailable": "Den här användningsgränsen är inte tillgänglig för den här medlemmen.",
       "blankError": "Ange ett belopp eller ta bort gränsen med knappen nedan.",
       "blankWithoutLimitError": "Ange en daglig gräns mellan 0 och {{max}}.",
-      "rangeError": "Ange ett belopp mellan 0 och {{max}}."
+      "rangeError": "Ange ett belopp mellan 0 och {{max}}.",
+      "centPrecisionError": "Ange ett belopp i hela cent."
     },
     "members": {
       "changeRole": "Ändra roll",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Inga medlemmar ännu",
       "invitedDate": "Inbjuden {{date}}",
       "limitPerDay": "{{amount}}/dag",
+      "limitPerMonth": "{{amount}}/månad",
       "manageA11y": "Hantera {{name}}",
       "manageInvitationA11y": "Hantera inbjudan för {{email}}",
       "removeMember": "Ta bort medlem",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Återkalla inbjudan",
       "revokeInvitationMessage": "Återkalla inbjudan som skickats till {{email}}?",
       "setDailyUsageLimit": "Ange daglig användningsgräns",
+      "setMonthlyUsageLimit": "Ange månatlig användningsgräns",
       "title": "Medlemmar",
       "roles": {
         "owner": "Ägare",

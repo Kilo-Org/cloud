@@ -1,4 +1,5 @@
 import { createCallerForUser } from '@/routers/test-utils';
+import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -253,6 +254,100 @@ describe('organizations settings trpc router', () => {
     for (const organization of [testOrganization, orgWithSettings, orgWithModelDenyList]) {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
+  });
+
+  describe('updateMemberSpendLimits', () => {
+    it.each(['teams', 'enterprise'] as const)(
+      'lets a %s admin pause and resume saved limits',
+      async plan => {
+        const { id: organizationId } = await createTestOrganization(
+          'Spending limits',
+          owner.id,
+          20_000_000,
+          { data_collection: 'deny' },
+          true
+        );
+        try {
+          await db
+            .update(organizations)
+            .set({
+              plan,
+              settings: sql`${organizations.settings} || '{"future_setting":true}'::jsonb`,
+            })
+            .where(eq(organizations.id, organizationId));
+          await addUserToOrganization(organizationId, member.id, 'admin');
+          const caller = (await createCallerForUser(member.id)).organizations;
+          await caller.settings.updateMemberSpendLimits({
+            organizationId,
+            enabled: true,
+            includeByok: true,
+          });
+          await caller.members.update({
+            organizationId,
+            memberId: owner.id,
+            dailyUsageLimitUsd: 0,
+          });
+          for (const enabled of [false, true]) {
+            await caller.settings.updateMemberSpendLimits({ organizationId, enabled });
+            const org = await caller.withMembers({ organizationId });
+            expect(org.require_seats).toBe(true);
+            expect(org.settings).toMatchObject({
+              enable_usage_limits: enabled,
+              include_byok_in_usage_limits: true,
+              data_collection: 'deny',
+            });
+            expect(
+              org.members.find(m => m.status === 'active' && m.id === owner.id)?.dailyUsageLimitUsd
+            ).toBe(0);
+            await expect(
+              getBalanceForOrganizationUser(organizationId, owner.id)
+            ).resolves.toMatchObject({
+              balance: enabled ? 0 : 20,
+              balanceLimitedByUserAllowance: enabled,
+            });
+          }
+          await caller.settings.updateMemberSpendLimits({
+            organizationId,
+            enabled: true,
+            includeByok: false,
+          });
+          await expect(caller.withMembers({ organizationId })).resolves.toMatchObject({
+            settings: {
+              enable_usage_limits: true,
+              include_byok_in_usage_limits: false,
+              data_collection: 'deny',
+              future_setting: true,
+            },
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, organizationId));
+        }
+      }
+    );
+
+    it('does not let members or billing managers change enforcement', async () => {
+      for (const user of [member, billingManager]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.organizations.settings.updateMemberSpendLimits({
+            organizationId: testOrganization.id,
+            enabled: false,
+            includeByok: true,
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+    });
+
+    it('does not offer a false opt-out to non-seat organizations', async () => {
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.organizations.settings.updateMemberSpendLimits({
+          organizationId: testOrganization.id,
+          enabled: false,
+          includeByok: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
   });
 
   describe('updateLocalSessionSync', () => {

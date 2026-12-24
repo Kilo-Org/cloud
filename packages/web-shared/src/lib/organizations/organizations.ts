@@ -24,6 +24,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
   invitableOrganizationRoles,
+  inviteConsumesSeat,
 } from '@kilocode/app-shared/organizations';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import {
@@ -61,6 +62,7 @@ import {
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { auto_deleted_at, db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, desc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
 import { randomUUID, createHash } from 'crypto';
 import {
@@ -1764,6 +1766,8 @@ export async function getOrganizationMembers(
   organizationId: Organization['id'],
   fromDb: DrizzleConnection = db
 ): Promise<OrganizationMember[]> {
+  const monthlyLimits = alias(organization_user_limits, 'monthly_member_limits');
+  const monthlyUsage = alias(organization_user_usage, 'monthly_member_usage');
   const [activeMembers, pendingInvitations] = await Promise.all([
     fromDb
       .select({
@@ -1773,11 +1777,20 @@ export async function getOrganizationMembers(
         imageUrl: kilocode_users.google_user_image_url,
         role: organization_memberships.role,
         inviteDate: organization_memberships.created_at,
+        requireSeats: organizations.require_seats,
+        includeByok: sql<
+          boolean | null
+        >`${organizations.settings}->'include_byok_in_usage_limits' = 'true'::jsonb`,
         dailyUsageLimitUsdMicrodollars: organization_user_limits.microdollar_limit,
         currentDailyUsageUsdMicrodollars: organization_user_usage.microdollar_usage,
+        dailyByokUsageMicrodollars: organization_user_usage.byok_microdollar_usage,
+        monthlyUsageLimitUsdMicrodollars: monthlyLimits.microdollar_limit,
+        currentMonthlyUsageUsdMicrodollars: monthlyUsage.microdollar_usage,
+        monthlyByokUsageMicrodollars: monthlyUsage.byok_microdollar_usage,
       })
       .from(organization_memberships)
       .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
       .leftJoin(
         organization_user_limits,
         and(
@@ -1792,7 +1805,26 @@ export async function getOrganizationMembers(
           eq(organization_user_usage.organization_id, organizationId),
           eq(organization_user_usage.kilo_user_id, organization_memberships.kilo_user_id),
           eq(organization_user_usage.limit_type, 'daily'),
-          eq(organization_user_usage.usage_date, sql`CURRENT_DATE`)
+          eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
+        )
+      )
+      .leftJoin(
+        monthlyLimits,
+        and(
+          eq(organizations.require_seats, true),
+          eq(monthlyLimits.organization_id, organizationId),
+          eq(monthlyLimits.kilo_user_id, organization_memberships.kilo_user_id),
+          eq(monthlyLimits.limit_type, 'monthly')
+        )
+      )
+      .leftJoin(
+        monthlyUsage,
+        and(
+          eq(organizations.require_seats, true),
+          eq(monthlyUsage.organization_id, organizationId),
+          eq(monthlyUsage.kilo_user_id, organization_memberships.kilo_user_id),
+          eq(monthlyUsage.limit_type, 'monthly'),
+          eq(monthlyUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
         )
       )
       .where(
@@ -1809,8 +1841,10 @@ export async function getOrganizationMembers(
         inviteDate: organization_invitations.created_at,
         token: organization_invitations.token,
         emailStatus: external_side_effect_outbox.status,
+        requireSeats: organizations.require_seats,
       })
       .from(organization_invitations)
+      .innerJoin(organizations, eq(organizations.id, organization_invitations.organization_id))
       .leftJoin(
         external_side_effect_outbox,
         eq(external_side_effect_outbox.invitation_id, organization_invitations.id)
@@ -1819,23 +1853,43 @@ export async function getOrganizationMembers(
   ]);
 
   const members: OrganizationMember[] = [
-    ...activeMembers.map(member => ({
-      id: member.id,
-      name: member.name,
-      email: member.email,
-      imageUrl: member.imageUrl,
-      role: member.role,
-      status: 'active' as const,
-      inviteDate: member.inviteDate,
-      dailyUsageLimitUsd:
-        member.dailyUsageLimitUsdMicrodollars != null
-          ? fromMicrodollars(member.dailyUsageLimitUsdMicrodollars)
-          : null,
-      currentDailyUsageUsd:
-        member.currentDailyUsageUsdMicrodollars != null
-          ? fromMicrodollars(member.currentDailyUsageUsdMicrodollars)
-          : null,
-    })),
+    ...activeMembers.map(member => {
+      const includeByok =
+        member.requireSeats && member.includeByok === true && inviteConsumesSeat(member.role);
+      return {
+        id: member.id,
+        name: member.name,
+        email: member.email,
+        imageUrl: member.imageUrl,
+        role: member.role,
+        status: 'active' as const,
+        inviteDate: member.inviteDate,
+        dailyUsageLimitUsd:
+          member.dailyUsageLimitUsdMicrodollars != null
+            ? fromMicrodollars(member.dailyUsageLimitUsdMicrodollars)
+            : null,
+        currentDailyUsageUsd:
+          member.currentDailyUsageUsdMicrodollars != null
+            ? fromMicrodollars(
+                member.currentDailyUsageUsdMicrodollars +
+                  (includeByok ? (member.dailyByokUsageMicrodollars ?? 0) : 0)
+              )
+            : null,
+        ...(member.requireSeats && {
+          monthlyUsageLimitUsd:
+            member.monthlyUsageLimitUsdMicrodollars != null
+              ? fromMicrodollars(member.monthlyUsageLimitUsdMicrodollars)
+              : null,
+          currentMonthlyUsageUsd:
+            member.currentMonthlyUsageUsdMicrodollars != null
+              ? fromMicrodollars(
+                  member.currentMonthlyUsageUsdMicrodollars +
+                    (includeByok ? (member.monthlyByokUsageMicrodollars ?? 0) : 0)
+                )
+              : null,
+        }),
+      };
+    }),
     ...pendingInvitations.map(invitation => ({
       email: invitation.email,
       role: invitation.role,
@@ -1853,6 +1907,7 @@ export async function getOrganizationMembers(
       emailStatus: invitation.emailStatus,
       dailyUsageLimitUsd: null, // Invited members don't have limits yet
       currentDailyUsageUsd: null, // Invited members don't have usage yet
+      ...(invitation.requireSeats && { monthlyUsageLimitUsd: null, currentMonthlyUsageUsd: null }),
     })),
   ];
 

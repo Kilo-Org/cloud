@@ -3762,15 +3762,21 @@
       "thresholdError": "Unesi iznos veći od 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Ova ograničenja pomažu u kontroli potrošnje, ali ih je moguće premašiti. Novi zahtjevi mogu se pokrenuti dok je po svakom postavljenom ograničenju preostali iznos veći od nule. Zahtjevi koji su u toku i kašnjenja u evidentiranju potrošnje mogu dovesti do prekoračenja ograničenja. Obračunski periodi prate kalendar prema UTC-u.",
+      "trackedByokDescription": "Tvoja organizacija uračunava i procijenjene troškove BYOK-a, ali samo za modele s kvačicom za praćenje troškova u postavkama BYOK-a.",
       "limitLabel": "Ograničenje (USD dnevno)",
+      "monthlyLimitLabel": "Ograničenje (USD mjesečno)",
       "memberNotFound": "Član nije pronađen.",
       "noLimitPlaceholder": "Bez ograničenja",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može upravljati ograničenjima potrošnje.",
       "removeLimit": "Ukloni ograničenje",
       "title": "Dnevno ograničenje potrošnje",
+      "monthlyTitle": "Mjesečno ograničenje potrošnje",
+      "unavailable": "Ovo ograničenje potrošnje nije dostupno za ovog člana.",
       "blankError": "Unesi iznos ili dodirni „Ukloni ograničenje“ u nastavku.",
       "blankWithoutLimitError": "Unesi dnevno ograničenje između 0 i {{max}}.",
-      "rangeError": "Unesi iznos između 0 i {{max}}."
+      "rangeError": "Unesi iznos između 0 i {{max}}.",
+      "centPrecisionError": "Unesi iznos bez dijelova centa."
     },
     "members": {
       "changeRole": "Promijeni ulogu",
@@ -3779,6 +3785,7 @@
       "emptyTitle": "Još nema članova",
       "invitedDate": "Pozvan {{date}}",
       "limitPerDay": "{{amount}}/dan",
+      "limitPerMonth": "{{amount}}/mjesec",
       "manageA11y": "Upravljaj članom: {{name}}",
       "manageInvitationA11y": "Upravljaj pozivnicom za {{email}}",
       "removeMember": "Ukloni člana",
@@ -3787,6 +3794,7 @@
       "revokeInvitation": "Povuci pozivnicu",
       "revokeInvitationMessage": "Povući pozivnicu poslanu na {{email}}?",
       "setDailyUsageLimit": "Postavi dnevno ograničenje potrošnje",
+      "setMonthlyUsageLimit": "Postavi mjesečno ograničenje potrošnje",
       "title": "Članovi",
       "roles": {
         "owner": "Vlasnik",

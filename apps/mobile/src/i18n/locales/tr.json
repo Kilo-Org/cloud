@@ -3698,15 +3698,21 @@
       "thresholdError": "0'Dan büyük bir tutar gir."
     },
     "memberLimit": {
+      "guardrailDescription": "Bu sınırlar harcamayı denetlemeye yardımcı olur ve aşılabilir. Ayarlanan her sınırda harcanabilir tutar kaldığı sürece yeni bir istek başlatılabilir. Devam eden istekler ve kullanımın gecikmeli raporlanması, harcamanın sınırı aşmasına neden olabilir. Kullanım dönemleri UTC takvimine göredir.",
+      "trackedByokDescription": "Kuruluşun tahmini BYOK maliyetlerini de hesaba katar. Yalnızca BYOK ayarlarında maliyet takibi onay işareti bulunan modeller buna dahildir.",
       "limitLabel": "Günlük sınır (USD)",
+      "monthlyLimitLabel": "Aylık sınır (USD)",
       "memberNotFound": "Üye bulunamadı.",
       "noLimitPlaceholder": "Sınır yok",
       "permissionDenied": "Kullanım sınırlarını yalnızca kuruluş sahibi veya yöneticisi yönetebilir.",
       "removeLimit": "Sınırı kaldır",
       "title": "Günlük kullanım sınırı",
+      "monthlyTitle": "Aylık kullanım sınırı",
+      "unavailable": "Bu kullanım sınırı bu üye için kullanılamaz.",
       "blankError": "Bir tutar gir veya aşağıdaki “Sınırı kaldır” düğmesini kullan.",
       "blankWithoutLimitError": "0 İle {{max}} arasında bir günlük sınır gir.",
-      "rangeError": "0 İle {{max}} arasında bir tutar gir."
+      "rangeError": "0 İle {{max}} arasında bir tutar gir.",
+      "centPrecisionError": "En fazla iki ondalık basamak içeren bir tutar gir."
     },
     "members": {
       "changeRole": "Rolü değiştir",
@@ -3715,6 +3721,7 @@
       "emptyTitle": "Henüz üye yok",
       "invitedDate": "Davet tarihi: {{date}}",
       "limitPerDay": "{{amount}}/gün",
+      "limitPerMonth": "{{amount}}/ay",
       "manageA11y": "{{name}} adlı üyeyi yönet",
       "manageInvitationA11y": "{{email}} için daveti yönet",
       "removeMember": "Üyeyi çıkar",
@@ -3723,6 +3730,7 @@
       "revokeInvitation": "Daveti iptal et",
       "revokeInvitationMessage": "{{email}} adresine gönderilen davet iptal edilsin mi?",
       "setDailyUsageLimit": "Günlük kullanım sınırı belirle",
+      "setMonthlyUsageLimit": "Aylık kullanım sınırı belirle",
       "title": "Üyeler",
       "roles": {
         "owner": "Kuruluş sahibi",

@@ -3762,15 +3762,21 @@
       "thresholdError": "Unesi iznos veći od 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Ovi limiti služe za kontrolu potrošnje, ali mogu da se premaše. Novi zahtev može da se pokrene dok po svakom podešenom limitu još ima raspoloživih sredstava. Zahtevi u toku i kašnjenje u evidentiranju potrošnje mogu da dovedu do prekoračenja limita. Obračunski periodi prate kalendar po vremenu UTC.",
+      "trackedByokDescription": "Tvoja organizacija uračunava i procenjene BYOK troškove, ali samo za modele kod kojih je u podešavanjima za BYOK označeno praćenje troškova.",
       "limitLabel": "Limit (USD dnevno)",
+      "monthlyLimitLabel": "Limit (USD mesečno)",
       "memberNotFound": "Član nije pronađen.",
       "noLimitPlaceholder": "Bez limita",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može da upravlja limitima potrošnje.",
       "removeLimit": "Ukloni limit",
       "title": "Dnevni limit potrošnje",
+      "monthlyTitle": "Mesečni limit potrošnje",
+      "unavailable": "Ovaj limit potrošnje nije dostupan za ovog člana.",
       "blankError": "Unesi iznos ili dodirni „Ukloni limit“ ispod.",
       "blankWithoutLimitError": "Unesi dnevni limit između 0 i {{max}}.",
-      "rangeError": "Unesi iznos između 0 i {{max}}."
+      "rangeError": "Unesi iznos između 0 i {{max}}.",
+      "centPrecisionError": "Unesi iznos u celim centima."
     },
     "members": {
       "changeRole": "Promeni ulogu",
@@ -3779,6 +3785,7 @@
       "emptyTitle": "Još nema članova",
       "invitedDate": "Pozvan {{date}}",
       "limitPerDay": "{{amount}}/dan",
+      "limitPerMonth": "{{amount}}/mesec",
       "manageA11y": "Upravljaj članom: {{name}}",
       "manageInvitationA11y": "Upravljaj pozivnicom za {{email}}",
       "removeMember": "Ukloni člana",
@@ -3787,6 +3794,7 @@
       "revokeInvitation": "Povuci pozivnicu",
       "revokeInvitationMessage": "Povući pozivnicu poslatu na {{email}}?",
       "setDailyUsageLimit": "Postavi dnevni limit potrošnje",
+      "setMonthlyUsageLimit": "Postavi mesečni limit potrošnje",
       "title": "Članovi",
       "roles": {
         "owner": "Vlasnik",

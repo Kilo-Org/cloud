@@ -288,11 +288,15 @@ describe('organizations members trpc router', () => {
       expect(activeMember).toBeDefined();
       expect(activeMember).not.toHaveProperty('dailyUsageLimitUsd');
       expect(activeMember).not.toHaveProperty('currentDailyUsageUsd');
+      expect(activeMember).not.toHaveProperty('monthlyUsageLimitUsd');
+      expect(activeMember).not.toHaveProperty('currentMonthlyUsageUsd');
       expect(invitedMember).not.toHaveProperty('inviteToken');
       expect(invitedMember).not.toHaveProperty('inviteId');
       expect(invitedMember).not.toHaveProperty('inviteUrl');
       expect(invitedMember).not.toHaveProperty('dailyUsageLimitUsd');
       expect(invitedMember).not.toHaveProperty('currentDailyUsageUsd');
+      expect(invitedMember).not.toHaveProperty('monthlyUsageLimitUsd');
+      expect(invitedMember).not.toHaveProperty('currentMonthlyUsageUsd');
     });
 
     it('reads public members from readDb without limit or usage joins', async () => {
@@ -656,6 +660,36 @@ describe('organizations members trpc router', () => {
   });
 
   describe('update procedure', () => {
+    const limitTestMemberIds: string[] = [];
+
+    async function addLimitTestMember() {
+      const user = await insertTestUser();
+      limitTestMemberIds.push(user.id);
+      await addUserToOrganization(testOrganization.id, user.id, 'member');
+      return user;
+    }
+
+    afterEach(async () => {
+      const ids = limitTestMemberIds.splice(0);
+      if (ids.length === 0) return;
+      await db
+        .delete(organization_user_limits)
+        .where(
+          and(
+            eq(organization_user_limits.organization_id, testOrganization.id),
+            inArray(organization_user_limits.kilo_user_id, ids)
+          )
+        );
+      await db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, testOrganization.id),
+            inArray(organization_memberships.kilo_user_id, ids)
+          )
+        );
+    });
+
     it('requires a free Teams seat to promote a billing manager to member', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Billing Manager Promotion', owner.id);
@@ -893,6 +927,92 @@ describe('organizations members trpc router', () => {
       expect(result).toEqual({
         success: true,
         updated: 'limit',
+      });
+    });
+
+    it('sets and clears daily and monthly limits independently', async () => {
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const target = await addLimitTestMember();
+      const input = { organizationId: testOrganization.id, memberId: target.id };
+      const limitWhere = and(
+        eq(organization_user_limits.organization_id, input.organizationId),
+        eq(organization_user_limits.kilo_user_id, input.memberId)
+      );
+      const readLimits = () =>
+        db
+          .select({
+            type: organization_user_limits.limit_type,
+            value: organization_user_limits.microdollar_limit,
+          })
+          .from(organization_user_limits)
+          .where(limitWhere)
+          .orderBy(organization_user_limits.limit_type);
+
+      await expect(
+        caller.organizations.members.update({
+          ...input,
+          dailyUsageLimitUsd: 0.29,
+          monthlyUsageLimitUsd: 100_000,
+        })
+      ).resolves.toEqual({ success: true, updated: 'limit' });
+      expect(await readLimits()).toEqual([
+        { type: 'daily', value: 290_000 },
+        { type: 'monthly', value: 100_000_000_000 },
+      ]);
+
+      await caller.organizations.members.update({ ...input, monthlyUsageLimitUsd: null });
+      expect(await readLimits()).toEqual([{ type: 'daily', value: 290_000 }]);
+
+      await Promise.all([
+        caller.organizations.members.update({ ...input, dailyUsageLimitUsd: null }),
+        caller.organizations.members.update({ ...input, monthlyUsageLimitUsd: 0 }),
+      ]);
+      expect(await readLimits()).toEqual([{ type: 'monthly', value: 0 }]);
+    });
+
+    it('rolls back both limits with a failed role change', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const target = await addLimitTestMember();
+      const organizationId = testOrganization.id;
+      jest.mocked(createAuditLog).mockRejectedValueOnce(new Error('Audit write failed'));
+
+      await expect(
+        caller.organizations.members.update({
+          organizationId,
+          memberId: target.id,
+          role: 'admin',
+          dailyUsageLimitUsd: 10,
+          monthlyUsageLimitUsd: 50,
+        })
+      ).rejects.toThrow('Audit write failed');
+      await expect(
+        db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, organizationId),
+            eq(organization_memberships.kilo_user_id, target.id)
+          ),
+        })
+      ).resolves.toMatchObject({ role: 'member' });
+      await expect(
+        db.query.organization_user_limits.findMany({
+          where: and(
+            eq(organization_user_limits.organization_id, organizationId),
+            eq(organization_user_limits.kilo_user_id, target.id)
+          ),
+        })
+      ).resolves.toEqual([]);
+    });
+
+    it('does not save monthly member limits in a non-seat organization', async () => {
+      const caller = await createCallerForUser(orgAdminUser.id);
+      await withOrganizationSeats({ seat_count: 0, require_seats: false }, async () => {
+        await expect(
+          caller.organizations.members.update({
+            organizationId: testOrganization.id,
+            memberId: memberUser.id,
+            monthlyUsageLimitUsd: 50,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       });
     });
 
@@ -1201,6 +1321,7 @@ describe('organizations members trpc router', () => {
           organizationId: testOrganization.id,
           memberId: memberUser.id,
           dailyUsageLimitUsd: 50.0,
+          monthlyUsageLimitUsd: 100,
         })
       ).rejects.toThrow('You do not have the required organizational role to access this feature');
     });
@@ -1491,6 +1612,48 @@ describe('organizations members trpc router', () => {
         code: 'PRECONDITION_FAILED',
         message: new OrganizationRoleUpdateLimitError().message,
       });
+    });
+
+    it.each([0, 100, null])(
+      'rejects a monthly limit self-edit (%s)',
+      async monthlyUsageLimitUsd => {
+        const caller = await createCallerForUser(orgAdminUser.id);
+        await expect(
+          caller.organizations.members.update({
+            organizationId: testOrganization.id,
+            memberId: orgAdminUser.id,
+            monthlyUsageLimitUsd,
+          })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'You cannot change your own monthly usage limit',
+        });
+      }
+    );
+
+    it.each([
+      { dailyUsageLimitUsd: 0.001, monthlyUsageLimitUsd: 20 },
+      { dailyUsageLimitUsd: 10, monthlyUsageLimitUsd: 12.345 },
+      { dailyUsageLimitUsd: 10, monthlyUsageLimitUsd: -1 },
+      { dailyUsageLimitUsd: 10, monthlyUsageLimitUsd: 100_000.01 },
+    ])('rejects invalid caps without saving the other period: %p', async limits => {
+      const caller = await createCallerForUser(regularUser.id);
+      const target = await addLimitTestMember();
+      await expect(
+        caller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+          ...limits,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        db.query.organization_user_limits.findMany({
+          where: and(
+            eq(organization_user_limits.organization_id, testOrganization.id),
+            eq(organization_user_limits.kilo_user_id, target.id)
+          ),
+        })
+      ).resolves.toEqual([]);
     });
   });
 

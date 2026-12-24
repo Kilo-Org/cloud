@@ -3966,15 +3966,21 @@
       "thresholdError": "Nodwch swm sy'n fwy na 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Mae'r terfynau hyn yn helpu i reoli gwariant, ond gall gwariant fynd drostynt. Gellir dechrau ceisiadau newydd tra bo swm ar ôl o dan bob terfyn sydd wedi'i osod. Gall ceisiadau sydd ar waith ac oedi wrth gofnodi defnydd beri i wariant fynd dros derfyn. Mae cyfnodau defnydd yn dilyn calendr UTC.",
+      "trackedByokDescription": "Mae eich sefydliad hefyd yn cyfrif costau BYOK amcangyfrifedig, ond dim ond ar gyfer modelau sydd â thic olrhain costau yng ngosodiadau BYOK.",
       "limitLabel": "Terfyn (USD y dydd)",
+      "monthlyLimitLabel": "Terfyn (USD y mis)",
       "memberNotFound": "Ni ddaethpwyd o hyd i'r aelod.",
       "noLimitPlaceholder": "Dim terfyn",
       "permissionDenied": "Dim ond perchennog neu weinyddwr y sefydliad sy'n gallu rheoli terfynau defnydd.",
       "removeLimit": "Dileu'r terfyn",
       "title": "Terfyn defnydd dyddiol",
+      "monthlyTitle": "Terfyn defnydd misol",
+      "unavailable": "Nid yw'r terfyn defnydd hwn ar gael i'r aelod hwn.",
       "blankError": "Nodwch swm, neu defnyddiwch Dileu'r terfyn isod.",
       "blankWithoutLimitError": "Nodwch derfyn dyddiol rhwng 0 a {{max}}.",
-      "rangeError": "Nodwch swm rhwng 0 a {{max}}."
+      "rangeError": "Nodwch swm rhwng 0 a {{max}}.",
+      "centPrecisionError": "Nodwch swm heb ffracsiynau o sent."
     },
     "members": {
       "changeRole": "Newid y rôl",
@@ -3983,6 +3989,7 @@
       "emptyTitle": "Dim aelodau eto",
       "invitedDate": "Wedi'i wahodd {{date}}",
       "limitPerDay": "{{amount}}/dydd",
+      "limitPerMonth": "{{amount}}/mis",
       "manageA11y": "Rheoli {{name}}",
       "manageInvitationA11y": "Rheoli gwahoddiad ar gyfer {{email}}",
       "removeMember": "Tynnu aelod",
@@ -3991,6 +3998,7 @@
       "revokeInvitation": "Dirymu'r gwahoddiad",
       "revokeInvitationMessage": "Dirymu'r gwahoddiad a anfonwyd at {{email}}?",
       "setDailyUsageLimit": "Gosod terfyn defnydd dyddiol",
+      "setMonthlyUsageLimit": "Gosod terfyn defnydd misol",
       "title": "Aelodau",
       "roles": {
         "owner": "Perchennog",

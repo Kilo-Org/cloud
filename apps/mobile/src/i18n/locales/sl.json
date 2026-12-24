@@ -3830,15 +3830,21 @@
       "thresholdError": "Vnesi znesek, večji od 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Te omejitve pomagajo nadzirati porabo, vendar jih je mogoče preseči. Nove zahteve se lahko začnejo izvajati, dokler je pri vsaki nastavljeni omejitvi še na voljo nekaj sredstev. Zaradi zahtev v teku in zamud pri poročanju o porabi lahko stroški presežejo omejitev. Obdobja porabe sledijo koledarju v časovnem pasu UTC.",
+      "trackedByokDescription": "Tvoja organizacija upošteva tudi ocenjene stroške BYOK, vendar le za modele, ki so v nastavitvah BYOK označeni s kljukico za sledenje stroškom.",
       "limitLabel": "Omejitev (USD na dan)",
+      "monthlyLimitLabel": "Omejitev (USD na mesec)",
       "memberNotFound": "Člana ni bilo mogoče najti.",
       "noLimitPlaceholder": "Brez omejitve",
       "permissionDenied": "Samo lastnik ali skrbnik organizacije lahko upravlja omejitve porabe.",
       "removeLimit": "Odstrani omejitev",
       "title": "Dnevna omejitev porabe",
+      "monthlyTitle": "Mesečna omejitev porabe",
+      "unavailable": "Ta omejitev porabe za tega člana ni na voljo.",
       "blankError": "Vnesi znesek ali spodaj izberi »Odstrani omejitev«.",
       "blankWithoutLimitError": "Vnesi dnevno omejitev med 0 in {{max}}.",
-      "rangeError": "Vnesi znesek med 0 in {{max}}."
+      "rangeError": "Vnesi znesek med 0 in {{max}}.",
+      "centPrecisionError": "Vnesi znesek v celih centih."
     },
     "members": {
       "changeRole": "Spremeni vlogo",
@@ -3847,6 +3853,7 @@
       "emptyTitle": "Še ni članov",
       "invitedDate": "Povabljen {{date}}",
       "limitPerDay": "{{amount}}/dan",
+      "limitPerMonth": "{{amount}}/mesec",
       "manageA11y": "Upravljaj članstvo: {{name}}",
       "manageInvitationA11y": "Upravljaj povabilo za {{email}}",
       "removeMember": "Odstrani člana",
@@ -3855,6 +3862,7 @@
       "revokeInvitation": "Prekliči povabilo",
       "revokeInvitationMessage": "Želiš preklicati povabilo, poslano na {{email}}?",
       "setDailyUsageLimit": "Nastavi dnevno omejitev porabe",
+      "setMonthlyUsageLimit": "Nastavi mesečno omejitev porabe",
       "title": "Člani",
       "roles": {
         "owner": "Lastnik",

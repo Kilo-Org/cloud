@@ -3970,15 +3970,21 @@
       "thresholdError": "أدخل مبلغًا أكبر من 0."
     },
     "memberLimit": {
+      "guardrailDescription": "تساعد هذه الحدود على ضبط الإنفاق، لكن يمكن تجاوزها. يمكن بدء طلبات جديدة ما دام هناك مبلغ متبقٍ ضمن كل حدّ مُعيّن. قد تؤدي الطلبات قيد التنفيذ أو تأخر الإبلاغ عن الاستخدام إلى تجاوز أحد الحدود. تتبع فترات الاستخدام التقويم بتوقيت UTC.",
+      "trackedByokDescription": "تحتسب مؤسستك أيضًا تكاليف BYOK التقديرية، وذلك فقط للنماذج التي تظهر بجانبها علامة صح لتتبّع التكلفة في إعدادات BYOK.",
       "limitLabel": "الحد اليومي (USD)",
+      "monthlyLimitLabel": "الحد الشهري (USD)",
       "memberNotFound": "العضو غير موجود.",
       "noLimitPlaceholder": "بدون حد",
       "permissionDenied": "لا يمكن إدارة حدود الاستخدام إلا لمالك المؤسسة أو مشرفها.",
       "removeLimit": "إزالة الحد",
       "title": "حد الاستخدام اليومي",
+      "monthlyTitle": "حد الاستخدام الشهري",
+      "unavailable": "حد الاستخدام هذا غير متاح لهذا العضو.",
       "blankError": "أدخل مبلغًا، أو اضغط على «إزالة الحد» أدناه.",
       "blankWithoutLimitError": "أدخل حدًّا يوميًّا بين 0 و{{max}}.",
-      "rangeError": "أدخل مبلغًا بين 0 و{{max}}."
+      "rangeError": "أدخل مبلغًا بين 0 و{{max}}.",
+      "centPrecisionError": "أدخل مبلغًا من دون كسور السنت."
     },
     "members": {
       "changeRole": "تغيير الدور",
@@ -3987,6 +3993,7 @@
       "emptyTitle": "لا يوجد أعضاء بعد",
       "invitedDate": "تمت الدعوة في {{date}}",
       "limitPerDay": "{{amount}}/يوم",
+      "limitPerMonth": "{{amount}}/شهر",
       "manageA11y": "إدارة {{name}}",
       "manageInvitationA11y": "إدارة دعوة {{email}}",
       "removeMember": "إزالة العضو",
@@ -3995,6 +4002,7 @@
       "revokeInvitation": "إلغاء الدعوة",
       "revokeInvitationMessage": "إلغاء الدعوة المرسلة إلى {{email}}؟",
       "setDailyUsageLimit": "تعيين حد الاستخدام اليومي",
+      "setMonthlyUsageLimit": "تعيين حد الاستخدام الشهري",
       "title": "الأعضاء",
       "roles": {
         "owner": "مالك",

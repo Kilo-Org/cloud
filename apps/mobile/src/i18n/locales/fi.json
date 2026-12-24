@@ -3694,15 +3694,21 @@
       "thresholdError": "Anna nollaa suurempi summa."
     },
     "memberLimit": {
+      "guardrailDescription": "Nämä rajat auttavat hillitsemään kuluja, mutta ne voivat ylittyä. Uusia pyyntöjä voi käynnistää niin kauan kuin jokaisen asetetun rajan puitteissa on vielä käyttövaraa. Keskeneräiset pyynnöt ja viiveet käytön raportoinnissa voivat johtaa rajan ylittymiseen. Käyttöjaksot määräytyvät kalenterin mukaan UTC-ajassa.",
+      "trackedByokDescription": "Organisaatiosi laskee mukaan myös arvioidut BYOK-kulut, mutta vain malleista, joiden kulujen seuranta on merkitty valituksi BYOK-asetuksissa.",
       "limitLabel": "Raja (USD päivässä)",
+      "monthlyLimitLabel": "Raja (USD kuukaudessa)",
       "memberNotFound": "Jäsentä ei löytynyt.",
       "noLimitPlaceholder": "Ei rajaa",
       "permissionDenied": "Vain organisaation omistaja tai ylläpitäjä voi hallita käyttörajoja.",
       "removeLimit": "Poista raja",
       "title": "Päivittäinen käyttöraja",
+      "monthlyTitle": "Kuukausittainen käyttöraja",
+      "unavailable": "Tämä käyttöraja ei ole käytettävissä tälle jäsenelle.",
       "blankError": "Anna summa tai poista raja alla olevalla Poista raja -painikkeella.",
       "blankWithoutLimitError": "Anna päivittäinen raja väliltä 0–{{max}}.",
-      "rangeError": "Anna summa väliltä 0–{{max}}."
+      "rangeError": "Anna summa väliltä 0–{{max}}.",
+      "centPrecisionError": "Anna summa ilman sentin murto-osia."
     },
     "members": {
       "changeRole": "Vaihda rooli",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Ei vielä jäseniä",
       "invitedDate": "Kutsuttu {{date}}",
       "limitPerDay": "{{amount}}/päivä",
+      "limitPerMonth": "{{amount}}/kuukausi",
       "manageA11y": "Hallitse jäsentä: {{name}}",
       "manageInvitationA11y": "Hallitse kutsua: {{email}}",
       "removeMember": "Poista jäsen",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Peruuta kutsu",
       "revokeInvitationMessage": "Peruutetaanko osoitteeseen {{email}} lähetetty kutsu?",
       "setDailyUsageLimit": "Aseta päivittäinen käyttöraja",
+      "setMonthlyUsageLimit": "Aseta kuukausittainen käyttöraja",
       "title": "Jäsenet",
       "roles": {
         "owner": "Omistaja",

@@ -3808,15 +3808,21 @@
       "thresholdError": "Enter an amount greater than 0"
     },
     "memberLimit": {
+      "guardrailDescription": "These limits are guardrails, not hard caps. New requests can start while every configured limit has a positive remaining allowance. In-flight requests and delayed usage reporting can push spend over a limit. Usage periods follow the UTC calendar.",
+      "trackedByokDescription": "Your organization also counts estimated BYOK costs, only for models with a cost-tracking checkmark in BYOK settings.",
       "limitLabel": "Limit (USD per day)",
+      "monthlyLimitLabel": "Limit (USD per month)",
       "memberNotFound": "Member not found",
       "noLimitPlaceholder": "No limit",
       "permissionDenied": "Only an organization owner or admin can manage usage limits.",
       "removeLimit": "Remove limit",
       "title": "Daily usage limit",
+      "monthlyTitle": "Monthly usage limit",
+      "unavailable": "This usage limit is unavailable for this member.",
       "blankError": "Enter an amount, or use Remove limit below",
       "blankWithoutLimitError": "Enter a daily limit between 0 and {{max}}",
-      "rangeError": "Enter an amount between 0 and {{max}}"
+      "rangeError": "Enter an amount between 0 and {{max}}",
+      "centPrecisionError": "Enter an amount in whole cents."
     },
     "members": {
       "changeRole": "Change role",
@@ -3825,6 +3831,7 @@
       "emptyTitle": "No members yet",
       "invitedDate": "Invited {{date}}",
       "limitPerDay": "{{amount}}/day",
+      "limitPerMonth": "{{amount}}/month",
       "manageA11y": "Manage {{name}}",
       "manageInvitationA11y": "Manage invitation for {{email}}",
       "removeMember": "Remove member",
@@ -3833,6 +3840,7 @@
       "revokeInvitation": "Revoke invitation",
       "revokeInvitationMessage": "Revoke the invitation sent to {{email}}?",
       "setDailyUsageLimit": "Set daily usage limit",
+      "setMonthlyUsageLimit": "Set monthly usage limit",
       "title": "Members",
       "roles": {
         "owner": "Owner",

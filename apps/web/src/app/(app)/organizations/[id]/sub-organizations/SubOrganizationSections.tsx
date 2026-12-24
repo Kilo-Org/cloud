@@ -919,6 +919,29 @@ function ssoSummary(policy: Permissions['children'][number]['effectiveSsoPolicy'
   return `${policy.domains.join(', ')} (${policy.source.replace('_', ' ')})`;
 }
 
+function SpendLimitsCell({
+  limits,
+}: {
+  limits: Permissions['children'][number]['dailyUserLimits'];
+}) {
+  return (
+    <TableCell>
+      {limits.length === 0
+        ? 'None'
+        : limits
+            .map(limit => {
+              const state = !limit.enforcedForRole
+                ? 'inactive: billing role'
+                : limit.enforcedForSeatMode
+                  ? 'active'
+                  : 'inactive: limits paused';
+              return `${limit.name}: ${formatMicrodollars(limit.limitMicrodollars)} (${state})`;
+            })
+            .join(', ')}
+    </TableCell>
+  );
+}
+
 export function PermissionsSection({ data }: { data: Permissions }) {
   return (
     <div className="flex flex-col gap-6">
@@ -957,7 +980,8 @@ export function PermissionsSection({ data }: { data: Permissions }) {
                 <TableHead>SSO policy</TableHead>
                 <TableHead>Company domain</TableHead>
                 <TableHead>Features</TableHead>
-                <TableHead>Daily spend limits</TableHead>
+                <TableHead>Daily member limits</TableHead>
+                <TableHead>Monthly member limits</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -985,21 +1009,8 @@ export function PermissionsSection({ data }: { data: Permissions }) {
                     / Projects: {child.featureSettings.projectsUiEnabled === true ? 'on' : 'off'} /
                     Data: {child.featureSettings.dataCollection ?? 'default'}
                   </TableCell>
-                  <TableCell>
-                    {child.dailyUserLimits.length === 0
-                      ? 'None'
-                      : child.dailyUserLimits
-                          .map(limit => {
-                            const active = limit.enforcedForRole && limit.enforcedForSeatMode;
-                            const reason = !limit.enforcedForRole
-                              ? 'billing role'
-                              : !limit.enforcedForSeatMode
-                                ? 'seat mode'
-                                : null;
-                            return `${limit.name}: ${formatMicrodollars(limit.limitMicrodollars)} (${active ? 'active' : `inactive: ${reason}`})`;
-                          })
-                          .join(', ')}
-                  </TableCell>
+                  <SpendLimitsCell limits={child.dailyUserLimits} />
+                  <SpendLimitsCell limits={child.monthlyUserLimits} />
                 </TableRow>
               ))}
             </TableBody>

@@ -2601,6 +2601,54 @@ describe('logMicrodollarUsage', () => {
     });
   });
 
+  test('counts only cost-tracked BYOK once per UTC period without debiting the organization', async () => {
+    const user = await insertTestUser({ microdollars_used: 0 });
+    const org = await createTestOrganization('BYOK estimates', user.id, 10_000, {}, true);
+    const context = { ...createBaseUsageContext(user), organizationId: org.id, user_byok: true };
+    const stats = { ...BASE_USAGE_STATS, cost_mUsd: 0, market_cost: 725 };
+    const { core, metadata } = await toInsertableDbUsageRecord(
+      stats,
+      extractUsageContextInfo(context)
+    );
+    expect(metadata.byok_cost_tracked).toBe(true);
+    await expect(insertUsageRecord(core, metadata)).resolves.toMatchObject({
+      wasRedelivery: false,
+    });
+    await expect(insertUsageRecord(core, metadata)).resolves.toMatchObject({ wasRedelivery: true });
+    for (const override of [
+      { provider: 'direct-byok' } as const,
+      { is_free: true },
+      { user_byok: false },
+    ]) {
+      const untracked = await toInsertableDbUsageRecord(
+        stats,
+        extractUsageContextInfo({ ...context, ...override })
+      );
+      await insertUsageRecord(untracked.core, untracked.metadata);
+    }
+    const rows = await db
+      .select()
+      .from(organization_user_usage)
+      .where(eq(organization_user_usage.organization_id, org.id))
+      .orderBy(organization_user_usage.limit_type);
+    expect(rows).toMatchObject([
+      {
+        limit_type: 'daily',
+        usage_date: core.created_at.slice(0, 10),
+        microdollar_usage: 0,
+        byok_microdollar_usage: 725,
+      },
+      {
+        limit_type: 'monthly',
+        usage_date: `${core.created_at.slice(0, 7)}-01`,
+        microdollar_usage: 0,
+        byok_microdollar_usage: 725,
+      },
+    ]);
+    const [payer] = await db.select().from(organizations).where(eq(organizations.id, org.id));
+    expect(payer).toMatchObject({ microdollars_used: 0, microdollars_balance: 10_000 });
+  });
+
   test('insertUsageRecord updates user balance atomically via insertUsageWithOverrides', async () => {
     const user = await insertTestUser({
       id: 'test-insert-balance-user',
@@ -3188,14 +3236,15 @@ describe('logMicrodollarUsage', () => {
       UNION ALL
       SELECT 'metadata', xmin::text FROM microdollar_usage_metadata WHERE id = ${usage.id}
       UNION ALL
-      SELECT 'member', xmin::text FROM organization_user_usage
+      SELECT limit_type, xmin::text FROM organization_user_usage
         WHERE organization_id = ${organization.id} AND kilo_user_id = ${user.id}
       UNION ALL
       SELECT 'organization', xmin::text FROM organizations WHERE id = ${organization.id}
     `);
     expect(versions.map(row => row.source).sort()).toEqual([
-      'member',
+      'daily',
       'metadata',
+      'monthly',
       'organization',
       'usage',
     ]);

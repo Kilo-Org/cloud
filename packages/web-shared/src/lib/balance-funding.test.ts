@@ -145,6 +145,63 @@ describe('balance reads and usage funding', () => {
     expect(maybePerformOrganizationAutoTopUp).not.toHaveBeenCalled();
   });
 
+  test.each([
+    { enable_usage_limits: true, organizationBot: false, blocked: true },
+    { enable_usage_limits: false, organizationBot: false, blocked: false },
+    { enable_usage_limits: true, organizationBot: true, blocked: false },
+  ])(
+    'seat-based admission and auto top-up use the same allowance: %j',
+    async ({ enable_usage_limits, organizationBot, blocked }) => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization(
+        'Seat funding',
+        user.id,
+        1_000_000,
+        { enable_usage_limits },
+        true
+      );
+      await db
+        .update(organizations)
+        .set({ auto_top_up_enabled: true })
+        .where(eq(organizations.id, org.id));
+      await updateOrganizationUserLimit(org.id, user.id, 0);
+
+      const account = await getBalanceAndOrgSettings(
+        org.id,
+        user,
+        undefined,
+        'usage',
+        organizationBot
+      );
+
+      expect(account.balance).toBe(blocked ? 0 : 1);
+      expect(account.balanceLimitedByUserAllowance).toBe(blocked);
+      await finishDeferredWork();
+      expect(maybePerformOrganizationAutoTopUp).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    }
+  );
+
+  test.each([true, false])(
+    'a saved BYOK preference only applies on seat plans (seats=%s)',
+    async requireSeats => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization(
+        'Guardrail policy',
+        user.id,
+        1_000_000,
+        {
+          enable_usage_limits: true,
+          include_byok_in_usage_limits: true,
+        },
+        requireSeats
+      );
+      await updateOrganizationUserLimit(org.id, user.id, 0);
+      const account = await getBalanceAndOrgSettings(org.id, user);
+      expect(account.balanceLimitedByUserAllowance).toBe(true);
+      expect(Boolean(account.byokIncludedInUserAllowance)).toBe(requireSeats);
+    }
+  );
+
   test.each([0, -500, 500])('organization usage funds only a positive debit (%s)', async cost => {
     const user = await insertTestUser();
     const org = await createTestOrganization('Usage funding', user.id, 1_000);

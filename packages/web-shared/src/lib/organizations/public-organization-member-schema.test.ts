@@ -13,6 +13,8 @@ const ACTIVE_MEMBER = {
   inviteDate: null,
   dailyUsageLimitUsd: null,
   currentDailyUsageUsd: null,
+  monthlyUsageLimitUsd: 10,
+  currentMonthlyUsageUsd: 4,
   childOrganizationMemberships: [{ id: 'org_child', name: 'Child', role: 'member' as const }],
 };
 
@@ -29,6 +31,8 @@ describe('PublicActiveOrganizationMemberSchema', () => {
     expect(parsed).not.toHaveProperty('childOrganizationMemberships');
     expect(parsed).not.toHaveProperty('dailyUsageLimitUsd');
     expect(parsed).not.toHaveProperty('currentDailyUsageUsd');
+    expect(parsed).not.toHaveProperty('monthlyUsageLimitUsd');
+    expect(parsed).not.toHaveProperty('currentMonthlyUsageUsd');
     expect(parsed).toMatchObject({ id: 'user_1', role: 'member', status: 'active' });
   });
 

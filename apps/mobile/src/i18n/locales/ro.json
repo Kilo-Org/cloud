@@ -3762,15 +3762,21 @@
       "thresholdError": "Introdu o sumă mai mare decât 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Aceste limite ajută la controlul cheltuielilor și nu sunt plafoane stricte. Cererile noi pot fi inițiate cât timp mai există buget disponibil în cadrul fiecărei limite stabilite. Cererile în curs și raportarea întârziată a utilizării pot duce la depășirea limitei de cheltuieli. Perioadele de utilizare urmează calendarul UTC.",
+      "trackedByokDescription": "Organizația ta include și costurile estimate pentru BYOK, dar numai pentru modelele bifate pentru monitorizarea costurilor în setările BYOK.",
       "limitLabel": "Limită (USD pe zi)",
+      "monthlyLimitLabel": "Limită (USD pe lună)",
       "memberNotFound": "Membrul nu a fost găsit.",
       "noLimitPlaceholder": "Fără limită",
       "permissionDenied": "Doar proprietarul sau un administrator al organizației poate gestiona limitele de utilizare.",
       "removeLimit": "Elimină limita",
       "title": "Limită zilnică de utilizare",
+      "monthlyTitle": "Limită lunară de utilizare",
+      "unavailable": "Această limită de utilizare nu este disponibilă pentru acest membru.",
       "blankError": "Introdu o sumă sau atinge „Elimină limita” mai jos.",
       "blankWithoutLimitError": "Introdu o limită zilnică între 0 și {{max}}.",
-      "rangeError": "Introdu o sumă între 0 și {{max}}."
+      "rangeError": "Introdu o sumă între 0 și {{max}}.",
+      "centPrecisionError": "Introdu o sumă în cenți întregi."
     },
     "members": {
       "changeRole": "Schimbă rolul",
@@ -3779,6 +3785,7 @@
       "emptyTitle": "Încă niciun membru",
       "invitedDate": "Invitat la {{date}}",
       "limitPerDay": "{{amount}}/zi",
+      "limitPerMonth": "{{amount}}/lună",
       "manageA11y": "Gestionează membrul {{name}}",
       "manageInvitationA11y": "Gestionează invitația pentru {{email}}",
       "removeMember": "Elimină membrul",
@@ -3787,6 +3794,7 @@
       "revokeInvitation": "Retrage invitația",
       "revokeInvitationMessage": "Retragi invitația trimisă către {{email}}?",
       "setDailyUsageLimit": "Setează limita zilnică de utilizare",
+      "setMonthlyUsageLimit": "Setează limita lunară de utilizare",
       "title": "Membri",
       "roles": {
         "owner": "Proprietar",

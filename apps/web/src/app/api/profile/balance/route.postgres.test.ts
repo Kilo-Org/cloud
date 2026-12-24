@@ -177,6 +177,36 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     });
   });
 
+  test('matches monthly member admission when estimated BYOK usage is enabled', async () => {
+    const owner = await createAccount();
+    const org = await createTestOrganization(
+      'Seat org',
+      owner.id,
+      10_000_000,
+      {
+        enable_usage_limits: true,
+        include_byok_in_usage_limits: true,
+      },
+      true
+    );
+    const member = {
+      organization_id: org.id,
+      kilo_user_id: owner.id,
+      limit_type: 'monthly',
+    } as const;
+    await db.insert(organization_user_limits).values({ ...member, microdollar_limit: 1_000_000 });
+    await db.insert(organization_user_usage).values({
+      ...member,
+      usage_date: sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`,
+      microdollar_usage: 300_000,
+      byok_microdollar_usage: 800_000,
+    });
+    await expect(expectProfileBalance(owner, org.id)).resolves.toEqual({
+      balance: -0.1,
+      isDepleted: true,
+    });
+  });
+
   test('applies the bot monthly cap for an active service account in a seat organization', async () => {
     const owner = await createAccount();
     const bot = await createAccount({ is_bot: true });

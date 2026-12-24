@@ -153,6 +153,8 @@ describe('generateTrpcOpenApiDocument', () => {
     expect(JSON.stringify(dataSchema)).not.toContain('inviteUrl');
     expect(JSON.stringify(dataSchema)).not.toContain('dailyUsageLimitUsd');
     expect(JSON.stringify(dataSchema)).not.toContain('currentDailyUsageUsd');
+    expect(JSON.stringify(dataSchema)).not.toContain('monthlyUsageLimitUsd');
+    expect(JSON.stringify(dataSchema)).not.toContain('currentMonthlyUsageUsd');
   });
 
   it('documents bearer auth metadata for protected procedures', () => {

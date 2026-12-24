@@ -3830,15 +3830,21 @@
       "thresholdError": "Zadejte částku větší než 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Tyto limity pomáhají hlídat útratu, ale lze je překročit. Nové požadavky se mohou spouštět, dokud zbývá dostupná částka v rámci každého nastaveného limitu. Probíhající požadavky a zpoždění při vykazování využití mohou vést k překročení limitu. Období využití se řídí kalendářem v UTC.",
+      "trackedByokDescription": "Vaše organizace započítává také odhadované náklady BYOK, ale jen u modelů, u nichž je v nastavení BYOK zaškrtnuto sledování nákladů.",
       "limitLabel": "Limit (USD za den)",
+      "monthlyLimitLabel": "Limit (USD za měsíc)",
       "memberNotFound": "Člen nebyl nalezen.",
       "noLimitPlaceholder": "Bez limitu",
       "permissionDenied": "Limity útraty může spravovat pouze vlastník nebo správce organizace.",
       "removeLimit": "Zrušit limit",
       "title": "Denní limit útraty",
+      "monthlyTitle": "Měsíční limit útraty",
+      "unavailable": "Tento limit útraty není pro tohoto člena dostupný.",
       "blankError": "Zadejte částku nebo níže klepněte na tlačítko Zrušit limit.",
       "blankWithoutLimitError": "Zadejte denní limit mezi 0 a {{max}}.",
-      "rangeError": "Zadejte částku mezi 0 a {{max}}."
+      "rangeError": "Zadejte částku mezi 0 a {{max}}.",
+      "centPrecisionError": "Zadejte částku bez zlomků centu."
     },
     "members": {
       "changeRole": "Změnit roli",
@@ -3847,6 +3853,7 @@
       "emptyTitle": "Zatím žádní členové",
       "invitedDate": "Pozvánka odeslána {{date}}",
       "limitPerDay": "{{amount}}/den",
+      "limitPerMonth": "{{amount}}/měsíc",
       "manageA11y": "Spravovat člena: {{name}}",
       "manageInvitationA11y": "Spravovat pozvánku pro {{email}}",
       "removeMember": "Odebrat člena",
@@ -3855,6 +3862,7 @@
       "revokeInvitation": "Zrušit pozvánku",
       "revokeInvitationMessage": "Zrušit pozvánku odeslanou na {{email}}?",
       "setDailyUsageLimit": "Nastavit denní limit útraty",
+      "setMonthlyUsageLimit": "Nastavit měsíční limit útraty",
       "title": "Členové",
       "roles": {
         "owner": "Vlastník",

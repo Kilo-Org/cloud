@@ -3834,15 +3834,21 @@
       "thresholdError": "Wpisz kwotę większą niż 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Te limity pomagają kontrolować wydatki, ale nie stanowią nieprzekraczalnych progów. Nowe żądania mogą być uruchamiane, dopóki w ramach każdego ustawionego limitu pozostają środki. Żądania w toku i opóźnienia w raportowaniu użycia mogą spowodować przekroczenie limitu wydatków. Okresy użycia są wyznaczane według kalendarza UTC.",
+      "trackedByokDescription": "Twoja organizacja wlicza też szacowane koszty BYOK, ale tylko w przypadku modeli oznaczonych znacznikiem śledzenia kosztów w ustawieniach BYOK.",
       "limitLabel": "Limit (USD dziennie)",
+      "monthlyLimitLabel": "Limit (USD miesięcznie)",
       "memberNotFound": "Nie znaleziono członka.",
       "noLimitPlaceholder": "Bez limitu",
       "permissionDenied": "Tylko właściciel lub administrator organizacji może zarządzać limitami wydatków.",
       "removeLimit": "Usuń limit",
       "title": "Dzienny limit wydatków",
+      "monthlyTitle": "Miesięczny limit wydatków",
+      "unavailable": "Ten limit wydatków jest niedostępny dla tego członka.",
       "blankError": "Wpisz kwotę lub wybierz „Usuń limit” poniżej.",
       "blankWithoutLimitError": "Wpisz dzienny limit od 0 do {{max}}.",
-      "rangeError": "Wpisz kwotę od 0 do {{max}}."
+      "rangeError": "Wpisz kwotę od 0 do {{max}}.",
+      "centPrecisionError": "Wpisz kwotę w pełnych centach."
     },
     "members": {
       "changeRole": "Zmień rolę",
@@ -3851,6 +3857,7 @@
       "emptyTitle": "Brak członków",
       "invitedDate": "Zaproszono {{date}}",
       "limitPerDay": "{{amount}}/dzień",
+      "limitPerMonth": "{{amount}}/miesiąc",
       "manageA11y": "Zarządzaj członkiem: {{name}}",
       "manageInvitationA11y": "Zarządzaj zaproszeniem dla {{email}}",
       "removeMember": "Usuń członka",
@@ -3859,6 +3866,7 @@
       "revokeInvitation": "Cofnij zaproszenie",
       "revokeInvitationMessage": "Cofnąć zaproszenie wysłane na {{email}}?",
       "setDailyUsageLimit": "Ustaw dzienny limit wydatków",
+      "setMonthlyUsageLimit": "Ustaw miesięczny limit wydatków",
       "title": "Członkowie",
       "roles": {
         "owner": "Właściciel",

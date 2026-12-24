@@ -519,4 +519,196 @@ describe('relayAuthorized', () => {
       vi.useRealTimers();
     }
   });
+
+  it('closes with 1013 when revalidation stalls past the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      let signal: AbortSignal | undefined;
+      const revalidate = vi.fn((checkSignal?: AbortSignal) => {
+        signal = checkSignal;
+        return new Promise<boolean>(() => {});
+      });
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate)
+      );
+      client.emit('message', { data: 'from client' });
+      upstream.emit('message', { data: 'from wrapper' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(signal?.aborted).toBe(false);
+      expect(client.closes).toEqual([]);
+      expect(upstream.sent).toEqual([]);
+      expect(client.sent).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(client.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.closes).toEqual([{ code: 1013, reason: 'Authorization check unavailable' }]);
+      expect(upstream.closes).toEqual([{ code: 1013, reason: 'Authorization check unavailable' }]);
+      expect(upstream.sent).toEqual([]);
+      expect(client.sent).toEqual([]);
+      expect(signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'cloud_agent_sandbox_v1_stream_terminated',
+        { route: 'terminal', reason: 'revalidation_unavailable' },
+        'warn'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes with 1013 when the entitlement check stalls past the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      let signal: AbortSignal | undefined;
+      const revalidate = vi.fn(async () => true);
+      const checkEntitlement = vi.fn((checkSignal?: AbortSignal) => {
+        signal = checkSignal;
+        return new Promise<void>(() => {});
+      });
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate),
+        checkEntitlement
+      );
+      client.emit('message', { data: 'from client' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(checkEntitlement).toHaveBeenCalledTimes(1);
+      expect(signal?.aborted).toBe(false);
+      expect(client.closes).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(client.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
+      expect(upstream.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
+      expect(upstream.sent).toEqual([]);
+      expect(client.sent).toEqual([]);
+      expect(signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'cloud_agent_sandbox_v1_stream_terminated',
+        { route: 'terminal', reason: 'entitlement_unavailable' },
+        'warn'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one ten-second budget between revalidation and entitlement', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const revalidate = vi.fn(
+        () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 6_000))
+      );
+      const checkEntitlement = vi.fn(() => new Promise<void>(() => {}));
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate),
+        checkEntitlement
+      );
+      client.emit('message', { data: 'from client' });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(checkEntitlement).toHaveBeenCalledTimes(1);
+      expect(client.closes).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(client.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
+      expect(upstream.closes).toEqual([{ code: 1013, reason: 'Entitlement check unavailable' }]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts an in-flight check on socket close without logging unavailability', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      let signal: AbortSignal | undefined;
+      const revalidate = vi.fn((checkSignal?: AbortSignal) => {
+        signal = checkSignal;
+        return new Promise<boolean>(() => {});
+      });
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate)
+      );
+      client.emit('message', { data: 'from client' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(signal?.aborted).toBe(false);
+
+      client.emit('close', { code: 1000, reason: 'client closed' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(logControlDiagnostic).not.toHaveBeenCalled();
+      expect(upstream.closes).toEqual([{ code: 1000, reason: 'client closed' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('suppresses late rejections after timeout and socket close', async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const timedOutClient = new FakeSocket();
+      const timedOutUpstream = new FakeSocket();
+      const lateTimeout = Promise.withResolvers<boolean>();
+      relayAuthorized(
+        timedOutClient as unknown as WebSocket,
+        timedOutUpstream as unknown as WebSocket,
+        auth(() => lateTimeout.promise)
+      );
+      timedOutClient.emit('message', { data: 'from client' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(timedOutClient.closes[0]?.code).toBe(1013);
+
+      const closedClient = new FakeSocket();
+      const closedUpstream = new FakeSocket();
+      const lateClose = Promise.withResolvers<void>();
+      relayAuthorized(
+        closedClient as unknown as WebSocket,
+        closedUpstream as unknown as WebSocket,
+        auth(async () => true),
+        () => lateClose.promise
+      );
+      closedClient.emit('message', { data: 'from client' });
+      await vi.advanceTimersByTimeAsync(0);
+      closedClient.emit('close', { code: 1000, reason: 'client closed' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      lateTimeout.reject(new Error('late revalidation failure'));
+      lateClose.reject(new Error('late entitlement failure'));
+      vi.useRealTimers();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      vi.useRealTimers();
+    }
+  });
 });

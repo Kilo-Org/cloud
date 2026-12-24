@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- mounted suite covers permission card display, persistent approval gating, scope rendering, and retry flows in one harness */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -60,6 +61,7 @@ type CardOverrides = {
   permission?: string;
   patterns?: string[];
   metadata?: Record<string, unknown>;
+  always?: string[];
   submissionError?: BlockingCardSubmissionError | null;
   onRespond?: (response: 'once' | 'always' | 'reject') => void;
 };
@@ -229,6 +231,79 @@ describe('PermissionCard mounted', () => {
     expect(findByAccessibilityLabel(renderer.root, 'Always allow')).toHaveLength(0);
     expect(findByAccessibilityLabel(renderer.root, 'Allow once')).toHaveLength(1);
     expect(findByAccessibilityLabel(renderer.root, 'Deny permission')).toHaveLength(1);
+  });
+
+  it.each([
+    ['sandboxEscalation metadata', { metadata: { sandboxEscalation: true } }],
+    ['sandbox_escalation permission', { permission: 'sandbox_escalation' }],
+  ] as const)('hides Always allow for a %s request', async (_label, overrides) => {
+    const renderer = await renderCard(overrides);
+
+    expect(findByAccessibilityLabel(renderer.root, 'Always allow')).toHaveLength(0);
+    expect(findByAccessibilityLabel(renderer.root, 'Allow once')).toHaveLength(1);
+    expect(findByAccessibilityLabel(renderer.root, 'Deny permission')).toHaveLength(1);
+  });
+
+  it('renders persistent always scopes wrapped for display', async () => {
+    const renderer = await renderCard({
+      patterns: ['git status'],
+      always: ['git *', 'read <scope>\u202E'],
+    });
+    const lines = textLines(renderer.root);
+
+    expect(
+      lines.filter(value => value === i18n.t('agentChat.permissionCard.alwaysAllow'))
+    ).toHaveLength(2);
+    expect(lines).toContain(isolated('git *'));
+    expect(lines).toContain(isolated(String.raw`read <scope>\u202e`));
+    expect(lines).not.toContain('read <scope>\u202E');
+  });
+
+  it('omits the always scope block when always is empty', async () => {
+    const renderer = await renderCard({
+      patterns: ['git status'],
+      always: [],
+    });
+    const lines = textLines(renderer.root);
+
+    expect(
+      lines.filter(value => value === i18n.t('agentChat.permissionCard.alwaysAllow'))
+    ).toHaveLength(1);
+  });
+
+  it('hides the always scope block when Always allow is not offered', async () => {
+    const renderer = await renderCard({
+      metadata: { sandboxEscalation: true },
+      always: ['bash *'],
+    });
+    const lines = textLines(renderer.root);
+
+    expect(lines).not.toContain(i18n.t('agentChat.permissionCard.alwaysAllow'));
+    expect(lines).not.toContain(isolated('bash *'));
+  });
+
+  it('ignores a persistent retry response when persistent approval is unavailable', async () => {
+    const onRespond = vi.fn<(response: 'once' | 'always' | 'reject') => void>();
+    const renderer = await renderCard({
+      metadata: { sandboxEscalation: true },
+      onRespond,
+      submissionError: {
+        kind: 'retryable',
+        message: 'Failed to respond to permission. Please try again.',
+        action: 'respond',
+        permissionResponse: 'always',
+      },
+    });
+
+    const [retry] = findByAccessibilityLabel(renderer.root, 'Retry always allow');
+    if (!retry) {
+      throw new Error('missing retry control: Retry always allow');
+    }
+    act(() => {
+      (retry.props.onPress as () => void)();
+    });
+
+    expect(onRespond).not.toHaveBeenCalled();
   });
 
   it('keeps Always allow when metadata is undefined', async () => {

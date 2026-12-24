@@ -1811,7 +1811,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/24"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/48"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches

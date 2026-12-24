@@ -7,7 +7,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import * as z from 'zod';
-import { sql, asc, desc, eq, gte, count } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, lte, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
 
@@ -22,10 +22,61 @@ const DaysInput = z.object({
   days: z.number().int().min(1).max(365).default(30),
 });
 
+const BotRequestsCursorSchema = z.object({
+  createdAt: z.string().datetime({ offset: true }),
+  id: z.string().uuid(),
+});
+
+export type BotRequestsCursor = z.infer<typeof BotRequestsCursorSchema>;
+
 const PaginationInput = z.object({
-  page: z.number().int().min(1).default(1),
+  cursor: BotRequestsCursorSchema.optional(),
   limit: z.union(PAGE_SIZE_OPTIONS.map(size => z.literal(size))).default(DEFAULT_PAGE_SIZE),
 });
+
+function toIsoTimestamp(value: string): string {
+  const match = value.match(
+    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}(?::?\d{2})?)$/
+  );
+  if (!match) return value;
+  const [, date, time, zone] = match;
+  let offset = zone;
+  if (offset !== 'Z') {
+    if (offset.length === 3) offset = `${offset}:00`;
+    else if (!offset.includes(':')) offset = `${offset.slice(0, 3)}:${offset.slice(3)}`;
+  }
+  return `${date}T${time}${offset}`;
+}
+
+export function buildBotRequestsListQuery(input: { cursor?: BotRequestsCursor; limit: number }) {
+  const cursorPredicate = input.cursor
+    ? and(
+        lte(bot_requests.created_at, input.cursor.createdAt),
+        or(
+          lt(bot_requests.created_at, input.cursor.createdAt),
+          lt(bot_requests.id, input.cursor.id)
+        )
+      )
+    : undefined;
+
+  return db
+    .select({
+      id: bot_requests.id,
+      userEmail: kilocode_users.google_user_email,
+      userName: kilocode_users.google_user_name,
+      organizationName: organizations.name,
+      userMessage: bot_requests.user_message,
+      platform: bot_requests.platform,
+      status: bot_requests.status,
+      createdAt: bot_requests.created_at,
+    })
+    .from(bot_requests)
+    .innerJoin(kilocode_users, eq(bot_requests.created_by, kilocode_users.id))
+    .leftJoin(organizations, eq(bot_requests.organization_id, organizations.id))
+    .where(cursorPredicate)
+    .orderBy(desc(bot_requests.created_at), desc(bot_requests.id))
+    .limit(input.limit + 1);
+}
 
 export function buildNewUsersPerDayQuery(startDate: Date) {
   const windowStart = sql`DATE(${startDate.toISOString()})::timestamptz`;
@@ -112,32 +163,14 @@ export const adminBotRequestsRouter = createTRPCRouter({
   }),
 
   list: adminProcedure.input(PaginationInput).query(async ({ input }) => {
-    const { page, limit } = input;
-    const offset = (page - 1) * limit;
-
-    const totalResult = await db.select({ count: count() }).from(bot_requests);
-    const total = totalResult[0]?.count ?? 0;
-
-    const rows = await db
-      .select({
-        id: bot_requests.id,
-        userEmail: kilocode_users.google_user_email,
-        userName: kilocode_users.google_user_name,
-        organizationName: organizations.name,
-        userMessage: bot_requests.user_message,
-        platform: bot_requests.platform,
-        status: bot_requests.status,
-        createdAt: bot_requests.created_at,
-      })
-      .from(bot_requests)
-      .innerJoin(kilocode_users, eq(bot_requests.created_by, kilocode_users.id))
-      .leftJoin(organizations, eq(bot_requests.organization_id, organizations.id))
-      .orderBy(desc(bot_requests.created_at))
-      .limit(limit)
-      .offset(offset);
+    const { cursor, limit } = input;
+    const rows = await buildBotRequestsListQuery({ cursor, limit });
+    const hasNext = rows.length > limit;
+    const pageRows = hasNext ? rows.slice(0, limit) : rows;
+    const last = pageRows.at(-1);
 
     return {
-      requests: rows.map(row => ({
+      requests: pageRows.map(row => ({
         id: row.id,
         userEmail: row.userEmail,
         userName: row.userName,
@@ -148,10 +181,9 @@ export const adminBotRequestsRouter = createTRPCRouter({
         createdAt: row.createdAt,
       })),
       pagination: {
-        page,
         limit,
-        total,
-        totalPages: Math.ceil(total / limit),
+        nextCursor:
+          hasNext && last ? { createdAt: toIsoTimestamp(last.createdAt), id: last.id } : null,
       },
     };
   }),

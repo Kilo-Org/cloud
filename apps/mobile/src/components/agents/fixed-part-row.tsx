@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { PART_ROW_HIT_SLOP } from '@/lib/a11y/tap-target';
 
 import { useMessageLongPress } from './message-long-press-context';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 /**
  * The status icon's square. The leading slot holds the same box in every status,
@@ -111,12 +112,13 @@ export function FixedPartRow({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const messageLongPress = useMessageLongPress();
+  const untrusted = useIsUntrustedTranscript();
   const itemId = useToolSummaryItemId();
   const { text: shownLabel, failed: ownFailed } = useToolSummaryTranslation(
     label,
-    // Outside a tool-summary scope (no part id) the label is never translated:
-    // every unkeyed call with the same text would share one cache entry.
-    translatable && itemId !== null,
+    // Outside a tool-summary scope (no part id) the label is never translated,
+    // and a public transcript never sends its labels to the gateway.
+    translatable && itemId !== null && !untrusted,
     itemId ?? undefined
   );
   const failed = ownFailed || translationFailed === true;

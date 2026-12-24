@@ -40,6 +40,7 @@ import { getFilePartAccessibilityLabel, getFilePartKind } from './file-part-prev
 import { SessionPageSheet } from './session-page-sheet';
 import { refreshFilePartUrl, useResolvedFilePartUrl } from './file-part-url-resolver';
 import { stripDataUrlBase64Prefix } from './tool-card-image-cache';
+import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 const CACHE_DIR_NAME = 'session-file-parts';
 
@@ -236,6 +237,7 @@ type PreviewMode = 'markdown' | 'text';
 
 export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendererProps>) {
   const colors = useThemeColors();
+  const untrusted = useIsUntrustedTranscript();
   const { t } = useTranslation();
   const themedSheet = useThemedActionSheetOptions();
   const { showActionSheetWithOptions } = useActionSheet();
@@ -470,7 +472,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
           <Pressable
             onLongPress={onLongPress}
             onPress={() => {
-              if (!resolved.attachmentRef) {
+              if (untrusted || !resolved.attachmentRef) {
                 setImageFailed(false);
                 return;
               }
@@ -664,7 +666,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
           url={url}
           part={part}
           onRetry={
-            resolved.attachmentRef
+            !untrusted && resolved.attachmentRef
               ? async () => {
                   const epoch = currentAuthEpoch();
                   const ok = await refreshFilePartUrl(part.id);

@@ -393,15 +393,21 @@ export function isToolCardImagePending(partId: string): boolean {
  * render forever and a card mounted before its write lands never shows the
  * image.
  */
-export function useToolCardImageUri(partId: string): string | undefined {
+export function useToolCardImageUri(partId: string, enabled = true): string | undefined {
   const subscribe = useCallback(
     (listener: () => void) => {
+      if (!enabled) {
+        return () => undefined;
+      }
       touchCachedFile(partId);
       return subscriptions.subscribe(partId, listener);
     },
-    [partId]
+    [partId, enabled]
   );
-  const getSnapshot = useCallback(() => snapshotForPart(partId), [partId]);
+  const getSnapshot = useCallback(
+    () => (enabled ? snapshotForPart(partId) : SNAPSHOT_NONE),
+    [partId, enabled]
+  );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return snapshot.startsWith(SNAPSHOT_URI_PREFIX)
     ? snapshot.slice(SNAPSHOT_URI_PREFIX.length)

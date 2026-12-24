@@ -66,6 +66,10 @@ function ThrowingStack({ throwFor }: Readonly<{ throwFor: { current: boolean } }
   return createElement('TabStackContent');
 }
 
+function ThrowingError({ value }: Readonly<{ value: unknown }>): never {
+  throw value;
+}
+
 function mount(children: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -115,6 +119,48 @@ beforeEach(() => {
 });
 
 describe('TabStackErrorBoundary', () => {
+  it('keeps the exact fingerprint for a plain render error', () => {
+    mount(makeBoundary({ current: true }, []));
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.fingerprint).toEqual([
+      'agents',
+      'render_stack',
+      'Error',
+      'tab render failed',
+    ]);
+  });
+
+  it('scrubs credentials, tokens, secrets, and volatile URLs from the render fingerprint', () => {
+    const error = new Error(
+      'request failed Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 at https://api.example.com/s/sharedSecretToken?token=supersecret#fragment using my-super-secret-prod-token and abcdefghijklmnopqrst'
+    );
+
+    mount(
+      createElement(
+        TabStackErrorBoundary,
+        { titleKey: 'common.agents', subsystem: 'agents', queryPrefixes: [] },
+        createElement(ThrowingError, { value: error })
+      )
+    );
+
+    expect(events).toHaveLength(1);
+    const fingerprint = events[0]?.fingerprint ?? [];
+    expect(fingerprint).toEqual([
+      'agents',
+      'render_stack',
+      'Error',
+      'request failed [redacted] at <host><path> using [redacted] and [redacted]',
+    ]);
+    const serialized = JSON.stringify(fingerprint);
+    expect(serialized).not.toContain('Bearer');
+    expect(serialized).not.toContain('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
+    expect(serialized).not.toContain('supersecret');
+    expect(serialized).not.toContain('sharedSecretToken');
+    expect(serialized).not.toContain('my-super-secret-prod-token');
+    expect(serialized).not.toContain('abcdefghijklmnopqrst');
+  });
+
   it('keeps the tab header and scroll viewport when a stack screen throws', () => {
     const { tree } = mount(makeBoundary({ current: true }, [[['cliSessionsV2']]]));
 

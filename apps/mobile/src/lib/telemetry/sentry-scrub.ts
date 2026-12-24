@@ -57,23 +57,36 @@ const HOST_PORT_PATTERN = /(^|[^\w.-])(?:\/[\w.-]+|localhost|(?:\d{1,3}\.){3}\d{
 /** A `?query` run: a `?` followed by non-space key/value text. */
 const QUERY_FRAGMENT_PATTERN = /\?[^\s]+/gu;
 
+/** A `#fragment` attached to a URL or path token. */
+const URL_FRAGMENT_PATTERN = /([^\s#])#[^\s'"]*/gu;
+
+/** Remove URL origins, fragments, and query strings from a message. */
+function stripUrlParts(message: string): string {
+  return message
+    .replace(URL_ORIGIN_PATTERN, '<host>')
+    .replace(URL_FRAGMENT_PATTERN, '$1')
+    .replace(QUERY_FRAGMENT_PATTERN, '');
+}
+
 /**
  * Remove the values that identify the machine or the build rather than the
  * defect: a URL's scheme and host, an absolute build/worktree path, a
- * `host:port` pair, and a query string. Used only to build a fingerprint
- * fallback, never as the message the issue shows: the goal is that two events
- * of one defect produce one group key even though their paths and ports differ.
+ * `host:port` pair, a query string, and a URL fragment. Used only to build a
+ * fingerprint fallback, never as the message the issue shows: the goal is
+ * that two events of one defect produce one group key even though their paths
+ * and ports differ.
  */
 function stripVolatileValues(message: string): string {
-  return message
-    .replace(URL_ORIGIN_PATTERN, '<host>')
+  return stripUrlParts(message)
     .replace(ABSOLUTE_PATH_PATTERN, '<path>')
-    .replace(HOST_PORT_PATTERN, '$1<host>')
-    .replace(QUERY_FRAGMENT_PATTERN, '');
+    .replace(HOST_PORT_PATTERN, '$1<host>');
 }
 
 /** One run of 20+ consecutive base64url characters (A-Z a-z 0-9 - _). */
 const TOKEN_RUN_PATTERN = /[A-Za-z0-9_-]{20,}/g;
+
+/** A `Bearer <credential>` run anywhere in a string. */
+const BEARER_CREDENTIAL_PATTERN = /\bBearer\s+\S+/giu;
 
 /** A chain of lowercase words: `agent-message-render`, `render_part`. */
 const LOWERCASE_WORD_CHAIN_PATTERN = /^[a-z]+(?:[-_][a-z]+)+$/;
@@ -150,15 +163,15 @@ function isIdentifierPath(path: readonly (string | number)[]): boolean {
  * `MessageErrorBoundary` component names are delivered as `[redacted]`, and
  * they are the only copy of the diagnostic the app sends. A random token or a
  * JWT is not a word chain, so it is redacted at an identifier path too.
- * Everywhere else a run is redacted on shape alone. A `Bearer ` prefix names
- * the whole value a credential, so it redacts whole. A share-link credential
+ * Everywhere else a run is redacted on shape alone. A `Bearer ` credential is
+ * redacted whole, at the start or mid-string. A share-link credential
  * ({@link redactSharePaths}) is redacted at every path.
  */
 function redactString(value: string, keepIdentifiers: boolean): string {
-  if (value.startsWith('Bearer ')) {
-    return '[redacted]';
-  }
-  return redactSharePaths(value).replace(TOKEN_RUN_PATTERN, run =>
+  const withoutCredentials = value.startsWith('Bearer ')
+    ? '[redacted]'
+    : redactSharePaths(value.replace(BEARER_CREDENTIAL_PATTERN, '[redacted]'));
+  return withoutCredentials.replace(TOKEN_RUN_PATTERN, run =>
     keepIdentifiers && isIdentifierRun(run) ? run : '[redacted]'
   );
 }
@@ -207,10 +220,9 @@ function redactTokens(
   map: Record<string, unknown> | undefined | null,
   section: string
 ): Record<string, unknown> | undefined {
-  if (map == null) {
-    return undefined;
-  }
-  return redactValue(map, new WeakMap(), [section]) as Record<string, unknown>;
+  return map == null
+    ? undefined
+    : (redactValue(map, new WeakMap(), [section]) as Record<string, unknown>);
 }
 
 /**
@@ -249,10 +261,9 @@ const NETWORK_IDENTIFIER_FIELDS: Readonly<Record<string, true>> = {
  * the fields listed in {@link NETWORK_IDENTIFIER_FIELDS}.
  */
 function scrubNetworkField(key: string, item: string): string {
-  if (key === 'url') {
-    return redactUrlText(item);
-  }
-  return redactString(item, NETWORK_IDENTIFIER_FIELDS[key] === true);
+  return key === 'url'
+    ? redactUrlText(item)
+    : redactString(item, NETWORK_IDENTIFIER_FIELDS[key] === true);
 }
 
 /**
@@ -289,20 +300,13 @@ function scrubNetworkContext(value: unknown): unknown {
  * applied here.
  */
 function scrubPayloadField(field: string, value: unknown): unknown {
-  switch (field) {
-    case 'code':
-    case 'invalidFields':
-    case 'path': {
-      return typeof value === 'string' ? redactString(value, true) : undefined;
-    }
-    case 'httpStatus':
-    case 'formErrorCount': {
-      return typeof value === 'number' ? value : undefined;
-    }
-    default: {
-      return undefined;
-    }
+  if (field === 'code' || field === 'invalidFields' || field === 'path') {
+    return typeof value === 'string' ? redactString(value, true) : undefined;
   }
+  if (field === 'httpStatus' || field === 'formErrorCount') {
+    return typeof value === 'number' ? value : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -311,44 +315,27 @@ function scrubPayloadField(field: string, value: unknown): unknown {
  * malformed payload becomes empty instead of forwarding.
  */
 function scrubPayload(value: unknown): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return result;
+    return {};
   }
-  for (const [field, item] of Object.entries(value)) {
+  const allowed = Object.entries(value).flatMap(([field, item]) => {
     const scrubbed = scrubPayloadField(field, item);
-    if (scrubbed !== undefined) {
-      result[field] = scrubbed;
-    }
-  }
-  return result;
+    return scrubbed === undefined ? [] : [[field, scrubbed]];
+  });
+  return Object.fromEntries(allowed);
 }
 
 function stringField(value: Record<string, unknown>, key: string): string | undefined {
-  const field = value[key];
-  return typeof field === 'string' ? field : undefined;
+  return typeof value[key] === 'string' ? (value[key] as string) : undefined;
 }
 
 /** The first `exception.values` entry, or undefined when there is none. */
 function firstExceptionValue(event: Record<string, unknown>): Record<string, unknown> | undefined {
-  const exception = event.exception;
-  if (exception == null || typeof exception !== 'object') {
-    return undefined;
-  }
-  const values = (exception as Record<string, unknown>).values;
-  if (!Array.isArray(values) || values.length === 0) {
-    return undefined;
-  }
-  const [first] = values;
+  const values = (event.exception as { values?: unknown } | null | undefined)?.values;
+  const first = Array.isArray(values) ? values[0] : undefined;
   return first != null && typeof first === 'object'
     ? (first as Record<string, unknown>)
     : undefined;
-}
-
-/** True when the event already carries an app-set fingerprint. */
-function hasFingerprint(event: Record<string, unknown>): boolean {
-  const fingerprint = event.fingerprint;
-  return Array.isArray(fingerprint) && fingerprint.length > 0;
 }
 
 /**
@@ -365,12 +352,39 @@ export const FINGERPRINT_MESSAGE_LIMIT = 512;
 
 /**
  * The redacted, length-bounded message form a Sentry fingerprint uses: volatile
- * values (host, path, port, query) removed and long opaque runs replaced,
- * keeping the surrounding words readable. {@link fallbackFingerprint} and the
- * app-error reporter both build from it, so both paths group on the same text.
+ * values (host, path, port, query, fragment) removed and long opaque runs
+ * replaced, keeping the surrounding words readable. {@link fallbackFingerprint}
+ * and the app-error reporter both build from it, so both paths group on the
+ * same text.
  */
 export function fingerprintMessage(message: string): string {
   return redactString(stripVolatileValues(message.slice(0, FINGERPRINT_MESSAGE_LIMIT)), false);
+}
+
+const UNKNOWN_FINGERPRINT_PART = 'unknown';
+
+/**
+ * The redacted fingerprint parts for a thrown value: its `name` and `message`,
+ * or `'unknown'` for a non-Error throw, an empty part, or a message whose
+ * volatile values strip to nothing. React error boundaries use this so raw
+ * exception text (tokens, credentials, paths, URLs) never reaches
+ * `event.fingerprint`.
+ */
+export function errorFingerprintParts(error: unknown): [string, string] {
+  if (!(error instanceof Error)) {
+    return [UNKNOWN_FINGERPRINT_PART, UNKNOWN_FINGERPRINT_PART];
+  }
+  const part = (value: string) => fingerprintMessage(value) || UNKNOWN_FINGERPRINT_PART;
+  return [part(error.name), part(error.message)];
+}
+
+/**
+ * Scrub one app-set fingerprint entry: bound its length, remove URL origins,
+ * queries, and fragments, then redact credentials, share paths, and opaque
+ * token runs while keeping static identifier slugs and endpoint paths.
+ */
+function scrubFingerprintEntry(entry: string): string {
+  return redactString(stripUrlParts(entry.slice(0, FINGERPRINT_MESSAGE_LIMIT)), true);
 }
 
 /**
@@ -394,10 +408,7 @@ function fallbackFingerprint(event: Record<string, unknown>): string[] | undefin
 
 /** Scrub exception messages and their attached contexts in one pass. */
 function scrubExceptions(exception: Record<string, unknown>, contexts: unknown): void {
-  const values = exception.values;
-  if (!Array.isArray(values)) {
-    return;
-  }
+  const values = Array.isArray(exception.values) ? exception.values : [];
   const ctx =
     contexts != null && typeof contexts === 'object'
       ? (contexts as Record<string, unknown>)
@@ -432,9 +443,10 @@ function scrubExceptions(exception: Record<string, unknown>, contexts: unknown):
  *   The `network` context uses {@link scrubNetworkContext}, with app-set
  *   identifiers preserved through {@link NETWORK_IDENTIFIER_FIELDS}.
  * - Redacts exception messages and `event.message`.
- * - Gives an event with no fingerprint the fallback {@link fallbackFingerprint},
- *   so a volatile build path, host, or port inside the message or the stack
- *   cannot split one defect into many issues.
+ * - Scrubs every string entry in an app-set `event.fingerprint`, and gives an
+ *   event with no fingerprint the fallback {@link fallbackFingerprint}, so a
+ *   volatile build path, host, or port inside the message or the stack cannot
+ *   split one defect into many issues.
  */
 export function scrubEvent<T>(event: T): T | null {
   try {
@@ -480,10 +492,14 @@ export function scrubEvent<T>(event: T): T | null {
       e.tags = redactTokens(e.tags as Record<string, unknown> | undefined, 'tags');
     }
 
-    // Fingerprint fallback. Only fills a gap: an app-set fingerprint is kept.
-    // It reads the unredacted message; the redaction below would not change
-    // its result, but the fingerprint is the one copy that must stay stable.
-    if (!hasFingerprint(e)) {
+    // Fingerprint fallback. An app-set fingerprint still gets its string
+    // entries scrubbed; the fallback is built from the unredacted message, and
+    // the redaction below would not change its result.
+    if (Array.isArray(e.fingerprint) && e.fingerprint.length > 0) {
+      e.fingerprint = e.fingerprint.map(entry =>
+        typeof entry === 'string' ? scrubFingerprintEntry(entry) : entry
+      );
+    } else {
       const fallback = fallbackFingerprint(e);
       if (fallback !== undefined) {
         e.fingerprint = fallback;

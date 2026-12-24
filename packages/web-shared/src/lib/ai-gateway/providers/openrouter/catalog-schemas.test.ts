@@ -6,6 +6,7 @@ import {
 
 import {
   OpenRouterModelsResponseSchema,
+  OpenRouterProvidersResponseSchema,
   type OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
@@ -50,6 +51,63 @@ const serverModel = {
   supported_parameters: ['tools'],
   expiration_date: null,
 };
+
+describe('server provider catalog schema', () => {
+  const provider = {
+    name: 'Anthropic',
+    displayName: 'Anthropic',
+    slug: 'anthropic',
+    headquarters: 'US',
+    datacenters: ['us-east-1'],
+    dataPolicy: {
+      training: false,
+      retainsPrompts: true,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    },
+    icon: {
+      url: 'https://example.test/icon.svg',
+      className: 'rounded-sm',
+      treatment: 'light',
+      darkUrl: 'https://example.test/icon-dark.svg',
+    },
+    byokOnly: true,
+    models: [],
+  };
+
+  it('preserves canonical provider metadata and strips snapshot-only models', () => {
+    const parsed = OpenRouterProvidersResponseSchema.parse({ data: [provider] });
+    const entry = parsed.data[0]!;
+
+    expect(entry.icon).toStrictEqual(provider.icon);
+    expect(entry.byokOnly).toBe(true);
+    expect(entry.headquarters).toBe('US');
+    expect(entry.datacenters).toEqual(['us-east-1']);
+    expect(entry.dataPolicy).toStrictEqual(provider.dataPolicy);
+    expect(entry).not.toHaveProperty('models');
+  });
+
+  it('accepts optional upstream provider fields for backward compatibility', () => {
+    const parsed = OpenRouterProvidersResponseSchema.parse({
+      data: [
+        {
+          name: 'Upstream',
+          displayName: 'Upstream',
+          slug: 'upstream',
+          icon: { url: 'https://example.test/icon.svg' },
+          dataPolicy: { termsOfServiceURL: 'https://example.test/terms' },
+          statusPageUrl: null,
+        },
+      ],
+    });
+
+    expect(parsed.data[0]!.icon).toStrictEqual({ url: 'https://example.test/icon.svg' });
+    expect(parsed.data[0]!.dataPolicy).toStrictEqual({
+      termsOfServiceURL: 'https://example.test/terms',
+    });
+  });
+});
 
 describe('server model catalog schema', () => {
   it('keeps server-required fields strict', () => {

@@ -1815,13 +1815,7 @@ describe('consumeManualAnalysisBatch', () => {
     }
   );
 
-  it.each([
-    ['non-member', []],
-    [
-      'billing_manager (no session access)',
-      [{ directRole: 'billing_manager', inheritedRole: null }],
-    ],
-  ])(
+  it.each([['non-member', []]])(
     'settles pre-deploy org command without result_metadata when actor is %s',
     async (_label, roleRows) => {
       const message = queueMessage(1, { ...command, actorUserId: 'outsider-user' });
@@ -1889,6 +1883,7 @@ describe('consumeManualAnalysisBatch', () => {
   it.each([
     ['direct org admin', [{ directRole: 'admin', inheritedRole: null }]],
     ['direct org member', [{ directRole: 'member', inheritedRole: null }]],
+    ['direct org billing_manager', [{ directRole: 'billing_manager', inheritedRole: null }]],
     ['inherited parent-org owner', [{ directRole: null, inheritedRole: 'owner' }]],
   ])(
     'allows pre-deploy org command without result_metadata when actor is %s',

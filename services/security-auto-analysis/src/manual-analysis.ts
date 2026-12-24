@@ -14,10 +14,7 @@ import {
   type SecurityAgentCommand,
 } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
-import {
-  ORGANIZATION_SESSION_ACCESS_ROLES,
-  findEffectiveOrganizationMemberRole,
-} from '@kilocode/worker-utils/organization-membership';
+import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -669,16 +666,13 @@ async function resolveAuthoritativeManualAnalysisCommand(
       persistedActorUserId = persistedMetadataActor;
     } else {
       // Pre-deploy in-flight org commands persisted no result_metadata.actorUserId:
-      // verify effective organization session-access role (direct owner/admin/member or
-      // inherited parent-org owner/admin) matching organizationMemberMutationProcedure.
+      // verify effective organization membership (any role, including parent-org inheritance)
+      // matching organizationMemberMutationProcedure, which enforces no role filter.
       const effectiveRole = await findEffectiveOrganizationMemberRole(db, {
         kiloUserId: message.actorUserId,
         organizationId: persisted.owned_by_organization_id,
       });
-      if (
-        effectiveRole === null ||
-        !ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === effectiveRole)
-      ) {
+      if (effectiveRole === null) {
         return null;
       }
       persistedActorUserId = message.actorUserId;

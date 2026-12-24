@@ -52,18 +52,29 @@ export function redactAndBoundErrorText(
     .replace(/\s+/g, ' ')
     .trim();
   const redacted = normalized
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, '$1 [REDACTED]')
+    .replace(
+      /\b(Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/-]+=*/gi,
+      '$1 [REDACTED]'
+    )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, '[REDACTED]')
     .replace(
       /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|xox[a-z])[_-][A-Za-z0-9_-]{8,}/gi,
       '[REDACTED]'
     )
     .replace(
-      /(\\?["']?)([A-Za-z0-9._-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?id)\b)\1\s*[:=]\s*(?:\\"(?:\\\\|[^"\\])*\\"?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',;}\\)]+)/gi,
+      /\b((?:set-)?cookies?)\s*:\s*[^\s"'=;,}]+=[^\s"',;}]+(?:\s*;\s*[^\s"'=;,}]+=[^\s"',;}]+)*/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(
+      /\b((?:proxy[-_])?authorization)\s*:\s*(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256)\s+)?[^\s"',;}]+/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(
+      /(\\?["']?)([A-Za-z0-9._-]*(?:tokens?|secrets?(?:[_-]?keys?)?|passw(?:or)?ds?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|authorization|credentials?|cookies?|session[_-]?ids?)\b)\1\s*[:=]\s*(?:\\"(?:\\\\(?:\\.|[^\\])|[^"\\])*(?:\\"|\\)?|"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|(?:(?:Bearer|Basic|Digest|Token|OAuth|AWS4-HMAC-SHA256)\s+)?[^\s"',;}\\)]+)/gi,
       '$2=[REDACTED]'
     )
-    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
-    .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]+/gi, '$1?[REDACTED]');
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]+/gi, '$1?[REDACTED]');
   if (redacted.length <= maxChars) return redacted;
   return `${redacted.slice(0, maxChars)}...`;
 }

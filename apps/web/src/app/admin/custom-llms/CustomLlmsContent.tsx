@@ -62,7 +62,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import Editor, { type EditorProps } from '@monaco-editor/react';
-import { getProvidersToCreate } from './providers-to-create';
+import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
 const StrictCustomLlmCredentialsSchema = deepStrict(CustomLlmCredentialsSchema);
@@ -222,7 +222,10 @@ export function CustomLlmsContent() {
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
 
-  const providersToCreate = getProvidersToCreate(editor.definitionJson, providerSlugs);
+  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = checkDraftProviders(
+    editor.definitionJson,
+    providerSlugs
+  );
 
   const openCreate = useCallback(() => {
     setEditor({
@@ -787,6 +790,19 @@ export function CustomLlmsContent() {
                 </ul>
               </details>
             </div>
+
+            {byokOnlyProviders.length > 0 && (
+              <Alert variant="destructive">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>Custom LLMs cannot use BYOK-only providers</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    <code className="font-mono">{byokOnlyProviders.join(', ')}</code> serves only
+                    users&apos; own keys. Enter another provider slug.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {providersToCreate.length > 0 && (
               <Alert variant="warning">

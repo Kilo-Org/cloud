@@ -327,6 +327,70 @@ test('caps tool progress metadata, terminal tool fields, and content update part
   expect(command.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
 });
 
+test('drops an oversized terminal file entry but keeps earlier tool text', () => {
+  const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };
+  let messages = startAnswer([], 1);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.input.started', { ...ids, name: 'read' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.tool.called', { ...ids, input: {}, executed: true }, 3)
+  );
+  const uri = `data:image/png;base64,${'a'.repeat(3_000_000)}`;
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.success',
+      {
+        ...ids,
+        executed: true,
+        content: [
+          { type: 'text', text: 'summary' },
+          { type: 'file', uri, mime: 'image/png' },
+        ],
+      },
+      4
+    )
+  );
+  expect(messages[0]?.message.content?.[0]?.state?.content).toEqual([
+    { type: 'text', text: 'summary' },
+  ]);
+});
+
+test('keeps later content update parts after an oversized file tool part', () => {
+  const uri = `data:image/png;base64,${'a'.repeat(3_000_000)}`;
+  const updated = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'read',
+            time: { created: 1 },
+            state: {
+              status: 'completed',
+              input: {},
+              content: [{ type: 'file', uri, mime: 'image/png' }],
+            },
+          },
+          { type: 'text', text: 'final answer' },
+        ],
+      },
+      2
+    )
+  );
+  const parts = updated[0]?.message.content;
+  expect(parts?.map(part => part.type)).toEqual(['tool', 'text']);
+  expect(parts?.[0]?.state?.content).toEqual([]);
+  expect(parts?.[1]?.text).toBe('final answer');
+});
+
 test('ignores content updates past the part limit and trims the transcript budget', () => {
   const messages = startAnswer([], 1);
   const tooMany = Array.from({ length: 4097 }, () => ({ type: 'text' as const, text: 'x' }));

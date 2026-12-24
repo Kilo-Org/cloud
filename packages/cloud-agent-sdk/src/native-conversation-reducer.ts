@@ -494,6 +494,116 @@ function boundRecord(
   return { value: Object.fromEntries(entries), length: used };
 }
 
+type ToolContent = z.infer<typeof toolContentSchema>[number];
+
+/**
+ * Keeps tool result entries within a character budget. Text entries are trimmed to the
+ * remaining room; an oversized file entry is dropped whole because a truncated URI is useless.
+ */
+function boundToolContent(
+  content: readonly ToolContent[],
+  room: number
+): { value: ToolContent[]; length: number } {
+  let remaining = Math.max(0, room);
+  const entries: ToolContent[] = [];
+  let used = 0;
+  for (const entry of content) {
+    if (remaining <= 0) break;
+    const keyLength = String(entries.length).length;
+    const held = valueLength(entry);
+    if (keyLength + held <= remaining) {
+      entries.push(entry);
+      remaining -= keyLength + held;
+      used += keyLength + held;
+      continue;
+    }
+    if (entry.type !== 'text' || typeof entry.text !== 'string') continue;
+    const overhead = held - entry.text.length;
+    const allowance = remaining - keyLength - overhead;
+    if (allowance <= 0) continue;
+    const text = entry.text.slice(0, allowance);
+    if (text.length === 0) continue;
+    entries.push({ ...entry, text });
+    const length = keyLength + overhead + text.length;
+    remaining -= length;
+    used += length;
+  }
+  return { value: entries, length: used };
+}
+
+/** Copies one tool content part within a character budget, keeping it schema-valid. */
+function boundToolPart(
+  part: StoredContentPart,
+  room: number
+): { part: StoredContentPart; length: number } | undefined {
+  const state = part.state;
+  if (!state) return undefined;
+  const base = {
+    ...part,
+    native: undefined,
+    state: {
+      ...state,
+      input: typeof state.input === 'string' ? '' : {},
+      content: undefined,
+      metadata: undefined,
+      error: undefined,
+    },
+  };
+  let budget = room - valueLength(base);
+  if (budget < 0) return undefined;
+  const input =
+    typeof state.input === 'string'
+      ? state.input.slice(0, budget)
+      : boundRecord(state.input, budget).value;
+  budget -= valueLength(input);
+  let content: ToolContent[] | undefined;
+  if (state.content !== undefined) {
+    const bounded = boundToolContent(state.content, budget);
+    content = bounded.value;
+    budget -= bounded.length;
+  }
+  let metadata: Record<string, unknown> | undefined;
+  if (state.metadata !== undefined) {
+    const bounded = boundRecord(state.metadata, budget);
+    metadata = bounded.value;
+    budget -= bounded.length;
+  }
+  let error: unknown;
+  if (state.error !== undefined) {
+    const bounded = boundRecord(state.error, budget);
+    const parsed = errorSchema.safeParse(bounded.value);
+    if (parsed.success) {
+      error = parsed.data;
+      budget -= bounded.length;
+    }
+  }
+  const rawNative = part['native'];
+  let native: Record<string, unknown> | undefined;
+  if (
+    rawNative !== undefined &&
+    typeof rawNative === 'object' &&
+    rawNative !== null &&
+    !Array.isArray(rawNative)
+  ) {
+    const bounded = boundRecord(rawNative as Record<string, unknown>, budget);
+    native = bounded.value;
+    budget -= bounded.length;
+  }
+  const parsed = contentPartSchema.safeParse({
+    ...part,
+    ...(native === undefined ? {} : { native }),
+    state: {
+      ...state,
+      input,
+      ...(content === undefined ? {} : { content }),
+      ...(metadata === undefined ? {} : { metadata }),
+      ...(error === undefined ? {} : { error }),
+    },
+  });
+  if (!parsed.success) return undefined;
+  return { part: parsed.data, length: valueLength(parsed.data) };
+}
+
 /** Copies content parts within the part and message character limits. */
 function boundContentParts(content: StoredContentPart[]): StoredContentPart[] {
   let remaining = NATIVE_MESSAGE_CONTENT_MAX_LENGTH;
@@ -512,9 +622,16 @@ function boundContentParts(content: StoredContentPart[]): StoredContentPart[] {
       continue;
     }
     changed = true;
+    if (part.type === 'tool' && part.state !== undefined) {
+      const bounded = boundToolPart(part, limit);
+      if (bounded === undefined) continue;
+      parts.push(bounded.part);
+      remaining -= bounded.length;
+      continue;
+    }
     const bounded = boundJson(part, limit);
     const parsed = contentPartSchema.safeParse(bounded.value);
-    if (!parsed.success) break;
+    if (!parsed.success) continue;
     parts.push(parsed.data);
     remaining -= bounded.length;
   }
@@ -1137,14 +1254,11 @@ export function projectNativeEvent(
             metadata = bounded.value;
             budget -= bounded.length;
           }
-          let content: unknown;
+          let content: ToolContent[] | undefined;
           if (event.data.content !== undefined) {
-            const bounded = boundJson(event.data.content, budget);
-            const parsed = toolContentSchema.safeParse(bounded.value);
-            if (parsed.success) {
-              content = parsed.data;
-              budget -= bounded.length;
-            }
+            const bounded = boundToolContent(event.data.content, budget);
+            content = bounded.value;
+            budget -= bounded.length;
           }
           let error: unknown;
           if (event.type === 'session.tool.failed') {

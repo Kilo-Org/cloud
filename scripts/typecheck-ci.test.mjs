@@ -409,6 +409,54 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   assert.equal(missingMountResult.status, 0, missingMountResult.stderr);
 });
 
+test('warm-spot pnpm store seeding hardlinks on same filesystem and removes workspace duplicate', t => {
+  if (process.platform !== 'linux') {
+    t.skip('GNU stat/cp -al and flock are Linux-only runner tools');
+    return;
+  }
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(configure?.run);
+
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-warm-seed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace');
+  const warmStore = join(root, 'warm-store');
+  const githubEnv = join(root, 'github.env');
+  const srcFile = join(workspace, 'node_modules/.pnpm-store/v11/files/abc');
+  mkdirSync(join(workspace, 'node_modules/.pnpm-store/v11/files'), { recursive: true });
+  mkdirSync(warmStore, { recursive: true });
+  writeFileSync(srcFile, 'store payload');
+  writeFileSync(githubEnv, '');
+  const originalInode = lstatSync(srcFile).ino;
+
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', configure.run], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_ENV: githubEnv,
+      IS_WARM_SPOT: 'true',
+      WARM_STORE: warmStore,
+      MAIN_CACHE_REFRESH: 'false',
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(warmStore, '.ready')), true);
+  assert.equal(existsSync(join(workspace, 'node_modules/.pnpm-store')), false);
+  const seededFile = join(warmStore, 'v11/files/abc');
+  assert.equal(readFileSync(seededFile, 'utf8'), 'store payload');
+  assert.equal(
+    lstatSync(seededFile).ino,
+    originalInode,
+    'same-filesystem warm store seeding must hardlink without duplicating bytes'
+  );
+  assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
+});
+
 // The reset runs before install and again after the job, so it must never reach
 // anything except the checkout's own node_modules tree.
 test('pnpm reset keeps every deletion inside the checkout', t => {

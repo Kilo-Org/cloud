@@ -455,6 +455,50 @@ describe('token key-set object', () => {
     }
   });
 
+  it('answers 503 to followers waiting on a failed owner instead of issuing another object read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = unusedKid();
+    const keys = await perShardKeys([]);
+    const ownerStarted = Promise.withResolvers<void>();
+    const releaseOwner = Promise.withResolvers<void>();
+    let reads = 0;
+    const read = vi.fn(async (): Promise<TokenKeySetRead> => {
+      reads += 1;
+      if (reads === 1) {
+        ownerStarted.resolve();
+        await releaseOwner.promise;
+        return { status: 'unavailable' };
+      }
+      return { status: 'ok', keys, builtAt: Date.now(), stale: false };
+    });
+    const namespace = new Proxy(env.STS_TOKEN_KEY_SET_DO, {
+      get(target, property): unknown {
+        if (property === 'getByName') return () => ({ read });
+        return Reflect.get(target, property);
+      },
+    });
+    const overrides = { STS_TOKEN_KEY_SET_DO: namespace };
+    vi.useFakeTimers();
+    try {
+      const pending = Array.from({ length: 4 }, () => served([revoked], overrides));
+      await ownerStarted.promise;
+      // Let the followers reach the miss path and begin polling before the owner fails.
+      await vi.advanceTimersByTimeAsync(20);
+      releaseOwner.resolve();
+      await vi.advanceTimersByTimeAsync(500);
+      const results = await Promise.all(pending);
+      expect(results.map(result => result.status)).toEqual([503, 503, 503, 503]);
+      expect(read).toHaveBeenCalledTimes(1);
+      // The failed owner cleared the marker; the next request after the burst recovers.
+      const recovered = await served([revoked], overrides);
+      expect(recovered.status).toBe(200);
+      expect(recovered.keys).toEqual(keys);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks a build stale when a shard changes after it answered, and no isolate keeps it', async () => {
     const getJwks = TokenSignerDO.prototype.getJwks;
     let shard0Answered = false;

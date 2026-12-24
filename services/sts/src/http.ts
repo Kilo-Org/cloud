@@ -281,12 +281,15 @@ const tokenKeySetFlight: SingleFlightSlot = { current: null };
  * concurrent misses poll the cache on a bounded timer (never the owner's promise), exit early
  * when the owner finishes or a replacement owner appears, and allow at most one follower per
  * polling cohort to take over. Failed or uncacheable fills return null without writing the cache.
+ * A slot a failed owner cleared only lets one follower take over when the caller passes
+ * `takeoverAfterOwnerFailure`; otherwise waiting followers answer retryable unavailable.
  */
 async function loadSingleFlight<T>(
   slot: SingleFlightSlot,
   key: string,
   readCache: () => T | null,
-  load: () => Promise<T | null>
+  load: () => Promise<T | null>,
+  options: { takeoverAfterOwnerFailure: boolean }
 ): Promise<T | null> {
   const hit = readCache();
   if (hit !== null) return hit;
@@ -325,9 +328,11 @@ async function loadSingleFlight<T>(
     const filled = readCache();
     if (filled !== null) return filled;
     // At most one follower per polling cohort takes over; leave a different active owner
-    // alone rather than overwrite its marker, and send the rest to retryable 503.
+    // alone rather than overwrite its marker, and send the rest to retryable 503. A failed
+    // owner's cleared slot only permits a takeover where the caller opts in.
     if (
       inFlightAtArrival.takeover ||
+      (slot.current === null && !options.takeoverAfterOwnerFailure) ||
       (slot.current !== null && slot.current !== inFlightAtArrival)
     ) {
       return null;
@@ -382,7 +387,8 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
       const jwks = outcome.value;
       jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
       return jwks;
-    }
+    },
+    { takeoverAfterOwnerFailure: false }
   );
   return jwks === null ? unavailableResponse() : jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
 }
@@ -457,7 +463,8 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
         };
       }
       return builtKeys;
-    }
+    },
+    { takeoverAfterOwnerFailure: false }
   );
   return keys === null ? null : keys.filter(key => !config.revokedTokenKids.includes(key.kid));
 }
@@ -528,7 +535,8 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
         };
       }
       return jws;
-    }
+    },
+    { takeoverAfterOwnerFailure: true }
   );
   return jws === null ? unavailableResponse() : snapshotResponse(jws);
 }

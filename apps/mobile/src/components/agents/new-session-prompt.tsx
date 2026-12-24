@@ -22,6 +22,7 @@ import {
   type TextStyle,
   View,
 } from 'react-native';
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
@@ -204,11 +205,14 @@ export function NewSessionPrompt({
   isCloneEntry = false,
   autoFocusOnMount = true,
 }: Readonly<NewSessionPromptComponentProps>) {
+  const isUnlocked = useAppUnlock().status === 'unlocked';
   // The input never takes focus for a share payload, whatever the host decides:
   // the payload prefills the composer, and raising the keyboard on arrival hides
   // the attachment strip and Start. The veto stays here so a host that keeps the
-  // prop's default cannot lose it.
-  const takesFocusOnMount = autoFocusOnMount && (shareId === undefined || shareId === '');
+  // prop's default cannot lose it. While App Lock covers the app, the hidden
+  // field must not open the keyboard behind the lock surface.
+  const takesFocusOnMount =
+    isUnlocked && autoFocusOnMount && (shareId === undefined || shareId === '');
   const colors = useThemeColors();
   const { t } = useTranslation();
   const accessoryId = useId();
@@ -225,6 +229,12 @@ export function NewSessionPrompt({
   );
   const promptRef = useRef(initialPrompt ?? '');
   const promptInputRef = useRef<TextInput>(null);
+
+  useEffect(() => {
+    if (!isUnlocked) {
+      promptInputRef.current?.blur();
+    }
+  }, [isUnlocked]);
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);

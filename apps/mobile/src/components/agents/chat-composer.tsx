@@ -118,6 +118,7 @@ import {
 } from '@/lib/agent-attachments/use-clipboard-paste';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useStyleSideInsets } from '@/lib/screen-insets';
@@ -379,6 +380,8 @@ export function ChatComposer({
   // Draft persistence is fenced on identity: while the user id is unknown,
   // drafts neither save nor flush (the drafts module no-ops on an empty id).
   const { userId } = useCurrentUserId();
+  const { status: unlockStatus } = useAppUnlock();
+  const unlocked = unlockStatus === 'unlocked';
   const textRef = useRef('');
   const inputRef = useRef<TextInput>(null);
   // Last caret the input reported. Paste inserts here so the button behaves
@@ -454,8 +457,16 @@ export function ChatComposer({
   // pending restore after the restore flag was already consumed.
   const disabledRef = useRef(disabled);
   const isSendingRef = useRef(isSending);
+  const unlockedRef = useRef(unlocked);
   disabledRef.current = disabled;
   isSendingRef.current = isSending;
+  unlockedRef.current = unlocked;
+  const clearRestoreFocusTimeout = useCallback(() => {
+    if (restoreFocusTimeoutRef.current !== null) {
+      clearTimeout(restoreFocusTimeoutRef.current);
+      restoreFocusTimeoutRef.current = null;
+    }
+  }, []);
 
   // Single send-admission authority. `settleVoiceInputBeforeSubmit` owns
   // this lock for the full voice-settle + asynchronous send sequence, and
@@ -779,7 +790,9 @@ export function ChatComposer({
       selection: { start: value.length, end: value.length },
     });
     selectionRef.current = { start: value.length, end: value.length };
-    inputRef.current?.focus();
+    if (unlockedRef.current) {
+      inputRef.current?.focus();
+    }
     if (draftKey && userId) {
       saveDraft(userId, draftKey, value);
     }
@@ -1062,13 +1075,6 @@ export function ChatComposer({
   const showAttachments = attachmentsEnabled || upload.attachments.length > 0;
 
   useEffect(() => {
-    const clearRestoreFocusTimeout = () => {
-      if (restoreFocusTimeoutRef.current !== null) {
-        clearTimeout(restoreFocusTimeoutRef.current);
-        restoreFocusTimeoutRef.current = null;
-      }
-    };
-
     const subscription = AppState.addEventListener('change', nextAppState => {
       const transition = resolveMessageInputAppStateTransition({
         nextAppState,
@@ -1089,7 +1095,7 @@ export function ChatComposer({
         clearRestoreFocusTimeout();
         restoreFocusTimeoutRef.current = setTimeout(() => {
           restoreFocusTimeoutRef.current = null;
-          if (disabledRef.current || isSendingRef.current) {
+          if (!unlockedRef.current || disabledRef.current || isSendingRef.current) {
             return;
           }
           inputRef.current?.focus();
@@ -1101,7 +1107,16 @@ export function ChatComposer({
       subscription.remove();
       clearRestoreFocusTimeout();
     };
-  }, []);
+  }, [clearRestoreFocusTimeout]);
+
+  useEffect(() => {
+    if (unlocked) {
+      return;
+    }
+    clearRestoreFocusTimeout();
+    restoreFocusOnActiveRef.current = false;
+    inputRef.current?.blur();
+  }, [clearRestoreFocusTimeout, unlocked]);
 
   const inputScrollable = shouldEnableComposerInputScroll(measureHeight, inputMaxHeight);
   // Swipe down on the message field to dismiss the keyboard. The detector is

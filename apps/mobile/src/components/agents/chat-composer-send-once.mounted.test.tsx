@@ -145,6 +145,10 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   }),
 }));
 
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
+
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'user-1', isLoading: false }),
 }));

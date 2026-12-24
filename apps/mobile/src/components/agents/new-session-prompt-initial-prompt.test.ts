@@ -18,6 +18,9 @@ const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
 }));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
 const TEXT_DIRECTIONS = [
   { direction: 'LTR', isRTL: false, style: undefined },
   {

@@ -1,7 +1,9 @@
 import { TerminalView, type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
-import { type RefObject, useMemo } from 'react';
+import { type RefObject, useEffect, useMemo } from 'react';
 import { StyleSheet } from 'react-native';
 
+import { blurShell } from '@/components/ssh/session/terminal-input';
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { TERMINAL_BACKGROUND, TERMINAL_THEME } from '@/lib/ssh/terminal-theme';
 
 /**
@@ -64,6 +66,13 @@ export function TerminalSurface({
   onClosed,
 }: TerminalSurfaceProps) {
   const theme = useMemo(() => TERMINAL_THEME, []);
+  const isUnlocked = useAppUnlock().status === 'unlocked';
+
+  useEffect(() => {
+    if (!isUnlocked) {
+      void blurShell(handleRef.current);
+    }
+  }, [handleRef, isUnlocked, sourceId]);
 
   return (
     <TerminalView
@@ -72,7 +81,7 @@ export function TerminalSurface({
         handleRef.current = instance;
       }}
       sourceId={sourceId}
-      autoFocus={autoFocus}
+      autoFocus={isUnlocked ? autoFocus : false}
       fontFamily={FONT_FAMILY}
       fontSize={fontSize}
       theme={theme}

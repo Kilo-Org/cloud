@@ -129,6 +129,10 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeAreaInsets,
 }));
 
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
+
 // The pure suite calls the composer as a function, outside a React render, so
 // the real helper's context read cannot run; the suite serves its sides.
 vi.mock('@/lib/screen-insets', async importOriginal => ({

@@ -77,7 +77,13 @@ type ForwardDeps = {
 /** The gateway caps an inference body at the same size and adds only the small relay config. */
 const MAX_REQUEST_BYTES = 65 * 1024 * 1024;
 
-/** Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read. */
+/** The gateway gives its own caller the same time to upload an inference body. */
+const BODY_READ_TIMEOUT_MS = 120_000;
+
+/**
+ * Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read, also
+ * because the caller disconnected or the upload passed its deadline.
+ */
 async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; json?: unknown }> {
   if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
     void request.body?.cancel().catch(() => undefined);
@@ -88,9 +94,19 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
   const decoder = new TextDecoder();
   let text = '';
   let totalBytes = 0;
+  const stopped = new AbortController();
+  const stop = () => {
+    stopped.abort();
+    // Cancelling ends a pending read as if the body were complete.
+    void reader.cancel().catch(() => undefined);
+  };
+  const timeout = setTimeout(stop, BODY_READ_TIMEOUT_MS);
+  request.signal.addEventListener('abort', stop, { once: true });
+  if (request.signal.aborted) stop();
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (stopped.signal.aborted) return { tooLarge: false };
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > MAX_REQUEST_BYTES) {
@@ -103,6 +119,8 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
   } catch {
     return { tooLarge: false };
   } finally {
+    clearTimeout(timeout);
+    request.signal.removeEventListener('abort', stop);
     reader.releaseLock();
   }
 }

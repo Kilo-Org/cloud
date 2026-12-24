@@ -135,6 +135,46 @@ describe('handleSecureProxyRequest', () => {
     expect(sendMock).not.toHaveBeenCalled();
   });
 
+  it.each(['passes its deadline', 'loses its client'])(
+    'gives up on a stalled body that %s',
+    async reason => {
+      vi.useFakeTimers();
+      try {
+        const { handler, resolveMock, sendMock } = createHarness();
+        const controller = new AbortController();
+        let cancelled = false;
+        const init: RequestInit & { duplex: 'half' } = {
+          method: 'POST',
+          signal: controller.signal,
+          // A complete JSON body that never ends, so only the stop itself refuses it.
+          body: new ReadableStream<Uint8Array>({
+            start: stream =>
+              stream.enqueue(new TextEncoder().encode(JSON.stringify(VALID_UPSTREAM_BODY))),
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          duplex: 'half',
+        };
+        const request = new Request('https://secure-proxy.example.com/api/proxy', init);
+
+        const pending = handler(request);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(cancelled).toBe(false);
+        if (reason === 'loses its client') controller.abort();
+        else await vi.advanceTimersByTimeAsync(120_000);
+
+        expect((await pending).status).toBe(400);
+        expect(cancelled).toBe(true);
+        expect(request.body?.locked).toBe(false);
+        expect(resolveMock).not.toHaveBeenCalled();
+        expect(sendMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('forwards validated incoming trace context and ignores trace headers in the body config', async () => {
     const { handler, sendMock } = createHarness();
     const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
@@ -660,8 +700,10 @@ describe('handleSecureProxyRequest', () => {
 
   it('logs client disconnect as a warning when the signal aborts during DNS resolution', async () => {
     const controller = new AbortController();
-    controller.abort(Object.assign(new Error('client gone'), { code: 'ABORT_ERR' }));
-    const resolveMock = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IP]);
+    const resolveMock = vi.fn<ResolveHostAddresses>(() => {
+      controller.abort(Object.assign(new Error('client gone'), { code: 'ABORT_ERR' }));
+      return Promise.withResolvers<string[]>().promise;
+    });
     const { handler, sendMock } = createHarness({ resolveHostAddresses: resolveMock });
 
     const response = await handler(

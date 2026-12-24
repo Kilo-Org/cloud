@@ -112,7 +112,7 @@ import {
   getOpenRouterTranscriptionModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
-  isCustomLlmServedInCountry,
+  isCustomLlmDeniedInCountry,
   requestCountryCode,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
@@ -1127,7 +1127,11 @@ export const byokRouter = createTRPCRouter({
           const customLlm = await findCustomLlm(modelId);
           return (
             customLlm !== null &&
-            isCustomLlmServedInCountry(customLlm.definition, requestCountryCode(ctx.headersList)) &&
+            // As in the model lists, an unknown country hides nothing.
+            !isCustomLlmDeniedInCountry(
+              customLlm.definition,
+              requestCountryCode(ctx.headersList)
+            ) &&
             (await isEligibleForCustomLlm(customLlm, ctx.user, organizationId))
           );
         },

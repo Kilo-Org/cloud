@@ -2229,7 +2229,7 @@ describe('BYOK Router', () => {
         }
       });
 
-      test('hides a custom LLM from a caller in a country it is not served in', async () => {
+      test('hides a custom LLM only from a caller in a country on its deny list', async () => {
         const modelId = 'acme/preview-country-model';
         await insertCustomLlmForTest(
           modelId,
@@ -2247,10 +2247,11 @@ describe('BYOK Router', () => {
           const unknown = await previewFrom(denied, 'acme/no-such-model');
 
           expect(await previewFrom(denied, modelId)).toEqual(unknown);
-          expect(await previewFrom({}, modelId)).toEqual(unknown);
           expect(await previewFrom({ 'x-vercel-ip-country': 'US' }, modelId)).toEqual({
             kind: 'custom-llm',
           });
+          // The model lists show it without a known country, so the preview does too.
+          expect(await previewFrom({}, modelId)).toEqual({ kind: 'custom-llm' });
         } finally {
           await deleteCustomLlmForTest(modelId);
         }

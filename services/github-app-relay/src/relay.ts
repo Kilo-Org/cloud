@@ -19,10 +19,10 @@ import {
 } from './sts-github-app';
 
 /**
- * Single-purpose relay forwarding Kilo STS's pinned GitHub App token calls for the Kilo
- * Maintainer and read-only KWF Apps (installation lookup, token creation, and token
- * revocation) through an IP on the Kilo-Org GitHub IP allow list. Holds no GitHub key and
- * stores no token.
+ * Single-purpose relay forwarding Kilo STS's pinned GitHub App token calls (installation
+ * lookup, token creation, and token revocation) for every App configured in
+ * `STS_GITHUB_APP_RELAY_INSTALLATIONS` (some of them write-capable) through an IP on the
+ * Kilo-Org GitHub IP allow list. Holds no GitHub key and stores no token.
  */
 
 export const GITHUB_ORIGIN = 'https://api.github.com';

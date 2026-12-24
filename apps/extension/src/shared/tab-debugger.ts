@@ -945,27 +945,24 @@ const runGuardedEval = async (
   }
 };
 
-/** The attribute both worlds see on a document whose origin the isolated world has just checked. */
-const CHECKED_DOCUMENT_ATTRIBUTE = 'data-kilo-checked-document';
-const getMarkDocumentCode = (mark: string): string =>
-  `document.documentElement.setAttribute(${JSON.stringify(CHECKED_DOCUMENT_ATTRIBUTE)}, ${JSON.stringify(mark)}); return true;`;
+const CHILD_FRAME_EVAL_UNAVAILABLE_ERROR =
+  'this browser cannot run page code in a child frame safely. Firefox 153 or newer can.';
 
 /**
- * Runs in the page's own world, where nothing proves a child document's origin.
- * The document has to carry the one-time mark instead: one that replaced the
- * checked document cannot know it, however it rewrites its own globals.
+ * Runs in the page's own world, where page script can replace every global but
+ * `document` and its `location`. So a document is named by the browser's own id
+ * for it (an empty `urlOrigin`), or, for the tab's own document, by its url.
  */
-const runCheckedDocumentEval = async (
-  code: string,
-  attribute: string,
-  mark: string
-): Promise<GuardedEvalEnvelope> => {
+const runPageWorldEval = async (code: string, urlOrigin: string): Promise<GuardedEvalEnvelope> => {
   try {
-    const root = document.documentElement;
-    if (root.getAttribute(attribute) !== mark) {
-      return { error: 'The document changed before the script ran.', ok: false };
+    const { origin, protocol } = document.location;
+    const actualOrigin = protocol === 'file:' ? 'file://' : origin;
+    if (urlOrigin !== '' && actualOrigin !== urlOrigin) {
+      return {
+        error: `Origin mismatch: expected ${urlOrigin}, got ${actualOrigin}.`,
+        ok: false,
+      };
     }
-    root.removeAttribute(attribute);
     // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
     const value: unknown = await new Function(`return (async () => { ${code} })()`)();
     return { ok: true, value };
@@ -1344,24 +1341,39 @@ export const evalInTabWithScripting = async ({
         });
       }
 
-      const mark = crypto.randomUUID();
       const checked = await scriptingApi.executeScript({
-        args: [getMarkDocumentCode(mark), origin],
+        args: ['return true;', origin],
         func: runGuardedEval,
         target,
         world: 'ISOLATED',
       });
       const envelope = checked[0]?.result;
+      const documentId = checked[0]?.documentId;
 
       // A failed check is the answer: the page's world runs nothing.
-      return isGuardedEvalEnvelope(envelope) && envelope.ok
+      if (!isGuardedEvalEnvelope(envelope) || !envelope.ok) {
+        return checked;
+      }
+
+      if (documentId !== undefined) {
+        // The browser refuses the id once another document replaced the checked one.
+        return scriptingApi.executeScript({
+          args: [code, ''],
+          func: runPageWorldEval,
+          target: { documentIds: [documentId], tabId },
+          world,
+        });
+      }
+
+      // Firefox before 153 names no document. The url still proves the tab's own one, but not a child frame's.
+      return frameId === undefined || frameId === 0
         ? scriptingApi.executeScript({
-            args: [code, CHECKED_DOCUMENT_ATTRIBUTE, mark],
-            func: runCheckedDocumentEval,
+            args: [code, origin],
+            func: runPageWorldEval,
             target,
             world,
           })
-        : checked;
+        : [{ error: CHILD_FRAME_EVAL_UNAVAILABLE_ERROR }];
     };
     const [response] = await withTimeout(
       normalizedExpectedOrigin === undefined

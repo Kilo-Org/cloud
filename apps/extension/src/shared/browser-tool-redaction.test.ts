@@ -287,6 +287,11 @@ describe('body redaction', () => {
     // A backslash hides a delimiter from the end of a bare value.
     [String.raw`{"password":SYN\,SECRET}`, '{"password":"[REDACTED]"}'],
     [String.raw`{"password":\,SECRET}`, '{"password":"[REDACTED]"}'],
+    // A bare value that runs into a key takes the rest with it, so the key's own value is not printed.
+    [String.raw`{"password":\,"token" : "SECRET"}`, '{"password":"[REDACTED]"'],
+    [String.raw`{"password":\,"token x" : "SECRET"}`, '{"password":"[REDACTED]"'],
+    [String.raw`{\"password\":\,\"token\" : \"SECRET\"}`, String.raw`{\"password\":"[REDACTED]"`],
+    ['{"password":SYN"VALUE","n":1}', '{"password":"[REDACTED]","n":1}'],
     // A quote inside a key that was escaped once more does not cut the key.
     [String.raw`{\"token\\\"x\":\"SYN_A\"}`, String.raw`{\"token\\\"x\":"[REDACTED]"}`],
     [String.raw`{"token\"x\\":"SYN_A",}`, String.raw`{"token\"x\\":"[REDACTED]",}`],

@@ -1,5 +1,5 @@
 /* eslint-disable no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the guard is injected as its own source; running that exact source against stand-in page globals is the point */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { evalInTabWithScripting } from './tab-debugger';
 import type { BrowserScriptingApi } from './tab-debugger';
 
@@ -14,23 +14,13 @@ interface PageGlobals {
   readonly topLevel: boolean;
 }
 
-/** The document of a page with these globals: both worlds see the same attributes. */
-const documentWith = ({ locationOrigin, protocol = 'https:' }: PageGlobals) => {
-  const attributes = new Map<string, string>();
-
-  return {
-    documentElement: {
-      getAttribute: (name: string) => attributes.get(name) ?? null,
-      removeAttribute: (name: string) => attributes.delete(name),
-      setAttribute: (name: string, value: string) => attributes.set(name, value),
-    },
-    location: { origin: locationOrigin, protocol },
-  };
-};
-
-/** Runs the injected guards' own source in a frame that shows one of these pages per injection, and then stays on the last. */
-const pageWith = (pages: readonly PageGlobals[]): BrowserScriptingApi => {
-  const shown = pages.map(globals => ({ document: documentWith(globals), globals }));
+/**
+ * Runs the injected guards' own source in a frame that shows one of these pages
+ * per injection, and then stays on the last. `namesDocuments` is false for a
+ * Firefox before 153, which knows no document ids.
+ */
+const pageWith = (pages: readonly PageGlobals[], namesDocuments = true): BrowserScriptingApi => {
+  const shown = pages.map((globals, index) => ({ documentId: `doc-${String(index)}`, globals }));
 
   return {
     executeScript: async details => {
@@ -40,33 +30,39 @@ const pageWith = (pages: readonly PageGlobals[]): BrowserScriptingApi => {
         throw new Error('the frame shows no page');
       }
 
-      const { origin, pageOrigin = origin, topLevel } = page.globals;
+      if (details.target.documentIds?.includes(page.documentId) === false) {
+        throw new Error('No document with the requested id');
+      }
+
+      const {
+        locationOrigin,
+        origin,
+        pageOrigin = origin,
+        protocol = 'https:',
+        topLevel,
+      } = page.globals;
       const window = {};
       const run = new Function(
         'globalThis',
+        'document',
         'args',
         `return (${details.func.toString()})(...args);`
-      ) as (scope: unknown, args: readonly string[]) => Promise<unknown>;
+      ) as (scope: unknown, document: unknown, args: readonly string[]) => Promise<unknown>;
 
-      // The guard compiles its code from text, which sees only real globals.
-      vi.stubGlobal('document', page.document);
-
-      try {
-        return [
-          {
-            result: await run(
-              {
-                origin: details.world === 'MAIN' ? pageOrigin : origin,
-                top: topLevel ? window : {},
-                window,
-              },
-              details.args
-            ),
-          },
-        ];
-      } finally {
-        vi.unstubAllGlobals();
-      }
+      return [
+        {
+          ...(namesDocuments ? { documentId: page.documentId } : {}),
+          result: await run(
+            {
+              origin: details.world === 'MAIN' ? pageOrigin : origin,
+              top: topLevel ? window : {},
+              window,
+            },
+            { location: { origin: locationOrigin, protocol } },
+            details.args
+          ),
+        },
+      ];
     },
   };
 };
@@ -128,8 +124,33 @@ describe('the origin an injected script is guarded by', () => {
 
     await expect(
       evalIn([checked, { ...checked, origin: 'null', pageOrigin: granted }], granted, 'MAIN')
-    ).resolves.toStrictEqual({
-      error: 'Page evaluation failed: The document changed before the script ran.',
+    ).resolves.toStrictEqual({ error: 'No document with the requested id', ok: false });
+  });
+
+  it('runs page-world code only in the tab’s own document where the browser names none', async () => {
+    const granted = 'https://a.test';
+    const evalInOlderFirefox = (pages: readonly PageGlobals[], frameId?: number) =>
+      evalInTabWithScripting({
+        code: 'return 7;',
+        expectedOrigin: granted,
+        ...(frameId === undefined ? {} : { frameId }),
+        scriptingApi: pageWith(pages, false),
+        tabId: 1,
+        world: 'MAIN',
+      });
+    const top: PageGlobals = { locationOrigin: granted, origin: granted, topLevel: true };
+
+    await expect(evalInOlderFirefox([top])).resolves.toStrictEqual({ ok: true, value: 7 });
+    // The tab moved on after the check: the new document's url tells.
+    await expect(
+      evalInOlderFirefox([
+        top,
+        { ...top, locationOrigin: 'https://evil.test', pageOrigin: granted },
+      ])
+    ).resolves.toMatchObject({ ok: false });
+    // Nothing proves which document a child frame shows.
+    await expect(evalInOlderFirefox([{ ...top, topLevel: false }], 4)).resolves.toMatchObject({
+      error: expect.stringContaining('Firefox 153') as unknown,
       ok: false,
     });
   });

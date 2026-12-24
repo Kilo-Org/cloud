@@ -378,7 +378,11 @@ const jsonStringEnd = (text: string, opening: number): number => {
   return text.length;
 };
 
-/** Where the JSON value at `start` ends. A container is not walked: it ends with the text, so nothing in it survives. */
+/**
+ * Where the JSON value at `start` ends. A container is not walked: it ends with
+ * the text, so nothing in it survives. So does a bare value that runs into a
+ * key: that key's own value would otherwise be printed.
+ */
 const jsonValueEnd = (text: string, start: number): number => {
   let index = start;
 
@@ -400,7 +404,13 @@ const jsonValueEnd = (text: string, start: number): number => {
 
   // A backslash hides the character after it, so an escaped delimiter does not end the value.
   while (index < text.length && !/[,}\]\s]/u.test(text[index] ?? '')) {
-    index += text[index] === '\\' ? 2 : 1;
+    const next = text[index] === '\\' ? index + 1 : index;
+
+    if (text[next] === '"' && text[skipSpace(text, jsonStringEnd(text, next))] === ':') {
+      return text.length;
+    }
+
+    index = next + 1;
   }
 
   return index;

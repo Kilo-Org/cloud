@@ -457,6 +457,29 @@ describe('tab leases', () => {
     }
   );
 
+  it.each([
+    ['a workflow run', workflow('run-1'), { kind: 'busy' }],
+    [
+      'a panel',
+      panel('conversation-1'),
+      { kind: 'needs_take_over', owner: { sessionHandle: 'session-1' } },
+    ],
+  ])('refuses %s a tab a session got while the leases loaded', async (_name, caller, result) => {
+    const read = Promise.withResolvers<undefined>();
+    const leases = createTabLeaseRegistry({
+      persistence: { read: () => read.promise, write: () => Promise.resolve() },
+    });
+    let owner: { readonly sessionHandle: string } | undefined = undefined;
+    const acquired = leases.acquire(7, caller, { currentOwner: () => owner });
+
+    owner = { sessionHandle: 'session-1' };
+    // eslint-disable-next-line unicorn/no-useless-undefined -- the store held nothing
+    read.resolve(undefined);
+
+    await expect(acquired).resolves.toStrictEqual(result);
+    expect(leases.holder(7)).toBeUndefined();
+  });
+
   it('passes over a queued workflow run once a session got the tab it waits for', async () => {
     const leases = createTabLeaseRegistry({});
     const holder = panel('conversation-1');

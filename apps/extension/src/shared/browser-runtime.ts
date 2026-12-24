@@ -4726,12 +4726,9 @@ export const createBrowserRuntime = ({
     // A restarted worker learns which tabs belong to a session from the stored groups.
     await restoreSessions();
 
-    const owner = liveSessionOwner(tabId);
-
     if (from?.kind !== 'panel') {
       const lease = await leases.acquire(tabId, caller, {
         currentOwner: () => liveSessionOwner(tabId),
-        owner,
       });
 
       return lease.kind === 'granted';
@@ -4739,9 +4736,9 @@ export const createBrowserRuntime = ({
 
     // An agent's tab is never freed for someone else without a confirmation: a panel that hands one over holds it
     // Already, which is what its own confirmed take-over left behind.
-    if (owner !== undefined) {
+    if (liveSessionOwner(tabId) !== undefined) {
       const held = await leases.acquire(tabId, from, {
-        owner,
+        currentOwner: () => liveSessionOwner(tabId),
         signal: AbortSignal.timeout(AGENT_TAB_WAIT_MS),
       });
 
@@ -4875,7 +4872,6 @@ export const createBrowserRuntime = ({
 
       const lease = await leases.acquire(tabId, caller, {
         currentOwner: () => liveSessionOwner(tabId),
-        owner: liveSessionOwner(tabId),
         ...(takeOver === undefined ? {} : { takeOver }),
         ...(title === undefined ? {} : { title }),
         signal: accessAbort.signal,
@@ -6694,7 +6690,6 @@ export const createBrowserRuntime = ({
 
     const lease = await leases.acquire(tabId, caller, {
       currentOwner: () => liveSessionOwner(tabId),
-      owner: liveSessionOwner(tabId),
     });
 
     if (lease.kind !== 'granted') {
@@ -6881,8 +6876,9 @@ export const createBrowserRuntime = ({
     try {
       // A session already in memory is read without an await: its popup must be guarded before anything else runs.
       if (groups.sessionForTab(openerTabId) === undefined) {
-        // Only the stored groups say whether this is a session's popup or the user's own tab, which nothing may attach
-        // To. That one read is all the guard waits for; the check of every stored tab comes after it.
+        // Only the stored groups say whether this is a session's popup or the user's own: the browser names an opener
+        // For a link the user opens too. A guard set before the answer would attach the debugger to the user's tab and
+        // Stop its downloads. That one read is all the guard waits for; the check of every stored tab comes after it.
         await groups.restore();
       }
 

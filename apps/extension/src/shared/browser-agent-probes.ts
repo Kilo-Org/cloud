@@ -642,42 +642,47 @@ const readProbePayload = <Parsed>(
  */
 export const MAX_HIDDEN_TEXT_NODES = 5000;
 
-/**
- * Hands one closed shadow root to the probe's isolated world, which page script
- * cannot reach: script never sees a closed root on its own, only the debugger
- * can name it. The hidden-text probe reads the roots kept here by their host.
- */
-const KEEP_CLOSED_ROOT_FUNCTION = `function () {
-  globalThis.__kiloClosedRoots = globalThis.__kiloClosedRoots || new WeakMap();
-  globalThis.__kiloClosedRoots.set(this.host, this);
-}`;
-
-/** The most nodes one frame's pierced read may serialize. The snapshot already read an accessibility node for each of them. */
+/** The most nodes the search for one frame's closed shadow roots may serialize, over all its reads. */
 const MAX_CLOSED_ROOT_SCAN_NODES = 50_000;
 
-/** The frame's document, or `null` past `limit` nodes. What only a closed shadow root holds cannot be counted from here. */
-export const boundedDocumentExpression = (limit: number): string => `(() => {
-  var pending = [document];
-  var left = ${limit};
+/** Takes a tree's nodes, open shadow roots included, off what the search has left, and says whether they fit. */
+const SPEND_SCAN_NODES_FUNCTION = `function (root) {
+  var pending = [root];
   while (pending.length > 0) {
     var walker = document.createTreeWalker(pending.pop(), NodeFilter.SHOW_ALL);
     var node = walker.currentNode;
     while (node !== null) {
-      left -= 1;
-      if (left < 0) { return null; }
+      globalThis.__kiloScanNodesLeft -= 1;
+      if (globalThis.__kiloScanNodesLeft < 0) { return false; }
       if (node.shadowRoot) { pending.push(node.shadowRoot); }
-      if (node.contentDocument) { pending.push(node.contentDocument); }
       node = walker.nextNode();
     }
   }
-  return document;
+  return true;
+}`;
+
+/** Starts a search with `limit` nodes to spend: the frame's document, or `null` when it alone holds more. */
+export const boundedDocumentExpression = (limit: number): string => `(() => {
+  globalThis.__kiloScanNodesLeft = ${limit};
+  return (${SPEND_SCAN_NODES_FUNCTION})(document) ? document : null;
 })()`;
+
+/**
+ * Hands one closed shadow root to the probe's isolated world, which page script
+ * cannot reach: script never sees a closed root on its own, only the debugger
+ * can name it. The hidden-text probe reads the roots kept here by their host.
+ * Answers whether the search can still afford to read the root.
+ */
+export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
+  globalThis.__kiloClosedRoots = globalThis.__kiloClosedRoots || new WeakMap();
+  globalThis.__kiloClosedRoots.set(this.host, this);
+  return (${SPEND_SCAN_NODES_FUNCTION})(this);
+}`;
 
 /**
  * `unproven` in its answer says that a candidate was not found hidden. A closed
  * shadow root can still hide it: around a slot that shows light text, which
- * nothing in the page's own tree tells, or as text of its own. `unseen` names
- * the candidates found nowhere the probe can look.
+ * nothing in the page's own tree tells, or as text of its own.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
@@ -917,18 +922,12 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  if (seen.size >= candidateCount) { return JSON.stringify({ hidden: HIDDEN }); }
-  var unseen = [];
-  CANDIDATES.forEach(function (candidate) {
-    if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) { unseen.push(candidate); }
-  });
-  return JSON.stringify({ hidden: HIDDEN, unproven: true, unseen: unseen });
+  return JSON.stringify(seen.size < candidateCount ? { hidden: HIDDEN, unproven: true } : { hidden: HIDDEN });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
   readonly unproven: boolean;
-  readonly unseen: readonly string[];
 }
 
 const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
@@ -938,38 +937,45 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
 
   const { hidden } = value;
   const unproven = value['unproven'] === true;
-  const unseen = isStringArray(value['unseen']) ? value['unseen'] : [];
 
   if (hidden === undefined) {
-    return { unproven, unseen };
+    return { unproven };
   }
 
-  return isStringArray(hidden) ? { hidden, unproven, unseen } : undefined;
+  return isStringArray(hidden) ? { hidden, unproven } : undefined;
 };
 
-/** A described node's children and shadow roots. A hosted frame's `contentDocument` is left out: that frame has a probe of its own. */
-const describedChildrenOf = (node: Record<string, unknown>): readonly unknown[] =>
-  [node['children'], node['shadowRoots']].flatMap(list =>
-    Array.isArray(list) ? (list as readonly unknown[]) : []
-  );
+const recordsIn = (list: unknown): readonly Record<string, unknown>[] =>
+  Array.isArray(list)
+    ? (list as readonly unknown[]).filter((entry): entry is Record<string, unknown> =>
+        isRecord(entry)
+      )
+    : [];
 
-/** The backend node ids of the closed shadow roots in one frame's own document, from a pierced `DOM.describeNode`. */
-const closedShadowRootsOf = (documentNode: unknown): readonly number[] => {
-  const found: number[] = [];
-  const pending: unknown[] = [documentNode];
+interface DescribedShadowRoot {
+  readonly backendNodeId: number;
+  readonly closed: boolean;
+}
 
-  while (pending.length > 0) {
-    const node = pending.pop();
+/**
+ * The page's own shadow roots in one tree, from a `DOM.describeNode` that does
+ * not pierce: it names each root and leaves its content out. A hosted frame's
+ * document is left out too, because that frame has a probe of its own.
+ */
+const shadowRootsIn = (tree: unknown): readonly DescribedShadowRoot[] => {
+  const found: DescribedShadowRoot[] = [];
+  const pending = isRecord(tree) ? [tree] : [];
 
-    if (isRecord(node)) {
-      if (node['shadowRootType'] === 'closed' && isNumber(node['backendNodeId'])) {
-        found.push(node['backendNodeId']);
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    for (const { backendNodeId, shadowRootType } of recordsIn(node['shadowRoots'])) {
+      if (isNumber(backendNodeId) && (shadowRootType === 'closed' || shadowRootType === 'open')) {
+        found.push({ backendNodeId, closed: shadowRootType === 'closed' });
       }
+    }
 
-      // One push per child: a spread of a huge child list would exceed the engine's argument limit.
-      for (const child of describedChildrenOf(node)) {
-        pending.push(child);
-      }
+    // One push per child: a spread of a huge child list would exceed the engine's argument limit.
+    for (const child of recordsIn(node['children'])) {
+      pending.push(child);
     }
   }
 
@@ -990,11 +996,11 @@ interface ClosedRootRead {
   readonly sessionId: string | undefined;
 }
 
-/** Hands one closed shadow root to the probe's world, and says whether it got there. */
+/** Hands one closed shadow root to the probe's world. `large` is one the search has too few nodes left to read. */
 const keepClosedRoot = async (
   { contextId, objectGroup, session, sessionId }: ClosedRootRead,
   backendNodeId: number
-): Promise<boolean> => {
+): Promise<'gone' | 'kept' | 'large'> => {
   const objectId = remoteObjectIdOf(
     await session.send(
       'DOM.resolveNode',
@@ -1005,19 +1011,23 @@ const keepClosedRoot = async (
   );
 
   if (objectId === undefined) {
-    return false;
+    return 'gone';
   }
 
-  await session.send(
+  const answer: unknown = await session.send(
     'Runtime.callFunctionOn',
-    { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId },
+    { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId, returnByValue: true },
     sessionId
   );
 
-  return true;
+  return evaluateValueOf(answer)?.value === false ? 'large' : 'kept';
 };
 
-/** Hands the frame's closed shadow roots to the probe's world. `unread` is a document too large to look for them in. */
+/**
+ * Hands the frame's closed shadow roots to the probe's world, one level of
+ * shadow roots at a time: every tree is counted before the debugger serializes
+ * it. `unread` is a frame too large to look for all of them in.
+ */
 const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 'unread'> => {
   const { contextId, objectGroup, session, sessionId } = read;
   const documentId = remoteObjectIdOf(
@@ -1037,16 +1047,56 @@ const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 
     return 'unread';
   }
 
-  const described: unknown = await session.send(
-    'DOM.describeNode',
-    { depth: -1, objectId: documentId, pierce: true },
-    sessionId
-  );
-  const roots = closedShadowRootsOf(isRecord(described) ? described['node'] : undefined);
-  // A host that left the page during the read takes only its own root with it.
-  const kept = await Promise.allSettled(roots.map(root => keepClosedRoot(read, root)));
+  let answer: 'kept' | 'none' = 'none';
+  let trees: readonly Record<string, unknown>[] = [{ objectId: documentId }];
 
-  return kept.some(result => result.status === 'fulfilled' && result.value) ? 'kept' : 'none';
+  while (trees.length > 0) {
+    // A host that left the page during the read takes only its own root with it.
+    // eslint-disable-next-line no-await-in-loop -- a level names the shadow roots of the next one
+    const described = await Promise.allSettled(
+      trees.map(async tree => {
+        const response: unknown = await session.send(
+          'DOM.describeNode',
+          { ...tree, depth: -1, pierce: false },
+          sessionId
+        );
+
+        return shadowRootsIn(isRecord(response) ? response['node'] : undefined);
+      })
+    );
+    const roots = described.flatMap(result => (result.status === 'fulfilled' ? result.value : []));
+    // eslint-disable-next-line no-await-in-loop -- a closed root is counted before the next level reads it
+    const counted = await Promise.allSettled(
+      roots.map(async ({ backendNodeId, closed }) => ({
+        backendNodeId,
+        // The count of the tree around an open root included it.
+        state: closed ? await keepClosedRoot(read, backendNodeId) : 'open',
+      }))
+    );
+    const next: Record<string, unknown>[] = [];
+
+    for (const result of counted) {
+      if (result.status === 'fulfilled') {
+        const { backendNodeId, state } = result.value;
+
+        if (state === 'large') {
+          return 'unread';
+        }
+
+        if (state === 'kept') {
+          answer = 'kept';
+        }
+
+        if (state !== 'gone') {
+          next.push({ backendNodeId });
+        }
+      }
+    }
+
+    trees = next;
+  }
+
+  return answer;
 };
 
 const releaseObjectGroup = async ({
@@ -1061,12 +1111,19 @@ const releaseObjectGroup = async ({
   }
 };
 
+interface HiddenNames {
+  readonly names: ReadonlySet<string>;
+  /** The frame was too large to check, so every candidate counts as hidden. */
+  readonly tooLarge: boolean;
+}
+
 /**
  * Every candidate the frame hides: the first answer's, and what its closed
  * shadow roots hide once the probe can read them. The page can change between
  * the two answers, so a name either one found hidden stays hidden. The roots
  * are read only when the first answer left a printed name unproven, because
- * naming them reads the whole document.
+ * naming them reads the whole document. In a frame too large for that, any
+ * name can be one a closed root hides, so all of them count as hidden.
  */
 const hiddenNamesOf = async ({
   candidates,
@@ -1080,13 +1137,13 @@ const hiddenNamesOf = async ({
   readonly frameId: string;
   readonly session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>;
   readonly sessionId: string | undefined;
-}): Promise<ReadonlySet<string>> => {
+}): Promise<HiddenNames> => {
   const hidden = new Set((first?.hidden ?? []).filter(text => text !== ''));
   const contextId =
     first?.unproven === true ? isolatedWorldCacheOf(session).peek(frameId, sessionId) : undefined;
 
-  if (first === undefined || contextId === undefined) {
-    return hidden;
+  if (contextId === undefined) {
+    return { names: hidden, tooLarge: false };
   }
 
   const read: ClosedRootRead = {
@@ -1101,9 +1158,10 @@ const hiddenNamesOf = async ({
     const roots = await keepClosedRoots(read);
 
     if (roots === 'unread') {
-      // Nothing says where these names come from, so a closed root can be what holds them.
-      found = first.unseen;
-    } else if (roots === 'kept') {
+      return { names: new Set(candidates), tooLarge: true };
+    }
+
+    if (roots === 'kept') {
       const second = await readProbePayloadInContext(
         session,
         contextId,
@@ -1124,7 +1182,7 @@ const hiddenNamesOf = async ({
     hidden.add(text);
   }
 
-  return hidden;
+  return { names: hidden, tooLarge: false };
 };
 
 /**
@@ -1151,7 +1209,9 @@ export const readFrameHiddenText = async (
       sessionId
     );
 
-    return await hiddenNamesOf({ candidates, first, frameId, session, sessionId });
+    const { names } = await hiddenNamesOf({ candidates, first, frameId, session, sessionId });
+
+    return names;
   } catch {
     return new Set();
   }
@@ -1206,6 +1266,8 @@ export const readFrameSensitiveValues = async (
 
 export interface FrameAgentProbes {
   readonly hiddenText: ReadonlySet<string>;
+  /** Set when the frame was too large to check, so `hiddenText` holds every name asked about. */
+  readonly hiddenTextUnchecked?: boolean;
   readonly sensitiveValues: readonly string[];
 }
 
@@ -1272,9 +1334,17 @@ export const readFrameAgentProbes = async (
     retryFrameId
   );
   const [first, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
+  const { names, tooLarge } = await hiddenNamesOf({
+    candidates,
+    first,
+    frameId,
+    session,
+    sessionId,
+  });
 
   return {
-    hiddenText: await hiddenNamesOf({ candidates, first, frameId, session, sessionId }),
+    hiddenText: names,
+    ...(tooLarge ? { hiddenTextUnchecked: true } : {}),
     sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
   };
 };

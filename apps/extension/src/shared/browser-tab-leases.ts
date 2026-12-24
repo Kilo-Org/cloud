@@ -51,9 +51,9 @@ export type TabLeaseResult =
   | { readonly kind: 'taken' };
 
 export interface TabLeaseAcquireOptions {
-  /** Reads the tab's owner again when a queued workflow run's turn comes: a session can get the tab meanwhile. */
+  /** Reads the tab's owner again after each wait, for the stored leases or in the queue: a session can get the tab meanwhile. */
   readonly currentOwner?: (() => TabSessionOwner | undefined) | undefined;
-  /** The live agent session whose group holds the tab, if any. */
+  /** The live agent session whose group holds the tab, if any. `currentOwner` replaces it when given. */
   readonly owner?: TabSessionOwner | undefined;
   readonly signal?: AbortSignal | undefined;
   /** A panel passes this only after its take-over confirmation. */
@@ -463,7 +463,7 @@ export const createTabLeaseRegistry = ({
     }
 
     const key = browserCallerKey(caller);
-    const owner = options?.owner;
+    const owner = options?.currentOwner === undefined ? options?.owner : options.currentOwner();
 
     // Only a call that names its own session as the owner is the session's next call; a step's inner acquire is not.
     if (

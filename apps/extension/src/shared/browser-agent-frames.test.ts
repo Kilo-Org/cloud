@@ -1,6 +1,7 @@
 /* eslint-disable max-lines, require-await -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
 import { describe, expect, it } from 'vitest';
 import {
+  UNCHECKED_TEXT_NOTE,
   buildScopedSnapshot,
   captureAgentAriaSnapshot,
   captureAgentSnapshotView,
@@ -528,6 +529,26 @@ describe('scoped snapshot', () => {
     expect(view.text).not.toContain('hunter2');
     expect(view.text).toContain('- text: [masked]');
     expect(session.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
+  });
+
+  it('leaves out the text of a page too large to check, and says so', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': params => ({
+        result:
+          params?.['objectGroup'] === undefined
+            ? { value: JSON.stringify({ hidden: [], unproven: true, values: [] }) }
+            : { subtype: 'null', type: 'object', value: null },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(view.text).not.toContain('card marker-42');
+    expect(view.text).toContain(UNCHECKED_TEXT_NOTE);
   });
 
   it('asks the hidden-text probe about the names the snapshot prints and nothing else', async () => {

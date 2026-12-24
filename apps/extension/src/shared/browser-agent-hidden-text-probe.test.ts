@@ -675,8 +675,11 @@ describe('reading a frame’s hidden text', () => {
       }
     );
     const answers: Record<string, (params?: Record<string, unknown>) => Record<string, unknown>> = {
-      'DOM.describeNode': () => ({
-        node: { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] },
+      'DOM.describeNode': params => ({
+        node:
+          params?.['objectId'] === 'document-1'
+            ? { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] }
+            : {},
       }),
       'DOM.resolveNode': () => ({ object: { objectId: 'root-4' } }),
       'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),

@@ -656,16 +656,18 @@ export const createDownloadHold = ({
     }
   };
 
-  /** Whether an item of this url can claim the announcement. A swallowed one waits only as long as an item trails its announcement, and for its exact url. */
+  /**
+   * Whether an item of this url can claim the announcement. A swallowed one waits for its exact url, and only as long
+   * as an announcement waits for its item. No tripwire follows it: with no item in that time it was the settled
+   * file's own event, and that file is reported already.
+   */
   const claimable = (entry: OpenAnnouncement, url: string | undefined): boolean => {
     if (entry.claimed) {
       return false;
     }
 
     if (entry.swallowed) {
-      return (
-        url !== undefined && entry.url === url && now() - entry.startedAt <= ATTRIBUTION_WAIT_MS
-      );
+      return url !== undefined && entry.url === url && now() - entry.startedAt <= TRIPWIRE_MS;
     }
 
     return (
@@ -761,7 +763,8 @@ export const createDownloadHold = ({
   /**
    * The agent tab whose unclaimed announcement already named this item's url. Only a url the announcement carries
    * counts: an announcement with none would otherwise claim the next item on any tab, and a user's own file would be
-   * cancelled and reported as the agent's.
+   * cancelled and reported as the agent's. A swallowed one can be a settled file's own event, so it only ties an item
+   * that has no referrer to name its page.
    */
   const tabByAnnouncement = (item: DownloadHoldItem): number | undefined => {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
@@ -770,8 +773,15 @@ export const createDownloadHold = ({
       return undefined;
     }
 
+    const referred = pageOf(item.referrer) !== undefined;
+
     for (const [tabId, list] of announcements) {
-      if (tabs.has(tabId) && list.some(entry => entry.url === url && claimable(entry, url))) {
+      if (
+        tabs.has(tabId) &&
+        list.some(
+          entry => entry.url === url && claimable(entry, url) && !(referred && entry.swallowed)
+        )
+      ) {
         return tabId;
       }
     }

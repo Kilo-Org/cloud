@@ -960,6 +960,38 @@ describe('a download announced after its own item', () => {
     expect(reports).not.toContain('may-have-saved:q4.pdf');
   });
 
+  it('owns a repeat whose item trails its swallowed announcement', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.announce({ guid: 'repeat', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS - 20);
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
+
+  it('leaves a download another page started, whatever announcement was swallowed', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+    const suggest = vi.fn();
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.announce({ guid: 'late', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, referrer: 'https://user.example/inbox', url }, suggest);
+
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(hold.tracked(2)).toBeUndefined();
+  });
+
   it('leaves the user’s own download of a url the agent tab settled a moment ago', async () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);

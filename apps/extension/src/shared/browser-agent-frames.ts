@@ -1909,6 +1909,10 @@ export const filterAgentNetworkRequests = <Request extends Pick<BrowserNetworkRe
   );
 };
 
+/** Tells the agent why a snapshot is missing its text, so it does not take the page for an empty one. */
+export const UNCHECKED_TEXT_NOTE =
+  '... (text left out: the page is too large to check for text it hides from the user)';
+
 export interface AgentSnapshotView extends AgentSnapshotCapture {
   /** True when the caller may not read at least one frame, so the bridge can say so. */
   readonly hasWithheldFrames: boolean;
@@ -1989,9 +1993,12 @@ export const captureAgentSnapshotView = async (
     lines.length === 0
       ? '(no accessibility nodes)'
       : lines.map(line => renderLine(line)).join('\n');
-  const text = capture.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+  const checked = frameProbes.some(probe => probe.hiddenTextUnchecked === true)
+    ? `${body}\n${UNCHECKED_TEXT_NOTE}`
     : body;
+  const text = capture.truncated
+    ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+    : checked;
 
   return {
     ...(capture.childSessions === undefined ? {} : { childSessions: capture.childSessions }),

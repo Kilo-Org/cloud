@@ -30,6 +30,7 @@ vi.mock('@/lib/ssh/use-backup-import', () => ({
 }));
 vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/ssh/backup-additions', () => ({ SshBackupAdditions: 'SshBackupAdditions' }));
 vi.mock('@/components/ssh/backup-loading', () => ({ SshBackupLoading: 'SshBackupLoading' }));
 vi.mock('@/components/ssh/backup-summary', () => ({
   SshBackupConflicts: 'SshBackupConflicts',
@@ -111,6 +112,11 @@ it('leads with the import outcome and keeps the nothing-new outcome and action b
   );
   expect(rendered.indexOf('ssh.backup.nothingNew')).toBeLessThan(
     rendered.indexOf('SshBackupConflicts')
+  );
+  // What the import adds is readable before the button that applies it.
+  expect(rendered.indexOf('SshBackupAdditions')).toBeGreaterThan(-1);
+  expect(rendered.indexOf('SshBackupAdditions')).toBeLessThan(
+    rendered.indexOf('ssh.backup.apply')
   );
   expect(rendered.indexOf('ssh.backup.apply')).toBeLessThan(rendered.indexOf('SshBackupConflicts'));
 });

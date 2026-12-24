@@ -10,6 +10,7 @@ import {
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward } from './forwards';
 import { createHost, listHosts, updateHost } from './hosts';
+import { MAX_IMPORT_ROWS, MAX_JUMP_DEPTH } from './import-limits';
 import { createKey } from './keys';
 import { trustHostKey } from './known-hosts';
 import { createSnippet } from './snippets';
@@ -259,4 +260,52 @@ it('rejects a jump chain that loops before writing', () => {
   const destination = createSshTestDatabase();
   expect(() => mergeSshBackup(destination, incoming)).toThrow(InvalidSshExportError);
   expect(readSshBackup(destination).hosts).toEqual([]);
+});
+
+it('restores a host that still waits for its key', () => {
+  const source = createSshTestDatabase();
+  createHost(source, {
+    label: 'imported',
+    hostname: 'imported.test',
+    username: 'test',
+    authMethod: 'key',
+  });
+  const destination = createSshTestDatabase();
+  mergeSshBackup(destination, parseSshBackup(JSON.stringify(readSshBackup(source))));
+  expect(listHosts(destination)).toMatchObject([
+    { label: 'imported', authMethod: 'key', keyId: null },
+  ]);
+});
+
+/** A backup whose hosts jump one through the next, `length` hosts long. */
+function chainOf(length: number) {
+  const backup = readSshBackup(populatedDatabase());
+  const template = backup.hosts.find(host => host.label === 'jump');
+  if (template === undefined) {
+    throw new Error('Missing fixture host');
+  }
+  return {
+    ...backup,
+    keys: [],
+    knownHosts: [],
+    snippets: [],
+    forwards: [],
+    hosts: Array.from({ length }, (_, index) => ({
+      ...template,
+      id: `h${index}`,
+      label: `h${index}`,
+      jumpHostId: index === length - 1 ? null : `h${index + 1}`,
+    })),
+  };
+}
+
+it('bounds the rows of a backup and the length of its jump chains', () => {
+  const longest = chainOf(MAX_JUMP_DEPTH + 1);
+  expect(parseSshBackup(JSON.stringify(longest)).hosts).toHaveLength(MAX_JUMP_DEPTH + 1);
+  expect(() => parseSshBackup(JSON.stringify(chainOf(MAX_JUMP_DEPTH + 2)))).toThrow(
+    InvalidSshExportError
+  );
+  const crowded = chainOf(MAX_IMPORT_ROWS + 1);
+  const direct = { ...crowded, hosts: crowded.hosts.map(host => ({ ...host, jumpHostId: null })) };
+  expect(() => parseSshBackup(JSON.stringify(direct))).toThrow(InvalidSshExportError);
 });

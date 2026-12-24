@@ -17,7 +17,11 @@ import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { planSshConfigImport, type SshConfigPlan } from '@/lib/ssh/config-import';
+import {
+  MAX_SSH_CONFIG_CHARACTERS,
+  planSshConfigImport,
+  type SshConfigPlan,
+} from '@/lib/ssh/config-import';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshConfigImport, useSshHosts } from '@/lib/ssh/use-ssh';
@@ -57,7 +61,13 @@ export function SshConfigImportScreen() {
       if (asset === undefined) {
         return;
       }
-      const text = await new File(asset.uri).text();
+      const file = new File(asset.uri);
+      // A character is at most four bytes, so a larger file cannot be planned.
+      if (file.size > MAX_SSH_CONFIG_CHARACTERS * 4) {
+        setFileFailed(true);
+        return;
+      }
+      const text = await file.text();
       textRef.current = text;
       inputRef.current?.setNativeProps({ text });
       setHasText(text.trim().length > 0);
@@ -78,6 +88,16 @@ export function SshConfigImportScreen() {
       }
       return next;
     });
+  }
+
+  function preview() {
+    try {
+      setPlan(planSshConfigImport(textRef.current, hosts.data ?? []));
+      setUnchecked(new Set());
+    } catch {
+      // The only refusal is a config past the import's limits.
+      toast.error(t('ssh.import.importFailed'));
+    }
   }
 
   function runImport() {
@@ -145,10 +165,7 @@ export function SshConfigImportScreen() {
           <Button
             className={cn(STATE_ACTION_CLASS, 'flex-1')}
             disabled={!hasText}
-            onPress={() => {
-              setPlan(planSshConfigImport(textRef.current, hosts.data ?? []));
-              setUnchecked(new Set());
-            }}
+            onPress={preview}
           >
             <Text>{t('ssh.import.preview')}</Text>
           </Button>

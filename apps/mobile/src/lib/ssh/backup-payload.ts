@@ -4,6 +4,7 @@ import { type SshDatabase } from './database';
 import { forwardInputSchema, listForwards } from './forwards';
 import { hostInputSchema, listHosts } from './hosts';
 import { keyInputSchema, listKeys } from './keys';
+import { jumpChainsEnd, MAX_IMPORT_ROWS } from './import-limits';
 import { hostKeySchema, listKnownHosts } from './known-hosts';
 import { listSnippets, snippetInputSchema } from './snippets';
 
@@ -11,14 +12,19 @@ const identity = { id: z.string().min(1) };
 const created = { createdAt: z.number().finite() };
 const updated = { ...created, updatedAt: z.number().finite() };
 
+/** One collection of a backup, bounded before anything reads it. */
+function rows<Row extends z.ZodType>(row: Row) {
+  return z.array(row).max(MAX_IMPORT_ROWS);
+}
+
 const backupSchema = z.strictObject({
   format: z.literal('kilo-ssh'),
   version: z.literal(1),
-  hosts: z.array(hostInputSchema.extend({ ...identity, ...updated }).strict()),
-  keys: z.array(keyInputSchema.extend({ ...identity, ...created }).strict()),
-  knownHosts: z.array(hostKeySchema.extend({ ...identity, addedAt: z.number().finite() }).strict()),
-  snippets: z.array(snippetInputSchema.extend({ ...identity, ...updated }).strict()),
-  forwards: z.array(forwardInputSchema.extend(identity).strict()),
+  hosts: rows(hostInputSchema.extend({ ...identity, ...updated }).strict()),
+  keys: rows(keyInputSchema.extend({ ...identity, ...created }).strict()),
+  knownHosts: rows(hostKeySchema.extend({ ...identity, addedAt: z.number().finite() }).strict()),
+  snippets: rows(snippetInputSchema.extend({ ...identity, ...updated }).strict()),
+  forwards: rows(forwardInputSchema.extend(identity).strict()),
 });
 
 export type SshBackup = z.infer<typeof backupSchema>;
@@ -44,11 +50,11 @@ export function readSshBackup(db: SshDatabase): SshBackup {
 export function parseSshBackup(json: string): SshBackup {
   try {
     const backup = backupSchema.parse(JSON.parse(json));
-    const hosts = new Map(backup.hosts.map(host => [host.id, host]));
+    const jumps = new Map(backup.hosts.map(host => [host.id, host.jumpHostId]));
     const keys = new Set(backup.keys.map(key => key.id));
     for (const collection of BACKUP_COLLECTIONS) {
-      const rows = backup[collection];
-      if (new Set(rows.map(row => row.id)).size !== rows.length) {
+      const ids = new Set(backup[collection].map(row => row.id));
+      if (ids.size !== backup[collection].length) {
         throw new InvalidSshExportError();
       }
     }
@@ -56,22 +62,12 @@ export function parseSshBackup(json: string): SshBackup {
       if (host.keyId !== null && !keys.has(host.keyId)) {
         throw new InvalidSshExportError();
       }
-      if (host.authMethod === 'key' && host.keyId === null) {
-        throw new InvalidSshExportError();
-      }
-      const seen = new Set([host.id]);
-      let jump = host.jumpHostId;
-      while (jump !== null) {
-        const next = hosts.get(jump);
-        if (seen.has(jump) || next === undefined) {
-          throw new InvalidSshExportError();
-        }
-        seen.add(jump);
-        jump = next.jumpHostId;
-      }
+    }
+    if (!jumpChainsEnd(jumps)) {
+      throw new InvalidSshExportError();
     }
     for (const row of [...backup.snippets, ...backup.forwards]) {
-      if (row.hostId !== null && !hosts.has(row.hostId)) {
+      if (row.hostId !== null && !jumps.has(row.hostId)) {
         throw new InvalidSshExportError();
       }
     }

@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { planSshConfigImport } from './config-import';
+import {
+  MAX_SSH_CONFIG_CHARACTERS,
+  planSshConfigImport,
+  SshConfigTooLargeError,
+} from './config-import';
 import { type SshHost } from './hosts';
+import { MAX_IMPORT_ROWS } from './import-limits';
 import { parseSshConfig } from './ssh-config-parse';
 
 // The planner imports the stores, whose ids come from `expo-crypto`. Under Node
@@ -317,6 +322,20 @@ Host web
     ]);
 
     expect(plan.startSortOrder).toBe(5);
+  });
+
+  it.each([
+    ['text', `# ${'x'.repeat(MAX_SSH_CONFIG_CHARACTERS)}`],
+    [
+      'hosts',
+      `Host ${Array.from({ length: MAX_IMPORT_ROWS + 1 }, (_, index) => `h${index}`).join(' ')}`,
+    ],
+    [
+      'forwards',
+      `Host web\n  User ada\n${'  LocalForward 8080 localhost:80\n'.repeat(MAX_IMPORT_ROWS + 1)}`,
+    ],
+  ])('refuses a config with more %s than an import takes', (_kind, text) => {
+    expect(() => planSshConfigImport(text, [])).toThrow(SshConfigTooLargeError);
   });
 
   it('finds nothing in a config with no hosts', () => {

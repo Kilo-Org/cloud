@@ -147,9 +147,9 @@ test('caps tool-called input and native data at the part limit', () => {
   );
   const called = messages[0]?.message.content?.[0];
   const input = called?.state?.input as Record<string, unknown> | undefined;
-  expect(typeof input?.['command']).toBe('string');
-  expect((input?.['command'] as string).length).toBeLessThanOrEqual(2 * 1024 * 1024);
-  expect((input?.['command'] as string).length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  const command = typeof input?.['command'] === 'string' ? input['command'] : '';
+  expect(command.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(command.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
 
   messages = applyNativeEvent(
     startAnswer([], 1),
@@ -166,9 +166,9 @@ test('caps tool-called input and native data at the part limit', () => {
   const withNative = messages[0]?.message.content?.[0];
   const native = withNative?.['native'] as Record<string, unknown> | undefined;
   expect(withNative?.state?.input).toEqual({ command: 'pwd' });
-  expect(typeof native?.['call']).toBe('string');
-  expect((native?.['call'] as string).length).toBeLessThanOrEqual(2 * 1024 * 1024);
-  expect((native?.['call'] as string).length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  const call = typeof native?.['call'] === 'string' ? native['call'] : '';
+  expect(call.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(call.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
 });
 
 test('ignores content updates past the part limit and trims the transcript budget', () => {

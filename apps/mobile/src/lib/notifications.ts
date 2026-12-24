@@ -2,6 +2,7 @@
 import * as BackgroundTask from 'expo-background-task';
 import expoConstants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 import { AppState, Platform } from 'react-native';
 import { z } from 'zod';
@@ -88,6 +89,7 @@ import {
   isAppOwnedNeedsInputNotification,
   readNeedsInputPresentation,
 } from './needs-input-presentation';
+import { ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY } from './storage-keys';
 
 const easConfigSchema = z.object({ projectId: z.string().min(1) });
 
@@ -238,8 +240,10 @@ export async function applyGlanceablePushData(
     return false;
   }
 
-  const organizationId = await getSelectedOrganizationId();
-  const userId = await getActiveUserId();
+  const [organizationId, userId] = await Promise.all([
+    getSelectedOrganizationId(),
+    getActiveUserId(),
+  ]);
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
@@ -556,15 +560,19 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // Create them before the first post: Android drops a notification addressed
   // to a channel the app never created, and FirebaseMessaging logs the miss on
   // every message. Idempotent and never rejecting.
-  await ensureAndroidNotificationChannels();
+  //
   // A headless start never runs `setupNotificationPermissionGate`, so the Live
   // Activity gate would read "not granted" on an install that granted it. Read
-  // the permission before the sinks see the push.
-  try {
-    await getNotificationPermissionStatus();
-  } catch {
-    // An unknown answer stays "not granted": the next foreground reads again.
-  }
+  // the permission before the sinks see the push, concurrently with the
+  // independent channel setup.
+  const permissionRead = (async () => {
+    try {
+      await getNotificationPermissionStatus();
+    } catch {
+      // An unknown answer stays "not granted": the next foreground reads again.
+    }
+  })();
+  await Promise.all([ensureAndroidNotificationChannels(), permissionRead]);
 }
 
 /**
@@ -576,6 +584,15 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
 export async function runBackgroundNotificationTask(
   body: TaskManager.TaskManagerTaskBody<Notifications.NotificationTaskPayload>
 ): Promise<Notifications.BackgroundNotificationTaskResult> {
+  if (body.error) {
+    return Notifications.BackgroundNotificationTaskResult.Failed;
+  }
+  if (!('actionIdentifier' in body.data)) {
+    const pushData = parseHeadlessPushData(body.data.data);
+    if (pushData?.type !== 'active_agents_glanceable' && pushData?.type !== 'session_live_update') {
+      return Notifications.BackgroundNotificationTaskResult.NoData;
+    }
+  }
   await prepareHeadlessGlanceableRun();
   return handleBackgroundNotificationTask(body);
 }
@@ -943,6 +960,32 @@ async function storedAndroidChannelBypassDnd(
   }
 }
 
+type AndroidChannelWrite = {
+  channel: (typeof MOBILE_ANDROID_NOTIFICATION_CHANNELS)[number];
+  name: string;
+  plan: AndroidChannelWritePlan;
+  stored: boolean | null;
+};
+
+/**
+ * Read the stored override for one channel when the plan asks for it. All
+ * channels' reads run concurrently, then their writes dispatch synchronously in
+ * catalog order so the first failure still belongs to the first channel.
+ */
+async function prepareAndroidChannelWrite(
+  channel: (typeof MOBILE_ANDROID_NOTIFICATION_CHANNELS)[number],
+  name: string,
+  dndAccessGranted: boolean | null
+): Promise<AndroidChannelWrite> {
+  const plan = planAndroidChannelWrite(channel.bypassDnd, dndAccessGranted);
+  return {
+    channel,
+    name,
+    plan,
+    stored: plan.bypassDnd ? await storedAndroidChannelBypassDnd(channel.id) : null,
+  };
+}
+
 /**
  * Write one channel with the override the user's grant allows. A channel whose
  * stored override is still `false` while the plan asks for `true` is deleted
@@ -950,13 +993,8 @@ async function storedAndroidChannelBypassDnd(
  * delete also cancels an ongoing card posted to the channel, so it happens only
  * for the one-time upgrade of a channel created before the user granted access.
  */
-async function writeAndroidNotificationChannel(
-  channel: (typeof ANDROID_NOTIFICATION_CHANNELS)[number],
-  name: string,
-  dndAccessGranted: boolean | null
-): Promise<void> {
-  const plan = planAndroidChannelWrite(channel.bypassDnd, dndAccessGranted);
-  const stored = await storedAndroidChannelBypassDnd(channel.id);
+async function writeAndroidNotificationChannel(write: AndroidChannelWrite): Promise<void> {
+  const { channel, name, plan, stored } = write;
   if (shouldRecreateAndroidChannel(stored, plan.bypassDnd)) {
     await Notifications.deleteNotificationChannelAsync(channel.id);
   }
@@ -964,6 +1002,29 @@ async function writeAndroidNotificationChannel(
     channel.id,
     androidChannelConfiguration(channel, name, plan.bypassDnd)
   );
+}
+
+async function writeAndroidNotificationChannels(
+  dndAccessGranted: boolean | null,
+  reportFailure: (error: unknown, channelId: AndroidNotificationChannelId) => void
+): Promise<boolean> {
+  const writes = await Promise.all(
+    MOBILE_ANDROID_NOTIFICATION_CHANNELS.map(channel =>
+      prepareAndroidChannelWrite(channel, androidChannelName(channel), dndAccessGranted)
+    )
+  );
+  let allChannelsWritten = true;
+  await Promise.all(
+    writes.map(async write => {
+      try {
+        await writeAndroidNotificationChannel(write);
+      } catch (error) {
+        allChannelsWritten = false;
+        reportFailure(error, write.channel.id);
+      }
+    })
+  );
+  return allChannelsWritten;
 }
 
 const CHANNEL_NAME_KEYS = {
@@ -1010,37 +1071,120 @@ function androidChannelName(
   return i18n.t(channelNameKeys[channel.id]);
 }
 
+const ANDROID_NOTIFICATION_CHANNELS_MARKER_VERSION = 1;
+
+const androidNotificationChannelsMarkerSchema = z.object({
+  version: z.number(),
+  language: z.string(),
+  dndAccessGranted: z.boolean().nullable(),
+  channelSignature: z.string(),
+  legacyChannels: z.array(z.string()),
+});
+
+type AndroidNotificationChannelsMarker = z.infer<typeof androidNotificationChannelsMarkerSchema>;
+
+function buildAndroidNotificationChannelsMarker(
+  dndAccessGranted: boolean | null
+): AndroidNotificationChannelsMarker {
+  return {
+    version: ANDROID_NOTIFICATION_CHANNELS_MARKER_VERSION,
+    language: i18n.language,
+    dndAccessGranted,
+    channelSignature: JSON.stringify(
+      MOBILE_ANDROID_NOTIFICATION_CHANNELS.map(channel => {
+        const name = androidChannelName(channel);
+        const plan = planAndroidChannelWrite(channel.bypassDnd, dndAccessGranted);
+        return {
+          id: channel.id,
+          configuration: androidChannelConfiguration(channel, name, plan.bypassDnd),
+        };
+      })
+    ),
+    legacyChannels: [...LEGACY_ANDROID_NOTIFICATION_CHANNELS],
+  };
+}
+
+function androidNotificationChannelsMarkerMatches(
+  stored: AndroidNotificationChannelsMarker | null,
+  expected: AndroidNotificationChannelsMarker
+): boolean {
+  if (stored === null) {
+    return false;
+  }
+  return (
+    stored.version === expected.version &&
+    stored.language === expected.language &&
+    stored.dndAccessGranted === expected.dndAccessGranted &&
+    stored.channelSignature === expected.channelSignature &&
+    stored.legacyChannels.length === expected.legacyChannels.length &&
+    stored.legacyChannels.every((channel, index) => channel === expected.legacyChannels[index])
+  );
+}
+
+async function readAndroidNotificationChannelsMarker(): Promise<AndroidNotificationChannelsMarker | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY);
+    if (raw === null) {
+      return null;
+    }
+    const parsed = androidNotificationChannelsMarkerSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeAndroidNotificationChannelsMarker(
+  marker: AndroidNotificationChannelsMarker
+): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(
+      ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
+      JSON.stringify(marker)
+    );
+  } catch {
+    // A failed marker write only costs one redundant reconciliation next launch.
+  }
+}
+
 async function createAndroidNotificationChannels(): Promise<boolean> {
   const dndAccessGranted = androidDndAccessGranted();
-  let allChannelsWritten = true;
-  for (const channel of MOBILE_ANDROID_NOTIFICATION_CHANNELS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- channels are created sequentially so a per-channel failure is isolated
-      await writeAndroidNotificationChannel(channel, androidChannelName(channel), dndAccessGranted);
-    } catch (error) {
-      allChannelsWritten = false;
+  const marker = buildAndroidNotificationChannelsMarker(dndAccessGranted);
+  if (
+    androidNotificationChannelsMarkerMatches(await readAndroidNotificationChannelsMarker(), marker)
+  ) {
+    return true;
+  }
+  const [allChannelsWritten, legacyResults] = await Promise.all([
+    writeAndroidNotificationChannels(dndAccessGranted, (error, channelId) => {
       Sentry.captureException(error, {
         tags: {
           'error.subsystem': 'notifications',
           'error.operation': 'create_android_channel',
-          'notification.channel': channel.id,
+          'notification.channel': channelId,
         },
       });
-    }
-  }
-  for (const legacy of LEGACY_ANDROID_NOTIFICATION_CHANNELS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- channels are deleted sequentially so a per-channel failure is isolated
-      await Notifications.deleteNotificationChannelAsync(legacy);
-    } catch (error) {
-      Sentry.captureException(error, {
-        tags: {
-          'error.subsystem': 'notifications',
-          'error.operation': 'delete_android_channel',
-          'notification.channel': legacy,
-        },
-      });
-    }
+    }),
+    Promise.all(
+      LEGACY_ANDROID_NOTIFICATION_CHANNELS.map(async legacy => {
+        try {
+          await Notifications.deleteNotificationChannelAsync(legacy);
+          return true;
+        } catch (error) {
+          Sentry.captureException(error, {
+            tags: {
+              'error.subsystem': 'notifications',
+              'error.operation': 'delete_android_channel',
+              'notification.channel': legacy,
+            },
+          });
+          return false;
+        }
+      })
+    ),
+  ]);
+  if (allChannelsWritten && legacyResults.every(Boolean)) {
+    await writeAndroidNotificationChannelsMarker(marker);
   }
   return allChannelsWritten;
 }
@@ -1093,20 +1237,15 @@ export async function renameAndroidNotificationChannels(): Promise<void> {
     return;
   }
   const dndAccessGranted = androidDndAccessGranted();
-  for (const channel of MOBILE_ANDROID_NOTIFICATION_CHANNELS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- channels are renamed sequentially so a per-channel failure is isolated
-      await writeAndroidNotificationChannel(channel, androidChannelName(channel), dndAccessGranted);
-    } catch (error) {
-      Sentry.captureException(error, {
-        tags: {
-          'error.subsystem': 'notifications',
-          'error.operation': 'rename_android_channel',
-          'notification.channel': channel.id,
-        },
-      });
-    }
-  }
+  await writeAndroidNotificationChannels(dndAccessGranted, (error, channelId) => {
+    Sentry.captureException(error, {
+      tags: {
+        'error.subsystem': 'notifications',
+        'error.operation': 'rename_android_channel',
+        'notification.channel': channelId,
+      },
+    });
+  });
 }
 
 export async function registerForPushNotifications(): Promise<string | null> {

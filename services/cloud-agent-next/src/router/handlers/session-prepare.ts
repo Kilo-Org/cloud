@@ -48,8 +48,10 @@ import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { authorizeBotExecution } from './session-execution.js';
+import { WEBHOOK_WORKLOAD } from '../../internal-service-auth.js';
 import {
   CODE_REVIEW_PLATFORM,
+  CODE_REVIEW_WORKLOAD,
   isTrustedCodeReviewAllocationOrigin,
 } from '../../session-identity.js';
 
@@ -318,6 +320,28 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
   };
 }
 
+/** Origins that select a specialized sandbox or billing, and the one Worker that owns each. */
+const SERVICE_OWNED_ORIGINS: ReadonlyMap<string, string> = new Map([
+  [CODE_REVIEW_PLATFORM, CODE_REVIEW_WORKLOAD],
+  ['security-agent', 'security-auto-analysis'],
+  ['security-remediation', 'security-auto-analysis'],
+  ['webhook', WEBHOOK_WORKLOAD],
+  ['scheduled', WEBHOOK_WORKLOAD],
+]);
+
+/**
+ * The origin becomes the session's billing origin, so a verified service may claim only an origin
+ * it owns or one that no service owns. A bot grant carries its own checked platform. The shared
+ * internal key and the local `dev-stack` token name no single service, so they keep every origin.
+ */
+function mayClaimOrigin(ctx: TRPCContext, origin: string | undefined): boolean {
+  const workload = ctx.internalServiceWorkload;
+  if (origin === undefined || ctx.botWorkGrant !== undefined) return true;
+  if (workload === undefined || workload === 'dev-stack') return true;
+  const owner = SERVICE_OWNED_ORIGINS.get(origin);
+  return owner === undefined || owner === workload;
+}
+
 export function createSessionPrepareHandlers(): SessionPrepareHandlers {
   return {
     prepareSession: prepareSessionHandler,
@@ -380,6 +404,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
           sidebarAdmission.length > 8192)
       ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+      }
+      if (!mayClaimOrigin(ctx, input.createdOnPlatform)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session origin denied' });
       }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({
@@ -534,13 +561,12 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
-      const expectedOrganizationId = expectedSessionOrganizationId(ctx);
-      if (ctx.botWorkGrant === undefined && expectedOrganizationId !== undefined) {
+      if (ctx.botWorkGrant === undefined) {
         await requireCurrentSessionAccess({
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: input.cloudAgentSessionId,
-          expectedOrganizationId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
         });
       }
       await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);

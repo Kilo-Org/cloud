@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  SLASH_COMMAND_CATALOG_MAX_HINTS,
+  SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH,
+} from '@kilocode/app-shared/cloud-agent';
 import { handleCommandsAvailable } from './commands-available.js';
-import { commandsOrDefault } from '../../shared/slash-commands.js';
+import {
+  commandsOrDefault,
+  SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES,
+} from '../../shared/slash-commands.js';
 
 const silentLogger = { info: () => {}, warn: () => {} };
 
@@ -121,6 +128,34 @@ describe('handleCommandsAvailable', () => {
     expect(setAvailableCommands).toHaveBeenCalledWith({
       commands: expect.arrayContaining([expect.objectContaining({ name: 'review' })]),
     });
+  });
+
+  it('bounds a catalog the sandbox sends without bounds', async () => {
+    const setAvailableCommands = vi.fn().mockResolvedValue(undefined);
+    await handleCommandsAvailable(
+      {
+        commands: [
+          { name: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH + 1), hints: [] },
+          ...Array.from({ length: 5_000 }, (_, index) => ({
+            name: `skill-${index}`,
+            description: 'd'.repeat(100_000),
+            source: 'skill',
+            hints: Array.from({ length: 1_000 }, () => '$1'),
+          })),
+        ],
+      },
+      { setAvailableCommands, logger: silentLogger }
+    );
+
+    const [persisted] = setAvailableCommands.mock.calls[0] ?? [];
+    expect(new TextEncoder().encode(JSON.stringify(persisted)).byteLength).toBeLessThan(
+      SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES + 1024
+    );
+    expect(persisted.commands[0]).toMatchObject({ name: 'skill-0' });
+    expect(persisted.commands[0].description).toHaveLength(SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH);
+    expect(persisted.commands[0].hints).toHaveLength(SLASH_COMMAND_CATALOG_MAX_HINTS);
+    expect(persisted.catalogStatus.overLimit).toBe(true);
+    expect(persisted.catalogStatus.dropped).toBeGreaterThan(4_000);
   });
 
   it('persists defaults when all items fail validation', async () => {

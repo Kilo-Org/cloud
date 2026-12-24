@@ -11,7 +11,6 @@ import {
   cloudAgentWorktreeIdSchema,
   decodeCloudAgentRootSessionsCursor,
   encodeCloudAgentRootSessionsCursor,
-  worktreeSessionManifestEntrySchema,
   type CloudAgentRootSessionsPage,
   type CloudAgentRootSessionSummary,
 } from '@kilocode/session-ingest-contracts';
@@ -29,8 +28,7 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
 import { logger } from './logger.js';
@@ -49,7 +47,6 @@ const SESSION_SYNC_ORIGIN = 'https://session-sync';
 /** A bounded read: one list call follows the index pages up to this many rows. */
 const ROOT_SESSION_ROW_CAP = 2_000;
 const MAX_TITLE_CHARACTERS = 512;
-const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
 type RootSessionEnv = Pick<Env, 'SESSION_SYNC' | 'STS' | 'HYPERDRIVE'> & StsBrokerEnv;
 
@@ -63,11 +60,6 @@ type RootSessionsParams = {
   /** Epoch milliseconds; only sessions updated at or after it are listed. */
   start?: number;
 };
-
-function readManifest(value: unknown) {
-  const parsed = manifestSchema.safeParse(value);
-  return parsed.success ? parsed.data : [];
-}
 
 type WorkspacePlacement = {
   worktreeId: string;
@@ -201,31 +193,40 @@ async function readSummaries(
         return null;
       }
       summaries.push(...page.value.summaries);
-      if (page.value.nextCursor === null) break;
+      // The cap covers every tenant together, so it also ends a list of many one-page tenants.
       if (summaries.length >= ROOT_SESSION_ROW_CAP) {
         logger
           .withFields({ logTag: 'session_sync_root_sessions', reason: 'row_cap' })
           .warn('Cloud Agent root sessions are truncated');
         return summaries;
       }
+      if (page.value.nextCursor === null) break;
       cursor = page.value.nextCursor;
     }
   }
   return summaries;
 }
 
+/** The workspace of each listed session; the database returns no other manifest entry. */
 async function readWorkspacePlacements(
   env: Pick<Env, 'HYPERDRIVE'>,
-  params: RootSessionsParams
+  params: RootSessionsParams,
+  cloudAgentSessionIds: string[]
 ): Promise<Map<string, WorkspacePlacement>> {
+  if (cloudAgentSessionIds.length === 0) return new Map();
+  const entrySessionId = sql<string>`manifest_entry.value ->> 'cloudAgentSessionId'`;
   const rows = await getPgDb(env)
     .select({
+      cloudAgentSessionId: entrySessionId,
       worktreeId: cloud_agent_worktrees.worktree_id,
       gitUrl: cloud_agent_worktrees.git_url,
       gitBranch: cloud_agent_worktrees.git_branch,
-      sessionManifest: cloud_agent_worktrees.session_manifest,
     })
     .from(cloud_agent_worktrees)
+    .innerJoin(
+      sql`jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS manifest_entry(value)`,
+      inArray(entrySessionId, cloudAgentSessionIds)
+    )
     .where(
       and(
         eq(cloud_agent_worktrees.kilo_user_id, params.userId),
@@ -242,14 +243,8 @@ async function readWorkspacePlacements(
       )
     );
   const placements = new Map<string, WorkspacePlacement>();
-  for (const row of rows) {
-    for (const entry of readManifest(row.sessionManifest)) {
-      placements.set(entry.cloudAgentSessionId, {
-        worktreeId: row.worktreeId,
-        gitUrl: row.gitUrl,
-        gitBranch: row.gitBranch,
-      });
-    }
+  for (const { cloudAgentSessionId, ...placement } of rows) {
+    placements.set(cloudAgentSessionId, placement);
   }
   return placements;
 }
@@ -366,11 +361,14 @@ export async function listHostedRootSessions(
 ): Promise<CloudAgentRootSessionsPage | null> {
   const summaries = await readSummaries(env, ctx, params);
   if (summaries === null) return null;
+  const cloudAgentSessionIds = [
+    ...new Set(summaries.flatMap(summary => summary.cloudAgentSessionId ?? [])),
+  ];
   let placements: Map<string, WorkspacePlacement>;
   let legacyRoots: Map<string, LegacyRootSession>;
   try {
     [placements, legacyRoots] = await Promise.all([
-      readWorkspacePlacements(env, params),
+      readWorkspacePlacements(env, params, cloudAgentSessionIds),
       readLegacyRootSessions(env, params),
     ]);
   } catch {

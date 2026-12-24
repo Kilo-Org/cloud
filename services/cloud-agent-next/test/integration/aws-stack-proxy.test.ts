@@ -22,6 +22,7 @@ import {
   type AwsStackProxy,
 } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
 import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
+import { doCapabilityArgs } from '../../src/do-capability.js';
 import { logger } from '../../src/logger.js';
 import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
@@ -121,6 +122,38 @@ describe('AWS stack proxy DO', () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
     await reset();
+  });
+
+  it('refuses every operation that carries another object capability', async () => {
+    const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) };
+    await runInDurableObject(proxy, async instance => {
+      Object.assign(instance, { env: { ...env, ...keyed } });
+      const own = (method: string) =>
+        doCapabilityArgs(keyed, 'AwsStackProxy', method, installationId);
+      const [foreign] = await doCapabilityArgs(
+        keyed,
+        'AwsStackProxy',
+        'configure',
+        crypto.randomUUID()
+      );
+      const refused = 'Durable Object capability refused';
+      const row = grant();
+
+      await expect(instance.configure(stack, foreign)).rejects.toThrow(refused);
+      expect(await instance.configure(stack, ...(await own('configure')))).toBe(true);
+
+      await expect(instance.grant(stack, row, foreign)).rejects.toThrow(refused);
+      await expect(instance.revoke(row.address, row.allocationId, foreign)).rejects.toThrow(
+        refused
+      );
+      await expect(instance.status(foreign)).rejects.toThrow(refused);
+      await expect(
+        instance.releaseHealth(stack.accountId, stack.region, foreign)
+      ).rejects.toThrow(refused);
+      await expect(instance.disconnect(foreign)).rejects.toThrow(refused);
+      // A refused disconnect leaves the stack configured.
+      expect(await instance.configure(stack, ...(await own('configure')))).toBe(true);
+    });
   });
 
   it('authenticates promotion and recovery at the production release health route', async () => {

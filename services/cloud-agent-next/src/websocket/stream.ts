@@ -581,6 +581,20 @@ export function createStreamHandler(
           }
 
           if (!batchLimitReached) break;
+          // The clock and the revocation alarm only advance when replay yields to the event loop.
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (
+            authorization !== undefined &&
+            options?.checkUtsRevoked !== undefined &&
+            ws.readyState === WebSocket.OPEN &&
+            !(await revalidateUtsSocket(ws, authorization, options.checkUtsRevoked, undefined, {
+              persist: patch => {
+                Object.assign(authorization, patch);
+                ws.serializeAttachment(authorization);
+              },
+            }))
+          )
+            return false;
         }
         logger
           .withFields({

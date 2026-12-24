@@ -144,6 +144,8 @@ import {
 } from '../../secrets.js';
 import { sessionIngest, sessionIngestAuth } from '../../session-ingest-auth.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
+import { CALLBACK_PROVENANCE_QUEUE } from '../../callbacks/types.js';
+import { doCapabilityArgs, signQueueMessage } from '../../do-capability.js';
 import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
@@ -449,6 +451,7 @@ import {
   nextUtsSocketAlarm,
   recheckUtsSockets,
   setUtsSocketHeaders,
+  UTS_SOCKET_MAX_UNCHECKED_MS,
   utsSocketHeaderState,
   type UtsSocketRevocationChecker,
 } from '../../uts-socket-revocation.js';
@@ -501,6 +504,7 @@ import type {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   cloudAgentChildSessions,
+  cloudWakeups,
   controlPlaneMessages,
   costBackfillState,
   events,
@@ -920,14 +924,23 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   endWakeup?(sessionId: string, id: string): Promise<void>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
-  deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult>;
-  abort(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneDispatchResult>;
+  deliver(
+    payload: ControlPlaneDeliverPayload,
+    capability?: string
+  ): Promise<ControlPlaneDeliverResult>;
+  abort(
+    payload: ControlPlaneSessionRefPayload,
+    capability?: string
+  ): Promise<ControlPlaneDispatchResult>;
   /** Workspace Stop during preparation; returns the durable stop epoch. */
   cancelWorkspace(
     payload: ControlPlaneCancelWorkspacePayload
   ): Promise<ControlPlaneCancelWorkspaceResult>;
-  answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneAnswerResult>;
-  release(payload: ControlPlaneReleasePayload): Promise<void>;
+  answer(
+    payload: ControlPlaneAnswerPayload,
+    capability?: string
+  ): Promise<ControlPlaneAnswerResult>;
+  release(payload: ControlPlaneReleasePayload, capability?: string): Promise<void>;
   /** H4: the Sandbox DO returns the connected allocation fence for a bound handle. */
   getRuntimeCredentialProxyFence(input: {
     ownerId: string;
@@ -1452,6 +1465,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: ctx.storage,
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
+      signJob: job => signQueueMessage(this.env, CALLBACK_PROVENANCE_QUEUE, job),
       getWebhookCallbackSenderAuth: () => webhookCallbackSenderAuth(this.env),
       computeAccountLimitCodeEnabled: () => computeAccountLimitCodeEnabled(this.env),
       getTurnAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
@@ -4343,8 +4357,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer !== null) {
       try {
         const pass = this.transportPass();
+        const capability = await this.sandboxCapability('abort');
         await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
-          (this.sandboxPeer(pass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
+          (this.sandboxPeer(pass.deadlineAt) ?? peer).abort(
+            { sessionId: this.sessionId },
+            ...capability
+          )
         );
       } catch {
         // Abort is best effort; the cancelled message and the wrapper's own turn close stand.
@@ -4753,11 +4771,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       });
       try {
         if (
-          (await peer.answer({
-            sessionId: this.sessionId,
-            reply,
-            factory: { grantId, attemptId, allocationId },
-          })) !== 'sent'
+          (await peer.answer(
+            {
+              sessionId: this.sessionId,
+              reply,
+              factory: { grantId, attemptId, allocationId },
+            },
+            ...(await this.sandboxCapability('answer'))
+          )) !== 'sent'
         )
           return 'unavailable' as const;
       } catch {
@@ -4881,7 +4902,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     let result: ControlPlaneAnswerResult;
     try {
-      result = await peer.answer({ sessionId: this.sessionId, reply });
+      result = await peer.answer(
+        { sessionId: this.sessionId, reply },
+        ...(await this.sandboxCapability('answer'))
+      );
     } catch (error) {
       logRefusal('rpc_failed', error);
       return 'not_connected';
@@ -5485,8 +5509,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       )
         return true;
       await this.settleMessages([message.messageId], 'failed', 'unattended_interaction');
+      const capability = await this.sandboxCapability('abort');
       await this.sandboxPeer()
-        ?.abort({ sessionId: this.sessionId })
+        ?.abort({ sessionId: this.sessionId }, ...capability)
         .catch(() => undefined);
     }
     return true;
@@ -6919,7 +6944,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         try {
           // Revoking the route retires the wrapper still holding the expired
           // credential; the next send prepares a fresh route.
-          await peer.release({ sessionId: this.sessionId });
+          await peer.release(
+            { sessionId: this.sessionId },
+            ...(await this.sandboxCapability('release'))
+          );
         } catch {
           return { status: 'retry' as const };
         }
@@ -6984,7 +7012,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // No route (an unregistered or already released sandbox) makes this a
       // no-op. A failed release stays visible to the caller, which reports the
       // failed revocation close instead of assuming the route is gone.
-      await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId });
+      const capability = await this.sandboxCapability('release');
+      await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId }, ...capability);
     }
     return closed;
   }
@@ -7188,7 +7217,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await peer.release(
         standalone
           ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
-          : { sessionId: this.sessionId }
+          : { sessionId: this.sessionId },
+        ...(await this.sandboxCapability('release'))
       );
     }
     await this.settleWorkspaceAuthorityBeforeDelete();
@@ -7478,6 +7508,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.db.delete(historyImport).run();
         this.db.delete(sessionCostTotals).run();
         this.db.delete(costBackfillState).run();
+        this.db.delete(cloudWakeups).run();
       },
     });
     this.clearSessionInMemoryState();
@@ -7630,8 +7661,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const sandboxPeer = this.sandboxPeerFor(sandboxId);
         if (sandboxPeer === null) throw new Error('Sandbox unavailable');
         const headers = new Headers(statusRequest.headers);
-        if (utsSocket !== null) setUtsSocketHeaders(headers, utsSocket);
-        return await sandboxPeer.fetch(new Request(statusRequest, { headers }));
+        const statusUrl = new URL(statusRequest.url);
+        if (utsSocket !== null) {
+          setUtsSocketHeaders(headers, utsSocket);
+        } else {
+          // Without a UTS session nothing can recheck this viewer, so its socket ends here and
+          // the viewer reopens it with a freshly authorized ticket.
+          statusUrl.searchParams.set(
+            'viewerExpiresAt',
+            String(Date.now() + UTS_SOCKET_MAX_UNCHECKED_MS)
+          );
+        }
+        return await sandboxPeer.fetch(new Request(statusUrl, { headers }));
       } catch {
         return new Response('Sandbox unavailable', { status: 503 });
       }
@@ -8185,26 +8226,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         : null;
     let result: ControlPlaneDeliverResult;
     const deadlineAt = pass.deadlineAt + (factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : 0);
+    const payload: ControlPlaneDeliverPayload = {
+      sessionId: this.sessionId,
+      messages: queued.map(message => {
+        if (wakeup === null) return message.intent;
+        const firing = this.wakeups.isWakeupMessage(message.messageId);
+        return {
+          ...message.intent,
+          wakeup: {
+            instruction: message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,
+            ...(firing ? { firing: true as const } : {}),
+          },
+        };
+      }),
+      ...(routeContainer?.allocationId === undefined
+        ? {}
+        : { allocationId: routeContainer.allocationId }),
+    };
     try {
+      const capability = await this.sandboxCapability('deliver');
       result = await withCallScope({ deadlineAt }, () =>
-        (this.sandboxPeer(deadlineAt) ?? peer).deliver({
-          sessionId: this.sessionId,
-          messages: queued.map(message => {
-            if (wakeup === null) return message.intent;
-            const firing = this.wakeups.isWakeupMessage(message.messageId);
-            return {
-              ...message.intent,
-              wakeup: {
-                instruction:
-                  message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,
-                ...(firing ? { firing: true as const } : {}),
-              },
-            };
-          }),
-          ...(routeContainer?.allocationId === undefined
-            ? {}
-            : { allocationId: routeContainer.allocationId }),
-        })
+        (this.sandboxPeer(deadlineAt) ?? peer).deliver(payload, ...capability)
       );
     } catch {
       await this.scheduleTransportRecovery(pass);
@@ -8620,6 +8662,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.transportRecovery === null) return;
     await this.ctx.storage.delete(TRANSPORT_RECOVERY_KEY);
     this.transportRecovery = null;
+  }
+
+  private sandboxCapability(
+    method: 'deliver' | 'abort' | 'answer' | 'release'
+  ): Promise<[capability?: string]> {
+    const sandboxId = this.registration?.sandboxId ?? '';
+    return doCapabilityArgs(this.env, 'SandboxControl', method, sandboxId);
   }
 
   private sandboxPeer(deadlineAt?: number): ControlPlaneSandboxPeer | null {

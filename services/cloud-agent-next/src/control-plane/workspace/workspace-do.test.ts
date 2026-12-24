@@ -107,6 +107,12 @@ function anchorMetadata(): SessionMetadata {
 
 class MemoryStorage {
   readonly values = new Map<string, unknown>();
+  readonly kv = {
+    get: (key: string): unknown => structuredClone(this.values.get(key)),
+    put: (key: string, value: unknown): void => {
+      this.values.set(key, structuredClone(value));
+    },
+  };
   async get(key: string): Promise<unknown> {
     return structuredClone(this.values.get(key));
   }
@@ -570,6 +576,52 @@ describe('workspace authority revocation', () => {
     await storage.put(`child:${childSessionId}`, { createdAt: Date.now() });
     await expect(workspace.listChildren({ limit: 5 })).rejects.toThrow('denied');
     expect(exportSeed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'recordChild',
+      async (workspace: Fixture['workspace']): Promise<void> => {
+        await workspace.recordChild({
+          cloudAgentSessionId: childChatSessionId,
+          worktreeId: childWorktreeId,
+        });
+      },
+    ],
+    [
+      'establishFromWorkspace',
+      async (workspace: Fixture['workspace']): Promise<void> => {
+        await workspace.establishFromWorkspace({ ownerId, organizationId: null, worktreeId });
+      },
+    ],
+  ])('leaves only the tombstone when %s overlaps a deletion', async (_name, write) => {
+    // Pause the write at each of its storage reads in turn, so the deletion
+    // finishes at every point where the two can interleave.
+    for (let pauseAt = 1; pauseAt <= 6; pauseAt += 1) {
+      const { workspace, storage } = fixture();
+      const read = storage.get.bind(storage);
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let reads = 0;
+      const spy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+        reads += 1;
+        const value = await read(key);
+        if (reads === pauseAt) {
+          paused.resolve();
+          await resume.promise;
+        }
+        return value;
+      });
+
+      const writing = write(workspace).catch(() => undefined);
+      await Promise.race([paused.promise, writing]);
+      spy.mockRestore();
+      await workspace.markDeleted();
+      resume.resolve();
+      await writing;
+
+      expect([...storage.values.keys()]).toEqual(['deleted']);
+    }
   });
 
   it('deletes registry entries beyond the storage list limit', async () => {

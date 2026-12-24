@@ -366,13 +366,13 @@ describe('callback fallbacks', () => {
         job.target.url,
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify(job.payload),
           headers: expect.objectContaining({
             'Content-Type': 'application/json',
             'X-Callback': 'fixture',
           }),
         })
       );
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(job.payload);
     } finally {
       fetchMock.mockRestore();
     }

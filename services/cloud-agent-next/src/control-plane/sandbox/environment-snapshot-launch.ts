@@ -4,6 +4,7 @@ import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import type { EnvironmentBuild } from '../../environment-build/environment-build-do.js';
 import type { SnapshotResolution } from '../../environment-build/coordinator.js';
 import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
+import type { BuildAdmission } from '../../environment-build/sqlite-schema.js';
 import {
   sameEnvironmentScope,
   type SessionEnvironmentReference,
@@ -116,6 +117,8 @@ export async function lookupEnvironmentSnapshot(input: {
   candidate: EnvironmentLaunchCandidate;
   /** The session's pinned provider; the coordinator compares snapshots against it. */
   provider: SnapshotProvider;
+  /** Set for a `/v1` workspace: a build this lookup admits needs its live entitlement. */
+  admission?: BuildAdmission;
   launchDeadlineAt: number;
   now?: () => number;
 }): Promise<EnvironmentLookup> {
@@ -133,6 +136,7 @@ export async function lookupEnvironmentSnapshot(input: {
           reference: input.candidate.reference,
           actorUserId: input.candidate.actorUserId,
           provider: input.provider,
+          ...(input.admission === undefined ? {} : { admission: input.admission }),
         }),
         remaining,
         'Environment snapshot lookup timed out',

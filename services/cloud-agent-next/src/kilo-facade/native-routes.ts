@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import type { ControlPlaneNativeOperation } from '../shared/control-plane-protocol.js';
+import { readBoundedBytes } from '../sandbox-control/sandbox-transfer-http.js';
+import {
+  controlPlaneAnswersSchema,
+  type ControlPlaneNativeOperation,
+} from '../shared/control-plane-protocol.js';
 
 /**
  * Classification for the native session routes the VS Code and JetBrains
@@ -134,7 +138,7 @@ export function classifyNativeRoute(
 }
 
 const questionReplyBodySchema = z
-  .object({ answers: z.array(z.array(z.string().max(10_000))).max(32) })
+  .object({ answers: controlPlaneAnswersSchema.max(32) })
   .strict();
 
 const permissionReplyBodySchema = z
@@ -159,18 +163,17 @@ export async function readNativeJsonBody(
 ): Promise<
   { ok: true; value: unknown } | { ok: false; status: number; code: string; message: string }
 > {
+  const tooLarge = {
+    ok: false,
+    status: 413,
+    code: 'KILO_REQUEST_TOO_LARGE',
+    message: 'Request body is too large',
+  } as const;
   const declared = request.headers.get('content-length');
-  if (declared !== null && Number(declared) > MAX_NATIVE_BODY_BYTES) {
-    return {
-      ok: false,
-      status: 413,
-      code: 'KILO_REQUEST_TOO_LARGE',
-      message: 'Request body is too large',
-    };
-  }
-  let text: string;
+  if (declared !== null && Number(declared) > MAX_NATIVE_BODY_BYTES) return tooLarge;
+  let bytes: Uint8Array | undefined;
   try {
-    text = await request.text();
+    bytes = await readBoundedBytes(request, MAX_NATIVE_BODY_BYTES);
   } catch {
     return {
       ok: false,
@@ -179,16 +182,9 @@ export async function readNativeJsonBody(
       message: 'Request body is not readable',
     };
   }
-  if (new TextEncoder().encode(text).length > MAX_NATIVE_BODY_BYTES) {
-    return {
-      ok: false,
-      status: 413,
-      code: 'KILO_REQUEST_TOO_LARGE',
-      message: 'Request body is too large',
-    };
-  }
+  if (bytes === undefined) return tooLarge;
   try {
-    return { ok: true, value: JSON.parse(text) };
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) };
   } catch {
     return {
       ok: false,

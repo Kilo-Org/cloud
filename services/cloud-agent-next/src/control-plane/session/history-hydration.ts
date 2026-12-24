@@ -43,12 +43,19 @@ export function readHistoryHydration(storage: DurableObjectStorage, kiloSessionI
   return parsed.success ? parsed.data : undefined;
 }
 
-async function readHistoryExport(
+/** The most one child import reads from an export; the rest is reported as omitted. */
+const CHILD_EXPORT_LIMITS = { bytes: 64 * 1024 * 1024, items: 20_000 };
+
+/** Reads one export to its end, or to its limits: true when the end was not reached. */
+export async function readHistoryExport(
   body: ReadableStream<unknown>,
   item: (kind: 'info' | 'message', value: unknown, oversized: boolean) => void,
-  checkCurrent: () => void
-): Promise<void> {
+  checkCurrent: () => void,
+  limits = CHILD_EXPORT_LIMITS
+): Promise<boolean> {
   const reader = body.getReader();
+  let bytes = 0;
+  let items = 0;
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
   let depth = 0;
   let quoted = false;
@@ -67,6 +74,7 @@ async function readHistoryExport(
   let primitive = '';
   const consume = (chunk: string) => {
     for (const character of chunk) {
+      if (items >= limits.items && !complete) return;
       if (complete) {
         if (!/\s/.test(character)) throw new Error('Invalid session history archive');
         continue;
@@ -182,6 +190,7 @@ async function readHistoryExport(
       if (capture !== undefined && !quoted && depth === capture.depth) {
         const oversized =
           capture.oversized || encoder.encode(capture.value).byteLength > MAX_INGEST_EVENT_BYTES;
+        items += 1;
         item(capture.kind, oversized ? undefined : JSON.parse(capture.value), oversized);
         if (capture.kind === 'message') messagePhase = 'after';
         capture = undefined;
@@ -199,11 +208,15 @@ async function readHistoryExport(
       if (next.done) break;
       if (!(next.value instanceof Uint8Array))
         throw new Error('Invalid session history archive chunk');
+      bytes += next.value.byteLength;
+      if (bytes > limits.bytes) return true;
       consume(decoder.decode(next.value, { stream: true }));
+      if (items >= limits.items && !complete) return true;
     }
     consume(decoder.decode());
     if (!complete || quoted || capture !== undefined || keyText !== undefined)
       throw new Error('Incomplete session history archive');
+    return false;
   } finally {
     await reader.cancel();
     reader.releaseLock();
@@ -336,7 +349,7 @@ export async function hydrateSessionHistory(input: {
     if (!response.ok || response.body === null)
       throw new Error('Session history export is unavailable');
     let foundInfo = false;
-    await readHistoryExport(
+    const truncated = await readHistoryExport(
       response.body,
       (kind, value, oversized) => {
         checkCurrent();
@@ -365,7 +378,9 @@ export async function hydrateSessionHistory(input: {
       },
       checkCurrent
     );
-    if (!foundInfo) throw new Error('Session history export identity mismatch');
+    // The unread rest has no known size, so it counts as one omitted item.
+    if (truncated) state.omittedItemCount += 1;
+    else if (!foundInfo) throw new Error('Session history export identity mismatch');
     state = { ...state, phase: 'applying' };
     input.storage.kv.put(key, state);
   }

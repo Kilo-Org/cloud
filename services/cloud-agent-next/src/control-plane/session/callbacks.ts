@@ -10,6 +10,7 @@ import {
   interactionCallbackJobSchema,
   type CallbackJob,
   type CallbackQueueJob,
+  type CallbackQueueMessage,
   type CallbackTarget,
 } from '../../callbacks/types.js';
 import { ChildQuestionSchema } from '@kilocode/worker-utils/cloud-agent-child-callback';
@@ -71,7 +72,7 @@ function parseQuestionCallbackState(value: unknown): QuestionCallbackState {
   return { total, timestamps, seenIds };
 }
 
-type CallbackQueue = Pick<Queue<CallbackQueueJob>, 'send'>;
+type CallbackQueue = Pick<Queue<CallbackQueueMessage>, 'send'>;
 type CallbackStorage = Pick<DurableObjectStorage, 'kv'>;
 
 export type PendingCallbackJob = {
@@ -88,6 +89,8 @@ export type MessageCallbacksDependencies = {
   storage: CallbackStorage;
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
+  /** The provenance the queue consumer verifies; undefined while no key is deployed. */
+  signJob?: (job: CallbackQueueJob) => Promise<string | undefined>;
   getWebhookCallbackSenderAuth?: () => string | undefined;
   computeAccountLimitCodeEnabled?: () => boolean;
   getTurnAssistantAnswersForUserMessage: (
@@ -568,7 +571,8 @@ export function createMessageCallbacks(
       }
 
       try {
-        await queue.send(parsed.job);
+        const provenance = await dependencies.signJob?.(parsed.job);
+        await queue.send(provenance === undefined ? parsed.job : { ...parsed.job, provenance });
         storage.kv.delete(key);
         cacheDelete(key, generation);
       } catch {

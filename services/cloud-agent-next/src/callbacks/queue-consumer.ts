@@ -1,6 +1,12 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
-import type { CallbackQueueJob } from './types.js';
+import {
+  CALLBACK_PROVENANCE_QUEUE,
+  CallbackJobSchema,
+  interactionCallbackJobSchema,
+  type CallbackQueueJob,
+} from './types.js';
 import { deliverCallbackJob } from './delivery.js';
+import { verifyQueueMessage } from '../do-capability.js';
 import { logger } from '../logger.js';
 import {
   PARENT_WORKSPACE_CALLBACK_URL,
@@ -17,9 +23,7 @@ import { deliverParentWorkspaceCallback } from './parent-workspace.js';
 export const CALLBACK_BATCH_CONCURRENCY = 5;
 
 export function createCallbackQueueConsumer(env: Env, ctx: ServiceTokensExecutionContext) {
-  return async function callbackQueueConsumer(
-    batch: MessageBatch<CallbackQueueJob>
-  ): Promise<void> {
+  return async function callbackQueueConsumer(batch: MessageBatch<unknown>): Promise<void> {
     const messages = batch.messages;
     if (messages.length === 0) return;
 
@@ -46,12 +50,39 @@ export function createCallbackQueueConsumer(env: Env, ctx: ServiceTokensExecutio
   };
 }
 
+/** The job a message carries, or why this Worker never sent it. */
+async function readJob(
+  env: Env,
+  body: unknown
+): Promise<CallbackQueueJob | 'invalid_provenance' | 'invalid_job'> {
+  if (typeof body !== 'object' || body === null) return 'invalid_job';
+  const { provenance, ...signed }: { provenance?: unknown } = body;
+  if (
+    (await verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance)) === 'refused'
+  ) {
+    return 'invalid_provenance';
+  }
+  return (
+    CallbackJobSchema.safeParse(signed).data ??
+    interactionCallbackJobSchema.safeParse(signed).data ??
+    'invalid_job'
+  );
+}
+
 async function processMessage(
-  message: Message<CallbackQueueJob>,
+  message: Message<unknown>,
   env: Env,
   ctx: ServiceTokensExecutionContext
 ): Promise<void> {
-  const job = message.body;
+  const job = await readJob(env, message.body);
+  if (typeof job === 'string') {
+    // Retrying moves the message to the dead letter queue, where it can be inspected.
+    logger
+      .withFields({ reason: job, attempts: message.attempts })
+      .error('Callback queue message rejected');
+    message.retry();
+    return;
+  }
   const interaction = 'type' in job;
   const identity = interaction
     ? { cloudAgentSessionId: job.payload.cloudAgentSessionId, questionId: job.payload.question.id }

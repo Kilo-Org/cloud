@@ -19,7 +19,8 @@ import {
   SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from '../../src/session-ingest-runtime-token.js';
-import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
+import { cloudWakeups, controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
+import { createCloudWakeups } from '../../src/control-plane/session/wakeups.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { appRouter } from '../../src/router.js';
@@ -567,6 +568,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(url.pathname).toBe('/status-stream');
     expect(url.searchParams.get('ownerId')).toBe(USER_ID);
     expect(url.searchParams.get('sessionId')).toBe(sessionId);
+    // This viewer has no UTS session to recheck, so its socket gets an end.
+    expect(Number(url.searchParams.get('viewerExpiresAt'))).toBeGreaterThan(Date.now());
     expect(
       (await stub.fetch(new Request('https://worker.test/stream?sandboxStatus=true'))).status
     ).toBe(426);
@@ -1462,6 +1465,16 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const states = new Map(snapshot.messages.map(message => [message.messageId, message.state]));
     expect(states.get(accepted)).toBe('accepted');
     expect(states.get(queued)).toBe('queued');
+    await runInDurableObject(stub, (_instance, state) => {
+      const now = Date.now();
+      const scheduled = createCloudWakeups(drizzle(state.storage, { logger: false })).schedule(
+        { action: 'schedule', callId: 'call-1', delay: '1h', prompt: 'Read the private report.' },
+        now,
+        now + 24 * 60 * 60 * 1000,
+        'snapshot'
+      );
+      expect(scheduled.ok).toBe(true);
+    });
 
     await stub.deleteSession();
 
@@ -1473,9 +1486,13 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(captured.callbacks[0]?.payload.status).toBe('interrupted');
 
     await expect(stub.getSession()).resolves.toEqual({ type: 'session-not-found' });
-    const rows = await runInDurableObject(stub, (_instance, state) =>
-      drizzle(state.storage, { logger: false }).select().from(controlPlaneMessages).all()
-    );
+    const rows = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      return [
+        ...db.select().from(controlPlaneMessages).all(),
+        ...db.select().from(cloudWakeups).all(),
+      ];
+    });
     expect(rows).toEqual([]);
   });
 

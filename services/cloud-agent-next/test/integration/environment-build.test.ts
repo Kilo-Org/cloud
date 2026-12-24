@@ -99,7 +99,13 @@ type Harness = {
   /** Each test gets its own coordinator: `reset()` wipes storage under a reused instance. */
   environmentId: string;
   stub: DurableObjectStub<EnvironmentBuild>;
-  environment: { revision: number; deleted: boolean; access: 'manage' | 'read' | 'none' };
+  environment: {
+    revision: number;
+    deleted: boolean;
+    /** An unpublished draft: PostgreSQL has the row, but no reader resolves it. */
+    draft?: boolean;
+    access: 'manage' | 'read' | 'none';
+  };
   /** The repositories of a multi-repository environment; null for a one-repository one. */
   repositories: EnvironmentReferenceRepository[] | null;
   /** The single repository identity of a V1 environment; defaults to the GitHub fixture. */
@@ -272,8 +278,11 @@ async function setup(): Promise<Harness> {
         reference: async () => {
           const failure = harness.referenceErrors.shift();
           if (failure) throw failure;
-          return harness.environment.deleted ? null : reference(harness);
+          return harness.environment.deleted || harness.environment.draft
+            ? null
+            : reference(harness);
         },
+        exists: async () => !harness.environment.deleted,
         buildInput: async () =>
           harness.environment.deleted
             ? null
@@ -986,6 +995,48 @@ describe('sandbox v1 build admission', () => {
     harness.sandboxV1Admission = async () => ({ ok: true });
     await tick(harness);
     expect(harness.launches).toHaveLength(1);
+  });
+
+  it.each([
+    { refusal: { reason: 'byoc_or_paid_compute_required', retryable: false }, skip: 'unsupported' },
+    { refusal: { reason: 'billing_policy_unavailable', retryable: true }, skip: 'unavailable' },
+  ])(
+    'refuses a session-triggered v1 build with no live entitlement: $skip',
+    async ({ refusal, skip }) => {
+      const harness = await setup();
+      harness.sandboxV1Admission = async () => ({ ok: false, ...refusal });
+      await expect(
+        harness.stub.resolveSnapshot({
+          reference: reference(harness),
+          actorUserId: 'user-1',
+          provider: 'cloudflare-containers',
+          admission: 'sandbox_v1',
+        })
+      ).resolves.toMatchObject({ admission: { status: 'skipped', reason: skip } });
+      expect(await status(harness)).toMatchObject({ activeBuild: null, latestBuild: null });
+    }
+  );
+
+  it('rechecks a session-triggered v1 build before launch', async () => {
+    const harness = await setup();
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: reference(harness),
+        actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
+        admission: 'sandbox_v1',
+      })
+    ).resolves.toMatchObject({ admission: { status: 'admitted' } });
+    harness.sandboxV1Admission = async () => ({
+      ok: false,
+      reason: 'byoc_or_paid_compute_required',
+      retryable: false,
+    });
+    await drive(harness);
+    expect(harness.launches).toHaveLength(0);
+    expect(await status(harness)).toMatchObject({
+      latestBuild: { state: 'failed', failureReason: 'byoc_or_paid_compute_required' },
+    });
   });
 
   it('leaves a legacy build on its existing launch path', async () => {
@@ -1746,6 +1797,15 @@ describe('environment build lifecycle', () => {
         failureReason: 'configuration_changed',
       });
     });
+  });
+
+  it('ignores a deletion notice for a draft that is still stored', async () => {
+    const harness = await setup();
+    harness.environment.draft = true;
+    await harness.stub.environmentDeleted({ environmentId: harness.environmentId });
+
+    harness.environment.draft = false;
+    await expect(manualBuild(harness)).resolves.toMatchObject({ status: 'accepted' });
   });
 
   it('stops a build when the environment is deleted and refuses new admission', async () => {

@@ -147,6 +147,52 @@ describe('stream handler replayEvents', () => {
     }
   });
 
+  it.each(['revoked', 'live'] as const)(
+    'rechecks a due session between replay batches: %s',
+    async outcome => {
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      try {
+        const queries = makeFakeEventQueries([
+          makeEvent(1, makePayload(1024 * 1024)),
+          makeEvent(2, makePayload(1024 * 1024)),
+          makeEvent(3),
+        ]);
+        const checkUtsRevoked = vi.fn(async () => outcome);
+        const handler = createStreamHandler(makeFakeState(), queries, SESSION_ID, {
+          checkUtsRevoked,
+        });
+        const ws = makeFakeWebSocket();
+        const send = ws.send.bind(ws);
+        vi.spyOn(ws, 'send').mockImplementation(message => {
+          send(message);
+          clock.mockReturnValue(start + 31_000);
+        });
+        const filters = { sessionId: SESSION_ID };
+        await expect(
+          handler.replayEvents(ws, filters, undefined, {
+            filters,
+            connectedAt: start,
+            utsSid: 'abcdefab-0000-4000-8000-000000000001',
+            utsSub: 'user-1',
+            utsIssuedAt: 1_700_000_000,
+            utsAuthorizedAt: start,
+            utsRevocationCheckedAt: start,
+          })
+        ).resolves.toBe(outcome === 'live');
+        expect(checkUtsRevoked).toHaveBeenCalledOnce();
+        expect(parseSentMessages(ws).map(message => message.eventId)).toEqual(
+          outcome === 'live' ? [1, 2, 3] : [1]
+        );
+        if (outcome === 'revoked')
+          expect(ws.close).toHaveBeenCalledWith(1008, 'Session revoked');
+        else expect(ws.close).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
   it('preserves legacy fromId replay on cursor-enabled sessions', async () => {
     const rows = [
       { ...makeEvent(9), mutation_cursor: 20 },

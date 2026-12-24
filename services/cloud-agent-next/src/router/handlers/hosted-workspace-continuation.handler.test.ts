@@ -318,6 +318,26 @@ describe('continueHostedWorkspace balance before admission', () => {
   });
 });
 
+describe('continueHostedWorkspace retry without balance', () => {
+  it.each(['admitted', 'reconcile_pending'])(
+    'refuses to resume an %s operation',
+    async status => {
+      mocks.getOperation.mockResolvedValue({ ...(await completedRow()), status });
+      mocks.validateBalanceOnly.mockResolvedValue({
+        success: false,
+        status: 402,
+        message: 'insufficient_balance',
+      });
+      await expect(caller().continueHostedWorkspace(INPUT)).rejects.toMatchObject({
+        code: 'PAYMENT_REQUIRED',
+        message: 'insufficient_balance',
+      });
+      expect(mocks.admitOperation).not.toHaveBeenCalled();
+      expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe('continueHostedWorkspace fresh success', () => {
   it('normalizes empty variants before preflight, creation, and completed replay', async () => {
     const input = {

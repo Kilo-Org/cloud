@@ -20,19 +20,14 @@ import { previewTargetId, type PreviewHostMatch } from './host.js';
 
 type Answer<T> = { status: 'ok'; value: T } | { status: 'denied' | 'unavailable' };
 
-/**
- * Positive UTS preview-session verifications are cached briefly to coalesce
- * bursts of HTTP requests for the same credential/host/target. WebSocket
- * upgrades bypass the cache (`bypassCache`) so they always hit the live UTS
- * endpoint, and any live denial evicts the cached key so a revoked credential
- * cannot keep authorizing HTTP requests through the remaining TTL window.
- */
-export const UTS_PREVIEW_SESSION_VERIFY_TTL_MS = 2_000;
 /** Above the longest legitimate STS mint plus UTS fetch, so a cancelled caller cannot leak. */
 export const UTS_PREVIEW_SESSION_VERIFY_INFLIGHT_TTL_MS = 20_000;
 export const UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES = 256;
 
-export type VerifyUtsPreviewSessionOptions = { bypassCache?: boolean };
+export type VerifyUtsPreviewSessionOptions = {
+  /** A WebSocket upgrade never joins an HTTP request's older verification. */
+  bypassCache?: boolean;
+};
 
 export async function inspectUtsPreviewEntry(
   env: Env,
@@ -101,16 +96,6 @@ type BoundPreviewClaims = PreviewEntryClaims &
     parentSession?: UtsSocketRecord;
   };
 
-type OkVerification = Extract<Answer<BoundPreviewClaims>, { status: 'ok' }>;
-
-type CachedVerification = {
-  answer: OkVerification;
-  targetId: string | null;
-  expiresAtMs: number;
-  globalEpoch: number;
-  targetEpoch: number;
-};
-
 type InflightVerification = {
   promise: Promise<Answer<BoundPreviewClaims>>;
   targetId: string | null;
@@ -121,7 +106,6 @@ type InflightVerification = {
   markInvalidated: () => void;
 };
 
-const verificationCache = new Map<string, CachedVerification>();
 /**
  * In-flight verification promises are scoped to the invocation context that started them:
  * Cloudflare Workers reject awaiting another request's I/O promise, so coalescing must never
@@ -259,15 +243,11 @@ function trackInflightVerification(
   registry.set(key, entry);
 }
 
-/**
- * Drops cached UTS preview-session verifications. Bumping epochs also blocks any
- * already-in-flight verification from writing stale data back into the cache.
- */
+/** Stops later requests from joining a UTS preview-session verification already in flight. */
 export function invalidateUtsPreviewSessionCache(targetId?: string): void {
   if (targetId === undefined) {
     verificationGlobalEpoch += 1;
     verificationTargetEpochs.clear();
-    verificationCache.clear();
     clearInflightVerifications();
     return;
   }
@@ -277,16 +257,12 @@ export function invalidateUtsPreviewSessionCache(targetId?: string): void {
   ) {
     verificationGlobalEpoch += 1;
     verificationTargetEpochs.clear();
-    verificationCache.clear();
     clearInflightVerifications();
   }
   verificationTargetEpochs.set(targetId, verificationTargetEpoch(targetId) + 1);
   // An entry that cannot be attributed to a target must not survive a targeted
   // invalidation: it may belong to the invalidated target.
   verificationUntargetedEpoch += 1;
-  for (const [key, entry] of verificationCache) {
-    if (entry.targetId === null || entry.targetId === targetId) verificationCache.delete(key);
-  }
   invalidateTargetedInflightVerifications(targetId);
 }
 
@@ -305,64 +281,6 @@ function verificationKey(
     port: match.port,
     kind: match.worktreeId !== undefined ? 'worktree' : 'session',
     ...(live ? { live: true } : {}),
-  });
-}
-
-function cachedVerificationValid(entry: CachedVerification, now: number): boolean {
-  return (
-    entry.expiresAtMs > now &&
-    entry.globalEpoch === verificationGlobalEpoch &&
-    entry.targetEpoch === verificationTargetEpoch(entry.targetId)
-  );
-}
-
-function readCachedVerification(key: string, now: number): OkVerification | undefined {
-  const entry = verificationCache.get(key);
-  if (entry === undefined) return undefined;
-  if (!cachedVerificationValid(entry, now)) {
-    verificationCache.delete(key);
-    return undefined;
-  }
-  // Refresh the LRU position.
-  verificationCache.delete(key);
-  verificationCache.set(key, entry);
-  return entry.answer;
-}
-
-function evictCachedVerification(key: string): void {
-  verificationCache.delete(key);
-  evictInflightVerification(key);
-}
-
-function writeCachedVerification(
-  key: string,
-  targetId: string | null,
-  answer: OkVerification,
-  captured: { globalEpoch: number; targetEpoch: number }
-): void {
-  if (
-    captured.globalEpoch !== verificationGlobalEpoch ||
-    captured.targetEpoch !== verificationTargetEpoch(targetId)
-  ) {
-    return;
-  }
-  const now = Date.now();
-  const expiry = Math.min(now + UTS_PREVIEW_SESSION_VERIFY_TTL_MS, answer.value.expiresAt * 1000);
-  if (expiry <= now) return;
-  for (const [cachedKey, entry] of verificationCache) {
-    if (!cachedVerificationValid(entry, now)) verificationCache.delete(cachedKey);
-  }
-  verificationCache.delete(key);
-  while (verificationCache.size >= UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES) {
-    const oldest = verificationCache.keys().next().value;
-    if (oldest === undefined) break;
-    verificationCache.delete(oldest);
-  }
-  verificationCache.set(key, {
-    answer,
-    targetId,
-    expiresAtMs: expiry,
-    ...captured,
   });
 }
 
@@ -418,6 +336,11 @@ async function verifyUtsPreviewSessionLive(
   };
 }
 
+/**
+ * Verifies at UTS on every call, so a revocation written by any isolate applies
+ * to the next request. Only concurrent calls for the same credential, host and
+ * target share one answer.
+ */
 export async function verifyUtsPreviewSession(
   env: Env,
   credential: string,
@@ -429,12 +352,8 @@ export async function verifyUtsPreviewSession(
   const bypassCache = options?.bypassCache === true;
   const key = verificationKey(env, credential, host, match);
   const now = Date.now();
-  if (!bypassCache) {
-    const cached = readCachedVerification(key, now);
-    if (cached !== undefined) return cached;
-  }
   // Live rechecks coalesce with other live rechecks for the same key, but stay separate from
-  // cacheable requests so a live recheck cannot inherit an older in-flight answer.
+  // HTTP requests so a live recheck cannot inherit an older in-flight answer.
   const inflightKey = bypassCache ? verificationKey(env, credential, host, match, true) : key;
   const registry = verificationInflightRegistry(ctx);
   const existing = registry.get(inflightKey);
@@ -454,18 +373,7 @@ export async function verifyUtsPreviewSession(
   const invalidation = { invalidated: false };
   if (bypassCache) {
     created = created.then(result => {
-      if (result.status === 'denied') evictCachedVerification(key);
-      return result;
-    });
-  } else {
-    created = created.then(result => {
-      if (result.status === 'ok') {
-        if (!invalidation.invalidated && Date.now() < expiresAtMs) {
-          writeCachedVerification(key, targetId, result, captured);
-        }
-      } else if (result.status === 'denied') {
-        evictCachedVerification(key);
-      }
+      if (result.status === 'denied') evictInflightVerification(key);
       return result;
     });
   }

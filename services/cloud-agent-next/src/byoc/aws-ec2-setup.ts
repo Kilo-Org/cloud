@@ -39,6 +39,7 @@ import {
   networkSecretInputSchema,
   type AwsNetworkSecretRef,
 } from '@kilocode/worker-utils/network-secrets';
+import { doCapabilityArgs } from '../do-capability.js';
 import type { Env } from '../types.js';
 import { generateSandboxCredential } from '../sandbox-control/credential.js';
 import {
@@ -456,7 +457,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   }
   async function readProxyStatus(installation: string): Promise<AwsProxyStatus> {
     try {
-      return await env.AWS_STACK_PROXY.getByName(installation).status();
+      return await env.AWS_STACK_PROXY.getByName(installation).status(
+        ...(await doCapabilityArgs(env, 'AwsStackProxy', 'status', installation))
+      );
     } catch (error) {
       // A failed status read is not evidence that the proxy disconnected.
       logger
@@ -480,11 +483,16 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     region: AwsEc2ByocConfiguration['region'],
     accountId: string
   ) {
-    const authorized = await env.AWS_STACK_PROXY.getByName(installation).configure({
-      region,
-      accountId,
-    });
+    const authorized = await env.AWS_STACK_PROXY.getByName(installation).configure(
+      { region, accountId },
+      ...(await doCapabilityArgs(env, 'AwsStackProxy', 'configure', installation))
+    );
     if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
+  }
+  async function disconnectProxy(installation: string) {
+    await env.AWS_STACK_PROXY.getByName(installation).disconnect(
+      ...(await doCapabilityArgs(env, 'AwsStackProxy', 'disconnect', installation))
+    );
   }
   async function configureDraftProxy(intent: AwsEc2SetupIntent) {
     await configureProxy(intent.installation, 'us-east-1', intent.accountId);
@@ -624,7 +632,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       } catch (error) {
         if (error instanceof AwsSetupError && error.code === 'byoc_aws_stack_failed') {
           try {
-            await env.AWS_STACK_PROXY.getByName(intent.installation).disconnect();
+            await disconnectProxy(intent.installation);
           } catch (cleanupError) {
             // The stack failure stays the user-visible outcome, but its cleanup must be visible.
             logger
@@ -744,7 +752,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     },
     async disconnect(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
       const config = await readConfig(binding, envelope, roleArn);
-      await env.AWS_STACK_PROXY.getByName(config.installation).disconnect();
+      await disconnectProxy(config.installation);
       return { disconnected: true as const };
     },
     async putSecret(

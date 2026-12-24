@@ -11320,6 +11320,16 @@ export const cloud_agent_environment_setup_runs = pgTable(
       .where(
         sql`${table.target_environment_id} IS NOT NULL AND ${setupRunStatusNotInSql(table.status, TERMINAL_SETUP_RUN_STATUSES)}`
       ),
+    // Partial owner-leading indexes backing listOpenSetupRunsForOwner's polled
+    // open-run lookups without scanning retained historical runs.
+    index('IDX_env_setup_runs_open_user_created')
+      .on(table.owned_by_user_id, table.created_at)
+      .where(setupRunStatusInSql(table.status, OPEN_SETUP_RUN_STATUSES))
+      .concurrently(),
+    index('IDX_env_setup_runs_open_org_created')
+      .on(table.owned_by_organization_id, table.created_at)
+      .where(setupRunStatusInSql(table.status, OPEN_SETUP_RUN_STATUSES))
+      .concurrently(),
     // Partial indexes backing the daily cleanupSetupRuns retention sweeps.
     index('IDX_env_setup_runs_abandon_due')
       .on(table.updated_at)

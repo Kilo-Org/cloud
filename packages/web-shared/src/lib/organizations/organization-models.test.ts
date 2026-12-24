@@ -859,6 +859,20 @@ describe('organization model producer publication', () => {
     ]);
   });
 
+  it('serves the catalog when the enterprise lookup rejects and no filter needs it', async () => {
+    mockIsNonTrialEnterprise.mockRejectedValueOnce(new Error('entitlement lookup failed'));
+
+    const result = await resultFor();
+
+    expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'provider/training',
+      'morph-byok/private',
+      'kilo-internal/private',
+    ]);
+  });
+
   it('does not prepare ChatGPT eligibility without an owner but still prepares Claude', async () => {
     await resultFor({ type: 'defaultAccess' });
 
@@ -1058,6 +1072,32 @@ describe('organization model producer publication', () => {
     expect(untagged?.isFree).toBeUndefined();
   });
 
+  it('preserves a ChatGPT badge when the Claude tagger clones every model', async () => {
+    mockTagChatGpt.mockImplementation(async (_owner, models: OpenRouterCatalogModel[]) =>
+      models.map(model =>
+        model.id === 'provider/training'
+          ? { ...model, hasUserByokAvailable: true, isFree: false }
+          : model
+      )
+    );
+    mockTagClaude.mockImplementation(async (_owner, models: OpenRouterCatalogModel[]) =>
+      models.map(model =>
+        model.id === 'morph-byok/private'
+          ? { ...model, hasUserByokAvailable: true, isFree: false }
+          : { ...model }
+      )
+    );
+
+    const result = await resultFor();
+
+    for (const id of ['provider/training', 'morph-byok/private']) {
+      expect(result.data.find(model => model.id === id)).toMatchObject({
+        hasUserByokAvailable: true,
+        isFree: false,
+      });
+    }
+  });
+
   it('scopes provider metadata to eligible routes and separately admitted catalog keys', async () => {
     const publicKey = { ...CHAT_COMPLETIONS_KEYS[0], providerSlug: 'synthetic' };
     mockDirectByokCatalogServing.mockResolvedValueOnce(
@@ -1234,6 +1274,13 @@ describe('organization model producer publication', () => {
       ]);
       expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
       expect(mockIsNonTrialEnterprise).toHaveBeenCalledWith('fixture-org', expect.anything());
+    });
+
+    it('propagates the enterprise lookup failure when a BYOK-only filter needs it', async () => {
+      const failure = new Error('entitlement lookup failed');
+      mockIsNonTrialEnterprise.mockRejectedValueOnce(failure);
+
+      await expect(resultFor()).rejects.toBe(failure);
     });
 
     it("keeps such a model when one of the organization's keys serves it", async () => {

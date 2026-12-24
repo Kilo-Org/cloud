@@ -55,12 +55,41 @@ import {
   type OrganizationPolicySubject,
 } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 
-function mergeConnectionTaggedModels<T>(base: T[], chatGptTagged: T[], claudeTagged: T[]): T[] {
+type ConnectionTaggedModel = {
+  hasUserByokAvailable?: boolean;
+  isFree?: boolean;
+};
+
+function mergeConnectionTaggedModels<T extends ConnectionTaggedModel>(
+  base: T[],
+  chatGptTagged: T[],
+  claudeTagged: T[]
+): T[] {
   if (chatGptTagged === base) return claudeTagged;
   if (claudeTagged === base) return chatGptTagged;
   const merged = new Array<T>(base.length);
   for (let i = 0; i < base.length; i++) {
-    merged[i] = claudeTagged[i] !== base[i] ? claudeTagged[i] : chatGptTagged[i];
+    const chatGptItem = chatGptTagged[i];
+    const claudeItem = claudeTagged[i];
+    if (chatGptItem === base[i]) {
+      merged[i] = claudeItem;
+      continue;
+    }
+    if (claudeItem === base[i]) {
+      merged[i] = chatGptItem;
+      continue;
+    }
+    const chatGptMarked = chatGptItem.hasUserByokAvailable === true;
+    const claudeMarked = claudeItem.hasUserByokAvailable === true;
+    if (chatGptMarked && !claudeMarked) {
+      merged[i] = chatGptItem;
+    } else if (claudeMarked && !chatGptMarked) {
+      merged[i] = claudeItem;
+    } else if (chatGptMarked && claudeMarked) {
+      merged[i] = { ...chatGptItem, ...claudeItem, hasUserByokAvailable: true, isFree: false };
+    } else {
+      merged[i] = claudeItem;
+    }
   }
   return merged;
 }
@@ -129,11 +158,13 @@ export async function getAvailableModelsForOrganization(
   // the primary for list data alone.
   // The policy context above is the authorization gate, so no private
   // eligibility read starts before it succeeds. Once authorized, both
-  // connection eligibility reads and the enterprise lookup run in this same
-  // group as the catalog and BYOK loads: they overlap that work, and the group
-  // observes every rejection immediately instead of leaving one unhandled
-  // behind a slower branch. Both connection tagging passes run concurrently on
-  // the composed list below and merge their badges.
+  // connection eligibility reads run in this same group as the catalog and
+  // BYOK loads: they overlap that work, and the group observes every rejection
+  // immediately instead of leaving one unhandled behind a slower branch. The
+  // enterprise lookup starts alongside them but is awaited only by the filters
+  // that need it. Both connection tagging passes run concurrently on the
+  // composed list below and merge their badges.
+  void isNonTrialEnterprise().catch(() => undefined);
   const [
     responseData,
     { byokKeys, directByokCatalogServing, directByokModels },
@@ -158,7 +189,6 @@ export async function getAvailableModelsForOrganization(
     ),
     chatGptOwner ? prepareOpenAiChatGptByokEligibility(chatGptOwner) : Promise.resolve(null),
     prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
-    isNonTrialEnterprise(),
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(

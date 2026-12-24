@@ -464,7 +464,7 @@ describe('useActiveSessionsFloorPoll', () => {
     unsubscribe();
   });
 
-  it('ignores a denial whose tick becomes stale while canceling a paused retryer', async () => {
+  it('ignores a refusal whose tick becomes stale while canceling a paused retryer', async () => {
     onlineManager.setOnline(false);
     client.setQueryData(ORG_KEY, payload('a', 'running'));
     client.setQueryData(ORG_LIST_KEY, [{ organizationId: 'org-1' }]);
@@ -485,14 +485,21 @@ describe('useActiveSessionsFloorPoll', () => {
       await originalCancel(filters);
     });
     const forbidden = Object.assign(new Error('forbidden'), {
-      data: { code: 'FORBIDDEN', httpStatus: 403 },
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        accountBlocked: true,
+        accountBlockedReason: 'account_blocked',
+      },
     });
+    tagDispatchSession(forbidden);
     const queryFn = vi.fn<QueryFn>().mockRejectedValue(forbidden);
     await render({ enabled: true, visible: false, connected: true, queryFn, queryKey: ORG_KEY });
     await render({ enabled: true, visible: true, connected: true, queryFn, queryKey: ORG_KEY });
     await settle();
 
     expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(isBlockedAccountActive()).toBe(false);
     expect(client.getQueryData(ORG_KEY)).toEqual(payload('a', 'running'));
     expect(getActiveSessionsQueryMetadata(query).terminalError).toBeNull();
     expect(client.getQueryState(ORG_LIST_KEY)?.isInvalidated).toBe(false);

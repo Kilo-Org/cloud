@@ -366,7 +366,6 @@ export function useActiveSessionsFloorPoll({
           // A permission denial is a query-cache outcome, not a swallowed
           // network failure: publish it so eviction, organization refresh,
           // terminal metadata, and live-sync's write gate all observe it.
-          raiseBlockedAccountFromRefusal(error);
           const outcome = await publishPermissionDeniedPollFailure({
             queryClient,
             queryKey,
@@ -378,6 +377,7 @@ export function useActiveSessionsFloorPoll({
           if (outcome === 'skipped-stale') {
             return;
           }
+          raiseBlockedAccountFromRefusal(error);
           if (outcome === 'skipped-in-flight') {
             // The authoritative fetch stayed intact and will not run the
             // cache's `onError` for this refusal, so report its force-update

@@ -354,6 +354,31 @@ it('fails the attempt when sign-out rolls back while abandoning an opened connec
   expect(entry.connecting).toBe(false);
 });
 
+it('skips auto-attach when the stored tmux session name contains control characters', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  state.getHost.mockReturnValue({
+    ...state.host,
+    tmuxAttach: true,
+    tmuxSessionName: 'work\u0003name',
+  });
+  await attempt(entry);
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+  expect(sessionById('app')?.pendingCommand).toBeNull();
+});
+
+it('queues auto-attach for a printable tmux session name', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  state.getHost.mockReturnValue({
+    ...state.host,
+    tmuxAttach: true,
+    tmuxSessionName: "my 'work'",
+  });
+  await attempt(entry);
+  expect(sessionById('app')?.pendingCommand).toBe("tmux new -A -s 'my '\\''work'\\'''\r");
+});
+
 it('reports a failed reconnect when the last retry ends with a session disconnect', () => {
   entry.attempt = MAX_RECONNECT_ATTEMPTS;
   entry.reconnecting = true;

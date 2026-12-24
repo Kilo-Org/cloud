@@ -12,6 +12,7 @@ import {
   updateRow,
 } from './database';
 import { newId } from './id';
+import { hasControlChars } from './shell-quote';
 
 const COLUMNS = `
   id, label, hostname, port, username, auth_method as authMethod, password,
@@ -50,7 +51,12 @@ const hostFields = {
   keyId: z.string().nullable(),
   jumpHostId: z.string().nullable(),
   tmuxAttach: z.boolean(),
-  tmuxSessionName: z.string().nullable(),
+  tmuxSessionName: z
+    .string()
+    .refine(value => !hasControlChars(value), {
+      message: 'tmux session name cannot contain control characters',
+    })
+    .nullable(),
   sortOrder: z.number().int(),
   lastConnectedAt: z.number().nullable(),
 };

@@ -12,7 +12,7 @@ import { getHost, type SshHost, updateHost } from '../hosts';
 import { getKey } from '../keys';
 import { nativeErrorCode, sshPackage } from '../native';
 import { newId } from '../id';
-import { quoteShellArg } from '../shell-quote';
+import { hasControlChars, quoteShellArg } from '../shell-quote';
 import { sshDatabase } from '../store';
 import { requireKeyAccess, waitForForeground } from './biometric';
 import { disconnectAll } from './connection';
@@ -314,8 +314,12 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
   return { kind: 'auth', auth: { type: 'keyboardInteractive' } };
 }
 
-function tmuxAttachCommand(host: SshHost): string {
-  const requested = host.tmuxSessionName?.trim() ?? '';
+function tmuxAttachCommand(host: SshHost): string | null {
+  const raw = host.tmuxSessionName;
+  if (raw !== null && hasControlChars(raw)) {
+    return null;
+  }
+  const requested = raw?.trim() ?? '';
   const name = requested.length === 0 ? DEFAULT_TMUX_SESSION : requested;
   return `tmux new -A -s ${quoteShellArg(name)}\r`;
 }

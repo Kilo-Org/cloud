@@ -98,6 +98,21 @@ describe('hosts', () => {
     expect(getHost(db, created.id)?.port).toBe(22);
   });
 
+  it('rejects control characters in tmux session names on create and update', () => {
+    expect(() => host('bad', { tmuxSessionName: 'work\u0003name' })).toThrow();
+    expect(listHosts(db)).toEqual([]);
+
+    const created = host('web', { tmuxAttach: true, tmuxSessionName: 'work' });
+    expect(() => updateHost(db, created.id, { tmuxSessionName: 'work\u007Fname' })).toThrow();
+    expect(getHost(db, created.id)?.tmuxSessionName).toBe('work');
+  });
+
+  it('accepts printable Unicode in tmux session names', () => {
+    const created = host('unicode', { tmuxAttach: true, tmuxSessionName: 'wörk 世界' });
+
+    expect(created.tmuxSessionName).toBe('wörk 世界');
+  });
+
   it('keeps the fields a patch does not name', () => {
     const created = host('web', { password: 'hunter2', tmuxAttach: true, tmuxSessionName: 'work' });
 

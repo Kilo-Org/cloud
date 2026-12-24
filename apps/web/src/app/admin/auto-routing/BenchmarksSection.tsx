@@ -1026,7 +1026,13 @@ export function BenchmarkConfigEditor({
           </div>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
+        <div
+          // Non-default benchmarkUserId/benchmarkOrgId overrides can be saved here, but
+          // runtime UTS bot-token minting (mintBotToken and UTS BOT_TOKEN_POLICIES)
+          // rejects any identity pair other than DEFAULT_BENCHMARK_USER_ID and
+          // DEFAULT_BENCHMARK_ORG_ID.
+          className="grid gap-4 md:grid-cols-2"
+        >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="benchmark-user-id" className="text-sm font-medium">
               Benchmark user override

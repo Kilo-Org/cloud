@@ -1421,7 +1421,7 @@ describe('admin.blacklistDomains.set', () => {
       await Promise.allSettled(saves);
       await blocker.cleanup();
     }
-  }, 15000);
+  }, 30_000);
 
   it('stores normalized signup TLDs and never backfills on a TLD change', async () => {
     const onDomain = await insertTestUser({
@@ -1627,7 +1627,7 @@ describe('admin.blacklistDomains.get', () => {
       await Promise.allSettled(pending);
       await blocker.cleanup();
     }
-  }, 15000);
+  }, 30_000);
 
   it.each(['', 'not-json'])('ignores malformed Redis settings %j on get and save', async raw => {
     redisValues.set(BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY, raw);

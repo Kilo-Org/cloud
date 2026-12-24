@@ -482,6 +482,75 @@ describe('recordEnkryptUsage', () => {
     }
   });
 
+  it('resolves a warm batch dictionary lookup in one combined statement', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({ detectorsFired: ['pii'] });
+    // The first batch populates every dictionary value the counted batch reuses.
+    await recordEnkryptUsageBatchLocally([writeFor(usageRecord)]);
+
+    const transaction = db.transaction.bind(db);
+    const dictionaryReads: string[] = [];
+    const countingTransaction = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
+      transaction(async tx => {
+        const session = (
+          tx as unknown as {
+            session: { prepareQuery: (query: { sql: string }) => unknown };
+          }
+        ).session;
+        const prepareQuery = session.prepareQuery.bind(session);
+        const countingPrepare = jest
+          .spyOn(session, 'prepareQuery')
+          .mockImplementation((query: { sql: string }, ...rest: unknown[]) => {
+            const statement = query.sql.replace(/\s+/g, ' ');
+            if (
+              [
+                'organizations',
+                'kilocode_users',
+                'enkrypt_usage_decision',
+                'enkrypt_usage_guardrail',
+                'usage_model',
+                'usage_project',
+                'usage_session',
+                'enkrypt_usage_detector',
+              ].some(table => statement.includes(`from "${table}"`))
+            ) {
+              dictionaryReads.push(statement);
+            }
+            return (prepareQuery as (...args: unknown[]) => unknown)(query, ...rest);
+          });
+        try {
+          return await callback(tx);
+        } finally {
+          countingPrepare.mockRestore();
+        }
+      })
+    );
+
+    try {
+      expect(
+        await recordEnkryptUsageBatchLocally([
+          writeFor({ ...usageRecord, microdollarUsageId: randomUUID() }),
+        ])
+      ).toEqual(['recorded']);
+    } finally {
+      countingTransaction.mockRestore();
+    }
+
+    expect(dictionaryReads).toHaveLength(1);
+    expect(dictionaryReads[0]).toContain('union all');
+    for (const table of [
+      'organizations',
+      'kilocode_users',
+      'enkrypt_usage_decision',
+      'enkrypt_usage_guardrail',
+      'usage_model',
+      'usage_project',
+      'usage_session',
+      'enkrypt_usage_detector',
+    ]) {
+      expect(dictionaryReads[0]).toContain(`"${table}"`);
+    }
+  });
+
   it('records one ledger row and one debit for a replayed write', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization();
     const write = writeFor(usageRecord);

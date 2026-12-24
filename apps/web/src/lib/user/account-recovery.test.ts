@@ -35,6 +35,11 @@ import { createPendingLink } from '@/lib/auth/pending-link';
 import { RecoveryMailboxOwnedElsewhereError, resetAccountToMagicLink } from './account-recovery';
 import { dispatchQueuedWebhookTriggerErasures } from './webhook-trigger-erasure';
 
+type WorkerTriggerLookup =
+  | { found: false }
+  | { found: 'error'; error: string; status: number }
+  | { found: true; config: { executionUserId?: string | null } };
+
 const mockDeleteWorkerTrigger = jest.fn(
   async (
     ..._args: unknown[]
@@ -49,9 +54,21 @@ const mockUpdateWorkerTrigger = jest.fn(
     success: true,
   })
 );
+const mockGetWorkerTrigger = jest.fn(
+  async (
+    _userId: string | undefined,
+    _organizationId: string | undefined,
+    _triggerId: string
+  ): Promise<WorkerTriggerLookup> => ({ found: false })
+);
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: (...args: unknown[]) => mockDeleteWorkerTrigger(...args),
   updateWorkerTrigger: (...args: unknown[]) => mockUpdateWorkerTrigger(...args),
+  getWorkerTrigger: (
+    userId: string | undefined,
+    organizationId: string | undefined,
+    triggerId: string
+  ) => mockGetWorkerTrigger(userId, organizationId, triggerId),
 }));
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
@@ -96,6 +113,7 @@ async function withAuthority<T>(work: () => Promise<T>) {
 }
 
 afterEach(async () => {
+  mockGetWorkerTrigger.mockReset().mockResolvedValue({ found: false });
   mockOnPrepare = undefined;
   const subjects = authoritySubjects.splice(0);
   if (subjects.length === 0) return;
@@ -642,6 +660,130 @@ it('deletes personal webhook triggers and purges their worker state during recov
       )
     );
   expect(markers).toEqual([]);
+});
+
+it('deletes organization triggers that run as the recovered account and purges their worker state', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery creator triggers ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const creatorTriggerId = `creator-org-${user.id}`;
+  const memberTriggerId = `member-org-${user.id}`;
+  const absentTriggerId = `absent-org-${user.id}`;
+  await db.insert(cloud_agent_webhook_triggers).values([
+    {
+      trigger_id: creatorTriggerId,
+      organization_id: organization.id,
+      github_repo: 'owner/repo',
+    },
+    {
+      trigger_id: memberTriggerId,
+      organization_id: organization.id,
+      github_repo: 'owner/repo',
+    },
+    {
+      trigger_id: absentTriggerId,
+      organization_id: organization.id,
+      github_repo: 'owner/repo',
+    },
+  ]);
+  mockGetWorkerTrigger.mockImplementation(
+    async (_userId, organizationId, triggerId): Promise<WorkerTriggerLookup> => {
+      if (organizationId !== organization.id) return { found: false };
+      if (triggerId === creatorTriggerId) {
+        return { found: true, config: { executionUserId: user.id } };
+      }
+      if (triggerId === memberTriggerId) {
+        return { found: true, config: { executionUserId: 'another-member' } };
+      }
+      return { found: false };
+    }
+  );
+  mockDeleteWorkerTrigger.mockClear().mockResolvedValue({ success: true });
+  mockUpdateWorkerTrigger.mockClear();
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .from(cloud_agent_webhook_triggers)
+    .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id));
+  expect(remaining.map(row => row.triggerId).sort()).toEqual(
+    [memberTriggerId, absentTriggerId].sort()
+  );
+  expect(mockDeleteWorkerTrigger).toHaveBeenCalledTimes(1);
+  expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    creatorTriggerId,
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
+  expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  const markers = await db
+    .select()
+    .from(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${user.id}`
+      )
+    );
+  expect(markers).toEqual([]);
+});
+
+it('refuses recovery when an organization trigger cannot be verified', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery unverified triggers ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const triggerId = `unverified-org-${user.id}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: triggerId,
+    organization_id: organization.id,
+    github_repo: 'owner/repo',
+  });
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: 'error',
+    error: 'worker unavailable',
+    status: 503,
+  });
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).rejects.toThrow(
+    `Unable to verify organization webhook trigger ${triggerId}`
+  );
+
+  expect(
+    await db
+      .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+      .from(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+  ).toEqual([{ triggerId }]);
+});
+
+it('closes revoked device sessions before flushing trigger cleanup', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const triggerId = `personal-order-${user.id}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: triggerId,
+    user_id: user.id,
+    github_repo: 'owner/repo',
+  });
+  const order: string[] = [];
+  jest.mocked(scheduleDeviceSessionRealtimeClose).mockImplementationOnce(async () => {
+    order.push('close');
+  });
+  mockDeleteWorkerTrigger.mockImplementationOnce(async () => {
+    order.push('purge');
+    return { success: true };
+  });
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+  expect(order).toEqual(['close', 'purge']);
 });
 
 it('keeps a durable retry marker when Trigger DO cleanup fails during recovery', async () => {

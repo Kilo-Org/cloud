@@ -14491,7 +14491,12 @@ export type BotIdentityLinkPurgeOutboxPayload = {
 export type WebhookTriggerErasureOutboxPayload = {
   userId: string;
   personalTriggerIds: string[];
-  organizationTriggers: { triggerId: string; organizationId: string }[];
+  organizationTriggers: {
+    triggerId: string;
+    organizationId: string;
+    /** Missing means detach the deleted creator's profile; `delete` removes the trigger. */
+    action?: 'detach_profile' | 'delete';
+  }[];
 };
 
 export type ExternalSideEffectOutboxPayload =

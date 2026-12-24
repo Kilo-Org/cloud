@@ -117,6 +117,42 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     );
   });
 
+  test('deletes organization triggers marked for deletion on the worker', async () => {
+    const row = makeRow(1, {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [
+        {
+          triggerId: 'organization-trigger-1',
+          organizationId: 'synthetic-organization-1',
+          action: 'delete',
+        },
+      ],
+    });
+    claim.mockResolvedValueOnce([row]);
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 10 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 1,
+      delivered: 1,
+      retried: 0,
+      failed: 0,
+    });
+
+    expect(deleteWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'organization-trigger-1',
+      { budgetMs: expect.any(Number) }
+    );
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deleteMarker).toHaveBeenCalledWith(
+      expect.anything(),
+      'synthetic-user-1',
+      row.invitation_id
+    );
+  });
+
   test('marks the claim for retry when worker cleanup fails before the deadline', async () => {
     const row = makeRow(1);
     claim.mockResolvedValueOnce([row]);

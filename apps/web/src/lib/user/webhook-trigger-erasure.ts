@@ -1,3 +1,5 @@
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import {
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
@@ -8,7 +10,11 @@ import {
   rearmFailedWebhookTriggerErasures,
   releaseWebhookTriggerErasureClaim,
 } from '@kilocode/db/external-side-effect-outbox';
-import type { WebhookTriggerErasureOutboxPayload } from '@kilocode/db/schema';
+import {
+  cloud_agent_webhook_triggers,
+  organization_memberships,
+  type WebhookTriggerErasureOutboxPayload,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 
@@ -26,9 +32,16 @@ export type WebhookTriggerErasureSummary = {
   failed: number;
 };
 
+export type CreatorRunOrganizationTrigger = {
+  id: string;
+  triggerId: string;
+  organizationId: string;
+};
+
 export const WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS = 30_000;
 
 const DEFAULT_CLAIM_LIMIT = 100;
+const CREATOR_RUN_TRIGGER_SCAN_CONCURRENCY = 4;
 const DEADLINE_EXCEEDED_MESSAGE =
   'Account deletion deadline exceeded while cleaning up webhook triggers';
 
@@ -60,21 +73,81 @@ function isWebhookTriggerErasurePayload(
     Array.isArray(candidate.personalTriggerIds) &&
     candidate.personalTriggerIds.every(item => typeof item === 'string') &&
     Array.isArray(candidate.organizationTriggers) &&
-    candidate.organizationTriggers.every(
-      item =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as Record<string, unknown>).triggerId === 'string' &&
-        typeof (item as Record<string, unknown>).organizationId === 'string'
-    )
+    candidate.organizationTriggers.every(item => {
+      if (typeof item !== 'object' || item === null) return false;
+      const trigger = item as Record<string, unknown>;
+      return (
+        typeof trigger.triggerId === 'string' &&
+        typeof trigger.organizationId === 'string' &&
+        (trigger.action === undefined ||
+          trigger.action === 'detach_profile' ||
+          trigger.action === 'delete')
+      );
+    })
   );
 }
 
 /**
- * Deletes the personal Trigger DOs captured for an erased account and clears
- * the deleted creator's profile from organization triggers that outlive it.
- * Calls are idempotent so both the post-commit attempt and cron retries can
- * safely rerun after a partial failure.
+ * Finds organization triggers in the account's organizations whose live worker
+ * configuration runs as that account. Their registry rows can then be removed
+ * atomically with a credential reset, queuing worker deletion through the
+ * outbox.
+ */
+export async function findCreatorRunOrganizationTriggers(
+  userId: string
+): Promise<CreatorRunOrganizationTrigger[]> {
+  const rows = await db
+    .select({
+      id: cloud_agent_webhook_triggers.id,
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+      organizationId: cloud_agent_webhook_triggers.organization_id,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        isNotNull(cloud_agent_webhook_triggers.organization_id),
+        inArray(
+          cloud_agent_webhook_triggers.organization_id,
+          db
+            .select({ organizationId: organization_memberships.organization_id })
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, userId))
+        )
+      )
+    );
+  if (rows.length === 0) return [];
+
+  const { getWorkerTrigger } = await import('@/lib/webhook-agent/webhook-agent-client');
+  const limit = pLimit(CREATOR_RUN_TRIGGER_SCAN_CONCURRENCY);
+  const matches = await Promise.all(
+    rows.map(row =>
+      limit(async (): Promise<CreatorRunOrganizationTrigger | null> => {
+        const organizationId = row.organizationId;
+        if (organizationId === null) return null;
+        const result = await getWorkerTrigger(undefined, organizationId, row.triggerId);
+        if (result.found === 'error') {
+          throw new Error(
+            `Unable to verify organization webhook trigger ${row.triggerId}: ${result.error}`
+          );
+        }
+        if (!result.found || (result.config.executionUserId ?? null) !== userId) return null;
+        return {
+          id: row.id,
+          triggerId: row.triggerId,
+          organizationId,
+        };
+      })
+    )
+  );
+  return matches.filter((row): row is CreatorRunOrganizationTrigger => row !== null);
+}
+
+/**
+ * Deletes the personal Trigger DOs captured for an erased account, removes
+ * organization triggers marked for deletion, and clears the deleted creator's
+ * profile from organization triggers that outlive it. Calls are idempotent so
+ * both the post-commit attempt and cron retries can safely rerun after a
+ * partial failure.
  */
 export async function purgeWebhookTriggersForErasure(
   payload: WebhookTriggerErasureOutboxPayload,
@@ -102,6 +175,20 @@ export async function purgeWebhookTriggersForErasure(
   }
 
   for (const trigger of payload.organizationTriggers) {
+    if (trigger.action === 'delete') {
+      const purge = await deleteWorkerTrigger(
+        undefined,
+        trigger.organizationId,
+        trigger.triggerId,
+        workerCallOptions(options.deadlineMs, options.signal)
+      );
+      if (!purge.success) {
+        throw new Error(
+          `Failed to purge webhook trigger ${trigger.triggerId}: ${purge.error ?? 'unknown error'}`
+        );
+      }
+      continue;
+    }
     const detached = await updateWorkerTrigger(
       undefined,
       trigger.organizationId,

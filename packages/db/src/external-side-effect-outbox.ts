@@ -515,7 +515,8 @@ export async function getWebhookTriggerErasure(
         eq(
           external_side_effect_outbox.invitation_id,
           outboxId ?? webhookTriggerErasureOutboxId(userId)
-        )
+        ),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${userId}`
       )
     )
     .limit(1);
@@ -536,7 +537,8 @@ export async function deleteWebhookTriggerErasure(
         eq(
           external_side_effect_outbox.invitation_id,
           outboxId ?? webhookTriggerErasureOutboxId(userId)
-        )
+        ),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${userId}`
       )
     );
 }

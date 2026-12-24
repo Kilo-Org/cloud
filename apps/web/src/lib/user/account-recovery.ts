@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import {
   cloud_agent_webhook_triggers,
   kilocode_users,
@@ -13,7 +13,7 @@ import { enqueueWebhookTriggerErasure } from '@kilocode/db/external-side-effect-
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -36,8 +36,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 import {
+  findCreatorRunOrganizationTriggers,
   flushWebhookTriggerErasureForUser,
   WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+  type CreatorRunOrganizationTrigger,
 } from '@/lib/user/webhook-trigger-erasure';
 
 export type MagicLinkRecoveryResult = {
@@ -124,10 +126,23 @@ export async function resetAccountToMagicLink(
   options?: { allowSuperadmin?: boolean }
 ): Promise<MagicLinkRecoveryResult | null> {
   const allowSuperadmin = options?.allowSuperadmin === true;
+  const [recoveryTarget] = await db
+    .select({ isSuperAdmin: kilocode_users.is_super_admin })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, kiloUserId))
+    .limit(1);
+  if (!recoveryTarget) return null;
+  if (recoveryTarget.isSuperAdmin && !allowSuperadmin) {
+    throw new SuperadminRecoveryForbiddenError();
+  }
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
-  const apply = async (tx: DrizzleTransaction, held: boolean) => {
+  const apply = async (
+    tx: DrizzleTransaction,
+    held: boolean,
+    creatorRunOrganizationTriggers: CreatorRunOrganizationTrigger[]
+  ) => {
     const [existing] = await tx
       .select({
         id: kilocode_users.id,
@@ -169,11 +184,12 @@ export async function resetAccountToMagicLink(
       .update(kilocode_users)
       .set({ discord_server_membership_verified_at: null })
       .where(eq(kilocode_users.id, kiloUserId));
-    // Personal webhook triggers keep minting fresh tokens with the recovered
-    // account's new API pepper and firing scheduled/KiloClaw actions directly
-    // from their Trigger DOs, so remove them atomically with the credential
-    // reset and durably queue their worker cleanup. Organization triggers and
-    // other users' personal triggers stay untouched.
+    // Personal webhook triggers and organization triggers that run as this
+    // account keep minting fresh tokens with the recovered account's new API
+    // pepper and firing scheduled/KiloClaw actions directly from their Trigger
+    // DOs, so remove them atomically with the credential reset and durably
+    // queue their worker cleanup. Other users' triggers and organization
+    // triggers that do not run as this account stay untouched.
     const erasedPersonalTriggers = await tx
       .delete(cloud_agent_webhook_triggers)
       .where(
@@ -183,15 +199,44 @@ export async function resetAccountToMagicLink(
         )
       )
       .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+    const erasedOrganizationTriggers =
+      creatorRunOrganizationTriggers.length > 0
+        ? await tx
+            .delete(cloud_agent_webhook_triggers)
+            .where(
+              and(
+                isNotNull(cloud_agent_webhook_triggers.organization_id),
+                inArray(
+                  cloud_agent_webhook_triggers.id,
+                  creatorRunOrganizationTriggers.map(trigger => trigger.id)
+                )
+              )
+            )
+            .returning({
+              triggerId: cloud_agent_webhook_triggers.trigger_id,
+              organizationId: cloud_agent_webhook_triggers.organization_id,
+            })
+        : [];
+    const organizationTriggerErasures = erasedOrganizationTriggers.flatMap(row =>
+      row.organizationId === null
+        ? []
+        : [
+            {
+              triggerId: row.triggerId,
+              organizationId: row.organizationId,
+              action: 'delete' as const,
+            },
+          ]
+    );
     let webhookTriggerErasureOutboxId: string | null = null;
-    if (erasedPersonalTriggers.length > 0) {
+    if (erasedPersonalTriggers.length > 0 || organizationTriggerErasures.length > 0) {
       webhookTriggerErasureOutboxId = randomUUID();
       await enqueueWebhookTriggerErasure(
         tx,
         {
           userId: kiloUserId,
           personalTriggerIds: erasedPersonalTriggers.map(row => row.triggerId),
-          organizationTriggers: [],
+          organizationTriggers: organizationTriggerErasures,
         },
         webhookTriggerErasureOutboxId
       );
@@ -295,8 +340,10 @@ export async function resetAccountToMagicLink(
   };
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
   // refuse the reset; after the prepare, `apply` lets UTS contain a late mailbox conflict.
+  const holdRequired = await requiresWebAuthorityHold(kiloUserId);
+  const creatorRunOrganizationTriggers = await findCreatorRunOrganizationTriggers(kiloUserId);
   let planned = false;
-  const outcome = (await requiresWebAuthorityHold(kiloUserId))
+  const outcome = holdRequired
     ? await runHeldWebAuthorityMutation({
         subject: kiloUserId,
         async plan(tx) {
@@ -345,13 +392,21 @@ export async function resetAccountToMagicLink(
           };
         },
         async apply(tx) {
-          const value = await apply(tx, true);
+          const value = await apply(tx, true, creatorRunOrganizationTriggers);
           return { value, effects: value ? [value.reset] : [] };
         },
       })
-    : await withWebAuthorityWriter(tx => apply(tx, false));
+    : await withWebAuthorityWriter(tx => apply(tx, false, creatorRunOrganizationTriggers));
 
   if (!outcome) return null;
+
+  evictBotInferenceTokens({ subject: kiloUserId });
+
+  for (const sessionId of outcome.revokedSessionIds) {
+    invalidateDeviceSession(sessionId);
+  }
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId });
 
   if (outcome.webhookTriggerErasureOutboxId) {
     try {
@@ -365,14 +420,6 @@ export async function resetAccountToMagicLink(
       });
     }
   }
-
-  evictBotInferenceTokens({ subject: kiloUserId });
-
-  for (const sessionId of outcome.revokedSessionIds) {
-    invalidateDeviceSession(sessionId);
-  }
-
-  await scheduleDeviceSessionRealtimeClose({ kiloUserId });
 
   return {
     removedProviders: outcome.removedProviders,

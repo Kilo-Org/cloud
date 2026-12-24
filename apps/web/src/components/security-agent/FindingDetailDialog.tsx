@@ -78,10 +78,13 @@ import {
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
+  formatRemediationOrigin,
+  formatValidationEvidenceEntry,
   getDismissalReasonLabel,
   getFindingLifecycleStatusPresentation,
   getFindingSeverityPresentation,
   getFindingSourceLabel,
+  getRemediationStatusPresentation,
   getSupersedingFindingId as getSharedSupersedingFindingId,
   hasRegisteredRemediationAttempt as hasRegisteredRemediationAttemptShared,
   isActiveRemediationStatus,
@@ -279,25 +282,6 @@ function getSupersedingFindingId(finding: SecurityFinding): string | null {
 
 function getDismissalReason(reason: string | null): string {
   return getDismissalReasonLabel(reason);
-}
-
-function formatRemediationStatus(
-  status: string | null | undefined,
-  cancellationRequestedAt?: string | null
-): string {
-  if (cancellationRequestedAt && isActiveRemediationStatus(status)) return 'Cancellation requested';
-  if (!status) return 'Not started';
-  if (status === 'pr_opened') return 'PR opened';
-  if (status === 'no_changes_needed') return 'No changes needed';
-  if (status === 'launching') return 'Starting';
-  return status.replace(/_/g, ' ');
-}
-
-function formatRemediationOrigin(origin: string): string {
-  if (origin === 'auto_policy') return 'Automatic policy';
-  if (origin === 'bulk_existing') return 'Include existing policy';
-  if (origin === 'manual') return 'Manual';
-  return origin.replace(/_/g, ' ');
 }
 
 function getSeverityStatus(severity: string): StatusValue {
@@ -1513,25 +1497,6 @@ function getAnalysisSteps(
   return steps;
 }
 
-function getRecordString(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  return typeof value === 'string' && value.trim() ? value : null;
-}
-
-function formatValidationEvidence(record: Record<string, unknown>, index: number): string {
-  const label =
-    getRecordString(record, 'name') ??
-    getRecordString(record, 'title') ??
-    getRecordString(record, 'command') ??
-    getRecordString(record, 'check') ??
-    `Validation check ${index + 1}`;
-  const result =
-    getRecordString(record, 'result') ??
-    getRecordString(record, 'status') ??
-    getRecordString(record, 'summary');
-  return result ? `${label}: ${result}` : label;
-}
-
 function FindingAnalysisPanel({
   finding,
   analysis,
@@ -2700,14 +2665,14 @@ export function getRemediationPresentation({
   return {
     hero: {
       title: 'Review remediation status',
-      description: `Security Agent recorded this remediation as ${formatRemediationStatus(status)}.`,
+      description: `Security Agent recorded this remediation as ${getRemediationStatusPresentation(status).label}.`,
       icon: GitPullRequest,
       tone: 'neutral',
     },
     summary: [
       {
         label: 'Current state',
-        value: formatRemediationStatus(status),
+        value: getRemediationStatusPresentation(status).label,
         detail: 'Review attempt history for more context',
         icon: GitPullRequest,
         tone: 'neutral',
@@ -2738,7 +2703,7 @@ export function getRemediationPresentation({
     steps: [
       {
         title: 'Remediation status recorded',
-        detail: formatRemediationStatus(status),
+        detail: getRemediationStatusPresentation(status).label,
         state: 'done',
       },
     ],
@@ -2856,7 +2821,10 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
   const tone = getAttemptTone(attempt);
   const requestedBy = attempt.origin === 'manual' ? 'Kilo user' : 'Security Agent';
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
-  const validation = attempt.validationEvidence?.map(formatValidationEvidence) ?? [];
+  const validation =
+    attempt.validationEvidence?.map((record, index) =>
+      formatValidationEvidenceEntry(record, index)
+    ) ?? [];
   const verifiedPrUrl = getVerifiedRemediationPrUrl(attempt.status, attempt.prUrl);
 
   return (
@@ -2869,7 +2837,12 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
           <span
             className={cn('type-label px-status rounded-full border py-1', toneStyles[tone].status)}
           >
-            {formatRemediationStatus(attempt.status, attempt.cancellationRequestedAt)}
+            {
+              getRemediationStatusPresentation(attempt.status, {
+                cancellationRequestedAt: attempt.cancellationRequestedAt,
+                prDraft: attempt.prDraft,
+              }).label
+            }
           </span>
           <span className="text-muted-foreground type-label">
             {formatRemediationOrigin(attempt.origin)}

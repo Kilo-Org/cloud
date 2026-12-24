@@ -36,6 +36,7 @@ import {
   updateCodeReviewStatusIfNonTerminal,
 } from '../db/code-reviews';
 import { captureException } from '@sentry/nextjs';
+import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   codeReviewWorkerClient,
@@ -532,6 +533,36 @@ export async function tryDispatchPendingReviews(
           result.reason instanceof CodeReviewWorkerRefusalPersistenceError ? result.reason : null;
         const error = persistenceFailure ? persistenceFailure.cause : result.reason;
         const errorMessage = getErrorMessage(error);
+
+        // A failed server-secret read is transient: return the review to pending so a later
+        // dispatch can retry once the secret is readable again, instead of failing it terminally.
+        if (isSecretUnavailableError(error)) {
+          logExceptInTest(
+            '[tryDispatchPendingReviews] Releasing review after temporary secret read failure',
+            { reviewId: reservation.review.id, owner }
+          );
+          try {
+            const released = await releaseQueuedReviewClaim(
+              reservation.review.id,
+              reservation.dispatchReservationId
+            );
+            logExceptInTest(
+              '[tryDispatchPendingReviews] Released review reservation after temporary secret read failure',
+              { reviewId: reservation.review.id, released }
+            );
+          } catch (releaseError) {
+            errorExceptInTest(
+              '[tryDispatchPendingReviews] Failed to release secret-unavailable review reservation',
+              { reviewId: reservation.review.id, releaseError }
+            );
+            captureException(releaseError, {
+              tags: { operation: 'release-secret-unavailable-review-reservation' },
+              extra: { reviewId: reservation.review.id, owner },
+            });
+          }
+          continue;
+        }
+
         // One classification per rejected attempt feeds both the countable
         // outcome and the existing action-required handling below.
         const actionRequiredReason = getActionRequiredReasonFromError(error);

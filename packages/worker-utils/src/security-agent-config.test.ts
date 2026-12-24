@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ANALYSIS_MODES,
   AUTO_ANALYSIS_MAX_ATTEMPTS,
   AUTO_ANALYSIS_OWNER_CAP,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  AnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema,
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  REPOSITORY_SELECTION_MODES,
+  RepositorySelectionModeSchema,
   SECURITY_AGENT_CONFIG_DEFAULTS,
   SECURITY_AGENT_MODELS,
   SECURITY_ANALYSIS_OWNER_CAP,
@@ -42,6 +48,34 @@ describe('canonical security agent defaults', () => {
     expect(SecurityAgentConfigSchema.parse({})).toEqual(SECURITY_AGENT_CONFIG_DEFAULTS);
     expect(DEFAULT_SECURITY_AGENT_CONFIG).toMatchObject(SECURITY_AGENT_CONFIG_DEFAULTS);
     expect(parseSecurityAgentConfig({})).toEqual(DEFAULT_SECURITY_AGENT_CONFIG);
+  });
+});
+
+describe('canonical config enum schemas', () => {
+  it('derives every schema option list from its canonical tuple', () => {
+    expect(RepositorySelectionModeSchema.options).toEqual([...REPOSITORY_SELECTION_MODES]);
+    expect(AnalysisModeSchema.options).toEqual([...ANALYSIS_MODES]);
+    expect(AutoDismissConfidenceThresholdSchema.options).toEqual([
+      ...AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+    ]);
+  });
+
+  it('accepts every canonical enum value in the full config schema', () => {
+    for (const mode of REPOSITORY_SELECTION_MODES) {
+      expect(
+        SecurityAgentConfigSchema.parse({ repository_selection_mode: mode })
+          .repository_selection_mode
+      ).toBe(mode);
+    }
+    for (const mode of ANALYSIS_MODES) {
+      expect(SecurityAgentConfigSchema.parse({ analysis_mode: mode }).analysis_mode).toBe(mode);
+    }
+    for (const threshold of AUTO_DISMISS_CONFIDENCE_THRESHOLDS) {
+      expect(
+        SecurityAgentConfigSchema.parse({ auto_dismiss_confidence_threshold: threshold })
+          .auto_dismiss_confidence_threshold
+      ).toBe(threshold);
+    }
   });
 });
 

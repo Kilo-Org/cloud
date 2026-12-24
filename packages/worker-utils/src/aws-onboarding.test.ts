@@ -5,8 +5,16 @@ import {
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
   awsEc2SetupIntentSchema,
+  awsSetupAccountIdSchema,
+  awsSetupStackNameSchema,
+  awsSetupTemplateVersionSchema,
 } from './aws-onboarding';
-import { awsSetupRequestSchema } from './aws-onboarding-api';
+import {
+  awsInstructionsSchema,
+  awsPublicConfigurationSchema,
+  awsSetupRequestSchema,
+  awsUpdateInstructionsSchema,
+} from './aws-onboarding-api';
 
 const hash = 'a'.repeat(64);
 const publisher = '123456789012';
@@ -150,6 +158,82 @@ describe('EC2 onboarding contract', () => {
       awsEc2ByocConfigurationSchema.safeParse({
         ...base,
         kmsKeyArn: 'arn:aws:kms:us-east-1:999999999999:key/11111111-2222-4333-8444-555555555555',
+      }).success
+    ).toBe(false);
+  });
+
+  it('uses shared AWS onboarding account, stack, and template-version bounds', () => {
+    expect(awsSetupAccountIdSchema.safeParse('999999999999').success).toBe(true);
+    expect(awsSetupAccountIdSchema.safeParse('99999999999').success).toBe(false);
+    expect(awsSetupAccountIdSchema.safeParse('99999999999a').success).toBe(false);
+    expect(awsSetupStackNameSchema.safeParse('kilo-' + 'b'.repeat(32)).success).toBe(true);
+    expect(awsSetupStackNameSchema.safeParse('kilo-' + 'B'.repeat(32)).success).toBe(false);
+    expect(awsSetupStackNameSchema.safeParse('bad-stack').success).toBe(false);
+    expect(awsSetupTemplateVersionSchema.safeParse(0).success).toBe(true);
+    expect(awsSetupTemplateVersionSchema.safeParse(-1).success).toBe(false);
+    expect(awsSetupTemplateVersionSchema.safeParse(1.5).success).toBe(false);
+
+    const instructions = {
+      launchUrl: 'https://console.aws.amazon.com/cloudformation/home#/stacks/new',
+      accountId: '999999999999',
+      stackName: 'bad-stack',
+      templateVersion: 1,
+    };
+    expect(awsInstructionsSchema.safeParse(instructions).success).toBe(false);
+    expect(
+      awsPublicConfigurationSchema.safeParse({
+        roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-test',
+        stackId: 'arn:aws:cloudformation:us-east-1:123456789012:stack/kilo-test/1234',
+        region: 'us-east-1',
+        templateVersion: 0,
+        accountId: '123',
+        egressIp: '203.0.113.10',
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects malformed stack names in instructions and update_instructions responses', () => {
+    expect(
+      awsInstructionsSchema.safeParse({
+        launchUrl: 'https://console.aws.amazon.com/cloudformation/home#/stacks/new',
+        accountId: '999999999999',
+        stackName: 'bad-stack',
+        templateVersion: 1,
+      }).success
+    ).toBe(false);
+
+    const updateInstructions = {
+      stackName: 'bad-stack',
+      stackId: 'arn:aws:cloudformation:us-east-1:123456789012:stack/kilo-test/1234',
+      region: 'us-east-1',
+      accountId: '999999999999',
+      stackStatus: 'CREATE_COMPLETE',
+      rolledBack: false,
+      updateAvailable: false,
+      requiresStagedMigration: false,
+      currentTemplateVersion: 1,
+      latestTemplateVersion: 1,
+      currentHostAmiId: 'ami-0123456789abcdef0',
+      latestHostAmiId: 'ami-0123456789abcdef0',
+      tierSupport: 'supported',
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      egressIp: '203.0.113.10',
+      proxy: { connected: true },
+      templateUrl: 'https://example.com/template.json',
+      consoleUrl: 'https://console.aws.amazon.com/cloudformation',
+    };
+    expect(awsUpdateInstructionsSchema.safeParse(updateInstructions).success).toBe(false);
+    expect(
+      awsUpdateInstructionsSchema.safeParse({
+        ...updateInstructions,
+        stackName: 'kilo-' + 'b'.repeat(32),
+      }).success
+    ).toBe(true);
+    expect(
+      awsUpdateInstructionsSchema.safeParse({
+        ...updateInstructions,
+        stackName: 'kilo-' + 'b'.repeat(32),
+        accountId: '123',
       }).success
     ).toBe(false);
   });

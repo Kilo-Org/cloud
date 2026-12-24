@@ -690,17 +690,74 @@ export function remediationNeedsAnalysisRefresh(analysis: SecurityRemediationSig
   );
 }
 
+export const SECURITY_REMEDIATION_ORIGINS = ['auto_policy', 'bulk_existing', 'manual'] as const;
+export type SecurityRemediationOrigin = (typeof SECURITY_REMEDIATION_ORIGINS)[number];
+
+const REMEDIATION_ORIGIN_LABELS: Record<SecurityRemediationOrigin, string> = {
+  auto_policy: 'Automatic policy',
+  bulk_existing: 'Include existing policy',
+  manual: 'Manual',
+};
+
 export function formatRemediationOrigin(origin: string): string {
-  if (origin === 'auto_policy') {
-    return 'Automatic policy';
+  return ownLabel(REMEDIATION_ORIGIN_LABELS, origin) ?? origin.replaceAll('_', ' ');
+}
+
+export const REMEDIATION_STATUS_KINDS = [
+  'cancellation_requested',
+  'not_started',
+  'queued',
+  'launching',
+  'running',
+  'pr_opened',
+  'draft_pr_opened',
+  'blocked',
+  'failed',
+  'no_changes_needed',
+  'cancelled',
+  'unknown',
+] as const;
+export type RemediationStatusKind = (typeof REMEDIATION_STATUS_KINDS)[number];
+
+export function getRemediationStatusKind(
+  status: string | null | undefined,
+  options: { cancellationRequestedAt?: string | null; prDraft?: boolean | null } = {}
+): RemediationStatusKind {
+  if (options.cancellationRequestedAt && isActiveRemediationStatus(status)) {
+    return 'cancellation_requested';
   }
-  if (origin === 'bulk_existing') {
-    return 'Include existing policy';
+  if (!status) {
+    return 'not_started';
   }
-  if (origin === 'manual') {
-    return 'Manual';
+  switch (status) {
+    case 'queued': {
+      return 'queued';
+    }
+    case 'launching': {
+      return 'launching';
+    }
+    case 'running': {
+      return 'running';
+    }
+    case 'pr_opened': {
+      return options.prDraft ? 'draft_pr_opened' : 'pr_opened';
+    }
+    case 'blocked': {
+      return 'blocked';
+    }
+    case 'failed': {
+      return 'failed';
+    }
+    case 'no_changes_needed': {
+      return 'no_changes_needed';
+    }
+    case 'cancelled': {
+      return 'cancelled';
+    }
+    default: {
+      return 'unknown';
+    }
   }
-  return origin.replaceAll('_', ' ');
 }
 
 type RemediationStatusPresentation = FindingStatusPresentation;
@@ -709,39 +766,49 @@ export function getRemediationStatusPresentation(
   status: string | null,
   options: { cancellationRequestedAt?: string | null; prDraft?: boolean | null } = {}
 ): RemediationStatusPresentation {
-  if (options.cancellationRequestedAt && isActiveRemediationStatus(status)) {
-    return { label: 'Cancellation requested', tone: 'warning', icon: 'loader', spinning: true };
+  const kind = getRemediationStatusKind(status, options);
+  switch (kind) {
+    case 'cancellation_requested': {
+      return { label: 'Cancellation requested', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'not_started': {
+      return { label: 'Not started', tone: 'neutral', icon: 'clock' };
+    }
+    case 'queued': {
+      return { label: 'Queued', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'launching': {
+      return { label: 'Starting', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'running': {
+      return { label: 'In progress', tone: 'warning', icon: 'loader', spinning: true };
+    }
+    case 'pr_opened': {
+      return { label: 'PR opened', tone: 'success', icon: 'check-circle' };
+    }
+    case 'draft_pr_opened': {
+      return { label: 'Draft PR opened', tone: 'warning', icon: 'eye' };
+    }
+    case 'blocked': {
+      return { label: 'Blocked', tone: 'warning', icon: 'alert-triangle' };
+    }
+    case 'failed': {
+      return { label: 'Failed', tone: 'danger', icon: 'x-circle' };
+    }
+    case 'no_changes_needed': {
+      return { label: 'No changes needed', tone: 'neutral', icon: 'check-circle' };
+    }
+    case 'cancelled': {
+      return { label: 'Cancelled', tone: 'neutral', icon: 'x-circle' };
+    }
+    case 'unknown': {
+      return { label: (status ?? '').replaceAll('_', ' '), tone: 'neutral', icon: 'clock' };
+    }
+    default: {
+      const exhaustiveCheck: never = kind;
+      throw new Error(`Unhandled remediation status kind: ${String(exhaustiveCheck)}`);
+    }
   }
-  if (!status) {
-    return { label: 'Not started', tone: 'neutral', icon: 'clock' };
-  }
-  if (status === 'queued') {
-    return { label: 'Queued', tone: 'warning', icon: 'loader', spinning: true };
-  }
-  if (status === 'launching') {
-    return { label: 'Starting', tone: 'warning', icon: 'loader', spinning: true };
-  }
-  if (status === 'running') {
-    return { label: 'In progress', tone: 'warning', icon: 'loader', spinning: true };
-  }
-  if (status === 'pr_opened') {
-    return options.prDraft
-      ? { label: 'Draft PR opened', tone: 'warning', icon: 'eye' }
-      : { label: 'PR opened', tone: 'success', icon: 'check-circle' };
-  }
-  if (status === 'blocked') {
-    return { label: 'Blocked', tone: 'warning', icon: 'alert-triangle' };
-  }
-  if (status === 'failed') {
-    return { label: 'Failed', tone: 'danger', icon: 'x-circle' };
-  }
-  if (status === 'no_changes_needed') {
-    return { label: 'No changes needed', tone: 'neutral', icon: 'check-circle' };
-  }
-  if (status === 'cancelled') {
-    return { label: 'Cancelled', tone: 'neutral', icon: 'x-circle' };
-  }
-  return { label: status.replaceAll('_', ' '), tone: 'neutral', icon: 'clock' };
 }
 
 function getValidationRecordString(record: Record<string, unknown>, key: string): string | null {
@@ -751,13 +818,15 @@ function getValidationRecordString(record: Record<string, unknown>, key: string)
 
 export function formatValidationEvidenceEntry(
   record: Record<string, unknown>,
-  index: number
+  index: number,
+  fallbackLabel?: string
 ): string {
   const label =
     getValidationRecordString(record, 'name') ??
     getValidationRecordString(record, 'title') ??
     getValidationRecordString(record, 'command') ??
     getValidationRecordString(record, 'check') ??
+    fallbackLabel ??
     `Validation check ${index + 1}`;
   const result =
     getValidationRecordString(record, 'result') ??

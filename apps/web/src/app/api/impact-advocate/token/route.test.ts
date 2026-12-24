@@ -11,6 +11,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 jest.mock('@/lib/impact/advocate', () => ({
+  IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS: 3600,
   getImpactAdvocateProgramKeyForProduct: jest.fn(),
   getImpactAdvocateWidgetId: jest.fn(),
   issueImpactAdvocateVerifiedAccessToken: jest.fn(),
@@ -94,28 +95,35 @@ describe('GET /api/impact-advocate/token', () => {
   });
 
   it('issues a non-cached token for a valid human browser session and queues self-registration', async () => {
-    const response = await GET(
-      new NextRequest(TOKEN_URL, {
-        headers: { cookie: 'kilocode-session=session-cookie', 'x-locale': 'de' },
-      })
-    );
+    jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00.123Z') });
+    try {
+      const response = await GET(
+        new NextRequest(TOKEN_URL, {
+          headers: { cookie: 'kilocode-session=session-cookie', 'x-locale': 'de' },
+        })
+      );
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(await response.json()).toEqual({
-      token: 'verified-access-token',
-      widgetId: 'widget-1',
-    });
-    expect(mockSession).toHaveBeenCalledWith({ requestHeaders: expect.any(Headers) });
-    expect(mockDefaultAuth).not.toHaveBeenCalled();
-    expect(mockInsert).toHaveBeenCalledTimes(1);
-    expect(mockIssueToken).toHaveBeenCalledTimes(1);
-    expect(mockQueueSelfRegistration).toHaveBeenCalledWith({
-      programKey: 'KiloPass',
-      user,
-      locale: 'de',
-      countryCode: 'DE',
-    });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        token: 'verified-access-token',
+        widgetId: 'widget-1',
+        expiresAt: '2026-01-01T01:00:00.000Z',
+        expiresIn: 3600,
+      });
+      expect(mockSession).toHaveBeenCalledWith({ requestHeaders: expect.any(Headers) });
+      expect(mockDefaultAuth).not.toHaveBeenCalled();
+      expect(mockInsert).toHaveBeenCalledTimes(1);
+      expect(mockIssueToken).toHaveBeenCalledTimes(1);
+      expect(mockQueueSelfRegistration).toHaveBeenCalledWith({
+        programKey: 'KiloPass',
+        user,
+        locale: 'de',
+        countryCode: 'DE',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('rejects unauthenticated requests with 401', async () => {

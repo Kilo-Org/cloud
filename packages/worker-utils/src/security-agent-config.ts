@@ -27,6 +27,18 @@ export const SECURITY_ANALYSIS_OWNER_CAP = 3;
 export const AUTO_ANALYSIS_OWNER_CAP = 2;
 export const AUTO_ANALYSIS_MAX_ATTEMPTS = 5;
 
+export const REPOSITORY_SELECTION_MODES = ['all', 'selected'] as const;
+export const RepositorySelectionModeSchema = z.enum(REPOSITORY_SELECTION_MODES);
+export type RepositorySelectionMode = z.infer<typeof RepositorySelectionModeSchema>;
+
+export const ANALYSIS_MODES = ['auto', 'shallow', 'deep'] as const;
+export const AnalysisModeSchema = z.enum(ANALYSIS_MODES);
+export type AnalysisMode = z.infer<typeof AnalysisModeSchema>;
+
+export const AUTO_DISMISS_CONFIDENCE_THRESHOLDS = ['high', 'medium', 'low'] as const;
+export const AutoDismissConfidenceThresholdSchema = z.enum(AUTO_DISMISS_CONFIDENCE_THRESHOLDS);
+export type AutoDismissConfidenceThreshold = z.infer<typeof AutoDismissConfidenceThresholdSchema>;
+
 export const SECURITY_AGENT_CONFIG_DEFAULTS = {
   sla_critical_days: 15,
   sla_high_days: 30,
@@ -56,20 +68,18 @@ export const SecurityAgentConfigSchema = z
     sla_low_days: SlaDayCountSchema.default(SECURITY_AGENT_CONFIG_DEFAULTS.sla_low_days),
     sla_enabled: z.boolean().catch(SECURITY_AGENT_CONFIG_DEFAULTS.sla_enabled),
     auto_sync_enabled: z.boolean().default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_sync_enabled),
-    repository_selection_mode: z
-      .enum(['all', 'selected'])
-      .default(SECURITY_AGENT_CONFIG_DEFAULTS.repository_selection_mode),
+    repository_selection_mode: RepositorySelectionModeSchema.default(
+      SECURITY_AGENT_CONFIG_DEFAULTS.repository_selection_mode
+    ),
     selected_repository_ids: z.array(z.number()).optional(),
     model_slug: z.string().optional(),
     triage_model_slug: z.string().optional(),
     analysis_model_slug: z.string().optional(),
-    analysis_mode: z
-      .enum(['auto', 'shallow', 'deep'])
-      .default(SECURITY_AGENT_CONFIG_DEFAULTS.analysis_mode),
+    analysis_mode: AnalysisModeSchema.default(SECURITY_AGENT_CONFIG_DEFAULTS.analysis_mode),
     auto_dismiss_enabled: z.boolean().default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_dismiss_enabled),
-    auto_dismiss_confidence_threshold: z
-      .enum(['high', 'medium', 'low'])
-      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_dismiss_confidence_threshold),
+    auto_dismiss_confidence_threshold: AutoDismissConfidenceThresholdSchema.default(
+      SECURITY_AGENT_CONFIG_DEFAULTS.auto_dismiss_confidence_threshold
+    ),
     auto_analysis_enabled: z
       .boolean()
       .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_analysis_enabled),
@@ -115,7 +125,6 @@ export const SecurityAgentConfigSchema = z
   .passthrough();
 
 export type SecurityAgentConfig = z.infer<typeof SecurityAgentConfigSchema>;
-export type AnalysisMode = SecurityAgentConfig['analysis_mode'];
 export type AutoAnalysisMinSeverity = SecurityAgentConfig['auto_analysis_min_severity'];
 export type AutoRemediationMinSeverity = SecurityAgentConfig['auto_remediation_min_severity'];
 

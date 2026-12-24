@@ -10,10 +10,32 @@ export const GitHubPrReviewAuthorSchema = z
   })
   .strict();
 
+export const GITHUB_PR_REVIEW_REVIEWER_STATES = [
+  'APPROVED',
+  'CHANGES_REQUESTED',
+  'COMMENTED',
+  'DISMISSED',
+  'PENDING',
+] as const;
+
+export const GitHubPrReviewReviewerStateSchema = z.enum(GITHUB_PR_REVIEW_REVIEWER_STATES);
+
 /** A reviewer's latest state on the PR, or PENDING when only a request exists. */
 export const GitHubPrReviewReviewerSchema = GitHubPrReviewAuthorSchema.extend({
-  state: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING']),
+  state: GitHubPrReviewReviewerStateSchema,
 });
+
+export const GITHUB_PR_REVIEW_OVERVIEW_STATES = ['open', 'closed', 'merged'] as const;
+
+export const GitHubPrReviewOverviewStateSchema = z.enum(GITHUB_PR_REVIEW_OVERVIEW_STATES);
+
+export const GITHUB_PR_REVIEW_REVIEW_DECISIONS = [
+  'REVIEW_REQUIRED',
+  'APPROVED',
+  'CHANGES_REQUESTED',
+] as const;
+
+export const GitHubPrReviewReviewDecisionSchema = z.enum(GITHUB_PR_REVIEW_REVIEW_DECISIONS);
 
 /** A repository label. `color` is GitHub's 6-digit hex WITHOUT the leading `#`. */
 export const GitHubPrReviewLabelSchema = z
@@ -39,7 +61,7 @@ export const GitHubPrReviewOverviewSchema = z
     title: z.string(),
     bodyMarkdown: z.string().nullable(),
     author: GitHubPrReviewAuthorSchema.nullable(),
-    state: z.enum(['open', 'closed', 'merged']),
+    state: GitHubPrReviewOverviewStateSchema,
     draft: z.boolean(),
     baseRef: z.string(),
     headRef: z.string(),
@@ -62,7 +84,8 @@ export const GitHubPrReviewOverviewSchema = z
         method: z.string(),
       })
       .nullable(),
-    reviewDecision: z.enum(['REVIEW_REQUIRED', 'APPROVED', 'CHANGES_REQUESTED']).nullable(),
+    reviewDecision: GitHubPrReviewReviewDecisionSchema.nullable(),
+
     labels: z.array(GitHubPrReviewLabelSchema),
     assignees: z.array(GitHubPrReviewAuthorSchema),
     // Empty when the GraphQL enrichment leg degraded — the overview still

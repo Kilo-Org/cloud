@@ -77,6 +77,57 @@ describe('handleProvidersRequest', () => {
     expect(body.data.map(entry => entry.slug)).toEqual(expect.arrayContaining(['alpha']));
   });
 
+  test('preserves canonical provider metadata from the snapshot', async () => {
+    mockedGetModelsByProviderSnapshot.mockResolvedValue({
+      providers: [
+        {
+          ...provider('alpha', 'Alpha'),
+          headquarters: 'US',
+          datacenters: ['us-east-1'],
+          dataPolicy: {
+            training: false,
+            retainsPrompts: true,
+            canPublish: false,
+            termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+            privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+          },
+          icon: {
+            url: 'https://example.test/icon.svg',
+            className: 'rounded-sm',
+            treatment: 'light',
+            darkUrl: 'https://example.test/icon-dark.svg',
+          },
+          byokOnly: true,
+        },
+      ],
+      total_providers: 1,
+      total_models: 0,
+      generated_at: '2026-01-01T00:00:00.000Z',
+    });
+
+    const response = await handleProvidersRequest(request());
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: Array<Record<string, unknown>> };
+    const alpha = body.data.find(entry => entry.slug === 'alpha');
+
+    expect(alpha).toMatchObject({
+      headquarters: 'US',
+      datacenters: ['us-east-1'],
+      dataPolicy: {
+        termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+        privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+      },
+      icon: {
+        url: 'https://example.test/icon.svg',
+        className: 'rounded-sm',
+        treatment: 'light',
+        darkUrl: 'https://example.test/icon-dark.svg',
+      },
+      byokOnly: true,
+    });
+    expect(alpha).not.toHaveProperty('models');
+  });
+
   test('returns 304 for a matching If-None-Match', async () => {
     const initial = await handleProvidersRequest(request());
     const etag = initial.headers.get('ETag') ?? '';

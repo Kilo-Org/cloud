@@ -11,6 +11,7 @@ import { EgressAuditRequestSchema } from './egress-audit';
 import {
   awsNetworkSecretRefSchema,
   NETWORK_SECRET_LIMITS,
+  networkSecretKeyNameSchema,
   networkSecretStoredPolicySchema,
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
@@ -153,11 +154,7 @@ const headerValueSchema = z
   .max(16_384)
   .refine(value => !/[\r\n\0]/.test(value));
 const headerNameSchema = z.string().regex(/^[a-z0-9-]{1,64}$/);
-const secretKeySchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const secretKeySchema = networkSecretKeyNameSchema;
 
 /** One sandbox instance's egress authority, selected by its primary private IPv4 address. */
 export const awsStackProxyGrantSchema = z

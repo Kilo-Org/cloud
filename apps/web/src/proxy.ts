@@ -1,5 +1,8 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
+import {
+  getAdminEdgePathClassification,
+  withAdminEdgePathGuard,
+} from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
 import { withPaymentReturnUrlCookie } from './middleware/withPaymentReturnUrlCookie';
@@ -33,23 +36,23 @@ function isBrowserDocumentPost(request: NextRequest): boolean {
   return accept.includes('text/html') && !accept.includes('application/json');
 }
 
-function baseProxy(request: NextRequest) {
+export function baseProxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   // An admin path is stamped in its canonical spelling, so the route the
   // privileged inventory matches downstream is the route the edge guard
   // classified, never a raw spelling that misses the inventory and falls
   // back to a weaker step-up class. The guard already refused every
   // spelling whose canonical form differs; this keeps the stamp honest if
-  // the runtime normalizes a path between the guard and here.
-  const reachability = classifyAdminEdgePath(request.nextUrl.pathname);
+  // the runtime normalizes a path between the guard and here. Reuse the
+  // guard's classification while the pathname is unchanged, falling back to
+  // classifying here when the guard did not run for this request.
+  const pathname = request.nextUrl.pathname;
+  const reachability = getAdminEdgePathClassification(request) ?? classifyAdminEdgePath(pathname);
   const canonical =
     reachability.kind === 'plain-admin' || reachability.kind === 'encoded-admin'
-      ? canonicalAdminPath(request.nextUrl.pathname)
+      ? canonicalAdminPath(pathname)
       : null;
-  requestHeaders.set(
-    'x-pathname',
-    canonical?.kind === 'canonical' ? canonical.pathname : request.nextUrl.pathname
-  );
+  requestHeaders.set('x-pathname', canonical?.kind === 'canonical' ? canonical.pathname : pathname);
   requestHeaders.set('x-http-method', request.method);
   // The query, kept separate from the pathname: `appendCallbackPath` re-attaches
   // it to the sign-in callback so a resume link does not lose its `?at=` anchor
@@ -62,7 +65,7 @@ function baseProxy(request: NextRequest) {
     },
   });
 
-  let decodedPath = request.nextUrl.pathname;
+  let decodedPath = pathname;
   try {
     decodedPath = decodeURIComponent(decodedPath);
   } catch {

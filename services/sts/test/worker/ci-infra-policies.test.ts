@@ -113,13 +113,27 @@ describe('shipped infra plan policies', () => {
       'Access: Apps and Policies Read',
       'Access: Identity Providers Read',
       'Turnstile Sites Read',
-      'Logs Write',
       'Zone Read',
       'DNS Read',
       'Zone Settings Read',
       'Zone WAF Read',
       'Dynamic URL Redirects Read',
     ]);
+  });
+
+  it('grants no infra plan policy a Write or Edit permission group', () => {
+    // No exception exists today: Logs Write was removed with the two Logpush jobs from the
+    // cloudflare-private root. The root is read/import-only; a drifted ruleset fails the plan.
+    for (const { workload } of INFRA_PLAN_POLICIES) {
+      const policy = policyIndex.get(PRODUCTION, workload);
+      const grant = policy?.dynamic[0];
+      if (grant?.grant !== 'cloudflare-deploy')
+        throw new Error(`missing deploy grant: ${workload}`);
+      expect(
+        grant.permissionGroups.filter(group => /(Write|Edit)$/.test(group.name)),
+        `${workload} Write/Edit permission groups`
+      ).toEqual([]);
+    }
   });
 
   it.each(INFRA_PLAN_POLICIES)('$workload accepts a manual dispatch on main', async workload => {

@@ -522,7 +522,8 @@ export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
     scope: 'account',
   },
   // Cloudflare account/zone reads for the bouncer cloudflare-private OpenTofu plan
-  // (ci-infra-bouncer-apply). Logs Write is required for all Logpush API reads.
+  // (ci-infra-bouncer-apply). The two Logpush jobs stay out of the root because Logpush reads
+  // require Logs Write, so no Write/Edit group is granted.
   accessIdentityProvidersRead: {
     id: '9c35051ed89842839a637f81448d8c7c',
     name: 'Access: Identity Providers Read',
@@ -531,11 +532,6 @@ export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
   turnstileSitesRead: {
     id: '5d78fd7895974fd0bdbbbb079482721b',
     name: 'Turnstile Sites Read',
-    scope: 'account',
-  },
-  logsWrite: {
-    id: '96163bd1b0784f62b3e44ed8c2ab1eb6',
-    name: 'Logs Write',
     scope: 'account',
   },
   dnsRead: {

@@ -1746,11 +1746,6 @@
             "scope": "account"
           },
           {
-            "id": "96163bd1b0784f62b3e44ed8c2ab1eb6",
-            "name": "Logs Write",
-            "scope": "account"
-          },
-          {
             "id": "c8fed203ed3043cba015a93ad1616f1f",
             "name": "Zone Read",
             "scope": "zone"

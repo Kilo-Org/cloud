@@ -25,6 +25,10 @@ export class RemoteApiError extends Error {
 const DEFAULT_MAX_ATTEMPTS = 4;
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_RETRY_AFTER_MS = 30_000;
+/** Deadline of one attempt, response body included. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** Largest JSON body a provider may return. */
+const MAX_JSON_BODY_BYTES = 32 * 1024 * 1024;
 
 function defaultSleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -76,8 +80,48 @@ function isRetryableResponse(response: Response, method: string): boolean {
   return false;
 }
 
+function bodyTooLarge(response: Response): RemoteApiError {
+  return new RemoteApiError(
+    `Provider response exceeded ${String(MAX_JSON_BODY_BYTES)} bytes`,
+    response.status,
+    false
+  );
+}
+
+/** Reads a provider's JSON body, and stops the download when it exceeds the size limit. */
+export async function readJsonBody(response: Response): Promise<unknown> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const whole = await response.text();
+    if (new TextEncoder().encode(whole).byteLength > MAX_JSON_BODY_BYTES) {
+      throw bodyTooLarge(response);
+    }
+    return JSON.parse(whole);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let received = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const bytes = chunk.value instanceof Uint8Array ? chunk.value : new Uint8Array(chunk.value);
+      received += bytes.byteLength;
+      if (received > MAX_JSON_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw bodyTooLarge(response);
+      }
+      text += decoder.decode(bytes, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(text + decoder.decode());
+}
+
 /**
  * Executes an HTTP request with bounded retries on retryable responses:
+ * - Gives each attempt its own deadline, and returns a failed response without its body.
  * - Honors the full provider `Retry-After` / `x-ratelimit-reset` wait when within `maxRetryAfterMs`;
  *   if the provider asks to wait longer than the local budget, stops immediately and throws a
  *   retryable `RemoteApiError` with `retryAfterMs` instead of retrying early.
@@ -100,8 +144,13 @@ export async function fetchWithRetry(
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await fetchFn(url, safeInit);
-      if (response.ok || !isRetryableResponse(response, method) || attempt === maxAttempts) {
+      const response = await fetchFn(url, {
+        ...safeInit,
+        signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (response.ok) return response;
+      if (!isRetryableResponse(response, method) || attempt === maxAttempts) {
+        await response.body?.cancel().catch(() => undefined);
         return response;
       }
       const providerDelay = parseProviderRetryDelayMs(response);

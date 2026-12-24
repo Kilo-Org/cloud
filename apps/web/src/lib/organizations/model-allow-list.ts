@@ -7,6 +7,7 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 
 /*
  * Enterprise organizations that accept new models inherit the catalog minus `model_deny_list`.
@@ -189,7 +190,7 @@ export async function readModelCatalogForEdit(
     .from(modelsByProvider)
     .orderBy(desc(modelsByProvider.id))
     .limit(1);
-  return row ? getCatalogModelIds(row.data) : null;
+  return row ? getCatalogModelIds(fromStoredModelsByProvider(row.data)) : null;
 }
 
 /**

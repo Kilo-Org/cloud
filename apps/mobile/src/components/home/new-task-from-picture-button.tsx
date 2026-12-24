@@ -65,6 +65,7 @@ export function NewTaskFromPictureButton({
   useAndroidPendingPickerRecovery({
     surface: 'agent-picture',
     sessionId: null,
+    organizationId,
     addCandidates: deliverRecovered,
   });
 
@@ -77,6 +78,7 @@ export function NewTaskFromPictureButton({
             userId,
             surface: 'agent-picture',
             sessionId: null,
+            organizationId,
           },
           themedSheet
         );
@@ -88,7 +90,7 @@ export function NewTaskFromPictureButton({
         // staged, able to tap again.
       }
     })();
-  }, [openComposerWithPicture, showActionSheetWithOptions, userId, themedSheet]);
+  }, [openComposerWithPicture, showActionSheetWithOptions, userId, organizationId, themedSheet]);
 
   return (
     // The secondary action beside the filled primary: the shared outlined

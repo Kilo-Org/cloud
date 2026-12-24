@@ -20,6 +20,7 @@ import {
   kilo2PartPosition,
   type Kilo2ContentLayout,
 } from './kilo2-source-messages';
+import { NATIVE_MESSAGE_MAX_PARTS } from './limits';
 import type { SessionSnapshot } from './types';
 import { structurallyEqual } from './storage/helpers';
 
@@ -105,13 +106,15 @@ export function createConversationSourceReader() {
       if (part.type === 'reasoning' && !starts.has(part.id)) starts.set(part.id, part.time.start);
     if (starts.size) setBounded(reasoningStarts, messageId, starts, MAX_TRACKED_MESSAGES);
   }
-  function positionOf(messageId: string, kind: string, ordinal: number): number {
+  /** The content position of one item, or `undefined` once the message holds too many. */
+  function positionOf(messageId: string, kind: string, ordinal: number): number | undefined {
     const layout = layouts.get(messageId) ?? {
       positions: new Map<string, number>(),
       next: 0,
     };
     let position = layout.positions.get(kilo2ContentLayoutKey(kind, ordinal));
     if (position === undefined) {
+      if (layout.positions.size >= NATIVE_MESSAGE_MAX_PARTS) return undefined;
       // A started item is appended, as the native message appends it.
       position = layout.next++;
       layout.positions.set(kilo2ContentLayoutKey(kind, ordinal), position);
@@ -166,10 +169,9 @@ export function createConversationSourceReader() {
     const data = nativeTextReasoningEventDataSchemas[eventType].safeParse(event.data);
     if (!data.success) return [];
     if (eventType.endsWith('.delta') && completed.has(data.data.assistantMessageID)) return [];
-    const id = kilo2PartId(
-      data.data.assistantMessageID,
-      positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
-    );
+    const position = positionOf(data.data.assistantMessageID, kind, data.data.ordinal);
+    if (position === undefined) return [];
+    const id = kilo2PartId(data.data.assistantMessageID, position);
     invalidateEmittedPart(data.data.assistantMessageID, id);
     if (eventType.endsWith('.delta'))
       return [
@@ -186,7 +188,7 @@ export function createConversationSourceReader() {
     if (kind === 'reasoning') {
       const starts = reasoningStarts.get(data.data.assistantMessageID) ?? new Map<string, number>();
       const start = starts.get(id) ?? event.created ?? 0;
-      starts.set(id, start);
+      if (starts.size < NATIVE_MESSAGE_MAX_PARTS || starts.has(id)) starts.set(id, start);
       setBounded(reasoningStarts, data.data.assistantMessageID, starts, MAX_TRACKED_MESSAGES);
       reasoningTime = {
         start,

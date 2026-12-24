@@ -551,11 +551,7 @@ async function enrichCatalogModels(
         // A custom LLM's protocol comes only from its definition, as in routing.
         opencode: isPublicCustomLlmModel
           ? model.opencode
-          : (model.opencode ??
-            (await getGatewayOpenCodeSettings(
-              model.id,
-              model.supported_parameters?.includes('reasoning') ?? false
-            ))),
+          : (model.opencode ?? (await getGatewayOpenCodeSettings(model.id))),
         architecture: addPdf
           ? {
               ...model.architecture,

@@ -46,15 +46,11 @@ function getKnownHost(db: SshDatabase, id: string): SshKnownHost | null {
   });
 }
 
-export function findKnownHost(
-  db: SshDatabase,
-  hostPattern: string,
-  keyAlgorithm: string
-): SshKnownHost | null {
-  return readRow({
+export function findKnownHosts(db: SshDatabase, hostPattern: string): SshKnownHost[] {
+  return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_known_hosts where host_pattern = ? and key_algorithm = ?`,
-    params: [hostPattern, keyAlgorithm],
+    source: `select ${COLUMNS} from ssh_known_hosts where host_pattern = ? order by key_algorithm`,
+    params: [hostPattern],
     schema: knownHostRowSchema,
   });
 }

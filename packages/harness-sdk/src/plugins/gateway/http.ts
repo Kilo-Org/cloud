@@ -74,6 +74,53 @@ const headersOf = (
 const asModelError = (error: TokenError | ModelError): ModelError =>
   error instanceof TokenError ? new ModelError({ reason: 'transport', cause: error.cause }) : error;
 
+/** How much of a refusal is read. The gateway's own refusals are far smaller. */
+const refusalChars = 8192;
+
+const refusalText = async (response: HttpResponse): Promise<string> => {
+  if (response.stream === undefined) {
+    const whole = await response.text();
+    return whole.slice(0, refusalChars);
+  }
+  let text = '';
+  for await (const chunk of response.stream()) {
+    text += chunk;
+    if (text.length >= refusalChars) {
+      break;
+    }
+  }
+  return text.slice(0, refusalChars);
+};
+
+/** The gateway's own name for a refusal, such as `usage_limit_exceeded`. */
+const errorTypeOf = (text: string): string | undefined => {
+  try {
+    const body: unknown = JSON.parse(text);
+    const named: unknown =
+      typeof body === 'object' && body !== null ? Reflect.get(body, 'error_type') : undefined;
+    return typeof named === 'string' && /^[a-z_]{1,64}$/u.test(named) ? named : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * What a refusal says, as the caller may keep it. A provider can echo the
+ * credential or the prompt it refused, and a cause ends up in logs, so only the
+ * name of the refusal is carried, in the shape the gateway sent it.
+ */
+const refusalOf = async (response: HttpResponse): Promise<ModelError> => {
+  const named = errorTypeOf(await refusalText(response));
+  return new ModelError({
+    reason: 'status',
+    status: response.status,
+    cause:
+      named === undefined
+        ? `The gateway answered with status ${String(response.status)}`
+        : `{"error_type":"${named}"}`,
+  });
+};
+
 /** One call: where it goes, what it carries, and what stops it. */
 interface Sending {
   readonly path: string;
@@ -102,6 +149,7 @@ const post = (caller: HttpCaller, sending: Sending): Effect.Effect<HttpResponse,
             headers: headersOf(caller.config.org, token, sending.session),
             body: sending.body,
             redirect: 'error',
+            credentials: 'omit',
             ...(sending.signal === undefined ? {} : { signal: sending.signal }),
           }),
         catch: cause => new ModelError({ reason: 'transport', cause }),
@@ -111,18 +159,14 @@ const post = (caller: HttpCaller, sending: Sending): Effect.Effect<HttpResponse,
       response.ok
         ? Effect.succeed(response)
         : Effect.tryPromise({
-            try: () => response.text(),
-            catch: cause => cause,
-          }).pipe(
-            Effect.mapError(
-              cause => new ModelError({ reason: 'status', status: response.status, cause })
-            ),
-            Effect.flatMap(body =>
-              Effect.fail(
-                new ModelError({ reason: 'status', status: response.status, cause: body })
-              )
-            )
-          )
+            try: () => refusalOf(response),
+            catch: () =>
+              new ModelError({
+                reason: 'status',
+                status: response.status,
+                cause: 'The refusal could not be read',
+              }),
+          }).pipe(Effect.flatMap(refused => Effect.fail(refused)))
     ),
     Effect.mapError(asModelError),
     Effect.retry(caller.retry.schedule)

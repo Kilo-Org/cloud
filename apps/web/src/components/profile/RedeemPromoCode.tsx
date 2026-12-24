@@ -56,6 +56,7 @@ export function RedeemPromoCode() {
     onSuccess: data => {
       setResult(data);
       setCode('');
+      void queryClient.invalidateQueries({ queryKey: trpc.user.getCreditSummary.queryKey({}) });
       void queryClient.invalidateQueries({ queryKey: trpc.user.getCreditBlocks.queryKey({}) });
     },
   });

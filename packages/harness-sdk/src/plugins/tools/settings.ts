@@ -284,7 +284,8 @@ const setTool = (service: AppSettingsService, options?: SettingsToolsOptions): T
         const fields = yield* fieldsOf(name, call);
         const { setting, value } = yield* wanted(service, fields);
         yield* agreed(options, setting, value);
-        return yield* service.write(setting.name, value);
+        /* The person can take minutes to answer, and the switch may have moved. */
+        return yield* off(options) ?? service.write(setting.name, value);
       }),
   };
 };

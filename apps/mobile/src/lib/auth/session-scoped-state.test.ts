@@ -1049,6 +1049,7 @@ describe('clearSessionScopedState', () => {
           algorithm: 'ssh-ed25519',
           publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
           fingerprintSha256: 'SHA256:test',
+          knownAlgorithm: null,
           knownFingerprintSha256: null,
         },
         prompts: {
@@ -1217,6 +1218,7 @@ describe('clearSessionScopedState', () => {
         algorithm: 'ssh-ed25519',
         publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
         fingerprintSha256: 'SHA256:test',
+        knownAlgorithm: null,
         knownFingerprintSha256: null,
       };
       first.prompts = {

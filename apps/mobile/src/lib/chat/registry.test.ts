@@ -2694,6 +2694,115 @@ describe('opening a chat where it was recorded', () => {
   });
 });
 
+describe('chat ownership for flag changes', () => {
+  const foreignPlaces = [
+    ['another account', otherAccount],
+    ['another organization', otherOrganization],
+  ] as const;
+
+  it.each(foreignPlaces)(
+    'does not persist or move a stored chat when set from %s',
+    async (_name, foreign) => {
+      await releaseChat(opened);
+      storedTools = [...BASE, ...SETTINGS];
+      storedHistory = [TURN];
+
+      await setChatFlag({ sessionId: opened, place: foreign, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(clonesMade).toBe(0);
+      expect(snapshotOf(opened)).toMatchObject({ sessionId: opened, turns: [] });
+      expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBeUndefined();
+      expect(storedQuestions.get(`${choiceWrites.scope}:s2`)).toBeUndefined();
+      expect(mcp.enabled.has(opened)).toBe(false);
+
+      await say(opened, { text: 'follow-up', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+      expect(asked).toEqual([]);
+    }
+  );
+
+  it.each(foreignPlaces)(
+    'does not change or move a live chat when set from %s',
+    async (_name, foreign) => {
+      const before = snapshotOf(opened);
+
+      await setChatFlag({ sessionId: opened, place: foreign, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(clonesMade).toBe(0);
+      expect(snapshotOf(opened)).toMatchObject({
+        sessionId: opened,
+        webSearch: before.webSearch,
+      });
+      expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBeUndefined();
+      expect(storedQuestions.get(`${choiceWrites.scope}:s2`)).toBeUndefined();
+    }
+  );
+
+  it.each(foreignPlaces)('does not apply a stored flag retry from %s', async (_name, foreign) => {
+    await releaseChat(opened);
+    storedTools = [];
+    change(opened, { kiloTools: { kind: 'saved', choice: false, application: 'behind' } });
+
+    await retryChatFlag({ sessionId: opened, place: foreign, flag: 'kiloTools' });
+    await settled();
+
+    expect(clonesMade).toBe(0);
+    expect(snapshotOf(opened).kiloTools).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
+    });
+    expect(mcp.enabled.has(opened)).toBe(false);
+  });
+
+  it.each(foreignPlaces)('does not apply a live flag retry from %s', async (_name, foreign) => {
+    change(opened, { kiloTools: { kind: 'saved', choice: false, application: 'behind' } });
+    storedTools = [...BASE, ...SETTINGS];
+    mcp.ensure.mockClear();
+
+    await retryChatFlag({ sessionId: opened, place: foreign, flag: 'kiloTools' });
+    await settled();
+
+    expect(mcp.ensure).not.toHaveBeenCalled();
+    expect(clonesMade).toBe(0);
+    expect(snapshotOf(opened).kiloTools).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
+    });
+  });
+
+  it('does not move a stored chat whose place was lost while the choice was saving', async () => {
+    await releaseChat(opened);
+    storedTools = [...BASE, ...SETTINGS];
+    storedHistory = [TURN];
+
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+    const saving = setChatFlag({
+      sessionId: opened,
+      place,
+      flag: 'webSearch',
+      next: false,
+    });
+    await settled();
+    scopes.forget(opened);
+    gate.resolve(undefined);
+    await saving;
+    await settled();
+
+    expect(clonesMade).toBe(0);
+    expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBe('off');
+    expect(snapshotOf(opened).webSearch).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
+    });
+  });
+});
+
 describe('a tool retry queued behind send startup', () => {
   it('keeps the answering session until its answer settles', async () => {
     const cloneGate = Promise.withResolvers<undefined>();

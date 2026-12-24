@@ -22,6 +22,7 @@ import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
+import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
 
@@ -71,11 +72,22 @@ export function SshKeyImportScreen() {
       if (asset === undefined) {
         return;
       }
-      const text = await new File(asset.uri).text();
-      pemRef.current = text;
-      inputRef.current?.setNativeProps({ text });
-      setHasText(text.trim().length > 0);
-      setState({ kind: 'idle' });
+      const file = new File(asset.uri);
+      try {
+        const text = await file.text();
+        pemRef.current = text;
+        inputRef.current?.setNativeProps({ text });
+        setHasText(text.trim().length > 0);
+        setState({ kind: 'idle' });
+      } catch {
+        setState({ kind: 'failed', message: t('ssh.import.unreadableFile') });
+      } finally {
+        try {
+          file.delete();
+        } catch {
+          registerTempFile(asset.uri);
+        }
+      }
     } catch {
       setState({ kind: 'failed', message: t('ssh.import.unreadableFile') });
     }

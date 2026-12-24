@@ -39,12 +39,13 @@ export type DpopReplayCheck = (
 ) => boolean | Promise<boolean>;
 
 /**
- * Bounded, best-effort per-isolate DPoP `(jkt, jti)` replay cache covering the
- * ±`TOKEN_CLOCK_SKEW_SECONDS` proof validity window. Because Workers run multiple isolates,
+ * Bounded, per-isolate DPoP `(jkt, jti)` replay cache covering the ±`TOKEN_CLOCK_SKEW_SECONDS`
+ * proof validity window. An unexpired entry is never evicted: at capacity the cache refuses new
+ * proofs, because evicting one would accept its replay. Because Workers run multiple isolates,
  * callers requiring deployment-wide single-use guarantees should pass a shared `dpopReplay` store
  * or enforce RFC 9449 §8 server nonces.
  */
-export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
+export function createDpopReplayCache(maxEntries = 50_000): DpopReplayCheck {
   const seen = new Map<string, number>();
   return (jti: string, _iat: number, jkt?: string): boolean => {
     const nowSeconds = Math.floor(Date.now() / 1000);
@@ -55,17 +56,11 @@ export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
       // Delete before re-inserting so Map insertion order stays strictly monotonic with expiry.
       seen.delete(entryKey);
     }
-    if (seen.size >= maxEntries) {
-      for (const [key, exp] of seen) {
-        if (exp > nowSeconds) break;
-        seen.delete(key);
-        if (seen.size < maxEntries) break;
-      }
-      if (seen.size >= maxEntries) {
-        const oldest = seen.keys().next().value;
-        if (oldest !== undefined) seen.delete(oldest);
-      }
+    for (const [key, exp] of seen) {
+      if (exp > nowSeconds) break;
+      seen.delete(key);
     }
+    if (seen.size >= maxEntries) return false;
     // Every accepted proof satisfies |nowSeconds - iat| <= TOKEN_CLOCK_SKEW_SECONDS, so
     // `nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2 + 1` covers the full inclusive ±skew window
     // while keeping Map insertion order strictly monotonic with expiry.

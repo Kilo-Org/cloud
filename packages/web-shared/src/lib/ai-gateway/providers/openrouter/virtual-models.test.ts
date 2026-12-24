@@ -19,7 +19,7 @@ function provider(slug: string): OpenRouterProvider {
     name: slug,
     displayName: slug,
     slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
   };
 }
 
@@ -210,7 +210,7 @@ describe('injectVirtualModels', () => {
           openrouter_required: true,
           is_free: true,
           pricing: { prompt: '0', completion: '0' },
-          data_policy: { training: true, retainsPrompts: true },
+          data_policy: { noTraining: false, zdr: false },
         },
       }),
     ]);

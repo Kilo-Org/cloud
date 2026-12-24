@@ -62,8 +62,8 @@ export function buildModelRoutePolicies(
     const kiloRoutes = offerings.filter(offering => !offering.byokOnly);
     const byokRequired = kiloRoutes.length === 0;
     policies.set(modelId, {
-      trains: byokRequired || kiloRoutes.some(offering => offering.trains),
-      retainsPrompts: byokRequired || kiloRoutes.some(offering => offering.retainsPrompts),
+      noTraining: !byokRequired && kiloRoutes.every(offering => offering.noTraining),
+      zdr: !byokRequired && kiloRoutes.every(offering => offering.zdr),
       safetyRetention: kiloRoutes.some(offering => offering.safetyRetention),
       openRouterRequired: offerings.every(offering => offering.openRouterRequired),
       byokRequired,

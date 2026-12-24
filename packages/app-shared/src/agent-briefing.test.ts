@@ -463,6 +463,52 @@ describe('briefing evidence screening', () => {
     expect(redactBriefingTitle(text)).not.toContain('hunter' + '2');
   });
 
+  it('screens every line of a YAML block value and nothing after it', () => {
+    const text = 'db:\n  password: |-\n    first-line\n\n    second-line\n  host: local';
+    const screened = 'db:\n  [redacted credential]\n  host: local';
+    expect(redactBriefingExcerpt(text)).toBe(screened);
+    expect(redactBriefingExcerptOrDrop(text)).toBe(screened);
+  });
+
+  it('withholds a plain YAML value that continues with an opaque line', () => {
+    const text = 'password: start\n  c2VjcmV0OnZhbHVlOjAxMjM0NTY3ODk=\nhost: local';
+    expect(redactBriefingExcerptOrDrop(text)).toBeUndefined();
+  });
+
+  it('screens PGP and unterminated private key blocks', () => {
+    const dashes = '-'.repeat(5);
+    const label = 'PRIVATE ' + 'KEY';
+    const body = '\nshort-key-line\n';
+    const pgp = `Key: ${dashes}BEGIN PGP ${label} BLOCK${dashes}${body}${dashes}END PGP ${label} BLOCK${dashes} done`;
+    const cut = `Seen ${dashes}BEGIN RSA ${label}${dashes}${body}`;
+    expect(redactBriefingExcerpt(pgp)).not.toContain('short-key-line');
+    expect(redactBriefingExcerpt(pgp)).toContain('done');
+    expect(redactBriefingExcerpt(cut)).toBe('Seen [redacted key]');
+    expect(redactBriefingExcerptOrDrop(`short-key-line\n${dashes}END ${label}${dashes}`)).toBe(
+      undefined
+    );
+  });
+
+  it('screens a credential key of any length', () => {
+    const key = 'password' + '_x'.repeat(200);
+    expect(redactBriefingExcerpt(`${key}=short-value`)).toBe('[redacted credential]');
+    expect(redactBriefingExcerpt('run --password=short-value')).toBe('run --[redacted credential]');
+  });
+
+  it('screens the userinfo of a URI of any scheme and keeps ordinary URLs', () => {
+    const userinfo = ['app', 'hunter,2'].join(':');
+    expect(redactBriefingExcerpt(`Using postgres://${userinfo}@db.test/main`)).toBe(
+      'Using postgres://[redacted]@db.test/main'
+    );
+    const keyed = ['token', 'abc,def'].join(':');
+    expect(redactBriefingExcerpt(`redis://${keyed}@cache.test/0`)).not.toContain('def');
+    const ambiguous = ['app', 'hun/ter'].join(':');
+    expect(redactBriefingExcerptOrDrop(`postgres://${ambiguous}@db.test/main`)).toBeUndefined();
+    for (const url of ['https://unpkg.test/react@18/index.js', 'https://x.test:8080/pkg@1.0']) {
+      expect(redactBriefingExcerptOrDrop(url)).toBe(url);
+    }
+  });
+
   it('screens titles with the excerpt rules and withholds one that screening cannot clear', () => {
     expect(redactBriefingTitle('Captured session')).toBe('Captured session');
     expect(redactBriefingTitle('Deploy ' + 'AWS_SECRET_ACCESS_KEY=' + secretKey)).toBe(

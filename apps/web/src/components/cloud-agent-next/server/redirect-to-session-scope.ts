@@ -7,6 +7,7 @@ import {
 } from '@/routers/cli-sessions-v2-router';
 import { sessionScopeHref } from '@/lib/cloud-agent/session-resume-target';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 
 /**
  * The stream refuses a session outside the chat page's account scope, so a link
@@ -23,11 +24,13 @@ export async function redirectToSessionScope({
   userId,
   organizationId,
   anchorMessageId,
+  resolvedAuth,
 }: {
   sessionId: string;
   userId: string;
   organizationId: string | null;
   anchorMessageId: string | null;
+  resolvedAuth?: GetAuthResponse;
 }): Promise<AuthorizedCliSessionLoader | null> {
   const scope = await loadCliSessionScope(sessionId, userId).catch(() => null);
   if (!scope) return null;
@@ -38,6 +41,7 @@ export async function redirectToSessionScope({
   if (scope.organization_id) {
     const target = await getAuthorizedOrgContext(scope.organization_id, undefined, {
       surface: 'server-component',
+      ...(resolvedAuth !== undefined && { resolvedAuth }),
     });
     if (!target.success) return null;
   }

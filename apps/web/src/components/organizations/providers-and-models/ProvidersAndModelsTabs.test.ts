@@ -64,11 +64,15 @@ const defaultProviders = [
   {
     slug: 'shown-provider',
     displayName: 'Shown provider',
-    dataPolicy: { training: false, retainsPrompts: false },
+    dataPolicy: { noTraining: true, zdr: true },
     models: [{ slug: 'vendor/shown-model', name: 'Shown model', endpoint: {} }],
   },
 ];
-let mockProviders = defaultProviders;
+/** `defaultProviders` as the server sends them to the group policy editor. */
+const storedProviders = [
+  { ...defaultProviders[0], dataPolicy: { training: false, retainsPrompts: false } },
+];
+let mockProviders = storedProviders;
 let mockByokRules: unknown[] | undefined = [];
 let mockPreferredModels: string[] = [];
 let mockCatalogError: Error | null = null;
@@ -179,30 +183,30 @@ const providerRows: ProviderRow[] = [
     providerSlug: 'enable',
     providerDisplayName: 'Enable provider',
     modelCount: 1,
-    trains: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
   },
   {
     providerSlug: 'enabled',
     providerDisplayName: 'Enabled provider',
     modelCount: 1,
-    trains: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
   },
   {
     providerSlug: 'unavailable',
     providerDisplayName: 'Unavailable provider',
     modelCount: 1,
-    trains: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
     unavailableReason: 'Unavailable',
   },
   {
     providerSlug: 'enabled-unavailable',
     providerDisplayName: 'Enabled unavailable provider',
     modelCount: 1,
-    trains: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
     unavailableReason: 'Unavailable',
   },
 ];
@@ -227,7 +231,7 @@ describe('providers and models tabs', () => {
     root = undefined;
     cleanup?.();
     cleanup = undefined;
-    mockProviders = defaultProviders;
+    mockProviders = storedProviders;
     mockByokRules = [];
     mockPreferredModels = [];
     mockCatalogError = null;
@@ -321,8 +325,8 @@ describe('providers and models tabs', () => {
             [
               'vendor/enable',
               {
-                trains: false,
-                retainsPrompts: true,
+                noTraining: true,
+                zdr: false,
                 safetyRetention: true,
                 openRouterRequired: true,
                 byokRequired: false,
@@ -375,7 +379,7 @@ describe('providers and models tabs', () => {
     const model = defaultProviders[0].models[0];
     mockProviders = [
       {
-        ...defaultProviders[0],
+        ...storedProviders[0],
         models: [{ ...model, endpoint: { openrouter_required: true } }],
       },
     ];
@@ -420,7 +424,7 @@ describe('providers and models tabs', () => {
   });
 
   it('matches catalog provider slugs by their canonical form in group policies', () => {
-    mockProviders = [{ ...defaultProviders[0], slug: 'Shown-Provider' }];
+    mockProviders = [{ ...storedProviders[0], slug: 'Shown-Provider' }];
     mockByokRules = [{ includes: ['vendor/'], providers: ['shown-provider'] }];
     const onSave = jest.fn();
     const container = mount(
@@ -451,7 +455,7 @@ describe('providers and models tabs', () => {
     const [row] = buildProviderRows([
       { ...defaultProviders[0], slug: 'virtual', displayName: 'Virtual' },
     ] as never);
-    expect(row).toMatchObject({ trains: true, retainsPrompts: true, safetyRetention: false });
+    expect(row).toMatchObject({ noTraining: false, zdr: false, safetyRetention: false });
   });
 
   it('limits provider protections to enabled models when they are given', () => {
@@ -464,20 +468,20 @@ describe('providers and models tabs', () => {
           {
             ...model,
             slug: 'vendor/contributor:free',
-            endpoint: { data_policy: { training: true, retainsPrompts: true } },
+            endpoint: { data_policy: { noTraining: false, zdr: false } },
           },
         ],
       },
     ] as never;
     const policy = (enabled?: string[]) => {
       const [row] = buildProviderRows(providers, undefined, undefined, enabled && new Set(enabled));
-      return [row.trains, row.retainsPrompts, row.modelCount];
+      return [row.noTraining, row.zdr, row.modelCount];
     };
-    expect(policy()).toEqual([true, true, 2]);
-    expect(policy(['vendor/shown-model'])).toEqual([false, false, 2]);
-    expect(policy(['vendor/shown-model', 'vendor/contributor'])).toEqual([true, true, 2]);
+    expect(policy()).toEqual([false, false, 2]);
+    expect(policy(['vendor/shown-model'])).toEqual([true, true, 2]);
+    expect(policy(['vendor/shown-model', 'vendor/contributor'])).toEqual([false, false, 2]);
     // Nothing enabled is not a protection.
-    expect(policy([])).toEqual([true, true, 2]);
+    expect(policy([])).toEqual([false, false, 2]);
   });
 
   it('offers the OpenRouter requirement filter only where the requirement is shown', () => {
@@ -507,8 +511,8 @@ describe('providers and models tabs', () => {
         [
           'vendor/enable',
           {
-            trains: false,
-            retainsPrompts: false,
+            noTraining: true,
+            zdr: true,
             safetyRetention: false,
             openRouterRequired: false,
             byokRequired: false,
@@ -565,8 +569,8 @@ describe('providers and models tabs', () => {
               [
                 'vendor/enable',
                 {
-                  trains: false,
-                  retainsPrompts: false,
+                  noTraining: true,
+                  zdr: true,
                   safetyRetention: true,
                   openRouterRequired: false,
                   byokRequired: false,
@@ -629,7 +633,7 @@ describe('providers and models tabs', () => {
       createElement(
         ProvidersTab,
         providerProps({
-          filteredProviderRows: [{ ...providerRows[0], headquarters: 'CN', retainsPrompts: true }],
+          filteredProviderRows: [{ ...providerRows[0], headquarters: 'CN', zdr: false }],
         })
       )
     );
@@ -776,12 +780,12 @@ describe('providers and models tabs', () => {
     };
     mockProviders = [
       {
-        ...defaultProviders[0],
+        ...storedProviders[0],
         dataPolicy: { training: true, retainsPrompts: true },
         models: [safetyOnly],
       },
       {
-        ...defaultProviders[0],
+        ...storedProviders[0],
         slug: 'mixed',
         displayName: 'Mixed provider',
         models: [
@@ -794,7 +798,7 @@ describe('providers and models tabs', () => {
         ],
       },
       {
-        ...defaultProviders[0],
+        ...storedProviders[0],
         slug: 'unknown',
         displayName: 'Unknown provider',
         models: [
@@ -857,7 +861,7 @@ describe('providers and models tabs', () => {
     const hiddenModelIds = ['vendor/hidden-one', 'vendor/hidden-two', 'vendor/hidden-three'];
     mockProviders = [
       {
-        ...defaultProviders[0],
+        ...storedProviders[0],
         models: visibleModelIds.map(slug => ({ slug, name: slug, endpoint: {} })),
       },
     ];
@@ -949,7 +953,7 @@ describe('providers and models tabs', () => {
 
   describe('group policy display', () => {
     const catalogProvider = (slug: string, displayName: string, modelNames: string[]) => ({
-      ...defaultProviders[0],
+      ...storedProviders[0],
       slug,
       displayName,
       models: modelNames.map(name => ({ slug: `vendor/${name}`, name, endpoint: {} })),

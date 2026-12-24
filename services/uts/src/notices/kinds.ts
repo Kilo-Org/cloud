@@ -1,10 +1,11 @@
 import {
   UTS_BOT_KEY_FLAGGED_GRACE_DAYS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  type UtsNoticeKind,
+  type UtsNoticeOutOfBandChannel,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { noticeKind } from '../db/tables';
 import { emailHtml } from './email-layout';
 
 /**
@@ -26,8 +27,8 @@ import { emailHtml } from './email-layout';
  * stay on the security page, in the sign-in and credential lists.
  */
 
-export type NoticeKind = (typeof noticeKind.enumValues)[number];
-export type OutOfBandChannel = 'push' | 'email';
+export type NoticeKind = UtsNoticeKind;
+export type OutOfBandChannel = UtsNoticeOutOfBandChannel;
 
 /**
  * The out-of-band channels of each kind, in the order they are tried. The sign-in code stop goes

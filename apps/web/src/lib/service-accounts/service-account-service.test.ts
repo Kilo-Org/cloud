@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
   kilocode_users,
+  organization_memberships,
   organization_service_accounts,
+  organizations,
   uts_account_import_outbox,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -9,11 +11,13 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   createOrganizationServiceAccount,
   deleteOrganizationServiceAccount,
   isServiceAccountUserId,
+  listOrganizationServiceAccounts,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   serviceAccountEmail,
@@ -21,6 +25,7 @@ import {
   ServiceAccountLimitReachedError,
   ServiceAccountNotFoundError,
   setOrganizationServiceAccountStatus,
+  updateOrganizationServiceAccount,
 } from './service-account-service';
 
 it('creates a service account with both email fields populated before backfill', async () => {
@@ -40,6 +45,99 @@ it('creates a service account with both email fields populated before backfill',
     normalized_email: serviceAccountEmail(account.id),
     email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
   });
+});
+
+it('keeps the service account name and backing user display name synchronized on create and update', async () => {
+  const owner = await insertTestUser();
+  const org = await createTestOrganization('Service account names', owner.id, 0);
+  const created = await createOrganizationServiceAccount({
+    organizationId: org.id,
+    name: 'Initial Name',
+    createdByUserId: owner.id,
+  });
+
+  const [createdUser] = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, created.kilo_user_id));
+  expect(createdUser?.google_user_name).toBe('Initial Name');
+
+  const updated = await updateOrganizationServiceAccount({
+    organizationId: org.id,
+    serviceAccountId: created.id,
+    name: '  Renamed Name  ',
+  });
+  const [updatedUser] = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, created.kilo_user_id));
+
+  expect(updated.name).toBe('Renamed Name');
+  expect(updatedUser?.google_user_name).toBe('Renamed Name');
+});
+
+it('tears down live service accounts and rejects later operations after organization soft-delete', async () => {
+  const owner = await insertTestUser();
+  const org = await createTestOrganization('Service account org delete', owner.id, 0);
+  const account = await createOrganizationServiceAccount({
+    organizationId: org.id,
+    name: 'Org Delete Bot',
+    createdByUserId: owner.id,
+  });
+  const [beforeUser] = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, account.kilo_user_id));
+
+  await markOrganizationAsDeleted(org.id);
+
+  const [accountRow] = await db
+    .select()
+    .from(organization_service_accounts)
+    .where(eq(organization_service_accounts.id, account.id));
+  expect(accountRow?.deleted_at).not.toBeNull();
+  expect(accountRow?.status).toBe('suspended');
+
+  const [user] = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, account.kilo_user_id));
+  expect(user?.api_token_pepper).not.toBe(beforeUser?.api_token_pepper);
+  expect(user?.blocked_at).not.toBeNull();
+  expect(user?.blocked_reason).toBe('service-account-deleted');
+
+  const memberships = await db
+    .select()
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, org.id),
+        eq(organization_memberships.kilo_user_id, account.kilo_user_id)
+      )
+    );
+  expect(memberships).toEqual([]);
+
+  await expect(listOrganizationServiceAccounts(org.id)).resolves.toEqual([]);
+  await expect(
+    updateOrganizationServiceAccount({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      name: 'After Delete',
+    })
+  ).rejects.toBeInstanceOf(ServiceAccountNotFoundError);
+  await expect(
+    setOrganizationServiceAccountStatus({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      status: 'active',
+    })
+  ).rejects.toBeInstanceOf(ServiceAccountNotFoundError);
+  await expect(
+    deleteOrganizationServiceAccount({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+    })
+  ).rejects.toBeInstanceOf(ServiceAccountNotFoundError);
 });
 
 describe('service-account-service identity helpers', () => {
@@ -126,6 +224,36 @@ describe('service-account-service identity helpers', () => {
         .where(eq(uts_web_authority_versions.subject, account.kilo_user_id));
     }
   });
+});
+
+it('does not list or mutate service accounts for an organization soft-deleted outside teardown', async () => {
+  const owner = await insertTestUser();
+  const org = await createTestOrganization('Service account deleted org', owner.id, 0);
+  const account = await createOrganizationServiceAccount({
+    organizationId: org.id,
+    name: 'Live Org Bot',
+    createdByUserId: owner.id,
+  });
+  await db
+    .update(organizations)
+    .set({ deleted_at: new Date().toISOString() })
+    .where(eq(organizations.id, org.id));
+
+  await expect(listOrganizationServiceAccounts(org.id)).resolves.toEqual([]);
+  await expect(
+    updateOrganizationServiceAccount({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      name: 'Renamed',
+    })
+  ).rejects.toBeInstanceOf(ServiceAccountNotFoundError);
+  await expect(
+    setOrganizationServiceAccountStatus({
+      organizationId: org.id,
+      serviceAccountId: account.id,
+      status: 'suspended',
+    })
+  ).rejects.toBeInstanceOf(ServiceAccountNotFoundError);
 });
 
 describe('service-account creation idempotency', () => {

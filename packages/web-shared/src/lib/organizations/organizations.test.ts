@@ -6,6 +6,7 @@ import {
   cli_sessions_v2,
   kiloclaw_instances,
   organizations,
+  organization_service_accounts,
   organization_sso_domains,
   external_side_effect_outbox,
   organization_audit_logs,
@@ -24,7 +25,12 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, and, asc, inArray } from 'drizzle-orm';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
+import {
+  AUTHORITY_HOLD_CHUNK_SIZE,
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  serviceAccountEmail,
+  serviceAccountUserId,
+} from '@kilocode/uts-contracts';
 import {
   getUserOrganizationsWithSeats,
   getProfileOrganizations,
@@ -215,6 +221,129 @@ describe('Organizations', () => {
         personal: true,
         [organization.id]: false,
       });
+    });
+
+    test('tears down live service accounts and skips already soft-deleted ones idempotently', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Deleted service accounts', owner.id);
+
+      const liveAccountId = randomUUID();
+      const liveUserId = serviceAccountUserId(liveAccountId);
+      const initialPepper = 'live-service-account-pepper';
+      await insertTestUser({
+        id: liveUserId,
+        google_user_email: serviceAccountEmail(liveAccountId),
+        normalized_email: serviceAccountEmail(liveAccountId),
+        email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+        is_bot: true,
+        google_user_name: 'Live Bot',
+        api_token_pepper: initialPepper,
+        stripe_customer_id: `bot_stripe_${liveUserId}`,
+      });
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: liveUserId,
+        role: 'member',
+      });
+      await db.insert(organization_service_accounts).values({
+        id: liveAccountId,
+        organization_id: organization.id,
+        kilo_user_id: liveUserId,
+        name: 'Live Bot',
+        status: 'active',
+        created_by_user_id: owner.id,
+      });
+
+      const deletedAccountId = randomUUID();
+      const deletedUserId = serviceAccountUserId(deletedAccountId);
+      await insertTestUser({
+        id: deletedUserId,
+        google_user_email: serviceAccountEmail(deletedAccountId),
+        normalized_email: serviceAccountEmail(deletedAccountId),
+        email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+        is_bot: true,
+        google_user_name: 'Already Deleted Bot',
+        api_token_pepper: 'already-deleted-pepper',
+        stripe_customer_id: `bot_stripe_${deletedUserId}`,
+      });
+      await db.insert(organization_service_accounts).values({
+        id: deletedAccountId,
+        organization_id: organization.id,
+        kilo_user_id: deletedUserId,
+        name: 'Already Deleted Bot',
+        status: 'suspended',
+        created_by_user_id: owner.id,
+        deleted_at: new Date(Date.now() - 60_000).toISOString(),
+      });
+
+      try {
+        await markOrganizationAsDeleted(organization.id);
+
+        const [liveAccount] = await db
+          .select()
+          .from(organization_service_accounts)
+          .where(eq(organization_service_accounts.id, liveAccountId));
+        expect(liveAccount?.deleted_at).not.toBeNull();
+        expect(liveAccount?.status).toBe('suspended');
+
+        const [liveUser] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, liveUserId));
+        expect(liveUser?.api_token_pepper).not.toBe(initialPepper);
+        expect(liveUser?.blocked_at).not.toBeNull();
+        expect(liveUser?.blocked_reason).toBe('service-account-deleted');
+
+        expect(
+          await db
+            .select()
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, liveUserId))
+        ).toEqual([]);
+
+        const liveEvents = await db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, liveUserId));
+        expect(liveEvents.map(event => event.kind).sort()).toEqual([
+          'membership-removed',
+          'revoke',
+        ]);
+
+        const [deletedUser] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, deletedUserId));
+        expect(deletedUser?.api_token_pepper).toBe('already-deleted-pepper');
+        expect(deletedUser?.blocked_at).toBeNull();
+        expect(
+          await db
+            .select()
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, deletedUserId))
+        ).toEqual([]);
+
+        await markOrganizationAsDeleted(organization.id);
+
+        const [liveUserAfterRepeat] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, liveUserId));
+        expect(liveUserAfterRepeat?.api_token_pepper).toBe(liveUser?.api_token_pepper);
+        expect(
+          await db
+            .select()
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, liveUserId))
+        ).toHaveLength(2);
+      } finally {
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, [liveUserId, deletedUserId]));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, [liveUserId, deletedUserId]));
+      }
     });
   });
 

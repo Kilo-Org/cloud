@@ -49,7 +49,7 @@ const state = vi.hoisted(() => ({
     lastConnectedAt: null,
   } satisfies SshHost,
 }));
-vi.mock('@/i18n', () => ({ i18n: { t: () => 'Unlock' } }));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
 vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('../id', () => ({ newId: vi.fn(() => crypto.randomUUID()) }));
@@ -203,6 +203,10 @@ it('consults the foreground key gate on every automatic attempt before sending a
   state.access.mockResolvedValue(false);
   await attempt(entry);
   expect(state.access).toHaveBeenCalledTimes(2);
+  expect(state.access.mock.calls.map(call => call[0])).toEqual([
+    'ssh.session.keyPrompt',
+    'ssh.session.keyPrompt',
+  ]);
   expect(state.connect).toHaveBeenCalledTimes(1);
   expect(sessionById('app')?.phase).toEqual({
     kind: 'closed',
@@ -231,13 +235,13 @@ it('gives only the target its app row id while keeping hop connections anonymous
   expect(entry.nativeSessionId).toBe('target');
 });
 
-it.each(['typed-password', 'saved-password', 'keyboard-interactive'])(
+it.each(['typed-password', 'keyboard-interactive'])(
   'reconnects %s in the background without waiting for an unlock',
   async authentication => {
     const host: SshHost = {
       ...state.host,
       authMethod: authentication === 'keyboard-interactive' ? 'keyboard_interactive' : 'password',
-      password: authentication === 'saved-password' ? 'saved' : null,
+      password: null,
     };
     state.getHost.mockReturnValue(host);
     if (authentication === 'typed-password') {
@@ -252,6 +256,123 @@ it.each(['typed-password', 'saved-password', 'keyboard-interactive'])(
     expect(sessionById('app')?.phase.kind).toBe('connected');
   }
 );
+
+it('reconnects a typed password override of a saved password in the background', async () => {
+  const host: SshHost = { ...state.host, authMethod: 'password', password: 'saved' };
+  state.getHost.mockReturnValue(host);
+  entry.passwords.set(host.id, 'typed');
+  patchSession('app', { phase: { kind: 'reconnecting', attempt: 1, reason: 'disconnected' } });
+  state.app.currentState = 'background';
+  await attempt(entry);
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({ auth: { type: 'password', password: 'typed' } })
+  );
+  expect(state.access).not.toHaveBeenCalled();
+  expect(state.app.addEventListener).not.toHaveBeenCalled();
+});
+
+it('waits for foreground and the device gate before reconnecting a saved password', async () => {
+  const host: SshHost = { ...state.host, authMethod: 'password', password: 'saved' };
+  state.getHost.mockReturnValue(host);
+  patchSession('app', { phase: { kind: 'reconnecting', attempt: 1, reason: 'disconnected' } });
+  state.app.currentState = 'background';
+  const reconnect = attempt(entry);
+  await vi.waitFor(() => {
+    expect(state.app.addEventListener).toHaveBeenCalledOnce();
+  });
+  expect(state.access).not.toHaveBeenCalled();
+  expect(state.connect).not.toHaveBeenCalled();
+  state.app.currentState = 'active';
+  state.app.addEventListener.mock.calls[0]?.[1]('active');
+  await reconnect;
+  expect(state.access).toHaveBeenCalledOnce();
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({ auth: { type: 'password', password: 'saved' } })
+  );
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+});
+
+it('refuses a saved password when the device gate denies access', async () => {
+  const host: SshHost = { ...state.host, authMethod: 'password', password: 'saved' };
+  state.getHost.mockReturnValue(host);
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  state.access.mockResolvedValue(false);
+  await attempt(entry);
+  expect(state.access).toHaveBeenCalledOnce();
+  expect(state.connect).not.toHaveBeenCalled();
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'AuthCancelled',
+    retryable: false,
+  });
+});
+
+it('sends a saved password when the device gate grants access', async () => {
+  const host: SshHost = { ...state.host, authMethod: 'password', password: 'saved' };
+  state.getHost.mockReturnValue(host);
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  await attempt(entry);
+  expect(state.access).toHaveBeenCalledOnce();
+  expect(state.access.mock.calls[0]?.[0]).toBe('ssh.storage.lockedTitle');
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({ auth: { type: 'password', password: 'saved' } })
+  );
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+});
+
+it('waits for foreground when a password target has a saved-password jump host', async () => {
+  const target: SshHost = {
+    ...state.host,
+    authMethod: 'password',
+    password: null,
+    jumpHostId: 'jump',
+  };
+  const jump: SshHost = { ...state.host, id: 'jump', authMethod: 'password', password: 'saved' };
+  state.getHost.mockImplementation((_db, id) => (id === 'jump' ? jump : target));
+  entry.passwords.set(target.id, 'typed');
+  state.connect.mockResolvedValue('hop');
+  state.connectVia.mockResolvedValue('target');
+  patchSession('app', { phase: { kind: 'reconnecting', attempt: 1, reason: 'disconnected' } });
+  state.app.currentState = 'background';
+  const reconnect = attempt(entry);
+  await vi.waitFor(() => {
+    expect(state.app.addEventListener).toHaveBeenCalledOnce();
+  });
+  expect(state.connect).not.toHaveBeenCalled();
+  state.app.currentState = 'active';
+  state.app.addEventListener.mock.calls[0]?.[1]('active');
+  await reconnect;
+  expect(state.access).toHaveBeenCalledOnce();
+  expect(state.connect).toHaveBeenCalledOnce();
+  expect(state.connectVia).toHaveBeenCalledOnce();
+});
+
+it('halts a saved-password attempt when sign-out occurs while awaiting the device gate', async () => {
+  const host: SshHost = { ...state.host, authMethod: 'password', password: 'saved' };
+  state.getHost.mockReturnValue(host);
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  const accessGate = Promise.withResolvers<boolean>();
+  state.access.mockReturnValueOnce(accessGate.promise);
+  const pending = attempt(entry);
+  await vi.waitFor(() => {
+    expect(state.access).toHaveBeenCalledOnce();
+  });
+  setSignOutActive(true);
+  accessGate.resolve(true);
+  queueMicrotask(() => {
+    setSignOutActive(false);
+  });
+  await pending;
+  expect(state.connect).not.toHaveBeenCalled();
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'disconnected',
+    retryable: true,
+  });
+});
 
 it('waits for foreground when a password target has a key-authenticated jump host', async () => {
   const target: SshHost = {
@@ -273,7 +394,7 @@ it('waits for foreground when a password target has a key-authenticated jump hos
   state.app.currentState = 'active';
   state.app.addEventListener.mock.calls[0]?.[1]('active');
   await reconnect;
-  expect(state.access).toHaveBeenCalledOnce();
+  expect(state.access).toHaveBeenCalledTimes(2);
   expect(state.connectVia).toHaveBeenCalledOnce();
 });
 

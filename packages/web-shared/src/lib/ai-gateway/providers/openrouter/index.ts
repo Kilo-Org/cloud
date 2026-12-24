@@ -858,6 +858,8 @@ export async function getEnhancedOpenRouterModels({
    * final serialization boundary pass `false` to avoid doing it twice. */
   includeEnkrypt?: boolean;
 }): Promise<OpenRouterModelsResponse> {
+  const enkryptPromise = includeEnkrypt ? getEnkryptBenchmarks({ fromDb }) : undefined;
+  void enkryptPromise?.catch(() => undefined);
   const [rawResponse, inputs] = await Promise.all([
     getRawOpenRouterModels(),
     loadModelListInputs(),
@@ -895,8 +897,8 @@ export async function getEnhancedOpenRouterModels({
     });
   }
   const models = await modelsPromise;
-  if (!includeEnkrypt) return reusableModelsResponse(models);
-  const snapshot = await getEnkryptBenchmarks({ fromDb });
+  if (enkryptPromise === undefined) return reusableModelsResponse(models);
+  const snapshot = await enkryptPromise;
   return { data: publishEnkryptModels(models, snapshot) };
 }
 

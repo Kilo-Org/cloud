@@ -55,6 +55,16 @@ import {
   type OrganizationPolicySubject,
 } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 
+function mergeConnectionTaggedModels<T>(base: T[], chatGptTagged: T[], claudeTagged: T[]): T[] {
+  if (chatGptTagged === base) return claudeTagged;
+  if (claudeTagged === base) return chatGptTagged;
+  const merged = new Array<T>(base.length);
+  for (let i = 0; i < base.length; i++) {
+    merged[i] = claudeTagged[i] !== base[i] ? claudeTagged[i] : chatGptTagged[i];
+  }
+  return merged;
+}
+
 /**
  * The ChatGPT connection whose models the list marks BYOK-available. A
  * shared-services run is served only from the organization's shared-services
@@ -103,6 +113,12 @@ export async function getAvailableModelsForOrganization(
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
   const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
+  let enterprise: Promise<boolean> | undefined;
+  const isNonTrialEnterprise = () =>
+    (enterprise ??=
+      organization.plan === 'enterprise'
+        ? isNonTrialEnterpriseOrganization(organization.id, readDb)
+        : Promise.resolve(false));
 
   // `getEnabledByokProviders` reads the replica on purpose even when the caller
   // injects `fromDb`, so the returned catalog mixes connections: in the web app,
@@ -113,10 +129,11 @@ export async function getAvailableModelsForOrganization(
   // the primary for list data alone.
   // The policy context above is the authorization gate, so no private
   // eligibility read starts before it succeeds. Once authorized, both
-  // connection eligibility reads run in this same group as the catalog and
-  // BYOK loads: they overlap that work, and the group observes every
-  // rejection immediately instead of leaving one unhandled behind a slower
-  // branch. Tagging still applies to the composed list below, ChatGPT first.
+  // connection eligibility reads and the enterprise lookup run in this same
+  // group as the catalog and BYOK loads: they overlap that work, and the group
+  // observes every rejection immediately instead of leaving one unhandled
+  // behind a slower branch. Both connection tagging passes run concurrently on
+  // the composed list below and merge their badges.
   const [
     responseData,
     { byokKeys, directByokCatalogServing, directByokModels },
@@ -141,6 +158,7 @@ export async function getAvailableModelsForOrganization(
     ),
     chatGptOwner ? prepareOpenAiChatGptByokEligibility(chatGptOwner) : Promise.resolve(null),
     prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
+    isNonTrialEnterprise(),
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
@@ -172,18 +190,15 @@ export async function getAvailableModelsForOrganization(
   availableModels.push(...directByokModels);
   availableModels.push(...customLlms);
 
-  if (chatGptEligibility?.kind === 'active') {
-    availableModels = await chatGptEligibility.tagModels(availableModels);
-  }
-  if (claudeEligibility.kind === 'active') {
-    availableModels = await claudeEligibility.tagModels(availableModels);
-  }
-  let enterprise: Promise<boolean> | undefined;
-  const isNonTrialEnterprise = () =>
-    (enterprise ??=
-      organization.plan === 'enterprise'
-        ? isNonTrialEnterpriseOrganization(organization.id, readDb)
-        : Promise.resolve(false));
+  const [withChatGpt, withClaude] = await Promise.all([
+    chatGptEligibility?.kind === 'active'
+      ? chatGptEligibility.tagModels(availableModels)
+      : Promise.resolve(availableModels),
+    claudeEligibility.kind === 'active'
+      ? claudeEligibility.tagModels(availableModels)
+      : Promise.resolve(availableModels),
+  ]);
+  availableModels = mergeConnectionTaggedModels(availableModels, withChatGpt, withClaude);
   availableModels = await withoutUnservableByokOnlyModels(availableModels, {
     allowedProvidersByModel,
     isNonTrialEnterprise,

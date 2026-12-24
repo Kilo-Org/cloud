@@ -16,6 +16,7 @@ import {
   enkryptSnapshotRevision,
   getEnkryptBenchmarks,
   publishEnkryptModels,
+  type EnkryptBenchmarks,
 } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import {
   catalogJsonResponse,
@@ -31,9 +32,10 @@ async function modelResponse(
   response: OpenRouterModelsResponse,
   cacheScope: CatalogCacheScope,
   fromDb: ModelStatsLoadClient,
-  revisionParts?: readonly unknown[]
+  revisionParts?: readonly unknown[],
+  enkryptPromise?: Promise<EnkryptBenchmarks>
 ) {
-  const snapshot = await getEnkryptBenchmarks({ fromDb });
+  const snapshot = await (enkryptPromise ?? getEnkryptBenchmarks({ fromDb }));
   // A caller that does not pass the stable input snapshots gets the response
   // itself as its revision, never an empty list that would collide.
   const stableParts = revisionParts && revisionParts.length > 0 ? revisionParts : [response];
@@ -73,9 +75,11 @@ export async function getPersonalModelList(params: {
   fromDb?: ModelStatsLoadClient;
   endpoint?: string;
 }): Promise<OpenRouterModelsResponse> {
+  const enkryptPromise = getEnkryptBenchmarks({ fromDb: params.fromDb ?? readDb });
+  void enkryptPromise.catch(() => undefined);
   const prepared = await preparePersonalModelList(params);
   if (prepared.kind === 'passthrough') return prepared.response;
-  const snapshot = await getEnkryptBenchmarks({ fromDb: params.fromDb ?? readDb });
+  const snapshot = await enkryptPromise;
   return { data: publishEnkryptModels(prepared.models, snapshot) };
 }
 
@@ -98,6 +102,8 @@ export async function handleModelsRequest(
         }
       : await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
   if (auth?.authFailedResponse) return withoutHeadBody(request, auth.authFailedResponse);
+  const enkryptPromise = getEnkryptBenchmarks({ fromDb: readDb });
+  void enkryptPromise.catch(() => undefined);
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {
@@ -111,7 +117,9 @@ export async function handleModelsRequest(
           organizationBot: bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined,
         }),
         'perCaller',
-        readDb
+        readDb,
+        undefined,
+        enkryptPromise
       );
     }
 
@@ -148,7 +156,8 @@ export async function handleModelsRequest(
         },
         publicScope,
         readDb,
-        [data.data, ...revisionParts]
+        [data.data, ...revisionParts],
+        enkryptPromise
       );
     }
 
@@ -161,7 +170,7 @@ export async function handleModelsRequest(
     if (prepared.kind === 'passthrough') {
       return catalogJsonResponse(request, prepared.response, { cacheScope: 'perCaller' });
     }
-    const snapshot = await getEnkryptBenchmarks({ fromDb: readDb });
+    const snapshot = await enkryptPromise;
     if (prepared.kind === 'unpersonalized') {
       const revisionKey = catalogRevisionKey(
         'openrouter/models:personal-base',

@@ -5,7 +5,7 @@ import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { invalidateCatalogResponseCache } from './catalog-cache-headers';
-import { handleModelsRequest } from './models';
+import { getPersonalModelList, handleModelsRequest } from './models';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
@@ -728,6 +728,87 @@ describe('GET /api/openrouter/models', () => {
 
     catalog.resolve({ data: [makeModel('public/model')] });
     await expect(pending).resolves.toMatchObject({ status: 200 });
+  });
+
+  test('starts the personal Enkrypt snapshot before the catalog read resolves', async () => {
+    const catalog = Promise.withResolvers<{ data: OpenRouterCatalogModel[] }>();
+    mockedGetEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(model => ({ ...model, hasUserByokAvailable: false as const }))
+    );
+
+    const pending = getPersonalModelList({ user: { id: 'user-id' }, countryCode: null });
+
+    for (let i = 0; i < 20 && mockedGetEnhancedOpenRouterModels.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    expect(mockedGetEnkryptBenchmarks).toHaveBeenCalledTimes(1);
+
+    catalog.resolve({ data: [makeModel('public/model')] });
+    await expect(pending).resolves.toMatchObject({ data: expect.any(Array) });
+  });
+
+  test.each(['public', 'personal', 'organization'] as const)(
+    'starts the Enkrypt snapshot before the %s catalog read resolves',
+    async kind => {
+      const catalog = Promise.withResolvers<{ data: OpenRouterCatalogModel[] }>();
+      const catalogStarted = Promise.withResolvers<void>();
+      if (kind === 'organization') {
+        mockedGetUserFromAuth.mockResolvedValue({
+          user: { id: 'user-id' },
+          organizationId: 'org-1',
+          authFailedResponse: null,
+        } as never);
+        mockedGetAvailableModelsForOrganization.mockImplementationOnce(() => {
+          catalogStarted.resolve();
+          return catalog.promise as never;
+        });
+      } else {
+        if (kind === 'personal') {
+          mockedGetUserFromAuth.mockResolvedValue({
+            user: { id: 'user-id' },
+            organizationId: null,
+            authFailedResponse: null,
+          } as never);
+          mockedAddUserByokAvailability.mockImplementation(
+            async (models: OpenRouterCatalogModel[]) =>
+              models.map(model => ({ ...model, hasUserByokAvailable: false as const }))
+          );
+        }
+        mockedGetEnhancedOpenRouterModels.mockImplementationOnce(() => {
+          catalogStarted.resolve();
+          return catalog.promise;
+        });
+      }
+
+      const pending = handleModelsRequest(request());
+      await catalogStarted.promise;
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(mockedGetEnkryptBenchmarks).toHaveBeenCalledTimes(1);
+
+      catalog.resolve({ data: [makeModel('public/model')] });
+      await expect(pending).resolves.toMatchObject({ status: 200 });
+    }
+  );
+
+  test('returns the passthrough catalog after the Enkrypt snapshot fails later', async () => {
+    const passthrough = { data: { unexpected: true } };
+    const enkrypt = Promise.withResolvers<null>();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue(passthrough as never);
+    mockedGetEnkryptBenchmarks.mockImplementationOnce(() => enkrypt.promise);
+
+    const response = await handleModelsRequest(request());
+    enkrypt.reject(new Error('snapshot unavailable'));
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(passthrough);
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
   });
 
   test('starts the personal direct BYOK helpers as soon as keys settle, without waiting on custom routers', async () => {

@@ -64,9 +64,15 @@ import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gate
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
   getByokOnlyProviders: jest.fn(async () => []),
+}));
+
+jest.mock('@kilocode/web-shared/lib/model-stats/enkrypt', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/model-stats/enkrypt'),
+  getEnkryptBenchmarks: jest.fn(async () => null),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
@@ -140,6 +146,11 @@ jest.mock(
     ),
   })
 );
+
+const { getEnkryptBenchmarks } = jest.requireMock<typeof Enkrypt>(
+  '@kilocode/web-shared/lib/model-stats/enkrypt'
+);
+const mockedGetEnkryptBenchmarks = jest.mocked(getEnkryptBenchmarks);
 
 const originalFetch = global.fetch;
 
@@ -381,6 +392,33 @@ describe('auto models', () => {
 
     response.resolve(createMockResponse({ jsonData: cataloguePayload([buildModel()]) }));
     await expect(pending).resolves.toMatchObject({ data: expect.any(Array) });
+  });
+
+  it('starts the Enkrypt snapshot while the raw catalog fetch is still pending', async () => {
+    const response = Promise.withResolvers<Response>();
+    global.fetch = jest.fn(() => response.promise) as unknown as typeof fetch;
+    mockedGetEnkryptBenchmarks.mockClear();
+
+    const pending = getEnhancedOpenRouterModels({ countryCode: null });
+
+    for (let i = 0; i < 20 && jest.mocked(global.fetch).mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    expect(mockedGetEnkryptBenchmarks).toHaveBeenCalledTimes(1);
+
+    response.resolve(createMockResponse({ jsonData: cataloguePayload([buildModel()]) }));
+    await expect(pending).resolves.toMatchObject({ data: expect.any(Array) });
+  });
+
+  it('skips the Enkrypt snapshot when the caller folds it in at its own boundary', async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve(createMockResponse({ jsonData: cataloguePayload([buildModel()]) }))
+    ) as unknown as typeof fetch;
+    mockedGetEnkryptBenchmarks.mockClear();
+
+    await getEnhancedOpenRouterModels({ countryCode: null, includeEnkrypt: false });
+
+    expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
   });
 
   it.each([undefined, { name: 'Current model', slug: 'vendor/current' }])(

@@ -814,8 +814,49 @@ describe('organization model producer publication', () => {
 
     expect(mockPrepareChatGpt).not.toHaveBeenCalled();
     expect(mockPrepareClaude).not.toHaveBeenCalled();
+    expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
     expect(mockTagChatGpt).not.toHaveBeenCalled();
     expect(mockTagClaude).not.toHaveBeenCalled();
+  });
+
+  it('starts the enterprise subscription lookup while the catalog fetch is pending', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const catalog = Promise.withResolvers<typeof mockCatalog>();
+    const enterprise = Promise.withResolvers<boolean>();
+    getEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+    mockIsNonTrialEnterprise.mockImplementationOnce(() => enterprise.promise);
+
+    let response: Promise<OpenRouterModelsResponse> | undefined;
+    let startedBeforeCatalog = false;
+    try {
+      response = resultFor();
+      for (
+        let i = 0;
+        i < 50 &&
+        (mockIsNonTrialEnterprise.mock.calls.length === 0 ||
+          getEnhancedOpenRouterModels.mock.calls.length === 0);
+        i++
+      ) {
+        await Promise.resolve();
+      }
+      startedBeforeCatalog = mockIsNonTrialEnterprise.mock.calls.length === 1;
+    } finally {
+      catalog.resolve(mockCatalog);
+      enterprise.resolve(false);
+    }
+    if (response === undefined) throw new Error('Expected the catalog request to have started');
+    const result = await response;
+
+    expect(startedBeforeCatalog).toBe(true);
+    expect(mockIsNonTrialEnterprise).toHaveBeenCalledWith('fixture-org', expect.anything());
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'provider/training',
+      'morph-byok/private',
+      'kilo-internal/private',
+    ]);
   });
 
   it('does not prepare ChatGPT eligibility without an owner but still prepares Claude', async () => {
@@ -970,26 +1011,41 @@ describe('organization model producer publication', () => {
     expect(mockTagClaude).toHaveBeenLastCalledWith(owner, expect.any(Array));
   });
 
-  it('tags Claude billing models on the list the ChatGPT tagger returned', async () => {
-    const tagIds = (ids: string[]) => async (_owner: unknown, models: OpenRouterCatalogModel[]) =>
-      models.map(model =>
+  it('runs both connection tagging passes concurrently and merges their badges', async () => {
+    const chatGpt = Promise.withResolvers<OpenRouterCatalogModel[]>();
+    const claude = Promise.withResolvers<OpenRouterCatalogModel[]>();
+    const bases: OpenRouterCatalogModel[][] = [];
+    mockTagChatGpt.mockImplementation(async (_owner, models: OpenRouterCatalogModel[]) => {
+      bases.push(models);
+      return chatGpt.promise;
+    });
+    mockTagClaude.mockImplementation(async (_owner, models: OpenRouterCatalogModel[]) => {
+      bases.push(models);
+      return claude.promise;
+    });
+
+    const pending = resultFor();
+    for (
+      let i = 0;
+      i < 50 && (mockTagChatGpt.mock.calls.length === 0 || mockTagClaude.mock.calls.length === 0);
+      i++
+    ) {
+      await Promise.resolve();
+    }
+    expect(mockTagChatGpt).toHaveBeenCalledTimes(1);
+    expect(mockTagClaude).toHaveBeenCalledTimes(1);
+    expect(bases[1]).toBe(bases[0]);
+    const base = bases[0];
+    if (base === undefined) throw new Error('Expected the composed base catalog');
+    const tagIds = (ids: string[]) =>
+      base.map(model =>
         ids.includes(model.id) ? { ...model, hasUserByokAvailable: true, isFree: false } : model
       );
-    const chatGptResults: OpenRouterCatalogModel[][] = [];
-    mockTagChatGpt.mockImplementation(async (owner, models: OpenRouterCatalogModel[]) => {
-      const tagged = await tagIds(['provider/training'])(owner, models);
-      chatGptResults.push(tagged);
-      return tagged;
-    });
-    mockTagClaude.mockImplementation(async (owner, models: OpenRouterCatalogModel[]) =>
-      tagIds(['morph-byok/private'])(owner, models)
-    );
+    chatGpt.resolve(tagIds(['provider/training']));
+    claude.resolve(tagIds(['morph-byok/private']));
 
-    const result = await resultFor();
+    const result = await pending;
 
-    expect(chatGptResults).toHaveLength(1);
-    expect(mockTagClaude).toHaveBeenCalledTimes(1);
-    expect(mockTagClaude.mock.calls[0][1]).toBe(chatGptResults[0]);
     for (const id of ['provider/training', 'morph-byok/private']) {
       expect(result.data.find(model => model.id === id)).toMatchObject({
         hasUserByokAvailable: true,
@@ -1341,13 +1397,13 @@ describe('organization model producer publication', () => {
       });
     });
 
-    it('looks up the enterprise subscription only when asked', async () => {
+    it('starts the enterprise lookup with the catalog reads and reuses it', async () => {
       await resultFor();
-      expect(mockIsNonTrialEnterprise).not.toHaveBeenCalled();
+      expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
 
       const { isNonTrialEnterprise } = mockKiloRouteIneligibleCandidates.mock.calls[0][0];
-      await isNonTrialEnterprise();
-      await isNonTrialEnterprise();
+      await expect(isNonTrialEnterprise()).resolves.toBe(false);
+      await expect(isNonTrialEnterprise()).resolves.toBe(false);
       expect(mockIsNonTrialEnterprise).toHaveBeenCalledTimes(1);
       expect(mockIsNonTrialEnterprise).toHaveBeenCalledWith('fixture-org', expect.anything());
     });

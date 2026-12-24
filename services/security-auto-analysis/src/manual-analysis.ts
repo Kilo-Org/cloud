@@ -11,8 +11,10 @@ import {
   security_audit_log,
   security_analysis_owner_state,
   security_findings,
+  type SecurityAgentCommand,
 } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
+import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -635,6 +637,75 @@ function manualAnalysisCommandTerminalState(result: {
   }
 }
 
+async function resolveAuthoritativeManualAnalysisCommand(
+  db: WorkerDb,
+  persisted: SecurityAgentCommand,
+  message: ManualAnalysisStartCommand
+): Promise<ManualAnalysisStartCommand | null> {
+  if (persisted.command_type !== 'start_analysis') return null;
+  if (typeof persisted.finding_id !== 'string' || persisted.finding_id.length === 0) return null;
+  if (persisted.finding_id !== message.findingId) return null;
+
+  const persistedMetadataActor =
+    typeof persisted.result_metadata?.actorUserId === 'string' &&
+    persisted.result_metadata.actorUserId.length > 0
+      ? persisted.result_metadata.actorUserId
+      : null;
+
+  let persistedOwner: ManualAnalysisStartCommand['owner'];
+  let persistedActorUserId: string;
+  if (persisted.owned_by_organization_id && !persisted.owned_by_user_id) {
+    if (
+      message.owner.organizationId !== persisted.owned_by_organization_id ||
+      message.owner.userId !== undefined
+    ) {
+      return null;
+    }
+    if (persistedMetadataActor !== null) {
+      if (persistedMetadataActor !== message.actorUserId) return null;
+      persistedActorUserId = persistedMetadataActor;
+    } else {
+      // Pre-deploy in-flight org commands persisted no result_metadata.actorUserId:
+      // verify effective organization membership (any role, including parent-org inheritance)
+      // matching organizationMemberMutationProcedure, which enforces no role filter.
+      const effectiveRole = await findEffectiveOrganizationMemberRole(db, {
+        kiloUserId: message.actorUserId,
+        organizationId: persisted.owned_by_organization_id,
+      });
+      if (effectiveRole === null) {
+        return null;
+      }
+      persistedActorUserId = message.actorUserId;
+    }
+    persistedOwner = { organizationId: persisted.owned_by_organization_id };
+  } else if (persisted.owned_by_user_id && !persisted.owned_by_organization_id) {
+    if (
+      message.owner.userId !== persisted.owned_by_user_id ||
+      message.owner.organizationId !== undefined
+    ) {
+      return null;
+    }
+    if (persistedMetadataActor !== null && persistedMetadataActor !== persisted.owned_by_user_id) {
+      return null;
+    }
+    if (message.actorUserId !== persisted.owned_by_user_id) {
+      return null;
+    }
+    persistedOwner = { userId: persisted.owned_by_user_id };
+    persistedActorUserId = persistedMetadataActor ?? persisted.owned_by_user_id;
+  } else {
+    return null;
+  }
+
+  return {
+    ...message,
+    commandId: persisted.id,
+    findingId: persisted.finding_id,
+    owner: persistedOwner,
+    actorUserId: persistedActorUserId,
+  };
+}
+
 export async function consumeManualAnalysisBatch(
   batch: MessageBatch<unknown>,
   env: CloudflareEnv,
@@ -666,25 +737,55 @@ export async function consumeManualAnalysisBatch(
         continue;
       }
 
+      const authoritativeCommand = running.command
+        ? await resolveAuthoritativeManualAnalysisCommand(db, running.command, parsed.data)
+        : null;
+      if (!authoritativeCommand) {
+        if (running.command?.finding_id) {
+          await settlePreparedActiveRestartClaim(db, {
+            findingId: running.command.finding_id,
+            commandId: parsed.data.commandId,
+            failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+            errorMessage: 'Manual analysis command payload did not match persisted command record',
+          });
+          await releaseOrphanedStartReservation(db, running.command.finding_id);
+        }
+        const mismatchTransition = await transitionSecurityAgentCommandWithCurrentState(db, {
+          commandId: parsed.data.commandId,
+          fromStatuses: ['running'],
+          status: 'failed',
+          resultCode: 'COMMAND_PAYLOAD_MISMATCH',
+          lastErrorRedacted:
+            'Manual analysis command payload did not match persisted command record',
+        });
+        requireSecurityAgentCommandTransitionOrTerminal(mismatchTransition, 'terminal');
+        console.error('Manual security analysis command payload mismatched persisted record', {
+          command_id: parsed.data.commandId,
+          attempts: message.attempts,
+        });
+        message.ack();
+        continue;
+      }
+
       const result = await processManualAnalysisStart({
         db,
         env,
-        command: parsed.data,
+        command: authoritativeCommand,
         isFinalAttempt: message.attempts >= MANUAL_ANALYSIS_COMMAND_MAX_ATTEMPTS,
         ctx,
       });
       const terminal = manualAnalysisCommandTerminalState(result);
       const terminalTransition = await transitionSecurityAgentCommandWithCurrentState(db, {
-        commandId: parsed.data.commandId,
+        commandId: authoritativeCommand.commandId,
         fromStatuses: ['running'],
         status: terminal.status,
         resultCode: terminal.resultCode,
       });
       requireSecurityAgentCommandTransitionOrTerminal(terminalTransition, 'terminal');
       console.info('Manual security analysis command completed', {
-        command_id: parsed.data.commandId,
+        command_id: authoritativeCommand.commandId,
         command_type: 'start_analysis',
-        owner_type: parsed.data.owner.organizationId ? 'org' : 'user',
+        owner_type: authoritativeCommand.owner.organizationId ? 'org' : 'user',
         result_code: terminal.resultCode,
         attempts: message.attempts,
       });

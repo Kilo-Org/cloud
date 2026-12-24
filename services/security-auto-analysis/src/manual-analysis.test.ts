@@ -258,7 +258,16 @@ beforeEach(() => {
   vi.mocked(getWorkerDb).mockReturnValue({} as never);
   vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValue({
     transitioned: true,
-    command: {},
+    command: {
+      id: command.commandId,
+      command_type: 'start_analysis',
+      origin: 'manual',
+      owned_by_organization_id: command.owner.organizationId ?? null,
+      owned_by_user_id: null,
+      finding_id: command.findingId,
+      result_metadata: { actorUserId: command.actorUserId },
+      status: 'running',
+    },
   } as never);
   vi.mocked(markSecurityAgentCommandRetriesExhausted).mockResolvedValue({
     transitioned: true,
@@ -1728,6 +1737,214 @@ describe('consumeManualAnalysisBatch', () => {
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'mismatched finding_id',
+      { ...command, findingId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      {},
+    ],
+    [
+      'mismatched organization owner',
+      { ...command, owner: { organizationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } },
+      {},
+    ],
+    ['mismatched actorUserId', { ...command, actorUserId: 'attacker-user' }, {}],
+    ['wrong persisted command_type', command, { command_type: 'sync' }],
+  ])(
+    'settles mismatched queue payload (%s) to terminal failed and releases reservation without starting analysis',
+    async (_label, messageBody, persistedOverrides) => {
+      const message = queueMessage(1, messageBody);
+      const select = vi.fn(() => {
+        throw new Error('work must not run on mismatched command');
+      });
+      vi.mocked(getWorkerDb).mockReturnValue({ select } as never);
+      vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+        transitioned: true,
+        command: {
+          id: command.commandId,
+          command_type: 'start_analysis',
+          origin: 'manual',
+          owned_by_organization_id: command.owner.organizationId,
+          owned_by_user_id: null,
+          finding_id: command.findingId,
+          result_metadata: { actorUserId: command.actorUserId },
+          status: 'running',
+          ...persistedOverrides,
+        },
+      } as never);
+
+      await consumeManualAnalysisBatch(
+        { messages: [message] } as never,
+        {
+          HYPERDRIVE: { connectionString: 'postgres://worker' },
+        } as CloudflareEnv
+      );
+
+      expect(select).not.toHaveBeenCalled();
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenCalledTimes(2);
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({
+          commandId: command.commandId,
+          fromStatuses: ['running'],
+          status: 'failed',
+          resultCode: 'COMMAND_PAYLOAD_MISMATCH',
+        })
+      );
+      expect(settlePreparedActiveRestartClaim).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          findingId: command.findingId,
+          commandId: command.commandId,
+          failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+        })
+      );
+      expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(
+        expect.anything(),
+        command.findingId
+      );
+      expect(vi.mocked(releaseOrphanedStartReservation).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(transitionSecurityAgentCommandWithCurrentState).mock.invocationCallOrder[1] ??
+          Infinity
+      );
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([['non-member', []]])(
+    'settles pre-deploy org command without result_metadata when actor is %s',
+    async (_label, roleRows) => {
+      const message = queueMessage(1, { ...command, actorUserId: 'outsider-user' });
+      type QueryChain = {
+        leftJoin: () => QueryChain;
+        where: () => { limit: () => Promise<unknown[]> };
+      };
+      const queryChain: QueryChain = {
+        leftJoin: vi.fn(() => queryChain),
+        where: () => ({
+          limit: async () => roleRows,
+        }),
+      };
+      const db = {
+        select: vi.fn(() => ({
+          from: () => queryChain,
+        })),
+      };
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+      vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+        transitioned: true,
+        command: {
+          id: command.commandId,
+          command_type: 'start_analysis',
+          origin: 'manual',
+          owned_by_organization_id: command.owner.organizationId,
+          owned_by_user_id: null,
+          finding_id: command.findingId,
+          result_metadata: null,
+          status: 'running',
+        },
+      } as never);
+
+      await consumeManualAnalysisBatch(
+        { messages: [message] } as never,
+        {
+          HYPERDRIVE: { connectionString: 'postgres://worker' },
+        } as CloudflareEnv
+      );
+
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+        2,
+        db,
+        expect.objectContaining({
+          commandId: command.commandId,
+          fromStatuses: ['running'],
+          status: 'failed',
+          resultCode: 'COMMAND_PAYLOAD_MISMATCH',
+        })
+      );
+      expect(settlePreparedActiveRestartClaim).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          findingId: command.findingId,
+          commandId: command.commandId,
+          failureCode: 'COMMAND_PAYLOAD_MISMATCH',
+        })
+      );
+      expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, command.findingId);
+      expect(message.ack).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    ['direct org admin', [{ directRole: 'admin', inheritedRole: null }]],
+    ['direct org member', [{ directRole: 'member', inheritedRole: null }]],
+    ['direct org billing_manager', [{ directRole: 'billing_manager', inheritedRole: null }]],
+    ['inherited parent-org owner', [{ directRole: null, inheritedRole: 'owner' }]],
+  ])(
+    'allows pre-deploy org command without result_metadata when actor is %s',
+    async (_label, roleRows) => {
+      const message = queueMessage(1, command);
+      let selectCall = 0;
+      type QueryChain = {
+        leftJoin: () => QueryChain;
+        where: () => { limit: () => Promise<unknown[]> };
+      };
+      const queryChain: QueryChain = {
+        leftJoin: vi.fn(() => queryChain),
+        where: () => ({
+          limit: async () => {
+            selectCall += 1;
+            if (selectCall === 1) return roleRows;
+            return [
+              { ...finding, owned_by_organization_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' },
+            ];
+          },
+        }),
+      };
+      const db = {
+        select: vi.fn(() => ({
+          from: () => queryChain,
+        })),
+      };
+      vi.mocked(getWorkerDb).mockReturnValue(db as never);
+      vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+        transitioned: true,
+        command: {
+          id: command.commandId,
+          command_type: 'start_analysis',
+          origin: 'manual',
+          owned_by_organization_id: command.owner.organizationId,
+          owned_by_user_id: null,
+          finding_id: command.findingId,
+          result_metadata: null,
+          status: 'running',
+        },
+      } as never);
+
+      await consumeManualAnalysisBatch(
+        { messages: [message] } as never,
+        {
+          HYPERDRIVE: { connectionString: 'postgres://worker' },
+        } as CloudflareEnv
+      );
+
+      expect(selectCall).toBe(2);
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+        2,
+        db,
+        expect.objectContaining({
+          status: 'failed',
+          resultCode: 'FINDING_UNAVAILABLE',
+        })
+      );
+      expect(message.ack).toHaveBeenCalledTimes(1);
+    }
+  );
 });
 
 describe('ensureManualAnalysisQueueRow', () => {

@@ -4,8 +4,10 @@ import { View } from 'react-native';
 
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { Text } from '@/components/ui/text';
+import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { type SshConfigHostDraft, type SshConfigWarning } from '@/lib/ssh/config-import';
 import { hostTarget } from '@/lib/ssh/host-target';
+import { type SshConfigForwardDraft } from '@/lib/ssh/ssh-config-forward';
 
 /** What the preview says about one warning it found in a host's block. */
 function warningMessage(t: TFunction, warning: SshConfigWarning): string {
@@ -24,6 +26,13 @@ function warningMessage(t: TFunction, warning: SshConfigWarning): string {
   return t('ssh.import.warnNeedsKey');
 }
 
+/** What the preview says about one forward rule it will import. */
+function forwardMessage(t: TFunction, forward: SshConfigForwardDraft): string {
+  return `${t(
+    forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
+  )} ${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`;
+}
+
 type ImportPreviewRowProps = Readonly<{
   draft: SshConfigHostDraft;
   checked: boolean;
@@ -35,6 +44,24 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
   const { t } = useTranslation();
   const target = hostTarget(draft);
   const needsKey = draft.warnings.some(warning => warning.kind === 'needsKey');
+  const jumpMessage =
+    draft.jumpTarget === null ? null : t('ssh.hosts.viaJump', { label: draft.jumpTarget });
+  const forwardLines = draft.forwards.map(forward => ({
+    forward,
+    message: forwardMessage(t, forward),
+  }));
+  const warningLines = draft.warnings.map(warning => ({
+    warning,
+    message: warningMessage(t, warning),
+  }));
+  const accessibleName = joinAccessibleName([
+    draft.alias,
+    target,
+    needsKey ? t('ssh.import.needsKey') : null,
+    jumpMessage,
+    ...forwardLines.map(line => line.message),
+    ...warningLines.map(line => line.message),
+  ]);
 
   return (
     <View className="gap-1">
@@ -42,7 +69,7 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
         multi
         selected={checked}
         onPress={onToggle}
-        accessibleName={target}
+        accessibleName={accessibleName}
         className="items-start"
       >
         <View className="min-w-0 flex-1 gap-1 pe-3">
@@ -63,28 +90,24 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
           <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
             {target}
           </Text>
-          {draft.jumpTarget === null ? null : (
-            <Text className="text-xs text-muted-foreground">
-              {t('ssh.hosts.viaJump', { label: draft.jumpTarget })}
-            </Text>
+          {jumpMessage === null ? null : (
+            <Text className="text-xs text-muted-foreground">{jumpMessage}</Text>
           )}
-          {draft.forwards.map((forward, index) => (
+          {forwardLines.map(({ forward, message }, index) => (
             <Text
               key={`${forward.direction}-${forward.bindHost}-${String(forward.bindPort)}-${String(index)}`}
               variant="mono"
               className="text-xs text-muted-foreground"
             >
-              {`${t(
-                forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
-              )} ${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`}
+              {message}
             </Text>
           ))}
-          {draft.warnings.map((warning, index) => (
+          {warningLines.map(({ warning, message }, index) => (
             <Text
               key={`${warning.kind}-${String(index)}`}
               className="text-xs text-muted-foreground"
             >
-              {warningMessage(t, warning)}
+              {message}
             </Text>
           ))}
         </View>

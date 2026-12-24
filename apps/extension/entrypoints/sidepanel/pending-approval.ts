@@ -46,6 +46,9 @@ export const isStoreFullError = (error: unknown): boolean =>
 const isMemoryScopeChangedError = (error: unknown): boolean =>
   error instanceof Error && error.name === 'AgentMemoryScopeChangedError';
 
+const isWorkflowScopeChangedError = (error: unknown): boolean =>
+  error instanceof Error && error.name === 'AgentWorkflowScopeChangedError';
+
 export const isStoreFullApprovalOutcome = (
   outcome: ApprovalOutcome
 ): outcome is Extract<ApprovalOutcome, { status: 'failed' }> =>
@@ -412,6 +415,9 @@ export const applyApprovalDecision = async (
     if (isStoreFullError(error)) {
       return { code: 'store_full', reason: 'Workflow store is full.', status: 'failed' };
     }
+    if (isWorkflowScopeChangedError(error)) {
+      return { status: 'aborted' };
+    }
     return {
       reason: error instanceof Error ? error.message : 'Failed to save workflow.',
       status: 'failed',
@@ -623,7 +629,11 @@ export const requestApproval = async (
     try {
       await persistDraft(storage, kind, draft, workflowScope, memoryScope);
     } catch (error) {
-      if (!stillOwnsLock() || isMemoryScopeChangedError(error)) {
+      if (
+        !stillOwnsLock() ||
+        isMemoryScopeChangedError(error) ||
+        isWorkflowScopeChangedError(error)
+      ) {
         return { status: 'aborted' };
       }
       return {

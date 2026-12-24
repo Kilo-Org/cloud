@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- Cache, storage, and index invariants stay together in one module. */
+/* eslint-disable max-classes-per-file, max-lines -- Cache, storage, and index invariants stay together in one module; store-full and scope-changed failures are distinct classes caught by name. */
 import type { z } from 'zod';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
@@ -47,6 +47,13 @@ export class AgentWorkflowStoreFullError extends Error {
   constructor(message = 'Agent workflow store is full.') {
     super(message);
     this.name = 'AgentWorkflowStoreFullError';
+  }
+}
+
+export class AgentWorkflowScopeChangedError extends Error {
+  constructor(message = 'The account scope changed before the workflow write completed.') {
+    super(message);
+    this.name = 'AgentWorkflowScopeChangedError';
   }
 }
 
@@ -540,6 +547,12 @@ export const captureWorkflowWriteScope = (): WorkflowWriteScope => ({
 const isScopeCurrent = (scope: WorkflowWriteScope): boolean =>
   accountScopeGeneration() === scope.generation;
 
+const assertScopeCurrent = (scope: WorkflowWriteScope): void => {
+  if (!isScopeCurrent(scope)) {
+    throw new AgentWorkflowScopeChangedError();
+  }
+};
+
 const isCanonicalPersisted = async (
   storageArea: AgentWorkflowsStorageArea,
   workflowsKey: `local:${string}`,
@@ -612,9 +625,7 @@ const writeWorkflowStore = async (
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
   await enqueueWrite(storageArea, async () => {
-    if (!isScopeCurrent(scope)) {
-      return;
-    }
+    assertScopeCurrent(scope);
     const entry = getCacheEntry(storageArea);
     invalidateEntry(entry);
     const { generation } = entry;
@@ -632,13 +643,12 @@ const writeWorkflowStore = async (
       (await isCanonicalPersisted(storageArea, scope.workflowsKey, workflows));
 
     if (!(await detachStaleIndex(storageArea, scope, revision))) {
+      assertScopeCurrent(scope);
       return;
     }
 
     if (storageArea.setItems !== undefined) {
-      if (!isScopeCurrent(scope)) {
-        return;
-      }
+      assertScopeCurrent(scope);
       try {
         await storageArea.setItems([
           { key: scope.revisionKey, value: revision },
@@ -646,13 +656,9 @@ const writeWorkflowStore = async (
           { key: scope.indexKey, value: indexValue },
         ]);
       } catch (error) {
-        if (!isScopeCurrent(scope)) {
-          return;
-        }
+        assertScopeCurrent(scope);
         const canonicalPersisted = await canonicalPersistedByThisWrite();
-        if (!isScopeCurrent(scope)) {
-          return;
-        }
+        assertScopeCurrent(scope);
         if (canonicalPersisted) {
           // A partial batch persisted canonical storage; the derived index failure is non-fatal.
           cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
@@ -667,47 +673,38 @@ const writeWorkflowStore = async (
             { key: scope.workflowsKey, value: workflows },
           ]);
         } catch {
-          if (!isScopeCurrent(scope)) {
-            return;
-          }
+          assertScopeCurrent(scope);
           const canonicalPersistedAfterRetry = await canonicalPersistedByThisWrite();
-          if (!canonicalPersistedAfterRetry && isScopeCurrent(scope)) {
-            invalidateCachedEntry(storageArea);
-          }
+          assertScopeCurrent(scope);
           if (!canonicalPersistedAfterRetry) {
+            invalidateCachedEntry(storageArea);
             throw error;
           }
         }
-        if (isScopeCurrent(scope)) {
-          cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
-        }
+        assertScopeCurrent(scope);
+        cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
         return;
       }
 
-      if (isScopeCurrent(scope)) {
-        cacheWrittenWorkflows(storageArea, { entry, generation, indexValue, metadata, workflows });
-      }
+      assertScopeCurrent(scope);
+      cacheWrittenWorkflows(storageArea, { entry, generation, indexValue, metadata, workflows });
       return;
     }
 
     // Without an atomic batch, canonical and the derived index cannot be kept consistent across contexts.
     // Write canonical only; detachStaleIndex above already removed or invalidated any older index.
     // Readers therefore fall back to canonical storage.
-    if (!isScopeCurrent(scope)) {
-      return;
-    }
+    assertScopeCurrent(scope);
     try {
       await storageArea.setItem(scope.workflowsKey, workflows);
     } catch (error) {
-      if (isScopeCurrent(scope)) {
-        invalidateCachedEntry(storageArea);
-      }
+      assertScopeCurrent(scope);
+      invalidateCachedEntry(storageArea);
       throw error;
     }
 
-    if (isScopeCurrent(scope)) {
-      cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
-    }
+    assertScopeCurrent(scope);
+    cacheWrittenWorkflows(storageArea, { entry, generation, metadata, workflows });
   });
 };
 
@@ -723,8 +720,10 @@ export const addAgentWorkflow = async (
   input: AgentWorkflowInput,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
+  assertScopeCurrent(scope);
   const parsedInput = agentWorkflowInputSchema.parse(input);
   const workflows = await loadAgentWorkflows(storageArea);
+  assertScopeCurrent(scope);
 
   if (workflows.length >= MAX_WORKFLOW_COUNT) {
     throw new AgentWorkflowStoreFullError();
@@ -749,6 +748,7 @@ export const addAgentWorkflow = async (
 
   const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
   await writeWorkflowStore(storageArea, [...workflows, workflow], workflows, scope);
+  assertScopeCurrent(scope);
   return workflow;
 };
 
@@ -759,7 +759,9 @@ export const updateAgentWorkflow = async (
   updates: Partial<AgentWorkflowInput>,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
+  assertScopeCurrent(scope);
   const workflows = await loadAgentWorkflows(storageArea);
+  assertScopeCurrent(scope);
   const existing = workflows.find(workflow => workflow.id === id);
   if (existing === undefined) {
     throw new Error('Workflow not found.');
@@ -797,6 +799,7 @@ export const updateAgentWorkflow = async (
   const validated = toAgentWorkflow(agentWorkflowSchema.parse(updated));
   const replaced = workflows.map(workflow => (workflow.id === id ? validated : workflow));
   await writeWorkflowStore(storageArea, replaced, workflows, scope);
+  assertScopeCurrent(scope);
   return validated;
 };
 
@@ -811,12 +814,18 @@ export const deleteAgentWorkflow = async (
     return undefined;
   }
 
-  await writeWorkflowStore(
-    storageArea,
-    workflows.filter(workflow => workflow.id !== id),
-    workflows,
-    scope
-  );
+  try {
+    await writeWorkflowStore(
+      storageArea,
+      workflows.filter(workflow => workflow.id !== id),
+      workflows,
+      scope
+    );
+  } catch (error) {
+    if (!(error instanceof AgentWorkflowScopeChangedError)) {
+      throw error;
+    }
+  }
   return deleted;
 };
 
@@ -826,10 +835,9 @@ export const savePendingWorkflowDraft = async (
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
   const parsed = toPendingDraft(pendingAgentWorkflowDraftSchema.parse(draft));
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
+  assertScopeCurrent(scope);
   await storageArea.setItem(scope.pendingDraftKey, parsed);
+  assertScopeCurrent(scope);
 };
 
 export const loadPendingWorkflowDraft = async (
@@ -858,10 +866,9 @@ export const clearPendingWorkflowDraft = async (
   storageArea: AgentWorkflowsStorageArea,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
+  assertScopeCurrent(scope);
   await storageArea.removeItem(scope.pendingDraftKey);
+  assertScopeCurrent(scope);
 };
 
 export const loadWorkflowSettings = async (

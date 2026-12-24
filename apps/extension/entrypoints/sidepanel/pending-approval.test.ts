@@ -499,7 +499,7 @@ describe(applyApprovalDecision, () => {
       await digestStarted.promise;
       setAccountScope('account-b');
       digestGate.resolve();
-      await decision;
+      await expect(decision).resolves.toStrictEqual({ status: 'aborted' });
     } finally {
       digestSpy.mockRestore();
     }
@@ -1395,6 +1395,43 @@ describe(requestApproval, () => {
     expect(memories).toHaveLength(1);
   });
 
+  it('card decisions keep the request-time workflow scope after an account switch', async () => {
+    const storage = createStorage();
+    const controller = new AbortController();
+    setAccountScope('account-a');
+    const approval = requestApproval(storage, 'workflow', workflowDraft(), controller.signal);
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry?.kind).toBe('workflow');
+    expect(storage.values.has('local:kiloPendingWorkflowSave:account-a')).toBe(true);
+
+    const storedWorkflowB = {
+      approvedScriptHash: 'hash-b',
+      createdAt: 100,
+      description: 'Account B workflow',
+      id: 'wf-b',
+      name: 'Account B',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 100,
+    };
+    const storedDraftB = workflowDraft({ name: 'Account B draft' });
+    storage.values.set('local:kiloAgentWorkflows:account-b', [storedWorkflowB]);
+    storage.values.set('local:kiloPendingWorkflowSave:account-b', storedDraftB);
+    setAccountScope('account-b');
+
+    const outcome = await decidePendingApproval(atomStore, storage, 'workflow', entry.draft, true);
+    expect(outcome).toStrictEqual({ status: 'aborted' });
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(storage.values.get('local:kiloAgentWorkflows:account-b')).toStrictEqual([
+      storedWorkflowB,
+    ]);
+    expect(storage.values.get('local:kiloPendingWorkflowSave:account-b')).toStrictEqual(
+      storedDraftB
+    );
+    expect(storage.values.has('local:kiloAgentWorkflows:account-a')).toBe(false);
+  });
+
   it('card decisions keep the request-time memory scope after an account switch', async () => {
     const storage = createStorage();
     const controller = new AbortController();
@@ -1425,6 +1462,29 @@ describe(requestApproval, () => {
       storedDraftB
     );
     expect(storage.values.has('local:kiloAgentMemories:account-a')).toBe(false);
+  });
+
+  it('aborts when the account switches while persisting a workflow draft', async () => {
+    const storage = createStorage();
+    const writeGate = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    setAccountScope('account-a');
+    gateSetItemForKey(storage, {
+      gate: writeGate.promise,
+      gatedKey: 'local:kiloPendingWorkflowSave:account-a',
+      onStart: () => {
+        writeStarted.resolve();
+      },
+    });
+
+    const approval = requestApproval(storage, 'workflow', workflowDraft(), abortSignal());
+    await writeStarted.promise;
+    setAccountScope('account-b');
+    writeGate.resolve();
+
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(storage.values.has('local:kiloPendingWorkflowSave:account-b')).toBe(false);
+    expect(getDefaultStore().get(pendingApprovalAtom)).toBeUndefined();
   });
 
   it('omitted mode requires the card even when auto-approve is enabled', async () => {

@@ -19,6 +19,7 @@ import {
   AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
   AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
   AGENT_WORKFLOWS_STORAGE_KEY,
+  AgentWorkflowScopeChangedError,
   AgentWorkflowStoreFullError,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
@@ -1155,7 +1156,7 @@ describe('workflow metadata index and cache', () => {
     expect(workflowReads).toBe(2);
   });
 
-  it('drops an in-flight workflow write when the account switches before persistence', async () => {
+  it('rejects an in-flight workflow write when the account switches before persistence', async () => {
     const remove = Promise.withResolvers<void>();
     const removeStarted = Promise.withResolvers<void>();
     const values = new Map<string, unknown>();
@@ -1186,7 +1187,7 @@ describe('workflow metadata index and cache', () => {
     setAccountScope('account-b');
     remove.resolve();
 
-    await pending;
+    await expect(pending).rejects.toBeInstanceOf(AgentWorkflowScopeChangedError);
     expect(setItem).not.toHaveBeenCalled();
     expect(values.size).toBe(0);
   });
@@ -1215,10 +1216,18 @@ describe('workflow metadata index and cache', () => {
     storage.values.set(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`, [workflowB]);
     storage.values.set(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-b`, draftB);
 
-    await savePendingWorkflowDraft(storage, draft, scope);
-    await clearPendingWorkflowDraft(storage, scope);
-    await addAgentWorkflow(storage, baseInput, scope);
-    await updateAgentWorkflow(storage, 'wf-b', { name: 'Renamed' }, scope);
+    await expect(savePendingWorkflowDraft(storage, draft, scope)).rejects.toBeInstanceOf(
+      AgentWorkflowScopeChangedError
+    );
+    await expect(clearPendingWorkflowDraft(storage, scope)).rejects.toBeInstanceOf(
+      AgentWorkflowScopeChangedError
+    );
+    await expect(addAgentWorkflow(storage, baseInput, scope)).rejects.toBeInstanceOf(
+      AgentWorkflowScopeChangedError
+    );
+    await expect(
+      updateAgentWorkflow(storage, 'wf-b', { name: 'Renamed' }, scope)
+    ).rejects.toBeInstanceOf(AgentWorkflowScopeChangedError);
 
     expect(storage.values.get(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toStrictEqual([
       workflowB,
@@ -1234,7 +1243,7 @@ describe('workflow metadata index and cache', () => {
     ['setItem', false],
     ['setItems', true],
   ] as const)(
-    'does not poison account B cache when an account A %s write finishes after an account switch',
+    'rejects and does not poison account B cache when an account A %s write finishes after an account switch',
     async (_name, batched) => {
       const persist = Promise.withResolvers<void>();
       const started = Promise.withResolvers<void>();
@@ -1285,7 +1294,7 @@ describe('workflow metadata index and cache', () => {
       await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
 
       persist.resolve();
-      await pending;
+      await expect(pending).rejects.toBeInstanceOf(AgentWorkflowScopeChangedError);
 
       await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
       await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);

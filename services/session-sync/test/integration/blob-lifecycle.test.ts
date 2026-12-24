@@ -229,7 +229,7 @@ describe('blob attempt fencing', () => {
     await expect(
       runInDurableObject(stub, async (_instance, state) => {
         await state.storage.deleteAlarm();
-        await state.abort('Synthetic lost alarm restart');
+        state.abort('Synthetic lost alarm restart');
       })
     ).rejects.toThrow();
     const restarted = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });

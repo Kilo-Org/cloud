@@ -13,6 +13,7 @@ import { writeDeletionActivity } from '@/lib/user/deletion-queue/deletion-audit'
 import {
   USER_DELETION_DEFAULT_POSTHOG_HOST,
   USER_DELETION_ID_ONLY_CATALOG_VERSION,
+  USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION,
   USER_DELETION_POSTHOG_MAX_VERIFY_ATTEMPTS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
@@ -458,7 +459,10 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
   if (stop) return stop;
 
   let identity: PosthogIdentity;
-  if (request.catalog_version === USER_DELETION_ID_ONLY_CATALOG_VERSION) {
+  if (
+    request.catalog_version === USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION ||
+    request.catalog_version === USER_DELETION_ID_ONLY_CATALOG_VERSION
+  ) {
     if (!request.user_id) return { kind: 'needs_attention', errorCode: 'user_missing' };
     identity = { kind: 'user_id', value: request.user_id };
   } else {

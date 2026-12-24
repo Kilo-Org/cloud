@@ -60,10 +60,17 @@ export function apiRequestLogBlobKey({
 
 let storageBucket: string | undefined;
 
+export class ApiRequestLogConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiRequestLogConfigurationError';
+  }
+}
+
 function requireEnvVariable(name: string): string {
   const value = getEnvVariable(name);
   if (!value) {
-    throw new Error(`${name} environment variable is required`);
+    throw new ApiRequestLogConfigurationError(`${name} environment variable is required`);
   }
   return value;
 }
@@ -74,10 +81,14 @@ async function apiRequestLogCredentials() {
     'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
   ]);
   if (!accessKeyId) {
-    throw new Error('R2_API_REQUEST_LOG_ACCESS_KEY_ID environment variable is required');
+    throw new ApiRequestLogConfigurationError(
+      'R2_API_REQUEST_LOG_ACCESS_KEY_ID environment variable is required'
+    );
   }
   if (!secretAccessKey) {
-    throw new Error('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY environment variable is required');
+    throw new ApiRequestLogConfigurationError(
+      'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY environment variable is required'
+    );
   }
   return { accessKeyId, secretAccessKey };
 }
@@ -167,10 +178,12 @@ export async function deleteApiRequestLogBlobs(keys: string[]): Promise<void> {
 
     const failure = response.Errors?.find(error => !isMissingDeleteError(error.Code));
     if (failure) {
-      const error = new Error(
-        `Failed to delete API request log object ${failure.Key ?? '(unknown)'}: ${failure.Code ?? 'UnknownError'}`
+      const error = Object.assign(
+        new Error(
+          `Failed to delete API request log object ${failure.Key ?? '(unknown)'}: ${failure.Code ?? 'UnknownError'}`
+        ),
+        { name: failure.Code ?? 'DeleteObjectsError', code: failure.Code ?? 'DeleteObjectsError' }
       );
-      error.name = failure.Code ?? 'DeleteObjectsError';
       throw error;
     }
   }

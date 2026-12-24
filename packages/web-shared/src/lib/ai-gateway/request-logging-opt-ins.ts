@@ -97,6 +97,34 @@ export async function deleteRequestLoggingOptIn(id: string): Promise<RequestLogg
   });
 }
 
+/**
+ * Removes every account-scoped opt-in for a deleted Cloud user. Organization
+ * entries and other accounts stay untouched.
+ */
+export async function deleteRequestLoggingOptInsForAccount(accountId: string): Promise<number> {
+  return db.transaction(async tx => {
+    const [row] = await tx
+      .select({ optIns: ai_gateway_request_logging_opt_ins.opt_ins })
+      .from(ai_gateway_request_logging_opt_ins)
+      .where(eq(ai_gateway_request_logging_opt_ins.id, 1))
+      .for('update');
+    if (!row) return 0;
+
+    const optIns = RequestLoggingOptInsSchema.parse(row.optIns);
+    const remaining = optIns.filter(
+      entry => !(entry.target_type === 'account' && entry.target_id === accountId)
+    );
+    const deletedCount = optIns.length - remaining.length;
+    if (deletedCount > 0) {
+      await tx
+        .update(ai_gateway_request_logging_opt_ins)
+        .set({ opt_ins: remaining })
+        .where(eq(ai_gateway_request_logging_opt_ins.id, 1));
+    }
+    return deletedCount;
+  });
+}
+
 export async function deleteExpiredRequestLoggingOptIns(): Promise<number> {
   return db.transaction(async tx => {
     const [row] = await tx

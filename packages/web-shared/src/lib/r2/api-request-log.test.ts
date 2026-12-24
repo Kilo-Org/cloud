@@ -3,7 +3,11 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as CreateClientModule from '@kilocode/web-shared/lib/r2/create-client';
 import type * as SignedRequestsHelper from '@kilocode/web-shared/tests/helpers/r2-signed-requests.helper';
-import { uploadApiRequestLogBlob } from './api-request-log';
+import {
+  ApiRequestLogConfigurationError,
+  deleteApiRequestLogBlobs,
+  uploadApiRequestLogBlob,
+} from './api-request-log';
 
 // The real client from the real `createR2Client`, with each signed request captured before it is
 // sent, so the test sees what the SDK itself does with the credential reader.
@@ -39,6 +43,16 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
+});
+
+describe('deleteApiRequestLogBlobs', () => {
+  it('reports missing bucket configuration as a configuration error', async () => {
+    delete process.env.R2_API_REQUEST_LOG_BUCKET_NAME;
+
+    await expect(
+      deleteApiRequestLogBlobs(['2026/01/01/00000000-0000-4000-8000-000000000001.json'])
+    ).rejects.toBeInstanceOf(ApiRequestLogConfigurationError);
+  });
 });
 
 describe('uploadApiRequestLogBlob', () => {

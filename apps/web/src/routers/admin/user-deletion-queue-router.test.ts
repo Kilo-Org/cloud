@@ -153,7 +153,9 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(steps.map(step => step.stepKey).sort()).toEqual([...CATALOG_KEYS].sort());
     expect(steps).toHaveLength(CATALOG_KEYS.length);
     expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.Iterable);
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.ApiRequestLogs);
+    expect(steps.map(step => step.stepKey)).toContain(UserDeletionStepKey.FactoryData);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
   });
 
   it('submit records the queued deletion against the target user', async () => {
@@ -510,7 +512,7 @@ describe('adminUserDeletionQueueRouter', () => {
       expect(fetch).not.toHaveBeenCalled();
     });
 
-    it('submit attributes one V3 user-ID-only request to the authenticated admin without notifications', async () => {
+    it('submit attributes one user-ID-only request to the authenticated admin without notifications', async () => {
       const user = await historicalUser();
       const caller = await createSessionCallerForUser(admin.id);
       const result = await caller.admin.userDeletionQueue.submitHistoricalUsers({
@@ -542,7 +544,7 @@ describe('adminUserDeletionQueueRouter', () => {
         .select()
         .from(user_deletion_steps)
         .where(eq(user_deletion_steps.request_id, enqueued.requestId));
-      expect(steps).toHaveLength(6);
+      expect(steps).toHaveLength(8);
       expect(
         steps
           .filter(step => step.status === UserDeletionStepStatus.Pending)
@@ -555,6 +557,8 @@ describe('adminUserDeletionQueueRouter', () => {
           UserDeletionStepKey.CliV2Sessions,
           UserDeletionStepKey.UsagePromptPrefixes,
           UserDeletionStepKey.Posthog,
+          UserDeletionStepKey.ApiRequestLogs,
+          UserDeletionStepKey.FactoryData,
           UserDeletionStepKey.Anonymize,
         ].sort()
       );

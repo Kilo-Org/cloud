@@ -311,6 +311,32 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'CLI v1 blob delete failed',
     action: 'Retry. If the blob is already gone, Mark done with evidence.',
   },
+  api_request_log_storage_failed: {
+    title: 'API request log storage delete failed',
+    action:
+      'Retry. The database rows were kept so the next attempt can remove their stored bodies.',
+  },
+  api_request_log_database_failed: {
+    title: 'API request log database cleanup failed',
+    action: 'Retry. The next attempt resumes from the remaining request log rows.',
+  },
+  factory_delete_failed: {
+    title: 'KFactory data delete failed',
+    action:
+      'Retry. Non-blob KFactory rows are already deleted; version rows stay abandoned so the next attempt can remove their private blobs.',
+  },
+  factory_database_failed: {
+    title: 'KFactory database is unavailable',
+    action: 'Check the KFactory database connection, then Retry.',
+  },
+  factory_blob_failed: {
+    title: 'KFactory private blob storage is unavailable',
+    action: 'Check the KFactory blob store configuration, then Retry.',
+  },
+  secret_read_failed: {
+    title: 'Secret read failed temporarily',
+    action: 'Retry. The provider secret could not be read this time.',
+  },
   cyclic_session_graph: {
     title: 'Session graph contains a cycle',
     action: 'Inspect the CLI v2 sessions for this user, break the cycle, then Retry.',

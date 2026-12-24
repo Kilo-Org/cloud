@@ -109,6 +109,17 @@ describe('deletion step labels', () => {
       'Submit GDPR forget request (delete and suppress)'
     );
   });
+
+  it('labels the API request log and KFactory cleanup steps', () => {
+    expect(deletionStepLabel('api_request_logs')).toBe('API request logs');
+    expect(deletionStepDescription('api_request_logs')).toBe(
+      'Delete API request log rows, stored bodies, and opt-ins'
+    );
+    expect(deletionStepLabel('factory_data')).toBe('KFactory');
+    expect(deletionStepDescription('factory_data')).toBe(
+      'Delete user-owned KFactory data and private blobs'
+    );
+  });
 });
 
 describe('deletionStepCountLabel', () => {

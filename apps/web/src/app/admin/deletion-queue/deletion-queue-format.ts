@@ -46,6 +46,14 @@ export const STEP_LABELS: Record<UserDeletionStepKey, { label: string; descripti
     label: 'Iterable',
     description: 'Submit GDPR forget request (delete and suppress)',
   },
+  api_request_logs: {
+    label: 'API request logs',
+    description: 'Delete API request log rows, stored bodies, and opt-ins',
+  },
+  factory_data: {
+    label: 'KFactory',
+    description: 'Delete user-owned KFactory data and private blobs',
+  },
   anonymize: {
     label: 'Cloud user',
     description: 'Anonymize the Cloud account',

@@ -79,6 +79,17 @@ export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailure
 }
 
 /**
+ * Whether `error` carries an STS secret-read failure mark. Callers use this
+ * before classifying a failure so an unrelated error is never reported as a
+ * secret read failure just because it lacks AWS or PostgreSQL metadata.
+ */
+export function isStsSecretReadFailure(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && failureMarks().has(error)) return true;
+  if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) return true;
+  return false;
+}
+
+/**
  * The one failure signal of selected STS reads in `apps/web` and `apps/ai-gateway`: a fixed event
  * and reason, reported once per reason per report window in a process, best effort: the window's
  * shared key store can forget a key early, which reports it again. It carries no error text,

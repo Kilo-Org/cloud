@@ -2247,6 +2247,9 @@ async function endChat(sessionId: string, chat: Chat): Promise<void> {
        reports itself; what it forgot is not the caller's to see. */
     forgetTurn(sessionId);
     forgetState(sessionId);
+    /* A teardown render can repopulate the cache after the early
+       invalidation, so drop the released session's entry again here. */
+    invalidateTranscriptCache(sessionId);
   }
 }
 

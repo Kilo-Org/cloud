@@ -185,6 +185,10 @@ function questionMessage(turn: Pick<Turn, 'id' | 'sessionId'>, question: Questio
  * answered right now, the answer as it arrives, and anything typed while that
  * was happening.
  *
+ * The array fields are immutable snapshots: callers replace the array or its
+ * entries rather than mutating them in place, because the cache fingerprints
+ * them by length, reference, and boundary entries.
+ *
  * The pending question is drawn from what the app remembers rather than from the
  * store, because the store holds a question and its answer together or neither.
  * It is what the Retry hangs off, and it is on screen from the moment it is
@@ -222,6 +226,9 @@ type TranscriptInput = {
  * A cheap fingerprint of an array that catches replacements, length changes
  * and boundary changes without walking its entries. Empty arrays compare by
  * shape alone so a fresh `[]` matches the cached one.
+ *
+ * This relies on the arrays being immutable snapshots (see `TranscriptInput`):
+ * an interior element replaced or mutated in place keeps the same fingerprint.
  */
 type ListSignature<T> = {
   readonly length: number;
@@ -292,6 +299,14 @@ export function invalidateTranscriptCache(sessionId?: string): void {
   }
 }
 
+function sweepExpired(now: number): void {
+  for (const [id, entry] of transcriptCaches) {
+    if (now - entry.cachedAt >= TRANSCRIPT_CACHE_TTL_MS) {
+      transcriptCaches.delete(id);
+    }
+  }
+}
+
 function cacheFor(sessionId: string, now: number): SessionCache {
   const existing = transcriptCaches.get(sessionId);
   if (existing !== undefined) {
@@ -303,6 +318,7 @@ function cacheFor(sessionId: string, now: number): SessionCache {
     }
     transcriptCaches.delete(sessionId);
   }
+  sweepExpired(now);
   const created: SessionCache = { cachedAt: now, compiled: null, prefix: null, tail: null };
   transcriptCaches.set(sessionId, created);
   while (transcriptCaches.size > TRANSCRIPT_CACHE_MAX) {

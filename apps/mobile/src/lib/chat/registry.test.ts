@@ -599,7 +599,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf } = await import('./state');
+const { change, snapshotOf, watch } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -4038,5 +4038,31 @@ describe('tool visibility while reading', () => {
     });
     finish?.();
     await settled();
+  });
+});
+
+describe('the transcript cache when a chat ends', () => {
+  it('drops a render that halted the answer after the close finishes', async () => {
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    const renders: {
+      readonly state: ReturnType<typeof snapshotOf>;
+      readonly messages: ReturnType<typeof asMessages>;
+    }[] = [];
+    const unwatch = watch(opened, () => {
+      const state = snapshotOf(opened);
+      renders.push({ state, messages: asMessages(state) });
+    });
+
+    await releaseChat(opened);
+    unwatch();
+
+    const render = renders.at(-1);
+    if (render === undefined) {
+      throw new Error('expected a render while the answer halted');
+    }
+    const rebuilt = asMessages(render.state);
+    expect(rebuilt).toEqual(render.messages);
+    expect(rebuilt[0]).not.toBe(render.messages[0]);
   });
 });

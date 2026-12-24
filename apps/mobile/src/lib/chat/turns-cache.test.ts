@@ -117,6 +117,7 @@ describe('asMessages transcript cache', () => {
       ],
     });
 
+    asMessages(input);
     const cached = asMessages(input);
     invalidateTranscriptCache('s-complex');
     const uncached = asMessages(input);
@@ -180,7 +181,7 @@ describe('asMessages transcript cache', () => {
       turns,
       asked: 'pending',
       askedImages: [image('AAAA')],
-      askedFrom: 'k1',
+      askedFrom: null,
       askedAnswer: 'partial',
       displaced: [kept],
       waiting,
@@ -189,21 +190,69 @@ describe('asMessages transcript cache', () => {
     const compiledScans = scans;
     const firstHistorical = messageWithId(base, 't1');
     const secondHistorical = messageWithId(base, 't2');
+    const textsById = (messages: readonly StoredMessage[], id: string) =>
+      messageWithId(messages, id)
+        .parts.map(part => (part.type === 'text' ? part.text : ''))
+        .join('');
 
-    const variants: Partial<TranscriptInput>[] = [
-      { asked: 'other pending' },
-      { askedImages: [image('BBBB')] },
-      { askedFrom: null },
-      { askedAnswer: 'different partial' },
-      { displaced: [{ ...kept, answer: 'new words' }] },
-      { waiting: [...waiting, { text: 'second queued', images: [] }] },
+    const variants: {
+      readonly change: Partial<TranscriptInput>;
+      readonly check: (messages: readonly StoredMessage[]) => void;
+    }[] = [
+      {
+        change: { asked: 'other pending' },
+        check: messages => {
+          expect(textsById(messages, 's1:asked')).toBe('other pending');
+        },
+      },
+      {
+        change: { askedImages: [image('BBBB')] },
+        check: messages => {
+          expect(messageWithId(messages, 's1:asked').parts[0]).toMatchObject({
+            type: 'file',
+            url: 'data:image/jpeg;base64,BBBB',
+          });
+        },
+      },
+      {
+        change: { askedFrom: 'k1' },
+        check: messages => {
+          expect(messages.map(message => message.info.id)).toEqual([
+            's1:displaced:k1',
+            's1:displaced:k1:partial',
+            't1',
+            't2',
+            's1:waiting:0',
+          ]);
+          expect(textsById(messages, 's1:displaced:k1:partial')).toBe('partial');
+        },
+      },
+      {
+        change: { askedAnswer: 'different partial' },
+        check: messages => {
+          expect(textsById(messages, 's1:asked:partial')).toBe('different partial');
+        },
+      },
+      {
+        change: { displaced: [{ ...kept, answer: 'new words' }] },
+        check: messages => {
+          expect(textsById(messages, 's1:displaced:k1:partial')).toBe('new words');
+        },
+      },
+      {
+        change: { waiting: [...waiting, { text: 'second queued', images: [] }] },
+        check: messages => {
+          expect(textsById(messages, 's1:waiting:1')).toBe('second queued');
+        },
+      },
     ];
 
-    for (const variant of variants) {
-      const messages = asMessages({ ...input, ...variant });
+    for (const { change, check } of variants) {
+      const messages = asMessages({ ...input, ...change });
       expect(scans).toBe(compiledScans);
       expect(messageWithId(messages, 't1')).toBe(firstHistorical);
       expect(messageWithId(messages, 't2')).toBe(secondHistorical);
+      check(messages);
     }
   });
 

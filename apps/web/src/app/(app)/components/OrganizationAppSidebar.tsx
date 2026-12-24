@@ -242,7 +242,7 @@ export default function OrganizationAppSidebar({
       icon: Sliders,
       url: `/organizations/${organizationId}/custom-modes`,
     },
-    ...(hasOwnerLevelAccess && currentOrg?.plan === 'enterprise'
+    ...(currentRole === 'owner' && currentOrg?.plan === 'enterprise'
       ? [
           {
             title: 'Audit Logs',

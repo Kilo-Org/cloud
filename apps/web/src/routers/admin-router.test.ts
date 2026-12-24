@@ -1872,4 +1872,33 @@ describe('superadmin credential-reset protection', () => {
       await deleteTransactionalEmailLogForUsers([targetSuperadmin.id]);
     }
   });
+
+  test('signOutBrowserSessions rechecks superadmin status under row lock inside the revocation transaction', async () => {
+    const ordinaryAdmin = await insertTestUser({ is_admin: true, is_super_admin: false });
+    const target = await insertTestUser({
+      is_admin: true,
+      is_super_admin: false,
+      web_session_pepper: 'before-concurrent-promotion',
+    });
+
+    // Simulate the target being promoted to superadmin between the pre-check
+    // and the local revocation transaction.
+    jest.mocked(endUtsBrowserSessionsOf).mockImplementationOnce(async () => {
+      await db
+        .update(kilocode_users)
+        .set({ is_super_admin: true })
+        .where(eq(kilocode_users.id, target.id));
+      return true;
+    });
+
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: target.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const unchanged = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, target.id),
+    });
+    expect(unchanged?.web_session_pepper).toBe('before-concurrent-promotion');
+  });
 });

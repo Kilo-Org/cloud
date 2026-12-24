@@ -1031,12 +1031,27 @@ export const adminRouter = createTRPCRouter({
           }
           // The recipient comes from the revoking update itself, so no read
           // after the rotation can fail the action or skip the audit write. A
-          // retried attempt resolves null: it already rotated and noticed.
-          const revocation = await revokeWebSessions(
-            input.userId,
-            undefined,
-            attemptKey === undefined ? undefined : { attemptKey }
-          );
+          // retried attempt resolves null: it already rotated and noticed. Lock
+          // the target account FOR UPDATE and re-verify superadmin status inside
+          // the revocation transaction so a concurrent promotion cannot be bypassed.
+          const revocation = await revokeWebSessions(input.userId, undefined, {
+            ...(attemptKey === undefined ? {} : { attemptKey }),
+            beforeRevoke: async tx => {
+              const [lockedTarget] = await tx
+                .select({ is_super_admin: kilocode_users.is_super_admin })
+                .from(kilocode_users)
+                .where(eq(kilocode_users.id, input.userId))
+                .for('update')
+                .limit(1);
+              if (lockedTarget?.is_super_admin && !ctx.user.is_super_admin) {
+                throw new TRPCError({
+                  code: 'FORBIDDEN',
+                  message:
+                    'Only a superadmin can sign out browser sessions for a superadmin account',
+                });
+              }
+            },
+          });
           if (revocation) {
             await scheduleSecurityNotice(
               revocation.user,

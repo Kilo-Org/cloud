@@ -186,4 +186,23 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).toContain('/organizations/test-org/audit-logs');
     expect(html).toContain('/organizations/test-org/payment-details');
   });
+
+  it.each([
+    { role: 'owner', canViewAuditLogs: true },
+    { role: 'admin', canViewAuditLogs: false },
+    { role: 'billing_manager', canViewAuditLogs: false },
+    { role: 'member', canViewAuditLogs: false },
+  ] as const)(
+    'shows the enterprise Audit Logs link to $role only when owner',
+    async ({ role, canViewAuditLogs }) => {
+      mockUseOrganizationWithMembers.mockReturnValue({
+        data: { callerRole: role, plan: 'enterprise' },
+      });
+
+      const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+      const html = renderSidebar(OrganizationAppSidebar);
+
+      expect(html.includes('/organizations/test-org/audit-logs')).toBe(canViewAuditLogs);
+    }
+  );
 });

@@ -82,6 +82,9 @@ describe('organization review agent router: toggleReviewAgent', () => {
   afterAll(async () => {
     for (const organizationId of createdOrganizationIds) {
       await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organizationId));
+      await db
         .delete(organization_audit_logs)
         .where(eq(organization_audit_logs.organization_id, organizationId));
       await db
@@ -182,16 +185,32 @@ describe('organization review agent router: toggleReviewAgent', () => {
 
   it('prunes skipped GitLab repositories atomically on enable and surfaces them to the caller', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'healthy-repo', full_name: 'group/healthy-repo', private: true },
+        { id: 202, name: 'broken-repo', full_name: 'group/broken-repo', private: true },
+        { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     await db.insert(agent_configs).values({
       owned_by_organization_id: organization.id,
       agent_type: 'code_review',
       platform: 'gitlab',
       config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
         repository_selection_mode: 'selected',
         selected_repository_ids: [101, 202],
         manually_added_repositories: [
-          { id: 202, name: 'broken-repo', full_name: 'group/broken-repo' },
-          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual' },
+          { id: 202, name: 'broken-repo', full_name: 'group/broken-repo', private: true },
+          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual', private: true },
         ],
       },
       is_enabled: false,
@@ -236,7 +255,7 @@ describe('organization review agent router: toggleReviewAgent', () => {
       expect.objectContaining({
         selected_repository_ids: [101],
         manually_added_repositories: [
-          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual' },
+          { id: 303, name: 'healthy-manual', full_name: 'group/healthy-manual', private: true },
         ],
       })
     );
@@ -250,11 +269,26 @@ describe('organization review agent router: toggleReviewAgent', () => {
 
   it('does not opt into partial GitLab enrollment when allowPartialEnable is omitted or config is already enabled', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     await db.insert(agent_configs).values({
       owned_by_organization_id: organization.id,
       agent_type: 'code_review',
       platform: 'gitlab',
       config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
         repository_selection_mode: 'selected',
         selected_repository_ids: [101, 202],
       },
@@ -1062,6 +1096,19 @@ describe('organization review agent router: patchReviewConfig', () => {
 
   it('rolls a GitLab patch back and fails retryably when deferred work-grant settlement fails', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     await db.insert(agent_configs).values({
       owned_by_organization_id: organization.id,
       agent_type: 'code_review',
@@ -1102,6 +1149,19 @@ describe('organization review agent router: patchReviewConfig', () => {
 
   it('keeps the previous reviewer grant active when GitLab enrolment fails', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     const grantId = crypto.randomUUID();
     const target = `review-installation:${crypto.randomUUID()}`;
     const runtimeState = {
@@ -1157,6 +1217,19 @@ describe('organization review agent router: patchReviewConfig', () => {
 
   it('commits the reviewer grant swap inside the enrolment transaction and stages the old grant retirement', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     const grantId = crypto.randomUUID();
     const target = `review-installation:${crypto.randomUUID()}`;
     await db.insert(agent_configs).values({
@@ -1210,6 +1283,19 @@ describe('organization review agent router: patchReviewConfig', () => {
 
   it('refuses a GitLab patch superseded by a newer save without rolling the newer save back', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     await db.insert(agent_configs).values({
       owned_by_organization_id: organization.id,
       agent_type: 'code_review',
@@ -1932,6 +2018,15 @@ describe('organization review agent router: repository_selection_mode', () => {
 
   it('forces GitLab repository_selection_mode to selected on a full save with the mode "all"', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 303, name: 'three', full_name: 'group/three', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     const caller = await createCallerForUser(owner.id);
 
     await caller.organizations.reviewAgent.saveReviewConfig({
@@ -1962,6 +2057,15 @@ describe('organization review agent router: repository_selection_mode', () => {
 
   it('forces GitLab repository_selection_mode to selected on a full save with the mode omitted', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 404, name: 'four', full_name: 'group/four', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     const caller = await createCallerForUser(owner.id);
 
     await caller.organizations.reviewAgent.saveReviewConfig({
@@ -2732,6 +2836,18 @@ describe('organization review agent router: source branch exclusions', () => {
 
   it('keeps the revision when a settings patch preserves a concurrently written GitLab selection', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
     const caller = await createCallerForUser(owner.id);
     await caller.organizations.reviewAgent.saveReviewConfig({
       organizationId: organization.id,
@@ -3126,6 +3242,148 @@ describe('organization review agent router: GitLab cached repository scope valid
       });
 
       const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.reviewAgent.toggleReviewAgent({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          isEnabled: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
+
+  it('fails closed when non-empty GitLab project IDs are saved or patched without an active GitLab integration', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      const { owner, organization } = await createFixtureOrganization();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.reviewAgent.saveReviewConfig({
+          organizationId: organization.id,
+          ...baseGitLabSave,
+          selectedRepositoryIds: [101],
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          selectedRepositoryIds: [101],
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          manuallyAddedRepositories: [
+            { id: 101, name: 'one', full_name: 'group/one', private: true },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
+
+  it('rejects uncached manuallyAddedRepositories on saveReviewConfig and patchReviewConfig', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      const { owner, organization } = await createFixtureOrganization();
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.reviewAgent.saveReviewConfig({
+          organizationId: organization.id,
+          ...baseGitLabSave,
+          selectedRepositoryIds: [],
+          manuallyAddedRepositories: [
+            { id: 999999, name: 'foreign', full_name: 'victim/foreign', private: true },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          manuallyAddedRepositories: [
+            { id: 999999, name: 'foreign', full_name: 'victim/foreign', private: true },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
+
+  it('rejects uncached decimal-string IDs and unparseable GitLab configs on toggleReviewAgent', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      const { owner, organization } = await createFixtureOrganization();
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      const [configRow] = await db
+        .insert(agent_configs)
+        .values({
+          owned_by_organization_id: organization.id,
+          agent_type: 'code_review',
+          platform: 'gitlab',
+          config: {
+            review_style: 'balanced',
+            focus_areas: [],
+            model_slug: 'test-model',
+            repository_selection_mode: 'selected',
+            selected_repository_ids: ['999999'],
+          },
+          is_enabled: false,
+          created_by: owner.id,
+        })
+        .returning({ id: agent_configs.id });
+
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.reviewAgent.toggleReviewAgent({
+          organizationId: organization.id,
+          platform: 'gitlab',
+          isEnabled: true,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      // Corrupt/unparseable stored config must never silently bypass validation.
+      await db
+        .update(agent_configs)
+        .set({
+          config: {
+            selected_repository_ids: [999999],
+          },
+        })
+        .where(eq(agent_configs.id, configRow.id));
 
       await expect(
         caller.organizations.reviewAgent.toggleReviewAgent({

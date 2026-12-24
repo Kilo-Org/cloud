@@ -692,19 +692,25 @@ describe('workspace grant prefetch', () => {
       tokens: ['signed_jwt'],
     }));
 
+    const verifyStartedAt = Math.floor(Date.now() / 1000);
     const response = await handleWorktreeRuntimeGrant(
       post({ action: 'issue', binding, admission: 'token' }),
       { ...deps(), sign }
     );
+    const verifyFinishedAt = Math.floor(Date.now() / 1000);
 
     expect(response.status).toBe(200);
+    expect(mocks.verifySubject).toHaveBeenCalledTimes(1);
     expect(mocks.verifySubject).toHaveBeenCalledWith(
       'token',
       expect.any(Object),
       expect.any(Object),
       UTS_RUNTIME_DELEGATION_ACTOR,
-      now
+      expect.any(Number)
     );
+    const verifyNow = mocks.verifySubject.mock.calls[0]?.[4];
+    expect(verifyNow).toBeGreaterThanOrEqual(verifyStartedAt);
+    expect(verifyNow).toBeLessThanOrEqual(verifyFinishedAt);
     const claims = sign.mock.calls[0]?.[1];
     expect(claims).toHaveLength(1);
     expect(SignableClaimsSchema.safeParse(claims?.[0]).success).toBe(true);

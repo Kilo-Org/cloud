@@ -39,6 +39,12 @@ function catalogScans(spy: { mock: { calls: unknown[][] } }): number {
   return spy.mock.calls.filter(([statement]) => sqlText(statement).includes('pg_inherits')).length;
 }
 
+function indexCatalogLookups(spy: { mock: { calls: unknown[][] } }): number {
+  return spy.mock.calls.filter(([statement]) =>
+    sqlText(statement).includes('pg_stat_progress_create_index')
+  ).length;
+}
+
 function daysFrom(start: Date, count: number): string[] {
   return Array.from({ length: count }, (_, offset) =>
     webhookEventPartitionName(new Date(start.getTime() + offset * DAY_MS))
@@ -406,6 +412,74 @@ describe('Bitbucket observation partition indexes', () => {
     expect(rows).toEqual([
       { name: webhookEventPartitionIndexName(expected[0]!), valid: true, ready: true },
     ]);
+  });
+
+  test('inspects all indexed candidate partitions with one index catalog query', async () => {
+    const now = new Date('2020-06-10T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const expected = daysFrom(new Date('2020-06-10T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
+    const snapshot = (await listWebhookEventPartitions(db)).filter(partition =>
+      expected.includes(partition.name)
+    );
+    for (let pass = 0; pass < expected.length; pass++) {
+      await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+    }
+
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      await expect(reconcileWebhookEventPartitionIndexes(db, now, snapshot)).resolves.toEqual({
+        created: [],
+        rebuilt: [],
+        inProgress: [],
+        errors: [],
+      });
+      expect(indexCatalogLookups(execute)).toBe(1);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test('inspects all candidates once before creating a late-priority index', async () => {
+    const now = new Date('2020-06-20T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const names = [
+      'webhook_events_v2_2020_06_20',
+      'webhook_events_v2_2020_06_21',
+      'webhook_events_v2_2020_06_22',
+    ];
+    const snapshot = (await listWebhookEventPartitions(db)).filter(partition =>
+      names.includes(partition.name)
+    );
+    await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+    await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      await expect(reconcileWebhookEventPartitionIndexes(db, now, snapshot)).resolves.toMatchObject(
+        {
+          created: [webhookEventPartitionIndexName('webhook_events_v2_2020_06_22')],
+        }
+      );
+      expect(indexCatalogLookups(execute)).toBe(2);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test('skips index catalog queries when no in-retention candidate partitions remain', async () => {
+    const now = new Date('2020-06-10T10:00:00.000Z');
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      await expect(
+        reconcileWebhookEventPartitionIndexes(db, now, [
+          { name: 'webhook_events_v2_2020_01_01', state: 'attached' },
+          { name: 'webhook_events_v2_2020_06_18', state: 'detached' },
+        ])
+      ).resolves.toEqual({ created: [], rebuilt: [], inProgress: [], errors: [] });
+      expect(indexCatalogLookups(execute)).toBe(0);
+    } finally {
+      execute.mockRestore();
+    }
   });
 
   test('finds the maximum across days and ignores identity, status and payload distractors', async () => {

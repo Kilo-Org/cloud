@@ -128,9 +128,14 @@ function timestamp(receivedAtMs: number): string {
 const WORKSPACE_METADATA_KEY = 'billingWorkspaceId';
 
 function intervalMetadata(context: UsageContext): UsageContext['metadata'] {
-  return context.workspaceId === undefined
-    ? context.metadata
-    : { ...context.metadata, [WORKSPACE_METADATA_KEY]: context.workspaceId };
+  if (context.workspaceId !== undefined) {
+    return { ...context.metadata, [WORKSPACE_METADATA_KEY]: context.workspaceId };
+  }
+  if (!context.metadata || !(WORKSPACE_METADATA_KEY in context.metadata)) {
+    return context.metadata;
+  }
+  const { [WORKSPACE_METADATA_KEY]: _reserved, ...rest } = context.metadata;
+  return rest;
 }
 
 function intervalValues(

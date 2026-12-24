@@ -14,7 +14,7 @@ import {
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import * as z from 'zod';
-import { eq, isNull, and, or, ilike, inArray, max, desc, type SQL } from 'drizzle-orm';
+import { asc, eq, isNull, and, or, ilike, inArray, max, desc, type SQL } from 'drizzle-orm';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
@@ -71,6 +71,23 @@ export function extractRepoNameFromUrl(githubUrl: string): string | null {
     return null;
   }
 }
+
+const OSS_SPONSORSHIP_SORT_FIELDS = [
+  'organizationName',
+  'email',
+  'hasKiloAccount',
+  'hasGitHubIntegration',
+  'hasCodeReviewsEnabled',
+  'isOnboardingComplete',
+  'hasCompletedCodeReview',
+  'hasKiloClawInstance',
+  'lastCodeReviewDate',
+  'tier',
+  'monthlyCreditsUsd',
+  'createdAt',
+] as const;
+
+type OssSponsorshipSortField = (typeof OSS_SPONSORSHIP_SORT_FIELDS)[number];
 
 const ProcessOssCsvInputSchema = z.array(OssCsvRowSchema).max(1000);
 
@@ -284,6 +301,12 @@ export const ossSponsorshipRouter = createTRPCRouter({
           offset: z.number().int().min(0).default(0),
           search: z.string().trim().optional(),
           tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+          hasKiloAccount: z.enum(['yes', 'no']).optional(),
+          hasGitHubIntegration: z.enum(['yes', 'no']).optional(),
+          hasCodeReviewsEnabled: z.enum(['yes', 'no']).optional(),
+          isOnboardingComplete: z.enum(['yes', 'no']).optional(),
+          sortField: z.enum(OSS_SPONSORSHIP_SORT_FIELDS).default('createdAt'),
+          sortDirection: z.enum(['asc', 'desc']).default('desc'),
         })
         .optional()
     )
@@ -292,6 +315,98 @@ export const ossSponsorshipRouter = createTRPCRouter({
       const offset = input?.offset ?? 0;
       const search = input?.search;
       const tier = input?.tier;
+      const sortField = input?.sortField ?? 'createdAt';
+      const sortDirection = input?.sortDirection ?? 'desc';
+
+      const ownerInvitationEmailSql = sql<string | null>`(
+        SELECT oi.email
+        FROM organization_invitations oi
+        WHERE oi.organization_id = ${organizations.id}
+          AND oi.role = 'owner'
+          AND oi.email <> ''
+        ORDER BY oi.created_at ASC, oi.id ASC
+        LIMIT 1
+      )`;
+      const ownerMembershipEmailSql = sql<string | null>`(
+        SELECT ku.google_user_email
+        FROM organization_memberships om
+        JOIN kilocode_users ku ON ku.id = om.kilo_user_id
+        WHERE om.organization_id = ${organizations.id}
+          AND om.role = 'owner'
+          AND om.kilo_user_id <> ''
+        ORDER BY om.created_at ASC, om.id ASC
+        LIMIT 1
+      )`;
+      const ownerMembershipUserIdSql = sql<string | null>`(
+        SELECT om.kilo_user_id
+        FROM organization_memberships om
+        WHERE om.organization_id = ${organizations.id}
+          AND om.role = 'owner'
+          AND om.kilo_user_id <> ''
+        ORDER BY om.created_at ASC, om.id ASC
+        LIMIT 1
+      )`;
+      const invitationUserIdSql = sql<string | null>`(
+        SELECT ku.id
+        FROM kilocode_users ku
+        WHERE ku.google_user_email = ${ownerInvitationEmailSql}
+        ORDER BY ku.id ASC
+        LIMIT 1
+      )`;
+      const ownerEmailSql = sql<
+        string | null
+      >`COALESCE(${ownerInvitationEmailSql}, ${ownerMembershipEmailSql})`;
+      const ownerUserIdSql = sql<string | null>`CASE
+        WHEN ${ownerInvitationEmailSql} IS NOT NULL THEN ${invitationUserIdSql}
+        ELSE ${ownerMembershipUserIdSql}
+      END`;
+      const hasKiloAccountSql = sql<boolean>`CASE
+        WHEN ${ownerInvitationEmailSql} IS NOT NULL THEN EXISTS (
+          SELECT 1
+          FROM kilocode_users ku
+          WHERE ku.google_user_email = ${ownerInvitationEmailSql}
+        )
+        ELSE ${ownerMembershipUserIdSql} IS NOT NULL
+      END`;
+      const hasGitHubIntegrationSql = sql<boolean>`EXISTS (
+        SELECT 1
+        FROM platform_integrations
+        WHERE platform_integrations.owned_by_organization_id = ${organizations.id}
+          AND platform_integrations.platform = 'github'
+          AND ${organizationWorkflowGitHubConnectionSql()}
+          AND ${platformIntegrationHealthSql()}
+      )`;
+      const hasCodeReviewsEnabledSql = sql<boolean>`EXISTS (
+        SELECT 1
+        FROM agent_configs ac
+        WHERE ac.owned_by_organization_id = ${organizations.id}
+          AND ac.agent_type = 'code_review'
+          AND ac.platform = 'github'
+          AND ac.is_enabled = true
+      )`;
+      const isOnboardingCompleteSql = sql<boolean>`(${hasGitHubIntegrationSql} AND ${hasCodeReviewsEnabledSql})`;
+      const hasCompletedCodeReviewSql = sql<boolean>`EXISTS (
+        SELECT 1
+        FROM cloud_agent_code_reviews car
+        WHERE car.owned_by_organization_id = ${organizations.id}
+          AND car.status = 'completed'
+      )`;
+      const lastCodeReviewDateSql = sql<string | null>`(
+        SELECT max(car.completed_at)
+        FROM cloud_agent_code_reviews car
+        WHERE car.owned_by_organization_id = ${organizations.id}
+          AND car.status = 'completed'
+      )`;
+      const hasKiloClawInstanceSql = sql<boolean>`(
+        ${ownerUserIdSql} IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM kiloclaw_instances ki
+          WHERE ki.user_id = ${ownerUserIdSql}
+            AND ki.destroyed_at IS NULL
+        )
+      )`;
+
       const conditions: SQL[] = [
         sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
         isNull(organizations.deleted_at),
@@ -311,6 +426,31 @@ export const ossSponsorshipRouter = createTRPCRouter({
       if (tier) {
         conditions.push(sql`${organizations.settings}->>'oss_sponsorship_tier' = ${String(tier)}`);
       }
+      const addBooleanFilter = (value: 'yes' | 'no' | undefined, expression: SQL) => {
+        if (!value) return;
+        conditions.push(value === 'yes' ? sql`${expression}` : sql`NOT (${expression})`);
+      };
+      addBooleanFilter(input?.hasKiloAccount, hasKiloAccountSql);
+      addBooleanFilter(input?.hasGitHubIntegration, hasGitHubIntegrationSql);
+      addBooleanFilter(input?.hasCodeReviewsEnabled, hasCodeReviewsEnabledSql);
+      addBooleanFilter(input?.isOnboardingComplete, isOnboardingCompleteSql);
+
+      const sortExpressionByField: Record<OssSponsorshipSortField, SQL> = {
+        organizationName: sql`${organizations.name}`,
+        email: sql`COALESCE(${ownerEmailSql}, '')`,
+        hasKiloAccount: sql`CASE WHEN ${hasKiloAccountSql} THEN 1 ELSE 0 END`,
+        hasGitHubIntegration: sql`CASE WHEN ${hasGitHubIntegrationSql} THEN 1 ELSE 0 END`,
+        hasCodeReviewsEnabled: sql`CASE WHEN ${hasCodeReviewsEnabledSql} THEN 1 ELSE 0 END`,
+        isOnboardingComplete: sql`CASE WHEN ${isOnboardingCompleteSql} THEN 1 ELSE 0 END`,
+        hasCompletedCodeReview: sql`CASE WHEN ${hasCompletedCodeReviewSql} THEN 1 ELSE 0 END`,
+        hasKiloClawInstance: sql`CASE WHEN ${hasKiloClawInstanceSql} THEN 1 ELSE 0 END`,
+        lastCodeReviewDate: sql`COALESCE(${lastCodeReviewDateSql}, to_timestamp(0))`,
+        tier: sql`COALESCE((${organizations.settings}->>'oss_sponsorship_tier')::numeric, 0)`,
+        monthlyCreditsUsd: sql`COALESCE((${organizations.settings}->>'oss_monthly_credit_amount_microdollars')::numeric, 0)`,
+        createdAt: sql`${organizations.created_at}`,
+      };
+      const sortExpression = sortExpressionByField[sortField];
+      const sortOrder = sortDirection === 'asc' ? asc(sortExpression) : desc(sortExpression);
       const where = and(...conditions);
 
       const ossOrgs = await db
@@ -325,7 +465,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
         })
         .from(organizations)
         .where(where)
-        .orderBy(desc(organizations.created_at), desc(organizations.id))
+        .orderBy(sortOrder, desc(organizations.created_at), desc(organizations.id))
         .limit(limit)
         .offset(offset);
 
@@ -357,7 +497,8 @@ export const ossSponsorshipRouter = createTRPCRouter({
                 inArray(organization_invitations.organization_id, orgIds),
                 eq(organization_invitations.role, 'owner')
               )
-            ),
+            )
+            .orderBy(asc(organization_invitations.created_at), asc(organization_invitations.id)),
           db
             .select({
               organization_id: organization_memberships.organization_id,
@@ -369,7 +510,8 @@ export const ossSponsorshipRouter = createTRPCRouter({
                 inArray(organization_memberships.organization_id, orgIds),
                 eq(organization_memberships.role, 'owner')
               )
-            ),
+            )
+            .orderBy(asc(organization_memberships.created_at), asc(organization_memberships.id)),
           db
             .selectDistinct({
               organization_id: platform_integrations.owned_by_organization_id,
@@ -438,6 +580,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
               })
               .from(kilocode_users)
               .where(or(...userConditions))
+              .orderBy(asc(kilocode_users.id))
           : [];
       const userByEmail = new Map<string, { id: string; google_user_email: string }>();
       const userById = new Map<string, { id: string; google_user_email: string }>();

@@ -666,6 +666,165 @@ describe('OSS sponsorship router', () => {
     }
   });
 
+  it('filters and sorts listOssSponsorships server-side before paginating', async () => {
+    const caller = await createStaffCaller(true);
+    const owner = await insertTestUser();
+    const prefix = uniq('oss-filter');
+    const orgIds: string[] = [];
+    try {
+      const insertOrg = async (
+        name: string,
+        tier: 1 | 2 | 3,
+        created_at: string
+      ): Promise<string> => {
+        const [org] = await db
+          .insert(organizations)
+          .values({
+            name: `${prefix}-${name}`,
+            plan: 'enterprise',
+            settings: { oss_sponsorship_tier: tier },
+            created_at,
+          })
+          .returning({ id: organizations.id });
+        orgIds.push(org.id);
+        return org.id;
+      };
+
+      const oldest = await insertOrg('oldest', 1, '2026-01-01T00:00:00.000Z');
+      const middle = await insertOrg('middle', 2, '2026-01-02T00:00:00.000Z');
+      const newestA = await insertOrg('newest-a', 2, '2026-01-03T00:00:00.000Z');
+      const newestB = await insertOrg('newest-b', 3, '2026-01-03T00:00:00.000Z');
+
+      await db.insert(organization_memberships).values({
+        organization_id: middle,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: newestA,
+        platform: 'github',
+        integration_type: 'app',
+        integration_status: 'active',
+        platform_installation_id: uniq('install-filter'),
+        github_app_type: 'standard',
+        github_connection_role: 'workflow',
+      });
+      await db.insert(agent_configs).values({
+        owned_by_organization_id: newestA,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: owner.id,
+      });
+      await db.insert(cloud_agent_code_reviews).values({
+        owned_by_organization_id: newestB,
+        repo_full_name: 'example/filter',
+        pr_number: 1,
+        pr_url: 'https://github.com/example/filter/pull/1',
+        pr_title: 'Filter',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/filter',
+        head_sha: 'sha-filter',
+        status: 'completed',
+        completed_at: '2026-04-01T00:00:00.000Z',
+      });
+
+      const base = { search: prefix, limit: 10, offset: 0 };
+      const hasKilo = await caller.listOssSponsorships({ ...base, hasKiloAccount: 'yes' });
+      expect(hasKilo.total).toBe(1);
+      expect(hasKilo.items.map(item => item.organizationId)).toEqual([middle]);
+
+      const noKilo = await caller.listOssSponsorships({ ...base, hasKiloAccount: 'no' });
+      expect(noKilo.total).toBe(3);
+      expect(noKilo.items.map(item => item.organizationId).sort()).toEqual(
+        [oldest, newestA, newestB].sort()
+      );
+
+      const github = await caller.listOssSponsorships({
+        ...base,
+        hasGitHubIntegration: 'yes',
+      });
+      expect(github.total).toBe(1);
+      expect(github.items.map(item => item.organizationId)).toEqual([newestA]);
+
+      const codeReviews = await caller.listOssSponsorships({
+        ...base,
+        hasCodeReviewsEnabled: 'yes',
+      });
+      expect(codeReviews.total).toBe(1);
+      expect(codeReviews.items.map(item => item.organizationId)).toEqual([newestA]);
+
+      const onboarding = await caller.listOssSponsorships({
+        ...base,
+        isOnboardingComplete: 'yes',
+      });
+      expect(onboarding.total).toBe(1);
+      expect(onboarding.items.map(item => item.organizationId)).toEqual([newestA]);
+
+      const notOnboarding = await caller.listOssSponsorships({
+        ...base,
+        isOnboardingComplete: 'no',
+      });
+      expect(notOnboarding.total).toBe(3);
+      expect(notOnboarding.items.map(item => item.organizationId).sort()).toEqual(
+        [oldest, middle, newestB].sort()
+      );
+
+      const byName = await caller.listOssSponsorships({
+        ...base,
+        sortField: 'organizationName',
+        sortDirection: 'asc',
+      });
+      expect(byName.items.map(item => item.organizationId)).toEqual([
+        middle,
+        newestA,
+        newestB,
+        oldest,
+      ]);
+
+      const byTier = await caller.listOssSponsorships({
+        ...base,
+        sortField: 'tier',
+        sortDirection: 'asc',
+      });
+      expect(byTier.items[0]?.organizationId).toBe(oldest);
+      expect(byTier.items.at(-1)?.organizationId).toBe(newestB);
+
+      const byLastReview = await caller.listOssSponsorships({
+        ...base,
+        sortField: 'lastCodeReviewDate',
+        sortDirection: 'desc',
+      });
+      expect(byLastReview.items[0]?.organizationId).toBe(newestB);
+
+      const filteredPage = await caller.listOssSponsorships({
+        ...base,
+        hasGitHubIntegration: 'no',
+        sortField: 'organizationName',
+        sortDirection: 'asc',
+        limit: 2,
+        offset: 0,
+      });
+      expect(filteredPage.total).toBe(3);
+      expect(filteredPage.items.map(item => item.organizationId)).toEqual([middle, newestB]);
+
+      const nextFilteredPage = await caller.listOssSponsorships({
+        ...base,
+        hasGitHubIntegration: 'no',
+        sortField: 'organizationName',
+        sortDirection: 'asc',
+        limit: 2,
+        offset: 2,
+      });
+      expect(nextFilteredPage.total).toBe(3);
+      expect(nextFilteredPage.items.map(item => item.organizationId)).toEqual([oldest]);
+    } finally {
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
   it.each([
     'javascript:alert(1)',
     'ftp://github.com/example/repo',

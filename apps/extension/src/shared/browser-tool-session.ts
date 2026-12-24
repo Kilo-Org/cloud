@@ -12,6 +12,7 @@ import {
   createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
+  maskSnapshotLineName,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -34,10 +35,13 @@ import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './br
 import {
   redactSensitiveBody,
   redactSensitiveHeaders,
+  redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
+import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
   buildDomAriaSnapshotFunction,
+  MAX_BROWSER_TOOL_FIND_LINES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
 } from './browser-tool-snapshot';
@@ -51,7 +55,11 @@ import {
   getInspectableTab,
   getViewportScreenshotWithTabsApi,
 } from './tab-debugger';
-import { buildWebMcpDefinitionSignature, readableWebMcpTools } from './web-mcp-tools';
+import {
+  buildWebMcpDefinitionSignature,
+  isBoundedWebMcpTool,
+  readableWebMcpTools,
+} from './web-mcp-tools';
 import type {
   BrowserScriptingApi,
   BrowserTabInfo,
@@ -72,6 +80,9 @@ import type {
  * entries are dropped first.
  */
 export const MAX_BROWSER_TOOL_CONSOLE_MESSAGES = 200;
+/** A page script found another document than the one the caller's grant was checked against. */
+const DOCUMENT_CHANGED_ERROR =
+  'The page changed before the action ran, so it did not run. Take a fresh snapshot, then retry.';
 /**
  * Tracked network requests one session keeps. N = 200 matches the console
  * bound: a chatty page (polling, asset bursts) stops growing the buffer, and
@@ -416,6 +427,8 @@ export interface BrowserToolRefEntry {
 /** An agent caller's grants for one call: readable frame origins, and navigate origins when the call can navigate. */
 export interface BrowserToolCallScope {
   readonly readableOrigins: readonly string[];
+  /** The grants the document a page script runs in must still match; absent when the call runs no granted script. */
+  readonly scriptOrigins?: readonly string[] | undefined;
   /** The navigate grants the call may use; absent for a caller that is not an agent. */
   readonly navigateOrigins?: readonly string[] | undefined;
   /** The call's shared frame inventory, so a snapshot splices frames from the tree the gate already read. */
@@ -1026,11 +1039,14 @@ const __finish = (value) => ({ done: true, result: value });
 const buildSnapshotPageScript = ({
   boxes,
   depth,
+  maxLines,
   refStart,
   targetSelector,
 }: {
   readonly boxes: boolean;
   readonly depth: number | undefined;
+  /** The page stops here: a huge document is neither serialized nor sent whole. */
+  readonly maxLines: number;
   readonly refStart: number;
   readonly targetSelector: string | undefined;
 }): string =>
@@ -1038,7 +1054,7 @@ const buildSnapshotPageScript = ({
 const __buildAria = (root, maxDepth, withBoxes, refStart) => (${SCRIPTING_ARIA_SNAPSHOT_FUNCTION})({
   boxes: withBoxes,
   depth: maxDepth,
-  maxLines: null,
+  maxLines: ${scriptJson(maxLines)},
   refStart: refStart,
   root: root,
 });
@@ -1052,7 +1068,7 @@ return __finish({
   frames: aria.frames,
   lines: aria.lines,
   nextRef: aria.nextRef,
-  origin: location.origin,
+  origin: window.origin,
   refs: aria.refs,
   title: document.title,
   truncated: aria.truncated,
@@ -1351,12 +1367,15 @@ const viewportScreenshotSchema = z.object({
 
 /** Runs one generated page script through the scripting API and unwraps the workflow-style envelope. */
 const runScriptingPageScript = async ({
+  expectedOrigin,
   frameId,
   script,
   scriptingApi,
   tabId,
   timeoutMs = SCRIPTING_ACTION_TIMEOUT_MS,
 }: {
+  /** The origin the document must still have when the script starts; the script does not run anywhere else. */
+  readonly expectedOrigin?: string;
   readonly frameId?: number;
   readonly script: string;
   readonly scriptingApi: BrowserScriptingApi | undefined;
@@ -1370,6 +1389,7 @@ const runScriptingPageScript = async ({
   const code = buildWorkflowPageCode(script, {}, false);
   const result = await evalInTabWithScripting({
     code,
+    ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
     ...(frameId === undefined ? {} : { frameId }),
     scriptingApi,
     skipSerializabilityCheck: true,
@@ -1538,14 +1558,15 @@ const browserToolSnapshotResultSchema = z.object({
   url: z.string().optional(),
 });
 
-const parseScriptingSnapshotResult = (value: unknown) => {
+/** `maxLines` holds here as well as in the page: the page that built this answer can ignore the cap it was given. */
+const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
   const parsed = browserToolSnapshotResultSchema.safeParse(value);
 
   if (!parsed.success) {
     return;
   }
 
-  const lines: BrowserAriaSnapshotLine[] = parsed.data.lines.map(line => ({
+  const lines: BrowserAriaSnapshotLine[] = parsed.data.lines.slice(0, maxLines).map(line => ({
     depth: line.depth,
     name: line.name,
     role: line.role,
@@ -1555,7 +1576,11 @@ const parseScriptingSnapshotResult = (value: unknown) => {
     ...(line.textLeaf === undefined ? {} : { textLeaf: line.textLeaf }),
   }));
 
-  return { ...parsed.data, lines, truncated: parsed.data.truncated === true };
+  return {
+    ...parsed.data,
+    lines,
+    truncated: parsed.data.truncated === true || parsed.data.lines.length > maxLines,
+  };
 };
 const networkBodySchema = z.object({
   base64Encoded: z.boolean().optional(),
@@ -1610,13 +1635,13 @@ const formatNetworkRequests = (requests: readonly BrowserNetworkRequest[]): stri
     .map((request, index) => {
       const status = request.status === undefined ? '' : ` ${String(request.status)}`;
 
-      return `${String(index + 1)}. ${request.method ?? 'GET'} ${request.url}${status}`;
+      return `${String(index + 1)}. ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}${status}`;
     })
     .join('\n');
 };
 
 const formatNetworkRequestDetail = (request: BrowserNetworkRequest): string => {
-  const lines: string[] = [`${request.method ?? 'GET'} ${request.url}`];
+  const lines: string[] = [`${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`];
 
   if (request.status !== undefined) {
     lines.push(`status: ${String(request.status)} ${request.statusText ?? ''}`.trim());
@@ -3573,9 +3598,7 @@ export const createBrowserToolSession = ({
     line: BrowserAriaSnapshotLine,
     mask: (text: string) => string
   ): BrowserAriaSnapshotLine => {
-    // The rendered name drops its double quotes, so mask the raw name first and then the quote-stripped form: either spelling can carry a configured value.
-    const name =
-      line.textLeaf === true ? mask(line.name) : mask(mask(line.name).replaceAll('"', ''));
+    const name = maskSnapshotLineName(line, mask);
 
     return {
       ...line,
@@ -3588,8 +3611,14 @@ export const createBrowserToolSession = ({
 
   const renderScriptingLines = (
     lines: readonly BrowserAriaSnapshotLine[],
-    truncated: boolean,
-    mask?: (text: string) => string
+    {
+      mask,
+      truncatedAt,
+    }: {
+      readonly mask?: ((text: string) => string) | undefined;
+      /** The line cap the snapshot was cut at, when it was cut. */
+      readonly truncatedAt: number | undefined;
+    }
   ): readonly string[] => {
     const rendered = lines.map(line =>
       renderBrowserAriaSnapshotLine(
@@ -3597,8 +3626,8 @@ export const createBrowserToolSession = ({
       )
     );
 
-    if (truncated) {
-      rendered.push(`... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`);
+    if (truncatedAt !== undefined) {
+      rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
     }
 
     return rendered;
@@ -3682,12 +3711,49 @@ export const createBrowserToolSession = ({
     };
   };
 
-  const runPageTool = async (
+  /**
+   * The origin of the document a granted script is about to run in, read in the
+   * content-script world the page cannot forge, or `undefined` when the caller
+   * holds no grant for it any more: the page can navigate after the gate read it.
+   */
+  const approvedDocumentOrigin = async (
+    probe: IsolatedAgentProbe,
+    scriptOrigins: readonly string[],
+    frameId: number | undefined
+  ): Promise<string | undefined> => {
+    const { frames } = await readIsolatedFrames(probe);
+    const origin = frames.find(frame => frame.id === String(frameId ?? MAIN_FRAME_ID))?.origin;
+
+    return origin !== undefined &&
+      scriptOrigins.some(pattern => originPatternMatches(pattern, origin))
+      ? origin
+      : undefined;
+  };
+
+  const runDocumentScript = async (
     script: string,
-    options: { readonly frameId?: number | undefined; readonly timeoutMs?: number } = {}
+    options: {
+      readonly frameId?: number | undefined;
+      readonly scriptOrigins: readonly string[] | undefined;
+      readonly timeoutMs?: number;
+    }
   ): Promise<BrowserToolCallResult> => {
+    let expectedOrigin: string | undefined = undefined;
+
     try {
       await attach();
+
+      if (options.scriptOrigins !== undefined && isolatedProbe !== undefined) {
+        expectedOrigin = await approvedDocumentOrigin(
+          isolatedProbe,
+          options.scriptOrigins,
+          options.frameId
+        );
+
+        if (expectedOrigin === undefined) {
+          return { error: DOCUMENT_CHANGED_ERROR, ok: false };
+        }
+      }
     } catch (error) {
       return {
         error: error instanceof Error ? error.message : 'The browser tool session is unavailable.',
@@ -3696,6 +3762,8 @@ export const createBrowserToolSession = ({
     }
 
     return runScriptingPageScript({
+      // The page names its own origin for a web document only: a local file's `location.origin` is `null`.
+      ...(expectedOrigin?.startsWith('http') === true ? { expectedOrigin } : {}),
       ...(options.frameId === undefined ? {} : { frameId: options.frameId }),
       script,
       scriptingApi,
@@ -3716,6 +3784,7 @@ export const createBrowserToolSession = ({
       readonly boxes: boolean;
       readonly depth: number | undefined;
       readonly frameId: number | undefined;
+      readonly maxLines: number;
       readonly merge: boolean;
       readonly targetSelector: string | undefined;
     },
@@ -3724,17 +3793,23 @@ export const createBrowserToolSession = ({
     | { readonly lines: readonly string[]; readonly ok: true }
     | { readonly error: string; readonly ok: false }
   > => {
-    const { boxes, depth, frameId, merge, targetSelector } = options;
-    const result = await runPageTool(
-      buildSnapshotPageScript({ boxes, depth, refStart: scriptingRefCount, targetSelector }),
-      { frameId }
+    const { boxes, depth, frameId, maxLines, merge, targetSelector } = options;
+    const result = await runDocumentScript(
+      buildSnapshotPageScript({
+        boxes,
+        depth,
+        maxLines,
+        refStart: scriptingRefCount,
+        targetSelector,
+      }),
+      { frameId, scriptOrigins: call.scope?.scriptOrigins }
     );
 
     if (!result.ok) {
       return { error: result.error, ok: false };
     }
 
-    const snapshot = parseScriptingSnapshotResult(result.value);
+    const snapshot = parseScriptingSnapshotResult(result.value, maxLines);
 
     if (snapshot === undefined) {
       return { error: 'The page returned an invalid snapshot.', ok: false };
@@ -3749,7 +3824,12 @@ export const createBrowserToolSession = ({
     if (scope === undefined) {
       registerRefs(call.refs, shownRefEntries(rootRefs, snapshot.lines), { merge });
 
-      return { lines: renderScriptingLines(snapshot.lines, snapshot.truncated), ok: true };
+      return {
+        lines: renderScriptingLines(snapshot.lines, {
+          truncatedAt: snapshot.truncated ? maxLines : undefined,
+        }),
+        ok: true,
+      };
     }
 
     // The page walker numbered each frame line by its own `querySelectorAll` over the live document, so the owners must be read after it, never from an inventory taken earlier: a frame added, removed or reordered in between would shift the indices and nest one frame's document under another's line.
@@ -3785,6 +3865,7 @@ export const createBrowserToolSession = ({
           script: buildSnapshotPageScript({
             boxes: false,
             depth: maxDepth,
+            maxLines: MAX_BROWSER_TOOL_SNAPSHOT_LINES,
             refStart: 0,
             targetSelector: undefined,
           }),
@@ -3792,15 +3873,20 @@ export const createBrowserToolSession = ({
           tabId,
           timeoutMs,
         });
-        const part = frame.ok ? parseScriptingSnapshotResult(frame.value) : undefined;
+        const part = frame.ok
+          ? parseScriptingSnapshotResult(frame.value, MAX_BROWSER_TOOL_SNAPSHOT_LINES)
+          : undefined;
 
         if (part === undefined) {
           return;
         }
 
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
-        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
-        const executedOrigin = toBrowserOrigin(part.url) ?? declared;
+        // A sandboxed document keeps its url but runs under an opaque origin, so the declared one decides first.
+        const executedOrigin =
+          part.origin === '' || part.origin === 'null'
+            ? 'opaque:null'
+            : (toBrowserOrigin(part.url) ?? part.origin);
 
         if (
           executedOrigin === undefined ||
@@ -3841,7 +3927,10 @@ export const createBrowserToolSession = ({
       probes.sensitiveValues.length === 0
         ? undefined
         : createSensitiveValueMasker(probes.sensitiveValues);
-    const lines = renderScriptingLines(kept, spliced.truncated, mask);
+    const lines = renderScriptingLines(kept, {
+      mask,
+      truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
+    });
     const dropped = new Set(spliced.readableFrameRefs);
 
     registerRefs(
@@ -4058,10 +4147,10 @@ export const createBrowserToolSession = ({
 
       webMcpDiscovery = {
         documentId: discovery.value.documentId,
-        tools: discovery.value.tools,
+        tools: discovery.value.tools.filter(tool => isBoundedWebMcpTool(tool)),
       };
 
-      return discovery.value.tools;
+      return webMcpDiscovery.tools;
     } catch {
       return undefined;
     }
@@ -4176,6 +4265,11 @@ export const createBrowserToolSession = ({
     call: ScriptingCallContext
   ): Promise<BrowserToolCallResult> => {
     const { refs } = call;
+    const runPageTool = (
+      script: string,
+      options: { readonly frameId?: number | undefined; readonly timeoutMs?: number } = {}
+    ): Promise<BrowserToolCallResult> =>
+      runDocumentScript(script, { ...options, scriptOrigins: call.scope?.scriptOrigins });
     const baseName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
       ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
       : toolName;
@@ -4339,21 +4433,23 @@ export const createBrowserToolSession = ({
           ({ frameId: targetFrameId, selector: targetSelector } = resolved);
         }
 
-        let matches: (line: string) => boolean = () => false;
+        const needle = (parsed.data.text ?? '').toLowerCase();
+        const pattern =
+          parsed.data.regex === undefined
+            ? undefined
+            : compileSearchPattern(parsed.data.regex, 'iu');
 
-        try {
-          const pattern =
-            parsed.data.regex === undefined ? undefined : new RegExp(parsed.data.regex, 'iu');
-          const needle = (parsed.data.text ?? '').toLowerCase();
-
-          matches = line =>
-            pattern === undefined ? line.toLowerCase().includes(needle) : pattern.test(line);
-        } catch {
+        if (pattern?.ok === false) {
           return {
-            error: `browser_find: /${parsed.data.regex ?? ''}/ is not a valid regular expression.`,
+            error: `browser_find: /${parsed.data.regex ?? ''}/ ${
+              pattern.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid regular expression.'
+            }`,
             ok: false,
           };
         }
+
+        const matches = (line: string): boolean =>
+          pattern === undefined ? line.toLowerCase().includes(needle) : pattern.test(line);
 
         // A find reads the same tree a snapshot does and only adds refs: the last snapshot's refs keep resolving.
         const captured = await captureScriptingSnapshot(
@@ -4361,6 +4457,7 @@ export const createBrowserToolSession = ({
             boxes: false,
             depth: parsed.data.depth,
             frameId: targetFrameId,
+            maxLines: MAX_BROWSER_TOOL_FIND_LINES,
             merge: true,
             targetSelector,
           },
@@ -4514,6 +4611,7 @@ export const createBrowserToolSession = ({
             boxes: parsed.data.boxes ?? false,
             depth: parsed.data.depth,
             frameId: targetFrameId,
+            maxLines: MAX_BROWSER_TOOL_SNAPSHOT_LINES,
             merge: targetSelector !== undefined,
             targetSelector,
           },

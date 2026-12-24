@@ -7,7 +7,9 @@ import {
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
   downloadResponsePause,
+  isDownloadBody,
   isDownloadResponse,
+  needsBodySniff,
 } from './browser-download-intercept';
 import type { DownloadResponsePause } from './browser-download-intercept';
 import {
@@ -172,6 +174,29 @@ describe('the response pause', () => {
     });
 
     expect(isDownloadResponse(binary)).toBe(true);
+  });
+
+  it('reads the body only where no header decides, and tells a file from a page by its bytes', () => {
+    const plain = { documentURL: 'https://app.example/no-header', requestId: 'r9' };
+
+    expect(needsBodySniff(pausedOf({ ...plain, responseHeaders: [] }))).toBe(true);
+    expect(needsBodySniff(pausedOf(attachmentPause('r10')))).toBe(false);
+    expect(
+      needsBodySniff(
+        pausedOf({
+          ...plain,
+          responseHeaders: [{ name: 'Location', value: '/next' }],
+          responseStatusCode: 302,
+        })
+      )
+    ).toBe(false);
+
+    expect(isDownloadBody(btoa('PK\u0003\u0004'), true)).toBe(true);
+    expect(isDownloadBody('%!PS-Adobe-3.0\n', false)).toBe(true);
+    expect(isDownloadBody('<!doctype html><p>Hi</p>', false)).toBe(false);
+    expect(isDownloadBody('', false)).toBe(false);
+    expect(isDownloadBody(btoa('\u0089PNG\r\n\u001A\n\u0000\u0000'), true)).toBe(false);
+    expect(isDownloadBody(btoa('%PDF-1.7\n\u0000'), true)).toBe(false);
   });
 
   it('resolves duplicate Content-Type headers like Chromium and fails closed on malformed types', () => {

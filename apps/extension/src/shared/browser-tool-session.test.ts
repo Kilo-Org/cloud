@@ -545,10 +545,8 @@ const PAY_ORIGIN = 'https://pay.example.com';
  * frame it embeds (frame 4). MAIN-world code runs in the document its target
  * frame names; the ISOLATED probe answers the frame tree.
  */
-const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
-  const shop = new JSDOM('<body><button>Top</button><iframe></iframe></body>', {
-    url: `${SHOP_ORIGIN}/`,
-  });
+const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SHOP_ORIGIN}/`) => {
+  const shop = new JSDOM('<body><button>Top</button><iframe></iframe></body>', { url: shopUrl });
   const pay = new JSDOM('<body><button>Buy</button><input></body>', { url: payUrl });
   const documents = new Map([
     [0, shop],
@@ -587,8 +585,14 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
       const frameId = details.target.frameIds?.[0];
       const dom = documents.get(frameId ?? 0);
       const results: unknown[] = [];
+      const [, expectedOrigin] = details.args;
 
       mainWorldFrames.push(frameId);
+
+      // The injected function checks the document's own origin before it runs any code.
+      if (expectedOrigin !== undefined && dom?.window.location.origin !== expectedOrigin) {
+        return [{ documentId: 'doc-moved', result: { error: 'Origin mismatch', ok: false } }];
+      }
 
       if (dom !== undefined) {
         Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
@@ -613,7 +617,12 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
         );
       }
 
-      return [{ documentId: `doc-${String(frameId ?? 0)}`, result: results[0] }];
+      return [
+        {
+          documentId: `doc-${String(frameId ?? 0)}`,
+          result: expectedOrigin === undefined ? results[0] : { ok: true, value: results[0] },
+        },
+      ];
     },
   };
   const tabsApi: BrowserTabsApi = {
@@ -2798,6 +2807,59 @@ const markedTruncatedSnapshotPayload = {
 };
 const markedTruncatedSnapshotResultForCode = (code: string): unknown =>
   code.includes('__buildAria') ? markedTruncatedSnapshotPayload : 'ok';
+
+describe('page scripts of an agent on the scripting backend', () => {
+  const clickTop = (
+    framed: Pick<ReturnType<typeof createFramedScriptingSession>, 'session'>,
+    actOrigin: string
+  ) =>
+    framed.session.callTool(
+      'browser_click',
+      { target: 'button' },
+      { readableOrigins: [], scriptOrigins: [actOrigin] }
+    );
+
+  it('runs a script only in a document the call still holds a grant for', async () => {
+    const framed = createFramedScriptingSession();
+
+    await expect(clickTop(framed, PAY_ORIGIN)).resolves.toMatchObject({ ok: false });
+    expect(framed.mainWorldFrames).toStrictEqual([]);
+
+    await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('runs nothing when the document navigated after its origin was read', async () => {
+    const framed = createFramedScriptingSession(undefined, 'https://evil.example.com/');
+    let clicks = 0;
+
+    framed.shop.window.document.addEventListener('click', () => {
+      clicks += 1;
+    });
+
+    await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: false });
+    expect(clicks).toBe(0);
+  });
+
+  it('cuts a snapshot in the page, and again when the page ignores the cap', async () => {
+    const { session } = createScriptingSession({ result: truncatedSnapshotResultForCode });
+    const result = await session.callTool('browser_snapshot', {});
+    const lines = String(result.ok ? result.value : '').split('\n');
+
+    expect(lines).toHaveLength(MAX_BROWSER_TOOL_SNAPSHOT_LINES + 1);
+    expect(lines.at(-1)).toBe(
+      `... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+    );
+  });
+
+  it('refuses a find regex whose worst case never ends', async () => {
+    const { session } = createScriptingSession();
+
+    await expect(session.callTool('browser_find', { regex: '(a|a)*$' })).resolves.toMatchObject({
+      error: expect.stringContaining('could take too long to run'),
+      ok: false,
+    });
+  });
+});
 
 describe('browser tool session scripting backend', () => {
   it('selects the scripting backend when chrome.debugger is unavailable', () => {

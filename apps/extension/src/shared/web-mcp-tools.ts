@@ -55,11 +55,69 @@ export const webMcpDispatchHooks = (
           }),
 });
 
+const MAX_WEB_MCP_NAME_LENGTH = 128;
+const MAX_WEB_MCP_TITLE_LENGTH = 1000;
+const MAX_WEB_MCP_DESCRIPTION_LENGTH = 10_000;
+const MAX_WEB_MCP_SCHEMA_LENGTH = 50_000;
+const MAX_WEB_MCP_SCHEMA_DEPTH = 32;
+const MAX_WEB_MCP_SCHEMA_NODES = 5000;
+
+/** Whether a page's schema is small and shallow enough to walk recursively; the check itself never recurses. */
+const isBoundedSchema = (inputSchema: unknown): boolean => {
+  const text = z.string().safeParse(inputSchema);
+
+  if (text.success && text.data.length > MAX_WEB_MCP_SCHEMA_LENGTH) {
+    return false;
+  }
+
+  const stack: { readonly depth: number; readonly value: unknown }[] = [
+    { depth: 0, value: normalizeInputSchema(inputSchema) },
+  ];
+  let nodes = 0;
+  let length = 0;
+
+  for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
+    const { depth, value } = entry;
+
+    nodes += 1;
+
+    if (nodes > MAX_WEB_MCP_SCHEMA_NODES || depth > MAX_WEB_MCP_SCHEMA_DEPTH) {
+      return false;
+    }
+
+    if (value instanceof Object) {
+      for (const [key, child] of Object.entries(value)) {
+        length += key.length;
+        stack.push({ depth: depth + 1, value: child });
+      }
+    } else {
+      length += String(value).length;
+    }
+
+    if (length > MAX_WEB_MCP_SCHEMA_LENGTH) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
+ * Whether a page's tool definition fits what one turn can carry. An oversized
+ * one is left out whole: a shortened definition would no longer match the
+ * signature the page's own copy is checked against.
+ */
+export const isBoundedWebMcpTool = (tool: WebMcpToolDescriptor): boolean =>
+  normalizeString(tool.name).length <= MAX_WEB_MCP_NAME_LENGTH &&
+  normalizeString(tool.title).length <= MAX_WEB_MCP_TITLE_LENGTH &&
+  normalizeString(tool.description).length <= MAX_WEB_MCP_DESCRIPTION_LENGTH &&
+  isBoundedSchema(tool.inputSchema);
+
 /**
  * The WebMCP tools `browser_webmcp_list` shows. A descriptor that names no
  * origin is withheld from every caller — panel or agent — because
  * `browser_webmcp_call` refuses one, so listing it would offer a tool that call
- * cannot run. An agent caller additionally sees only the descriptors whose
+ * cannot run, and so is one too large to call. An agent caller additionally sees only the descriptors whose
  * origin it holds `read` for: the list is page text, shown under the origin the
  * page claims and withheld when that origin cannot be read. Both browser-tool
  * list paths filter here, so a withheld tool is never reported with its count.
@@ -73,6 +131,7 @@ export const readableWebMcpTools = (
   tools.filter(
     tool =>
       tool.origin !== '' &&
+      isBoundedWebMcpTool(tool) &&
       (readableOrigins === undefined ||
         readableOrigins.some(pattern => originPatternMatches(pattern, tool.origin)))
   );
@@ -213,7 +272,9 @@ export const buildWebMcpToolDefinitions = ({
 
   for (const tool of tools) {
     const name = normalizeString(tool.name);
-    const normalizedSchema = normalizeInputSchema(tool.inputSchema);
+    const normalizedSchema = isBoundedWebMcpTool(tool)
+      ? normalizeInputSchema(tool.inputSchema)
+      : undefined;
     const origin = normalizeString(tool.origin);
 
     const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
@@ -249,7 +310,15 @@ export const buildWebMcpToolDefinitions = ({
     routes,
     tools: gatewayTools,
     ...(omittedNames.length > 0
-      ? { warning: `Omitted ${omittedNames.length} WebMCP tool(s): ${omittedNames.join(', ')}.` }
+      ? {
+          warning: `Omitted ${omittedNames.length} WebMCP tool(s): ${omittedNames
+            .map(name =>
+              name.length > MAX_WEB_MCP_NAME_LENGTH
+                ? `${name.slice(0, MAX_WEB_MCP_NAME_LENGTH)}…`
+                : name
+            )
+            .join(', ')}.`,
+        }
       : {}),
   };
 };

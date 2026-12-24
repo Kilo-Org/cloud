@@ -4,6 +4,7 @@ import {
   buildScopedSnapshot,
   captureAgentAriaSnapshot,
   captureAgentSnapshotView,
+  enableAgentFrameAutoAttach,
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
@@ -212,6 +213,57 @@ describe('frame tree reading', () => {
 
     await expect(readAgentFrameTree(session)).resolves.toStrictEqual(FRAMES);
   });
+
+  it('gives a sandboxed child frame an opaque origin, whatever its url says', async () => {
+    const session = createFakeSession({
+      'Page.getFrameTree': () => ({
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'ad',
+                parentId: 'main',
+                securityOrigin: 'null',
+                url: 'https://app.example.com/ad',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      }),
+    });
+
+    const frames = await readAgentFrameTree(session);
+
+    expect(withheldFramesOf(frames, ['https://app.example.com'])).toStrictEqual([
+      { frameId: 'ad', origin: 'opaque:null' },
+    ]);
+  });
+
+  it('is incomplete until the browser agrees to report out-of-process iframes', async () => {
+    let refused = true;
+    const session = createFakeSession({
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+      'Target.setAutoAttach': () => {
+        if (refused) {
+          throw new Error('Not allowed');
+        }
+
+        return {};
+      },
+    });
+
+    await expect(enableAgentFrameAutoAttach(session)).resolves.toBe(false);
+    await expect(readAgentFrames(session)).resolves.toMatchObject({ complete: false });
+
+    refused = false;
+    await expect(enableAgentFrameAutoAttach(session)).resolves.toBe(true);
+    await expect(readAgentFrames(session)).resolves.toMatchObject({ complete: true });
+  });
 });
 
 describe('withheld frame detection', () => {
@@ -222,6 +274,70 @@ describe('withheld frame detection', () => {
     expect(
       withheldFramesOf(FRAMES, ['https://app.example.com', 'https://pay.example.com'])
     ).toStrictEqual([]);
+  });
+});
+
+describe('a page that changes while it is read', () => {
+  const grants = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
+  /** Frames that show `after` once the first accessibility tree was read. */
+  const navigatingSession = (after: readonly BrowserAgentFrame[]) => {
+    let read = false;
+
+    return createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': params => {
+        read = true;
+
+        return params?.['frameId'] === 'main' ? MAIN_TREE : CHILD_TREE;
+      },
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(read ? after : FRAMES),
+    });
+  };
+
+  it('withholds a granted frame that navigated to an ungranted origin', async () => {
+    const [main] = FRAMES;
+    const evil = {
+      id: 'f1',
+      origin: 'https://evil.example.com',
+      parentId: 'main',
+      url: 'https://evil.example.com/',
+    };
+    const session = navigatingSession(main === undefined ? [evil] : [main, evil]);
+    const capture = await captureAgentAriaSnapshot(session, grants);
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).not.toContain('marker-42');
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+  });
+
+  it('masks a sensitive value the printed name spells without its quotes', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': params =>
+        params?.['frameId'] === 'main'
+          ? {
+              nodes: [
+                { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+                {
+                  backendDOMNodeId: 2,
+                  name: { value: 'Your code is SYN"VALUE' },
+                  nodeId: '2',
+                  role: { value: 'button' },
+                },
+              ],
+            }
+          : CHILD_TREE,
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: ['SYN"VALUE', 'SYNVALUE'] }) },
+      }),
+    });
+    const view = await captureAgentSnapshotView(session, grants);
+
+    expect(view.text).toContain('- button "Your code is [masked]" [ref=e2]');
+    // `browser_find` prints these lines itself, so they carry the mask too.
+    expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
 });
 

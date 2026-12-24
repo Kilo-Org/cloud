@@ -629,7 +629,9 @@ const readProbePayload = <Parsed>(
  * outside the document's scroll area, `aria-hidden`, `display:none`,
  * `visibility:hidden`, or text whose colour equals its background. Returns the
  * hidden text nodes' collapsed text, which the snapshot renderer matches
- * against its lines.
+ * against its lines. Open shadow roots are read too, and so are the attributes
+ * that name a hidden element (`aria-label`, `alt`, `title`, `placeholder`),
+ * unless a visible element carries the same name.
  *
  * Only text equal to one of `candidates` (the names the snapshot is about to
  * print) is checked and returned: the renderer asks about those names and no
@@ -672,6 +674,9 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     }
     return out;
   };
+  var renderedParentOf = function (node) {
+    return node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  };
   var styles = new Map();
   var styleOf = function (element) {
     var style = styles.get(element);
@@ -689,7 +694,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       chain.push(node);
       var background = styleOf(node).backgroundColor;
       if (!isTransparent(background)) { resolved = background; break; }
-      node = node.parentElement;
+      node = renderedParentOf(node);
     }
     for (var index = 0; index < chain.length; index += 1) { backgrounds.set(chain[index], resolved); }
     return resolved;
@@ -708,7 +713,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       if (cached !== undefined) { hidden = cached; break; }
       chain.push(node);
       if (node.getAttribute('aria-hidden') === 'true') { hidden = true; break; }
-      node = node.parentElement;
+      node = renderedParentOf(node);
     }
     for (var index = 0; index < chain.length; index += 1) { ariaHidden.set(chain[index], hidden); }
     return hidden;
@@ -723,7 +728,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       if (cached !== undefined) { hidden = cached; break; }
       chain.push(node);
       if (styleOf(node).opacity === '0') { hidden = true; break; }
-      node = node.parentElement;
+      node = renderedParentOf(node);
     }
     for (var index = 0; index < chain.length; index += 1) { opacityHidden.set(chain[index], hidden); }
     return hidden;
@@ -786,20 +791,38 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   if (candidateCount === 0) { return JSON.stringify({ hidden: [] }); }
   var rootHidden = isHiddenRoot(root);
   var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
+  var visible = new Set();
+  var hiddenLabels = new Set();
+  var roots = [root];
+  var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
+  var visitElement = function (element) {
+    if (element.shadowRoot) { roots.push(element.shadowRoot); }
+    for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
+      var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
+      var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
+      if (text !== null && CANDIDATES.has(text)) {
+        var hidden = rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
+        (hidden ? hiddenLabels : visible).add(text);
+      }
+    }
+  };
   var filter = {
     acceptNode: function (node) {
       if (node.nodeType === 1) {
-        return nonRendered[String(node.nodeName).toUpperCase()] ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+        if (nonRendered[String(node.nodeName).toUpperCase()]) { return NodeFilter.FILTER_REJECT; }
+        visitElement(node);
+        return NodeFilter.FILTER_SKIP;
       }
       return NodeFilter.FILTER_ACCEPT;
     }
   };
   var NO_WHITESPACE = /\\S/;
-  var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
-  var node = walker.nextNode();
   var scannedTextNodes = 0;
   var truncated = false;
-  var visible = new Set();
+  visitElement(root);
+  for (var rootIndex = 0; rootIndex < roots.length; rootIndex += 1) {
+  var walker = document.createTreeWalker(roots[rootIndex], NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
+  var node = truncated || seen.size >= candidateCount ? null : walker.nextNode();
   while (node !== null) {
     if (node.nodeType !== 3) { node = walker.nextNode(); continue; }
     var raw = node.data;
@@ -814,7 +837,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     scannedTextNodes += 1;
     var text = raw.length <= maxCandidateLength && normalizedCandidates.has(raw) ? raw : boundedCollapse(raw, maxCandidateLength);
     if (text !== null && text.length >= minCandidateLength && CANDIDATES.has(text)) {
-      var parent = node.parentElement;
+      var parent = renderedParentOf(node);
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
           seen.add(text);
@@ -827,6 +850,12 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     }
     node = walker.nextNode();
   }
+  }
+  hiddenLabels.forEach(function (label) {
+    if (visible.has(label) || seen.has(label)) { return; }
+    seen.add(label);
+    HIDDEN.push(label);
+  });
   if (truncated) {
     CANDIDATES.forEach(function (candidate) {
       if (candidate === '' || seen.has(candidate) || visible.has(candidate)) { return; }

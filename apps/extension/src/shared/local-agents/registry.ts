@@ -501,19 +501,19 @@ export const createLocalAgentControllerRegistry = ({
   };
 
   /**
-   * Drops the controller's row; `refuse` keeps it out until its CLI connection
-   * ends and remembers its sessions as stopped by the user.
+   * Drops the controller's row; `refuse` keeps it out for good and remembers its
+   * sessions as stopped by the user. A plain drop never lifts a refusal: the
+   * disconnect it follows is announced by the side the user just refused.
    */
   const dropController = (controllerId: string, refuse: boolean) =>
     runMutation(snapshot => {
       const removed = snapshot.controllersById.get(controllerId) ?? null;
-      const alreadyRevoked = snapshot.revoked.has(controllerId);
 
-      if (removed === null && !refuse && !alreadyRevoked) {
+      // A plain drop of a controller with no row changes nothing, whether or not the user refused it.
+      if (removed === null && !refuse) {
         return { result: null };
       }
 
-      const remainingRevoked = snapshot.state.revoked.filter(entry => entry !== controllerId);
       const droppedSessions = removed?.sessions ?? [];
 
       return {
@@ -523,8 +523,11 @@ export const createLocalAgentControllerRegistry = ({
           ),
           endedSessions: appendEnded(snapshot.state, droppedSessions, now()),
           revoked: refuse
-            ? [...remainingRevoked, controllerId].slice(-REVOKED_CONTROLLER_LIMIT)
-            : remainingRevoked,
+            ? [
+                ...snapshot.state.revoked.filter(entry => entry !== controllerId),
+                controllerId,
+              ].slice(-REVOKED_CONTROLLER_LIMIT)
+            : snapshot.state.revoked,
           stopped: refuse
             ? withStopped(snapshot.state.stopped, droppedSessions)
             : snapshot.state.stopped,

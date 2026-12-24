@@ -391,7 +391,7 @@ describe('shared frame reader', () => {
     const { commands, session } = createSession({
       axNodesByFrame: { child: childSnapshotNodes },
       frameOwnerBackendNodeId: 12,
-      frameTree: MAIN_ONLY_FRAME_TREE,
+      frameTree: CHILD_FRAME_TREE,
     });
     const { calls, readFrames } = trackReadFrames();
 
@@ -403,10 +403,11 @@ describe('shared frame reader', () => {
     expect(result.ok).toBe(true);
     expect(String(result.ok ? result.value : '')).toContain('card marker-42');
     expect(calls()).toBeGreaterThan(0);
-    expect(getFrameTreeCalls(commands)).toBe(0);
+    // The one read of its own checks that no frame navigated while its tree was read.
+    expect(getFrameTreeCalls(commands)).toBe(1);
   });
 
-  it('queries the frame tree once for a targeted snapshot without a provided reader', async () => {
+  it('reads the frame tree before and after a targeted snapshot without a provided reader', async () => {
     const { commands, session } = createSession({
       axNodesByFrame: { child: childSnapshotNodes },
       frameOwnerBackendNodeId: 12,
@@ -419,7 +420,7 @@ describe('shared frame reader', () => {
 
     expect(result.ok).toBe(true);
     expect(String(result.ok ? result.value : '')).toContain('card marker-42');
-    expect(getFrameTreeCalls(commands)).toBe(1);
+    expect(getFrameTreeCalls(commands)).toBe(2);
   });
 
   it('reuses the provided frame reader for browser_find', async () => {
@@ -434,7 +435,7 @@ describe('shared frame reader', () => {
     expect(result.ok).toBe(true);
     expect(String(result.ok ? result.value : '')).toContain('Submit');
     expect(calls()).toBeGreaterThan(0);
-    expect(getFrameTreeCalls(commands)).toBe(0);
+    expect(getFrameTreeCalls(commands)).toBe(1);
   });
 
   it('reuses the provided frame reader for browser_console_messages', async () => {
@@ -466,7 +467,28 @@ describe('shared frame reader', () => {
     expect(text).toContain('from main');
     expect(text).not.toContain('from child');
     expect(calls()).toBeGreaterThan(0);
-    expect(getFrameTreeCalls(commands)).toBe(0);
+    expect(getFrameTreeCalls(commands)).toBe(1);
+  });
+
+  it('hides the entries of a frame that became readable or unreadable during the call', async () => {
+    const { session } = createSession({
+      consoleMessages: [
+        { frameId: 'child', level: 'info', text: 'from the document that left' },
+        { frameId: 'main', level: 'info', text: 'from main' },
+      ],
+      // By now the frame shows a document this agent may not read.
+      frameTree: CHILD_FRAME_TREE,
+    });
+
+    const result = await runReadBrowserTool('browser_console_messages', {}, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      readFrames: async () => ({
+        ...frameInventory(),
+        frames: AGENT_FRAMES.map(frame => ({ ...frame, origin: 'https://app.example.com' })),
+      }),
+    });
+
+    expect(result).toStrictEqual({ ok: true, value: '[info] from main' });
   });
 
   it('reuses the provided frame reader for browser_network_requests', async () => {
@@ -498,7 +520,7 @@ describe('shared frame reader', () => {
     expect(text).toContain('https://app.example.com/api');
     expect(text).not.toContain('pay.example.com/charge');
     expect(calls()).toBeGreaterThan(0);
-    expect(getFrameTreeCalls(commands)).toBe(0);
+    expect(getFrameTreeCalls(commands)).toBe(1);
   });
 
   it('reuses the provided frame reader for browser_network_request', async () => {
@@ -530,7 +552,7 @@ describe('shared frame reader', () => {
     expect(text).toContain('Request #1: GET https://app.example.com/api');
     expect(text).not.toContain('pay.example.com/charge');
     expect(calls()).toBeGreaterThan(0);
-    expect(getFrameTreeCalls(commands)).toBe(0);
+    expect(getFrameTreeCalls(commands)).toBe(1);
   });
 
   it('reads a fresh frame inventory for browser_take_screenshot masking', async () => {
@@ -568,6 +590,63 @@ describe('shared frame reader', () => {
     expect(getFrameTreeCalls(commands)).toBeGreaterThan(0);
     expect(maskedInputs).toHaveLength(1);
     expect(maskedInputs[0]?.boxes.length).toBeGreaterThan(0);
+  });
+});
+
+describe('hostile and sensitive input to the read tools', () => {
+  it('refuses a regex whose worst case never ends, and still runs an ordinary one', async () => {
+    const { session } = createSession();
+    const nested = await runReadBrowserTool('browser_find', { regex: '(e+)+$' }, session);
+    const ordinary = await runReadBrowserTool('browser_find', { regex: 'Wel.*e$' }, session);
+
+    expect(nested.ok).toBe(false);
+    expect(nested.ok ? '' : nested.error).toContain('could take too long to run');
+    expect(String(ordinary.ok ? ordinary.value : '')).toContain('heading "Welcome"');
+  });
+
+  it('prints and filters request URLs without the credentials they carry', async () => {
+    const { session } = createSession({
+      requestsSinceLoad: [
+        networkRequest('one', {
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://api.example.com/items?page=2&access_token=SYN_QUERY_VALUE',
+        }),
+      ],
+    });
+    const listed = await runReadBrowserTool('browser_network_requests', {}, session);
+    const detail = await runReadBrowserTool('browser_network_request', { index: 1 }, session);
+    const probed = await runReadBrowserTool(
+      'browser_network_requests',
+      { filter: 'SYN_QUERY' },
+      session
+    );
+
+    expect(String(listed.ok ? listed.value : '')).toContain(
+      'https://api.example.com/items?page=2&access_token=[REDACTED]'
+    );
+    expect(String(detail.ok ? detail.value : '')).not.toContain('SYN_QUERY_VALUE');
+    // A filter on the raw URL would tell the caller what the redaction hid.
+    expect(probed).toStrictEqual({ ok: true, value: 'No network requests.' });
+  });
+
+  it('cuts a full-page capture of an endless page to a size it can render', async () => {
+    const { commands, session } = createSession({
+      layoutMetrics: { cssContentSize: { height: 5_000_000, width: 1000 } },
+    });
+    const result = await runReadBrowserTool('browser_take_screenshot', { fullPage: true }, session);
+    const capture = commands.find(command => command.method === 'Page.captureScreenshot');
+
+    expect(capture?.params?.['clip']).toStrictEqual({
+      height: 16_384,
+      scale: 1,
+      width: 1000,
+      // eslint-disable-next-line id-length -- CDP `clip` fields are named x and y
+      x: 0,
+      // eslint-disable-next-line id-length -- see above
+      y: 0,
+    });
+    expect(result.ok ? JSON.stringify(result.value) : '').toContain('1000x16384 CSS pixels');
   });
 });
 

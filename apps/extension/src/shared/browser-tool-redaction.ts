@@ -111,6 +111,47 @@ export const redactSensitiveHeaders = (
   return result;
 };
 
+/** Parameters that carry a credential under a name the fragments below do not cover: an OAuth code, a signed URL. */
+const REPLACED_URL_PARAMETER_NAMES: ReadonlySet<string> = new Set([
+  'auth',
+  'code',
+  'jwt',
+  'key',
+  'pwd',
+  'sig',
+]);
+
+const isSensitiveUrlParameter = (rawName: string): boolean => {
+  let name = rawName;
+
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {
+    // A malformed escape is matched as it is spelled.
+  }
+
+  return (
+    REPLACED_URL_PARAMETER_NAMES.has(name.toLowerCase()) ||
+    matchesAnyFragment(name, REPLACED_BODY_KEY_FRAGMENTS) ||
+    matchesAnyFragment(name, REPLACED_HEADER_NAME_FRAGMENTS)
+  );
+};
+
+/**
+ * Replaces the credentials a URL carries: its userinfo, and the value of every
+ * query, fragment or path parameter with a sensitive name. The rest of the URL
+ * keeps its exact spelling.
+ */
+export const redactSensitiveUrl = (url: string): string =>
+  url
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/iu, `$1${BODY_MASK}@`)
+    .replaceAll(/([?&#])([^=&#?]+)=([^&#]*)/gu, (match: string, separator: string, name: string) =>
+      isSensitiveUrlParameter(name) ? `${separator}${name}=${BODY_MASK}` : match
+    )
+    .replaceAll(/;([^=&#?;/]+)=([^&#?;/]*)/gu, (match: string, name: string) =>
+      isSensitiveUrlParameter(name) ? `;${name}=${BODY_MASK}` : match
+    );
+
 /** A JSON container produced by `JSON.parse`. */
 type JsonContainer = unknown[] | Record<string, unknown>;
 
@@ -221,6 +262,60 @@ const redactJsonBody = (text: string): RedactedBody | undefined => {
   }
 };
 
+/** The unescaped spelling of a JSON key, so an escaped letter does not hide a sensitive name. */
+const jsonKeyText = (raw: string): string => {
+  if (!raw.includes('\\')) {
+    return raw;
+  }
+
+  try {
+    return String(JSON.parse(`"${raw}"`));
+  } catch {
+    return raw;
+  }
+};
+
+/** Where the JSON value at `start` ends. A container is not walked: it ends with the text, so nothing in it survives. */
+const jsonValueEnd = (text: string, start: number): number => {
+  const first = text[start];
+
+  if (first === '{' || first === '[') {
+    return text.length;
+  }
+
+  const value = first === '"' ? /"(?:[^"\\]|\\.)*"?/suy : /[^,}\]\s]*/uy;
+
+  value.lastIndex = start;
+
+  return start + (value.exec(text)?.[0].length ?? 0);
+};
+
+/**
+ * Replaces the values of sensitive keys in text that looks like JSON but could
+ * not be walked: a body nested past the walk, a truncated one, or one record
+ * per line. It scans the text once and never recurses.
+ */
+const redactJsonText = (text: string): RedactedBody | undefined => {
+  const keys = /"((?:[^"\\]|\\.)*)"\s*:\s*/gsu;
+  const parts: string[] = [];
+  let copied = 0;
+
+  for (let key = keys.exec(text); key !== null; key = keys.exec(text)) {
+    if (matchesAnyFragment(jsonKeyText(key[1] ?? ''), REPLACED_BODY_KEY_FRAGMENTS)) {
+      const start = keys.lastIndex;
+      const end = jsonValueEnd(text, start);
+
+      parts.push(text.slice(copied, start), `"${BODY_MASK}"`);
+      copied = end;
+      keys.lastIndex = end;
+    }
+  }
+
+  return parts.length === 0
+    ? undefined
+    : { changed: true, text: `${parts.join('')}${text.slice(copied)}` };
+};
+
 const redactBodyText = (text: string): RedactedBody | undefined => {
   const trimmed = text.trimStart();
 
@@ -229,6 +324,12 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
 
     if (json !== undefined) {
       return json;
+    }
+
+    const masked = redactJsonText(text);
+
+    if (masked !== undefined) {
+      return { changed: true, text: redactUnstructuredBody(masked.text)?.text ?? masked.text };
     }
   } else if (trimmed.includes('=')) {
     const form = redactFormBody(text);
@@ -288,11 +389,16 @@ export const redactSensitiveBase64Body = (payload: string): string | undefined =
 
 /**
  * Response body text for a CDP body, with the shared replacement applied. A
- * base64 body keeps a marker; a decoded body states that it was decoded.
+ * base64 body keeps a marker; a decoded body states that it was decoded. One
+ * too long to decode is left out, because nothing checked it for credentials.
  */
 export const renderResponseBody = (body: string, base64Encoded: boolean | undefined): string => {
   if (base64Encoded !== true) {
     return redactSensitiveBody(body) ?? body;
+  }
+
+  if (body.length > MAX_BASE64_PAYLOAD_LENGTH) {
+    return `(base64) [${String(body.length)} characters left out: too long to check for credentials]`;
   }
 
   const decoded = redactSensitiveBase64Body(body);

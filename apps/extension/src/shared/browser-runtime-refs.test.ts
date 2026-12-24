@@ -4,7 +4,7 @@ import { createTabLeaseRegistry } from './browser-tab-leases';
 import { createBrowserRuntime } from './browser-runtime';
 import type { BrowserRuntime } from './browser-runtime';
 import type { BrowserCaller } from './browser-caller';
-import { STALE_REF_ERROR } from './browser-agent-checks';
+import { DOWNLOAD_PERMISSION_REQUIRED_ERROR, STALE_REF_ERROR } from './browser-agent-checks';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -99,6 +99,54 @@ const createScriptingHarness = () => {
 
   return { codes, leases, runtime };
 };
+
+describe('a browser that can neither hold nor pause a download', () => {
+  it('refuses an agent click before the page runs, and still lets the agent read', async () => {
+    const { codes, runtime } = createScriptingHarness();
+    const origin = 'https://example.com';
+    const caller: BrowserCaller = {
+      controllerId: 'controller-1',
+      kind: 'agent',
+      sessionHandle: 'session-1',
+    };
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+
+    await expect(
+      runtime.runTool({
+        agent: {
+          authorized: [
+            { class: 'read', origin },
+            { class: 'act', origin },
+          ],
+        },
+        arguments: { target: 'button.go' },
+        caller,
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      })
+    ).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: DOWNLOAD_PERMISSION_REQUIRED_ERROR, ok: false },
+    });
+    expect(codes).toStrictEqual([]);
+
+    const read = await runtime.runTool({
+      agent: { authorized: [{ class: 'read', origin }] },
+      arguments: {},
+      caller,
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(JSON.stringify(read)).not.toContain(DOWNLOAD_PERMISSION_REQUIRED_ERROR);
+  });
+});
 
 describe('browser runtime ref lifetime', () => {
   it("keeps a caller's refs across its lease release and another caller's snapshot", async () => {

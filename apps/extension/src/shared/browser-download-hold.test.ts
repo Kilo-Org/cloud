@@ -21,7 +21,7 @@ import type {
 } from './browser-download-hold';
 import { DOWNLOAD_HOLD_STATE_KEY, startDownloadHold } from './browser-download-hold-host';
 import { installDownloadHoldOnGrant } from './browser-download-hold-listener';
-import { readState } from './browser-download-hold-record';
+import { mergeReports, readState } from './browser-download-hold-record';
 
 const page = 'https://app.example/reports';
 
@@ -880,6 +880,65 @@ describe('a download announced after its own item', () => {
     expect(reports).toEqual(['stopped:q4.pdf']);
   });
 
+  it('is a new file when Chrome names a second download of the same url', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+    const suggest = () => {
+      downloads.order.push('suggest');
+    };
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, suggest);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+
+    // The page starts the same file again and hides its referrer: only the announcement ties it to the agent's tab.
+    hold.announce({ guid: 'second', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, url }, suggest);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+    expect(downloads.order.filter(call => call === 'cancel')).toHaveLength(2);
+  });
+
+  it('reports a file as possibly saved even when the same name was stopped before', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/a/q4.pdf' }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    downloads.refuseCancel();
+    hold.handle({ id: 2, referrer: page, url: 'https://app.example/b/q4.pdf' }, () => {});
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(reports).toEqual(['stopped:q4.pdf', 'may-have-saved:q4.pdf']);
+    expect(hold.drain('session-1').map(one => `${String(one.kept)}:${one.filename}`)).toEqual([
+      'true:q4.pdf',
+    ]);
+  });
+
+  it('names a Windows file without the folders of the user', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.handle(
+      {
+        filename: String.raw`C:\Users\someone\Downloads\q4.pdf`,
+        id: 1,
+        referrer: page,
+        url: 'https://app.example/x',
+      },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
   it('is a new file when the tab settled a different page, even under the same name', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);
@@ -1370,6 +1429,48 @@ describe('the recorded state', () => {
     expect(
       secondHold.drain('session-1').map(report => `${String(report.kept)}:${report.filename}`)
     ).toEqual(['false:q4.pdf']);
+  });
+
+  it('never re-arms a spent approval whose record could not be written', async () => {
+    const stored = makeStorage({});
+    let failures = 0;
+    const storage: FakeStorage = {
+      ...stored,
+      setItem: async (key, value) => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error('the browser refused the write');
+        }
+
+        await stored.setItem(key, value);
+      },
+    };
+    const first = makeDownloads();
+    const firstHold = startChrome(first, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+
+    firstHold.tab(agentTab());
+    firstHold.arm(armedNeed({ url: attachment }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.stringify(stored.store())).toContain('armed');
+
+    // The approved file lands, and the browser refuses to store that the approval is spent.
+    failures = 2;
+    firstHold.handle({ id: 1, referrer: page, url: attachment }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    const secondHold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(secondHold.needOf('session-1')?.kind).not.toBe('armed');
+  });
+
+  it('keeps the possibly saved report when both sides queued the same file', () => {
+    const stopped = { filename: 'q4.pdf', kept: false, since: 1, tabId: 7 };
+    const kept = { ...stopped, kept: true };
+
+    expect(mergeReports([kept], [stopped])).toEqual([kept]);
+    expect(mergeReports([stopped], [kept])).toEqual([kept]);
   });
 
   /**

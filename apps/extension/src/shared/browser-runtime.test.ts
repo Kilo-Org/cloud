@@ -421,6 +421,33 @@ describe('browser runtime', () => {
     });
   });
 
+  it('ends the agent calls still waiting their turn when the panel takes the tab over', async () => {
+    const { debugger_, runtime } = await createHarness();
+    const agentCaller = agent('session-1');
+    const taken = { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+
+    debugger_.holdNextCommand('Runtime.evaluate');
+
+    const running = evaluateToolCall(runtime, agentCaller);
+
+    await debugger_.whenCommandHeld();
+
+    // The model sent two calls at once: the second one waits for the first.
+    const waiting = evaluateToolCall(runtime, agentCaller);
+    const panelCall = runtime.runTool({
+      arguments: { function: '() => 1' },
+      caller: panel('conversation-a'),
+      tabId: TAB_ID,
+      takeOver: true,
+      toolName: 'kilo_browser_evaluate',
+    });
+
+    await expect(running).resolves.toStrictEqual(taken);
+    debugger_.releaseHeldCommand();
+    await expect(panelCall).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await expect(waiting).resolves.toStrictEqual(taken);
+  });
+
   it("asks the panel to confirm before it acts on a session's tab between the agent's calls", async () => {
     const { debugger_, leases, runtime } = await createHarness();
     const agentCaller = agent('session-1');

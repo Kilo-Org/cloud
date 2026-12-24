@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
-import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
+import {
+  buildWebMcpDefinitionSignature,
+  buildWebMcpToolDefinitions,
+  readableWebMcpTools,
+} from './web-mcp-tools';
 
 const objectSchema = {
   additionalProperties: false,
@@ -43,6 +47,32 @@ describe('webMCP tools', () => {
       origin: 'https://example.com',
       tabId: 1,
     });
+  });
+
+  it('leaves out definitions too large or too deep for a turn, and keeps the rest', () => {
+    const depth = 50_000;
+    const deepText = `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`;
+    let deep: Record<string, unknown> = {};
+
+    for (let index = 0; index < depth; index += 1) {
+      deep = { nested: deep };
+    }
+
+    const tools = [
+      createTool(),
+      createTool({ inputSchema: deep, name: 'deep_object' }),
+      createTool({ inputSchema: deepText, name: 'deep_text' }),
+      createTool({ description: 'x'.repeat(20_000), name: 'long_description' }),
+      createTool({ name: 'n'.repeat(5000) }),
+    ];
+    const result = build(tools);
+
+    expect(result.tools.map(tool => tool.function.name)).toStrictEqual(['search_page']);
+    expect(result.warning).toContain('Omitted 4 WebMCP tool(s): deep_object, deep_text');
+    expect(result.warning?.length ?? 0).toBeLessThan(300);
+    expect(readableWebMcpTools(tools, undefined).map(tool => tool.name)).toStrictEqual([
+      'search_page',
+    ]);
   });
 
   it('normalizes a JSON-string schema and a structured schema to the same object', () => {

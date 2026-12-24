@@ -442,6 +442,29 @@ describe('step tokens', () => {
     expect(store.take(token, [binding])).toStrictEqual({ ok: false });
   });
 
+  it('burns the tokens of a session that ended, and only those', () => {
+    let issued = 0;
+    const store = createStepTokenStore({
+      now: () => 1000,
+      random: () => {
+        issued += 1;
+
+        return `token-session-${String(issued)}`;
+      },
+    });
+    const ended = store.issue({ ...binding, reason: SENSITIVE_REASON.download });
+    const live = store.issue({
+      ...binding,
+      reason: SENSITIVE_REASON.download,
+      session: 'another-session',
+    });
+
+    store.clearSession(binding.session);
+
+    expect(store.take(ended, [binding]).ok).toBe(false);
+    expect(store.take(live, [{ ...binding, session: 'another-session' }]).ok).toBe(true);
+  });
+
   it('expires after 60 s', () => {
     let clock = 1000;
     const store = createStepTokenStore({ now: () => clock, random: () => 'token-3' });
@@ -464,6 +487,24 @@ describe('sensitive form fields', () => {
     expect(classifyFormField({ autocomplete: 'section-a cc-number' })).toBe('payment');
     expect(classifyFormField({ name: 'card-number' })).toBe('payment');
     expect(classifyFormField({ name: 'email', type: 'email' })).toBeUndefined();
+  });
+
+  it('classifies a password shown as text, and not the control that shows it', () => {
+    expect(classifyFormField({ autocomplete: 'current-password', type: 'text' })).toBe('password');
+    expect(classifyFormField({ autocomplete: 'section-a new-password' })).toBe('password');
+    expect(classifyFormField({ name: 'userPassword', type: 'text' })).toBe('password');
+    expect(classifyFormField({ id: 'login_pwd' })).toBe('password');
+    expect(classifyFormField({ id: 'show-password', type: 'checkbox' })).toBeUndefined();
+    expect(classifyFormField({ name: 'password', type: 'submit' })).toBeUndefined();
+  });
+
+  it('knows the current consent routes of Slack, Atlassian and Facebook', () => {
+    expect(isOAuthConsentUrl('https://slack.com/oauth/v2/authorize?client_id=1')).toBe(true);
+    expect(isOAuthConsentUrl('https://slack.com/oauth/authorize')).toBe(true);
+    expect(isOAuthConsentUrl('https://auth.atlassian.com/authorize?audience=api')).toBe(true);
+    expect(isOAuthConsentUrl('https://auth.atlassian.com/authorizexyz')).toBe(false);
+    expect(isOAuthConsentUrl('https://www.facebook.com/v19.0/dialog/oauth?client_id=1')).toBe(true);
+    expect(isOAuthConsentUrl('https://www.facebook.com/groups/dialog/oauth')).toBe(false);
   });
 
   it('names the reason a human sees', () => {

@@ -16,6 +16,7 @@ import type {
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
+import { toolGrantClass } from './browser-agent-checks';
 import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
 import {
@@ -283,11 +284,22 @@ export const runKiloBrowserTool = async ({
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
-      const navigateOrigins = options?.agentAccess?.navigateOrigins;
+      const access = options?.agentAccess;
+      const navigateOrigins = access?.navigateOrigins;
+      // The document a script runs in must still hold the grant the gate checked; a navigation leaves its document.
+      const scriptOrigins = {
+        act: access?.actOrigins,
+        navigate: undefined,
+        read: access?.readableOrigins,
+      }[toolGrantClass(upstreamName)];
       const baseScope =
         scope === undefined
           ? undefined
-          : { ...scope, ...(navigateOrigins === undefined ? {} : { navigateOrigins }) };
+          : {
+              ...scope,
+              ...(navigateOrigins === undefined ? {} : { navigateOrigins }),
+              ...(scriptOrigins === undefined ? {} : { scriptOrigins }),
+            };
       const callScope = baseScope === undefined ? undefined : { ...baseScope, readFrames };
 
       if (upstreamName !== 'browser_take_screenshot' || scope === undefined) {

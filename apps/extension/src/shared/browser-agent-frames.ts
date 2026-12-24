@@ -3,7 +3,8 @@
 import { z } from 'zod';
 import {
   applyAgentSnapshotLine,
-  maskSensitiveValues,
+  createSensitiveValueMasker,
+  maskSnapshotLineName,
   originPatternMatches,
   toBrowserOrigin,
 } from './browser-agent-checks';
@@ -60,7 +61,15 @@ const frameTreePayloadSchema = z.object({
   }),
 });
 
-const frameOriginOf = (frame: z.infer<typeof framePayloadSchema>): string => {
+/** How the protocol spells the origin of a sandboxed, `about:` or `data:` document. */
+const OPAQUE_SECURITY_ORIGINS: ReadonlySet<string | undefined> = new Set(['', '://', 'null']);
+
+const frameOriginOf = (frame: z.infer<typeof framePayloadSchema>, childFrame: boolean): string => {
+  // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
+  if (childFrame && OPAQUE_SECURITY_ORIGINS.has(frame.securityOrigin)) {
+    return 'opaque:null';
+  }
+
   const url = frame.url === '' ? frame.urlFragment : frame.url;
   const fromUrl = toBrowserOrigin(url);
 
@@ -70,17 +79,19 @@ const frameOriginOf = (frame: z.infer<typeof framePayloadSchema>): string => {
 
   const declared = frame.securityOrigin ?? '';
 
-  return declared === '' || declared === 'null' ? 'opaque:null' : declared;
+  return OPAQUE_SECURITY_ORIGINS.has(declared) ? 'opaque:null' : declared;
 };
 
+/** `childTarget` marks an out-of-process iframe's own tree, whose root is a child frame of the tab. */
 const flattenFrameTree = (
-  root: z.infer<typeof frameTreeChildSchema>
+  root: z.infer<typeof frameTreeChildSchema>,
+  childTarget: boolean
 ): readonly BrowserAgentFrame[] => {
   const frames: BrowserAgentFrame[] = [];
   const visit = (tree: z.infer<typeof frameTreeChildSchema>): void => {
     frames.push({
       id: tree.frame.id,
-      origin: frameOriginOf(tree.frame),
+      origin: frameOriginOf(tree.frame, childTarget || tree !== root),
       ...(tree.frame.parentId === undefined ? {} : { parentId: tree.frame.parentId }),
       url: tree.frame.url,
     });
@@ -123,7 +134,7 @@ const readSameProcessFrames = async (
     return undefined;
   }
 
-  return flattenFrameTree(parsed.data.frameTree);
+  return flattenFrameTree(parsed.data.frameTree, false);
 };
 
 /**
@@ -139,10 +150,11 @@ export interface AgentFrameInventory {
   /** Flattened child session per out-of-process iframe frame id. */
   readonly childSessions: ReadonlyMap<string, string>;
   /**
-   * False when the browser reported no same-process frame tree at all. A
-   * snapshot can still render the main frame's own tree then, but no capture
-   * can prove which regions belong to frames it never saw — so a screenshot
-   * must fail closed instead of shipping pixels.
+   * False when the browser reported no same-process frame tree at all, or
+   * refused to report out-of-process iframes. A snapshot can still render the
+   * main frame's own tree then, but no capture can prove which regions belong
+   * to frames it never saw — so a screenshot must fail closed instead of
+   * shipping pixels.
    */
   readonly complete: boolean;
   /** Without a debugger protocol: per frame id, the frame each of its `<iframe>`/`<frame>` elements hosts. */
@@ -176,11 +188,14 @@ const readChildFrame = async (
       await session.send('Page.getFrameTree', undefined, sessionId)
     );
 
-    return parsed.success ? flattenFrameTree(parsed.data.frameTree) : undefined;
+    return parsed.success ? flattenFrameTree(parsed.data.frameTree, true) : undefined;
   } catch {
     return undefined;
   }
 };
+
+/** Sessions whose browser refused to report out-of-process iframes: their frame list may miss some. */
+const sessionsWithoutChildTargets = new WeakSet<object>();
 
 export const readAgentFrames = async (session: AgentFrameSession): Promise<AgentFrameInventory> => {
   // Without a debugger protocol the frame list comes from one content-script injection per frame.
@@ -247,7 +262,7 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
     }
   }
 
-  return { childSessions, complete: sameProcess !== undefined, frames };
+  return { childSessions, complete: !sessionsWithoutChildTargets.has(session), frames };
 };
 
 /**
@@ -284,20 +299,27 @@ export const createAgentFrameReader = (
 
 /**
  * Enables flattened auto-attach so out-of-process iframes are reachable from
- * the tab's one debugger attachment. Best effort: an older protocol without
- * the method keeps the same-document behaviour instead of failing the call.
+ * the tab's one debugger attachment, and answers whether they are. A refusal
+ * keeps the same-document behaviour instead of failing the call, but the
+ * session's frame inventory is incomplete until a later attempt succeeds.
  */
 export const enableAgentFrameAutoAttach = async (
   session: Pick<BrowserToolPageSession, 'send'>
-): Promise<void> => {
+): Promise<boolean> => {
   try {
     await session.send('Target.setAutoAttach', {
       autoAttach: true,
       flatten: true,
       waitForDebuggerOnStart: false,
     });
+    sessionsWithoutChildTargets.delete(session);
+
+    return true;
   } catch {
-    // A protocol without Target auto-attach still reports same-process frames in Page.getFrameTree.
+    // Page.getFrameTree still reports the same-process frames.
+    sessionsWithoutChildTargets.add(session);
+
+    return false;
   }
 };
 
@@ -1154,8 +1176,30 @@ export const captureAgentAriaSnapshot = async (
     }),
   ]);
 
+  // A frame can navigate between the inventory and its accessibility read: only a frame that still shows a readable document keeps its tree.
+  const current = await readAgentFrames(session);
+  const stillReadable = readableFrameIds(current.frames, scope.readableOrigins);
+
+  if (!stillReadable.has(root.id) && root.parentId !== undefined) {
+    return {
+      childSessions: inventory.childSessions,
+      lines: [],
+      readableFrameIds: [],
+      refs: [],
+      text: '(no accessibility nodes)',
+      truncated: false,
+      withheldFrames: [root.origin],
+    };
+  }
+
+  if (root.parentId === undefined && mainFrameOf(current.frames)?.origin !== root.origin) {
+    throw new Error(
+      'The tab’s page changed while it was being read, so no snapshot was returned. Try again once the page has loaded.'
+    );
+  }
+
   for (const { frame, tree } of treeReads) {
-    if (tree === undefined) {
+    if (tree === undefined || !stillReadable.has(frame.id)) {
       // A granted frame that cannot be read is withheld, exactly like an ungranted one: the agent must not infer content from its absence.
       unreadableFrameIds.add(frame.id);
       withheldByFrameId.set(frame.id, frame.origin);
@@ -1924,12 +1968,13 @@ export const captureAgentSnapshotView = async (
   }
 
   const lines: AgentSnapshotLine[] = [];
+  const mask = createSensitiveValueMasker([...sensitiveValues]);
 
   for (const line of capture.lines) {
     const kept = applyAgentSnapshotLine(line, { hiddenText, sensitiveValues });
 
     if (kept !== undefined) {
-      lines.push(kept);
+      lines.push({ ...kept, name: maskSnapshotLineName(kept, mask) });
     }
   }
 
@@ -1949,7 +1994,7 @@ export const captureAgentSnapshotView = async (
     lines,
     readableFrameIds: capture.readableFrameIds,
     refs: capture.refs,
-    text: maskSensitiveValues(text, [...sensitiveValues]),
+    text: mask(text),
     truncated: capture.truncated,
     withheldFrames: capture.withheldFrames,
   };

@@ -79,6 +79,8 @@ interface ProbePage {
 }
 
 interface ProbePageOptions {
+  /** Builds what markup cannot, such as a shadow root. */
+  readonly setup?: (document: Document) => void;
   readonly htmlAttributes?: Readonly<Record<string, string>>;
   readonly scroll?: { readonly scrollX: number; readonly scrollY: number };
 }
@@ -104,6 +106,8 @@ const probePage = (
   for (const [name, value] of Object.entries(bodyAttributes)) {
     document.body.setAttribute(name, value);
   }
+
+  options.setup?.(document);
 
   const { scroll } = options;
 
@@ -327,6 +331,68 @@ const rowsPage = (cells: string): ProbePage =>
       )
       .join('')
   );
+
+describe('hidden text outside the light text nodes', () => {
+  it('finds text a component hides in its open shadow root, or whose host is hidden', () => {
+    const page = probePage(
+      '<x-card></x-card><x-gone style="opacity: 0"></x-gone><x-slot><i>Slotted text</i></x-slot>',
+      {},
+      {
+        setup: document => {
+          const shadows = {
+            'x-card':
+              '<p style="display: none">Shadow secret</p><p>Shadow shown</p><x-inner></x-inner>',
+            'x-gone': '<p>Hidden host text</p>',
+            'x-slot': '<div aria-hidden="true"><slot></slot></div>',
+          };
+
+          for (const [name, html] of Object.entries(shadows)) {
+            const host = document.querySelector(name);
+
+            if (host !== null) {
+              host.attachShadow({ mode: 'open' }).innerHTML = html;
+            }
+          }
+        },
+      }
+    );
+
+    expect(
+      page.run(
+        hiddenTextProbeExpression([
+          'Shadow secret',
+          'Shadow shown',
+          'Hidden host text',
+          'Slotted text',
+        ])
+      ).hidden
+    ).toStrictEqual(new Set(['Shadow secret', 'Hidden host text', 'Slotted text']));
+  });
+
+  it('finds the names of hidden elements, and keeps a name a visible element shares', () => {
+    const page = probePage(
+      '<button style="opacity: 0" aria-label="Ghost  label"></button>' +
+        '<img style="visibility: hidden" alt="Ghost image">' +
+        '<input data-rect="none" placeholder="Ghost field">' +
+        '<a aria-hidden="true" title="Ghost title"></a>' +
+        '<button style="display: none" aria-label="Close"></button>' +
+        '<button aria-label="Close"></button><button aria-label="Shown label"></button>'
+    );
+
+    expect(
+      page.run(
+        hiddenTextProbeExpression([
+          'Ghost label',
+          'Ghost image',
+          'Ghost field',
+          'Ghost title',
+          'Close',
+          'Shown label',
+        ])
+      ).hidden
+    ).toStrictEqual(new Set(['Ghost label', 'Ghost image', 'Ghost field', 'Ghost title']));
+  });
+});
 
 describe('candidate-scoped hidden text probe', () => {
   it('agrees with the unscoped probe on every text of a page with each kind of hidden text', () => {

@@ -861,8 +861,9 @@ const runNavigate = async (
 
 const runNavigateBack = async (
   session: BrowserToolPageActionSession,
-  now: () => number
+  options: BrowserToolPageActionOptions
 ): Promise<EvalTabResult> => {
+  const now = options.now ?? Date.now;
   const parsed = navigationHistorySchema.safeParse(await session.send('Page.getNavigationHistory'));
 
   if (!parsed.success) {
@@ -874,6 +875,25 @@ const runNavigateBack = async (
 
   if (previous === undefined) {
     return fail('There is no previous page in the history.');
+  }
+
+  const granted =
+    options.agentAccess !== undefined &&
+    grantsOrigin(options.agentAccess.navigateOrigins, previous.url);
+
+  if (options.agentAccess !== undefined && !granted) {
+    return fail(
+      `Going back to ${toBrowserOrigin(previous.url) ?? 'the previous page'} needs a navigate grant for that origin (blocked).`
+    );
+  }
+
+  // A tab opened blank can go back to its blank start; every other destination follows the navigate rules.
+  if (previous.url !== undefined && previous.url !== 'about:blank') {
+    const validation = validateNavigationUrl(previous.url, granted);
+
+    if (!validation.ok) {
+      return fail(validation.error);
+    }
   }
 
   const mainFrameId =
@@ -1373,7 +1393,7 @@ export const runPageBrowserTool = async (
         return await runNavigate(session, args, options);
       }
       case 'browser_navigate_back': {
-        return await runNavigateBack(session, now);
+        return await runNavigateBack(session, options);
       }
       case 'browser_resize': {
         return await runResize(session, args);

@@ -1848,6 +1848,40 @@ describe('pending approval lifecycle', () => {
     await expect(nextApproval).resolves.toStrictEqual({ status: 'aborted' });
   });
 
+  it('waits for a reload-path decision before completing account cleanup', async () => {
+    const gate = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    const storage = createStorage();
+    gateSetItemForKey(storage, {
+      gate: gate.promise,
+      gatedKey: 'local:kiloAgentMemories',
+      onStart: () => {
+        writeStarted.resolve();
+      },
+    });
+    const atomStore = getDefaultStore();
+
+    // No in-memory entry: the card was restored from the stored draft after a reload.
+    const decision = decidePendingApproval(atomStore, storage, 'memory', memoryDraft(), true);
+    await writeStarted.promise;
+
+    const cleanup = (async () => {
+      await clearPendingApproval(atomStore);
+      await storage.removeItem('local:kiloAgentMemories');
+    })();
+    // Enough turns for an unguarded cleanup to sweep the store before the write lands.
+    for (let turn = 0; turn < 10; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each await yields one microtask turn
+      await Promise.resolve();
+    }
+
+    gate.resolve();
+    await expect(decision).resolves.toMatchObject({ status: 'approved' });
+    await cleanup;
+
+    expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
+  });
+
   it('waits for an in-flight auto-approved write before completing account cleanup', async () => {
     const gate = Promise.withResolvers<void>();
     const writeStarted = Promise.withResolvers<void>();

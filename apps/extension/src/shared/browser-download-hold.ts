@@ -355,6 +355,9 @@ const isOriginOnly = (url: string | undefined): boolean => {
   }
 };
 
+/** What separates a downloaded file's path from its name: Windows reports backslashes, and a path is never shown. */
+export const DOWNLOAD_PATH_SEPARATOR = /[/\\]/u;
+
 /** The file name a url asks for: its path's last non-empty segment, decoded. */
 const requestedName = (url: string | undefined): string | undefined => {
   try {
@@ -389,7 +392,7 @@ const nameOfItem = (
   const fromItem =
     item.filename === undefined || item.filename === ''
       ? undefined
-      : item.filename.split('/').findLast(segment => segment !== '');
+      : item.filename.split(DOWNLOAD_PATH_SEPARATOR).findLast(segment => segment !== '');
   const candidate =
     announcement?.suggestedFilename ??
     fromItem ??
@@ -446,6 +449,8 @@ type OpenAnnouncement = DownloadHoldAnnouncement & { claimed: boolean };
  * click, and a page that regenerates its link (`?click=2`) is a second download of a file the hold has not decided.
  */
 interface SettledFile {
+  /** Chrome's identity for the download, once an announcement named it: another guid is another download. */
+  readonly guid?: string | undefined;
   /** The url the browser named for the item, exactly: the one identity an announcement and an item share. */
   readonly url: string;
   /** When the hold decided it, so only an announcement that arrives afterwards can be that late arrival. */
@@ -531,7 +536,7 @@ export const createDownloadHold = ({
       ? `${String(download.tabId)}|${download.url ?? ''}`
       : `guid:${download.guid}`;
 
-  /** Queues one report, once: the same file is never named twice. */
+  /** Queues one report, once: the same file is never named twice, but one that may be saved is never read as stopped. */
   const report = (state: TrackedDownload): void => {
     const { session } = state.need;
     const existing = owed.get(session) ?? [];
@@ -544,11 +549,15 @@ export const createDownloadHold = ({
       url: state.url,
     };
 
-    if (existing.some(entry => entry.filename === next.filename && entry.tabId === next.tabId)) {
+    const queued = existing.find(
+      entry => entry.filename === next.filename && entry.tabId === next.tabId
+    );
+
+    if (queued !== undefined && (queued.kept || !next.kept)) {
       return;
     }
 
-    owed.set(session, [...existing, next]);
+    owed.set(session, [...existing.filter(entry => entry !== queued), next]);
     onReport?.(next, session);
   };
 
@@ -558,29 +567,53 @@ export const createDownloadHold = ({
    * name is not enough — a page that downloads `report.txt` twice has two files — and the page is not either, since
    * a page that regenerates its link downloads a different file the hold has not decided.
    */
-  const noteSettled = (tabId: number, url: string | undefined, since: number): void => {
-    if (url === undefined || url === '') {
+  const noteSettled = (tabId: number, file: SettledFile): void => {
+    if (file.url === '') {
       return;
     }
 
     const live = (settledFiles.get(tabId) ?? []).filter(
-      entry => entry.since + ANNOUNCEMENT_TTL_MS >= since
+      entry => entry.since + ANNOUNCEMENT_TTL_MS >= file.since
     );
 
-    settledFiles.set(tabId, [...live, { since, url }]);
+    settledFiles.set(tabId, [...live, file]);
   };
 
   /**
    * Whether this announcement names a download the tab settled already. The ordering says nothing: the browser
    * raises `downloadWillBegin` before the item while the response is in flight and after it when the response only
-   * becomes a file later, and either way the announcement is that settled download's own event.
+   * becomes a file later, and either way the announcement is that settled download's own event. A file settled before
+   * its announcement has no guid yet, so the first announcement of its url claims it; any other guid is a repeat
+   * download of the same url, which is a new file to decide.
    */
-  const isSettled = (tabId: number, url: string | undefined, at: number): boolean =>
-    url !== undefined &&
-    url !== '' &&
-    (settledFiles.get(tabId) ?? []).some(
-      entry => entry.url === url && Math.abs(at - entry.since) <= ANNOUNCEMENT_TTL_MS
+  const isSettled = (
+    download: DownloadHoldAnnouncement & { readonly startedAt: number }
+  ): boolean => {
+    const { startedAt, tabId } = download;
+    const guid = download.guid === '' ? undefined : download.guid;
+    const files = settledFiles.get(tabId) ?? [];
+    const near = files.filter(
+      entry =>
+        entry.url === download.url && Math.abs(startedAt - entry.since) <= ANNOUNCEMENT_TTL_MS
     );
+
+    if (guid === undefined || near.some(entry => entry.guid === guid)) {
+      return near.length > 0;
+    }
+
+    const unnamed = near.find(entry => entry.guid === undefined);
+
+    if (unnamed === undefined) {
+      return false;
+    }
+
+    settledFiles.set(
+      tabId,
+      files.map(entry => (entry === unnamed ? { ...entry, guid } : entry))
+    );
+
+    return true;
+  };
 
   /** The session's approval, dropped once its token's own lifetime is over. */
   const needOf = (session: string): ApprovalNeed | undefined => {
@@ -974,7 +1007,13 @@ export const createDownloadHold = ({
 
     // Remember the file as decided before the async cancel below: the browser can announce the very same
     // download while the cancel is still in flight, and that announcement is this item's own event.
-    noteSettled(state.tabId, state.url, state.since);
+    if (state.url !== undefined) {
+      noteSettled(state.tabId, {
+        guid: announcement?.guid === '' ? undefined : announcement?.guid,
+        since: state.since,
+        url: state.url,
+      });
+    }
     tracked.set(item.id, state);
     wakeWaiters(settleWaiters);
 
@@ -1097,7 +1136,7 @@ export const createDownloadHold = ({
       // Response only becomes a file later. An announcement that names a download this tab already settled is that
       // download's own event: it is nothing to watch, and the tripwire must not report a file the hold already
       // answered for. The url decides it exactly; a page that downloads the same name again is a new download.
-      if (isSettled(download.tabId, download.url, entry.startedAt)) {
+      if (isSettled(entry)) {
         return;
       }
 

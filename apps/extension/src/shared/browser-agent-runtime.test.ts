@@ -4024,6 +4024,95 @@ describe('agent browser calls', () => {
     expect(message).toContain('may have been saved');
   });
 
+  it('stops a file whose response only its bytes give away, and shows a text page', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const bodies = new Map([
+      ['archive', btoa('PK\u0003\u0004\u0000\u0000')],
+      ['page', btoa('<!doctype html><title>Report</title>')],
+    ]);
+
+    cdp.setHandlers({
+      'Fetch.getResponseBody': params => ({
+        base64Encoded: true,
+        body: bodies.get(String(params?.['requestId'])) ?? '',
+      }),
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          for (const requestId of bodies.keys()) {
+            cdp.emit('Fetch.requestPaused', {
+              documentURL: `${MAIN_ORIGIN}/${requestId}`,
+              requestId,
+              responseHeaders: [],
+              responseStatusCode: 200,
+            });
+          }
+        }
+
+        return {};
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    const answers = cdp
+      .sent()
+      .filter(({ method }) => ['Fetch.continueResponse', 'Fetch.failRequest'].includes(method))
+      .map(({ method, params }) => `${method} ${String(params?.['requestId'])}`);
+
+    expect(answers.toSorted()).toStrictEqual([
+      'Fetch.continueResponse page',
+      'Fetch.failRequest archive',
+    ]);
+    expect(JSON.stringify(outcome)).toContain('archive');
+  });
+
+  it('stops the file a popup opens with, before the popup has run any call', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => ({ id: tabId, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` }),
+      query: async () => [{ id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` }],
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, tabsApi });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    await runtime.noteTabCreated(8, TAB_ID);
+    await vi.waitFor(() => {
+      expect(cdp.sent().some(({ method, tabId }) => method === 'Fetch.enable' && tabId === 8)).toBe(
+        true
+      );
+    });
+
+    cdp.emitOn(8, 'Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/invoice.pdf`,
+      requestId: 'popup-1',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="invoice.pdf"' },
+      ],
+      responseStatusCode: 200,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        cdp
+          .sent()
+          .some(
+            ({ method, params }) =>
+              method === 'Fetch.failRequest' && params?.['requestId'] === 'popup-1'
+          )
+      ).toBe(true);
+    });
+  });
+
   it('leaves no tab listener behind when the optional permission is missing', async () => {
     const created = new Set<(tab: { readonly id?: number }) => void>();
     const tabsApi: BrowserTabsApi = {
@@ -9088,6 +9177,33 @@ describe('agent browser calls', () => {
     ]);
   });
 
+  it('asks a panel to confirm the take-over of a tab only the stored groups name', async () => {
+    const stored: PersistedTabGroupSession[] = [
+      { ended: false, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ];
+    const { cdp, runtime } = await createHarness({
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+    });
+
+    // The restarted worker's first call is the panel's: nothing has read the stored sessions yet.
+    await expect(
+      runtime.runTool({
+        arguments: { target: '#pay' },
+        caller: panel(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      })
+    ).resolves.toStrictEqual({
+      kind: 'needs_take_over',
+      owner: { sessionHandle: 'session-1', title: 'Work' },
+    });
+    expect(cdp.commands()).not.toContain('Input.dispatchMouseEvent');
+  });
+
   it('restores a session without the tab that closed while no worker ran', async () => {
     const stored: PersistedTabGroupSession[] = [
       { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID, 99], title: 'Work' },
@@ -10453,6 +10569,15 @@ describe('the download hold on a real call', () => {
       'Input.dispatchMouseEvent': params => {
         if (params?.['type'] === 'mousePressed' && !repeat) {
           hold.handle({ filename: 'report.txt', id: 51, referrer: dashboard, url }, () => {});
+          hold.handle(
+            {
+              filename: 'second.txt',
+              id: 52,
+              referrer: dashboard,
+              url: `${MAIN_ORIGIN}/second.txt`,
+            },
+            () => {}
+          );
         }
 
         return {};
@@ -10485,9 +10610,15 @@ describe('the download hold on a real call', () => {
       kind: 'needs_permission',
       result: { error: DOWNLOAD_BLOCKED_BY_BROWSER_ERROR, ok: false },
     });
-    expect(hold.needOf('session-1')?.kind).toBe('armed');
-    expectStepToken(approved);
-    expect(downloads.cancelled).toStrictEqual([51]);
+    const armed = hold.needOf('session-1');
+
+    expect(armed?.kind).toBe('armed');
+    expect(downloads.cancelled).toStrictEqual([51, 52]);
+
+    // The re-issued approval still buys the one file the human was shown, not any file of the page.
+    await click([expectStepToken(approved)]);
+    expect(armed?.target.kind).toBe('url');
+    expect(hold.needOf('session-1')?.target).toStrictEqual(armed?.target);
   });
 
   /**

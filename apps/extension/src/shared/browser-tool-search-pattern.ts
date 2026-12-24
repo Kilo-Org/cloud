@@ -1,0 +1,182 @@
+/**
+ * The regular expressions a caller searches page text with. JavaScript cannot
+ * stop a running match, and both the pattern and the text can be hostile, so a
+ * pattern is accepted only when its shape bounds the work of one match, and the
+ * text of each match is cut to the length that bound allows.
+ */
+
+const MAX_PATTERN_LENGTH = 500;
+/** Largest finite repeat count: a bigger one only makes the compiled program huge. */
+const MAX_REPEAT = 1000;
+/** Matcher steps one line may cost in the worst case, which is well under a second. */
+const MAX_STEPS_PER_LINE = 500_000_000;
+/** A pattern too expensive for a line this long is refused, because an ordinary snapshot line would be cut. */
+const MIN_TESTED_LENGTH = 320;
+/** The time one search may spend matching, checked between lines. */
+const SEARCH_BUDGET_MS = 1000;
+
+export const UNSAFE_PATTERN_PROBLEM =
+  'could take too long to run. Remove nested repeats and backreferences, use at most three unbounded repeats, or search for plain text.';
+const SEARCH_BUDGET_ERROR =
+  'The search took too long and was stopped. Use a simpler regular expression, or search for plain text.';
+
+export type SearchPattern =
+  | { readonly ok: true; readonly test: (text: string) => boolean }
+  | {
+      readonly ok: false;
+      /** True when the pattern is valid but its worst case is too expensive. */
+      readonly unsafe: boolean;
+    };
+
+interface PatternGroup {
+  alternatives: number;
+  /** Whether the group can match one text in more than one way. */
+  variable: boolean;
+}
+
+const QUANTIFIER = /^(?:[*+?]|\{(?<min>\d+)(?<range>,(?<max>\d*))?\})\??/u;
+const GROUP_START = /^\((?:\?(?:[:=!]|<[=!]|<[^>]*>|[a-z-]*:))?/u;
+const ATOM = /^(?:\\[pPu]\{[^}]*\}|\\.|\[(?:[^\]\\]|\\.)*\]|.)/su;
+const BACKREFERENCE = /^\\[1-9k]/u;
+
+const quantifierRange = (
+  quantifier: RegExpExecArray
+): { readonly max: number; readonly min: number } => {
+  const [symbol] = quantifier[0];
+
+  if (symbol === '*' || symbol === '+') {
+    return { max: Infinity, min: symbol === '*' ? 0 : 1 };
+  }
+
+  if (symbol === '?') {
+    return { max: 1, min: 0 };
+  }
+
+  const min = Number(quantifier.groups?.['min']);
+  const max = quantifier.groups?.['max'];
+
+  if (quantifier.groups?.['range'] === undefined) {
+    return { max: min, min };
+  }
+
+  return { max: max === undefined || max === '' ? Infinity : Number(max), min };
+};
+
+/**
+ * The longest text the pattern can be tested against inside the step bound, or
+ * `undefined` when no length is safe. With no repeat around anything that can
+ * itself match in two ways, the paths through one match are the ways to place
+ * each unbounded repeat's end in the text, times the finite choices.
+ */
+const testedLength = (source: string): number | undefined => {
+  const groups: PatternGroup[] = [{ alternatives: 1, variable: false }];
+  let choices = 1;
+  let unbounded = 0;
+  let rest = source;
+
+  while (rest !== '') {
+    const group = groups.at(-1);
+
+    if (group === undefined || BACKREFERENCE.test(rest)) {
+      return undefined;
+    }
+
+    if (rest.startsWith('(')) {
+      groups.push({ alternatives: 1, variable: false });
+      rest = rest.slice(GROUP_START.exec(rest)?.[0].length ?? 1);
+    } else if (rest.startsWith('|')) {
+      group.alternatives += 1;
+      group.variable = true;
+      rest = rest.slice(1);
+    } else {
+      const closes = rest.startsWith(')');
+      const parent = closes ? groups.at(-2) : group;
+
+      if (parent === undefined) {
+        return undefined;
+      }
+
+      if (closes) {
+        choices *= group.alternatives;
+        groups.pop();
+      }
+
+      rest = rest.slice(ATOM.exec(rest)?.[0].length ?? 1);
+
+      const quantifier = QUANTIFIER.exec(rest);
+      const repeat = quantifier === null ? { max: 1, min: 1 } : quantifierRange(quantifier);
+      const variableAtom = closes && group.variable;
+
+      if (
+        (variableAtom && repeat.max > 1) ||
+        repeat.min > MAX_REPEAT ||
+        (repeat.max > MAX_REPEAT && repeat.max !== Infinity)
+      ) {
+        return undefined;
+      }
+
+      parent.variable ||= variableAtom || repeat.max !== repeat.min;
+
+      if (repeat.max === Infinity) {
+        unbounded += 1;
+      } else {
+        choices *= Math.max(1, repeat.max - repeat.min + 1);
+      }
+
+      rest = rest.slice(quantifier?.[0].length ?? 0);
+    }
+  }
+
+  choices *= groups[0]?.alternatives ?? 1;
+
+  // The match start is one more free position, so `n` repeats place `n + 1` ordered positions in the text.
+  const positions = unbounded + 1;
+  let orderings = 1;
+
+  for (let position = 2; position <= positions; position += 1) {
+    orderings *= position;
+  }
+
+  const length = Math.floor(((orderings * MAX_STEPS_PER_LINE) / choices) ** (1 / positions));
+
+  return length < MIN_TESTED_LENGTH ? undefined : length;
+};
+
+/**
+ * Compiles one caller pattern. `test` throws once the whole search has spent
+ * its time budget, so a page of expensive lines ends as a tool error.
+ */
+export const compileSearchPattern = (source: string, flags: string): SearchPattern => {
+  let pattern: RegExp | undefined = undefined;
+
+  try {
+    // A stateful flag would make each test start where the previous line's match ended.
+    pattern = new RegExp(source, flags.replaceAll(/[gy]/gu, ''));
+  } catch {
+    return { ok: false, unsafe: false };
+  }
+
+  // A `v` class nests other classes, which the shape check does not read.
+  const maxLength =
+    source.length > MAX_PATTERN_LENGTH || pattern.unicodeSets ? undefined : testedLength(source);
+
+  if (maxLength === undefined) {
+    return { ok: false, unsafe: true };
+  }
+
+  const compiled = pattern;
+  let deadline: number | undefined = undefined;
+
+  return {
+    ok: true,
+    test: text => {
+      deadline ??= performance.now() + SEARCH_BUDGET_MS;
+
+      if (performance.now() > deadline) {
+        throw new Error(SEARCH_BUDGET_ERROR);
+      }
+
+      return compiled.test(text.slice(0, maxLength));
+    },
+  };
+};

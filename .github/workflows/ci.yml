@@ -2141,7 +2141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [identity-store-1, identity-store-2, migration-gate, issuance-receipts]
+        suite: [identity-store-1, identity-store-2, identity-store-3, identity-store-4, migration-gate, issuance-receipts]
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
@@ -2204,10 +2204,12 @@ jobs:
         run: pnpm --filter cloudflare-uts db:up
 
       - name: Run UTS identity-store tests
-        if: matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'
+        if: startsWith(matrix.suite, 'identity-store-')
         env:
-          SHARD: ${{ matrix.suite == 'identity-store-1' && '1' || '2' }}
-        run: pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"
+          SUITE: ${{ matrix.suite }}
+        run: |
+          SHARD="${SUITE#identity-store-}"
+          pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/4"
 
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'

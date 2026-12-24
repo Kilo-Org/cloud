@@ -151,9 +151,9 @@ function setup({ hcl = DEFAULT_HCL, planText, planObject, env = {} } = {}) {
 
 function run(fixture, args, env = {}) {
   const baseEnv = { ...process.env };
-  delete baseEnv.TF_LOG;
-  delete baseEnv.TF_LOG_CORE;
-  delete baseEnv.TF_LOG_PATH;
+  for (const name of Object.keys(baseEnv)) {
+    if (name.startsWith('TF_LOG') || name === 'TOFU_BIN') delete baseEnv[name];
+  }
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
@@ -353,6 +353,8 @@ test('malformed plans are unchecked even when the plan exit code says drift', ()
     '{"resource_changes":"bad"}',
     '{not json',
     '{"resource_changes":[{"address":"x","change":{}}]}',
+    '{"resource_changes":[{"address":"x","change":{"actions":[]}}]}',
+    '{"output_changes":{"x":{"actions":[]}}}',
   ]) {
     const fixture = setup({ planText, env: { FAKE_PLAN_EXIT: '2' } });
     try {

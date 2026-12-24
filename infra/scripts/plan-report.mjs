@@ -96,7 +96,7 @@ function isDeclared(address, keys) {
  * and prints the status only when the response has no error code.
  */
 const VERCEL_FAILURE =
-  /\b(?:(?:unexpected error|unable to get [a-z ]+|error getting [a-z-]+): forbidden - |error performing API request: ([45]\d\d) |error unmarshaling response for status code ([45]\d\d): )/;
+  /\b(?:(?:unexpected error|unable to get [a-z ]{1,40}|error getting [a-z-]{1,40}): forbidden - |error performing API request: ([45]\d\d) |error unmarshaling response for status code ([45]\d\d): )/;
 
 /** A failed Vercel import has no address, so name the resource type and the ID from the root's code. */
 function vercelFailure(output, text, keys) {

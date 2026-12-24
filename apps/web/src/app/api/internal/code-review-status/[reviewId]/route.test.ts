@@ -875,6 +875,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         });
         try {
           mockGetCodeReviewById.mockResolvedValue(makeReview({ owned_by_user_id: user.id }));
+          mockGetIntegrationById.mockResolvedValue(makeIntegration({ owned_by_user_id: user.id }));
           mockGetLatestCodeReviewAttempt.mockResolvedValue(
             makeAttempt({ analytics_enabled_at_dispatch: true })
           );

@@ -737,9 +737,9 @@ function stripJsonc(raw) {
 // any extended configs by parsing JSONC. Returns null (fail closed) if any
 // config cannot be read or parsed, so inherited/commented aliases are never
 // skipped.
-function workspaceAliases(dir) {
+function workspaceAliases(dir, statCache) {
   const start = posix.join(dir, 'tsconfig.json');
-  if (!existsSync(start)) return [];
+  if (!isFile(start, statCache)) return [];
   const aliases = [];
   const visited = new Set();
   const queue = [start];
@@ -796,7 +796,7 @@ function workspaceAliases(dir) {
             base,
             posix.join(base, 'tsconfig.json'),
           ];
-          found = candidates.find(isFile) ?? null;
+          found = candidates.find(candidate => isFile(candidate, statCache)) ?? null;
           if (found || cur === '.' || cur === '') break;
           cur = posix.dirname(cur);
         }
@@ -805,11 +805,11 @@ function workspaceAliases(dir) {
         continue;
       }
       const raw = posix.normalize(posix.join(posix.dirname(file), ref));
-      const resolved = isFile(raw)
+      const resolved = isFile(raw, statCache)
         ? raw
-        : isFile(`${raw}.json`)
+        : isFile(`${raw}.json`, statCache)
           ? `${raw}.json`
-          : isFile(posix.join(raw, 'tsconfig.json'))
+          : isFile(posix.join(raw, 'tsconfig.json'), statCache)
             ? posix.join(raw, 'tsconfig.json')
             : null;
       if (!resolved) return null;
@@ -836,7 +836,7 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
   const aliasCache = new Map();
   const aliasesFor = dir => {
     if (!dir) return [];
-    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliases(dir));
+    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliases(dir, statCache));
     return aliasCache.get(dir);
   };
   const specifierCache = new Map();
@@ -1506,7 +1506,9 @@ function detect(base, worktree) {
   const hitsGlobal =
     !valid ||
     changedFiles.some(
-      file => !OWNED.some(([pattern]) => pattern.test(file)) && GLOBAL.some(pattern => pattern.test(file))
+      file =>
+        !OWNED.some(([pattern]) => pattern.test(file)) &&
+        GLOBAL.some(pattern => pattern.test(file))
     );
   const references = hitsGlobal ? [] : relativeReferences(dirs);
   const targetClosures = hitsGlobal

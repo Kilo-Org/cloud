@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   DEVICE_SESSION_CACHE_TTL_MS,
   invalidateDeviceSession,
+  invalidateDeviceSessionsForUser,
   isDeviceSessionActive,
   resetDeviceSessionCacheForTest,
 } from './device-session-cache';
@@ -29,6 +30,21 @@ describe('isDeviceSessionActive', () => {
     expect(await isDeviceSessionActive(SESSION_ID, USER_ID, load)).toBe(true);
 
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test('drops every session of one user and keeps the other users cached', async () => {
+    const otherSessionId = '22222222-2222-4222-8222-222222222222';
+    const load = jest.fn(async () => true);
+    const loadOther = jest.fn(async () => true);
+    await isDeviceSessionActive(SESSION_ID, USER_ID, load);
+    await isDeviceSessionActive(otherSessionId, 'user_b', loadOther);
+
+    invalidateDeviceSessionsForUser(USER_ID);
+    load.mockResolvedValue(false);
+
+    expect(await isDeviceSessionActive(SESSION_ID, USER_ID, load)).toBe(false);
+    expect(await isDeviceSessionActive(otherSessionId, 'user_b', loadOther)).toBe(true);
+    expect(loadOther).toHaveBeenCalledTimes(1);
   });
 
   test('caches an inactive answer too', async () => {

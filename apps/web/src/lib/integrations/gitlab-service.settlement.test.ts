@@ -104,7 +104,7 @@ function createTx() {
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [{ metadata: store.metadata }],
+          limit: () => ({ for: async () => [{ metadata: store.metadata }] }),
         }),
       }),
     }),

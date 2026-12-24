@@ -3273,6 +3273,91 @@ describe('directory membership', () => {
 });
 
 describe('revokeAllDirectoryMemberships', () => {
+  async function seedMemberOfManyGroups() {
+    const parentId = await seedOrganization();
+    const userId = await seedUser();
+    await seedSubOrganization();
+    await addDirectoryMembership({ directoryGroupId, externalId });
+    const groups = await db
+      .insert(organizations)
+      .values(
+        Array.from({ length: 70 }, (_, index) => ({
+          name: `bulk ${index} ${suffix}`,
+          parent_organization_id: parentId,
+          directory_id: directoryId,
+          directory_group_id: `bulk_group_${index}_${suffix}`,
+        }))
+      )
+      .returning({ id: organizations.id });
+    for (const { id } of groups) trackOrganization(id);
+    await db.insert(organization_memberships).values(
+      groups.map(({ id }) => ({
+        organization_id: id,
+        kilo_user_id: userId,
+        role: 'member' as const,
+      }))
+    );
+    return { parentId, userId };
+  }
+
+  test('cleans up after the committed chunks when a later chunk fails', async () => {
+    const { userId } = await seedMemberOfManyGroups();
+    const invalidate = jest.mocked(invalidateOrganizationSessionAccess);
+    invalidate.mockClear();
+    const transaction = db.transaction.bind(db);
+    const intercept = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce(transaction)
+      .mockRejectedValueOnce(new Error('second chunk failed'));
+
+    try {
+      await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toThrow(
+        'second chunk failed'
+      );
+    } finally {
+      intercept.mockRestore();
+    }
+
+    const remaining = await db
+      .select({ id: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, userId));
+    const cleaned = new Set(invalidate.mock.calls.map(([, organizationId]) => organizationId));
+    expect(remaining.length).toBeGreaterThan(0);
+    expect(cleaned.size).toBe(72 - remaining.length);
+    expect(remaining.filter(({ id }) => cleaned.has(id))).toEqual([]);
+  });
+
+  test('revokes more groups than one chunk holds, and the parent last', async () => {
+    const { parentId, userId } = await seedMemberOfManyGroups();
+    // An administrator of the parent also inherits access to every group.
+    await db
+      .update(organization_memberships)
+      .set({ role: 'admin' })
+      .where(
+        and(
+          eq(organization_memberships.organization_id, parentId),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      );
+    const closeStreams = jest.mocked(closeCloudAgentOrgStreams);
+    closeStreams.mockClear();
+
+    const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+    expect(result.revokedOrganizationIds).toHaveLength(72);
+    expect(result.revokedOrganizationIds.at(-1)).toBe(parentId);
+    expect(closeStreams.mock.calls.map(([, organizationId]) => organizationId).sort()).toEqual(
+      [...result.revokedOrganizationIds].sort()
+    );
+    await expect(
+      db
+        .select({ id: organization_memberships.organization_id })
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, userId))
+    ).resolves.toEqual([]);
+  });
+
   test('a user in two sibling groups loses both and the parent', async () => {
     const parentId = await seedOrganization();
     const childId = await seedSubOrganization();

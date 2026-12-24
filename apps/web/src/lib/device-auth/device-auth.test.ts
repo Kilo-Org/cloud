@@ -6,6 +6,8 @@ import {
   device_sessions,
   kilocode_users,
   magic_link_tokens,
+  organization_sso_domains,
+  organizations,
   pending_auth_links,
 } from '@kilocode/db/schema';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
@@ -339,6 +341,37 @@ describe('Device Auth', () => {
         } finally {
           await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, domain));
           clearEmailBlacklistCache();
+        }
+      });
+
+      test.each([
+        { enforced: 'after', status: 'denied' },
+        { enforced: 'before', status: 'approved' },
+      ])('SSO enforced $enforced the approval leaves redemption $status', async testCase => {
+        const domain = `sso-redeem-${crypto.randomUUID()}.example`;
+        const created = await initiate();
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: `redeem@${domain}` })
+          .where(eq(kilocode_users.id, testUserId));
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        const [organization] = await db
+          .insert(organizations)
+          .values({ name: 'SSO redemption' })
+          .returning({ id: organizations.id });
+        const offsetMs = testCase.enforced === 'after' ? 60_000 : -60_000;
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain,
+          created_at: new Date(Date.now() + offsetMs).toISOString(),
+        });
+        try {
+          await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+            status: testCase.status,
+            userId: testUserId,
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, organization.id));
         }
       });
 

@@ -194,8 +194,8 @@ describe('StackedWorkspaceActions', () => {
     });
   };
 
-  it('sends a conflict instruction automatically and only retries after an explicit click', async () => {
-    mockDispatch.mockResolvedValue('manual');
+  it('previews a conflict instruction and sends it only after an explicit click', async () => {
+    mockDispatch.mockResolvedValueOnce('manual').mockResolvedValueOnce('sent');
     mockRestack.mockResolvedValue(
       result({
         status: 'conflict',
@@ -209,6 +209,10 @@ describe('StackedWorkspaceActions', () => {
     await click('Restack');
 
     expect(mockRestack).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(text(dom.container)).toContain('Resolve src/a.ts and run tests.');
+
+    await click('Send to agent');
     expect(mockDispatch).toHaveBeenCalledTimes(1);
     expect(mockDispatch).toHaveBeenCalledWith(target, 'Resolve src/a.ts and run tests.');
     expect(text(dom.container)).toContain(
@@ -217,6 +221,31 @@ describe('StackedWorkspaceActions', () => {
 
     await click('Send to agent');
     expect(mockDispatch).toHaveBeenCalledTimes(2);
+    expect(text(dom.container)).toContain('The agent is resolving the conflict.');
+  });
+
+  it('drops an earlier conflict when a stack restack starts', async () => {
+    mockRestack.mockResolvedValue(
+      result({
+        status: 'conflict',
+        operation: 'restack',
+        files: ['src/a.ts'],
+        command: 'git rebase --onto main abc',
+        instruction: 'Resolve src/a.ts and run tests.',
+      })
+    );
+    mockRestackStack.mockResolvedValue({
+      results: [],
+      stopped: { target: layer, result: result({ status: 'changed', operation: 'sync' }) },
+    });
+    await render();
+    await click('Restack');
+    expect(text(dom.container)).toContain('Send to agent');
+
+    await click('Restack stack');
+
+    expect(text(dom.container)).toContain('The restack stopped because the server only synced');
+    expect(text(dom.container)).not.toContain('Send to agent');
   });
 
   it('does not claim a restack succeeded when the server only synced', async () => {

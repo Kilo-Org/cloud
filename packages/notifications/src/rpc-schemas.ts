@@ -10,6 +10,9 @@ import {
 import { spendAlertRuleKindSchema } from '@kilocode/app-shared/organizations';
 import { refineSpendAlertScope, spendAlertScopeShape } from './spend-alert-scope';
 
+// Internal worker routes shared by the web client and the notifications worker.
+export const NOTIFICATIONS_DISPATCH_PATH = '/internal/v1/dispatch';
+export const NOTIFICATIONS_GLANCEABLE_REFRESH_PATH = '/internal/v1/glanceable-refresh';
 // The pre-localized copy a producer may attach to a push.
 // Old producers omit these; remove the optionals when every producer sends keys.
 const i18nCopyFields = {

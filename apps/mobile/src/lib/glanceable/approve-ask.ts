@@ -412,9 +412,7 @@ async function fetchTrayRowsOrNull(
 
 async function defaultSleep(ms: number): Promise<void> {
   await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
+    setTimeout(resolve, ms);
   });
 }
 
@@ -463,7 +461,12 @@ export async function refreshGlanceableSnapshot(
   },
   deps?: RefreshGlanceableSnapshotDeps
 ): Promise<void> {
-  const fetchRows = deps?.fetchRows ?? defaultFetchTrayRows;
+  const {
+    fetchRows = defaultFetchTrayRows,
+    sleep = defaultSleep,
+    pollIntervalMs: pollMs = GLANCEABLE_REFRESH_POLL_MS,
+    deadlineMs = GLANCEABLE_REFRESH_DEADLINE_MS,
+  } = deps ?? {};
   const ctx = { userId: input.userId, organizationId: input.organizationId };
   // The answer above took a round trip, and the scope can end meanwhile: a
   // terminal blank or another scope's frame then owns the surfaces. A publisher
@@ -474,39 +477,22 @@ export async function refreshGlanceableSnapshot(
   if (localScopeKey !== null && localScopeKey !== buildOpaqueScopeKey(ctx)) {
     return;
   }
-  const createPublisher: () => GlanceableSnapshotPublisher =
-    deps?.createPublisher ??
-    (() =>
-      createGlanceablePublisher({
+  const publisher: GlanceableSnapshotPublisher = deps?.createPublisher
+    ? deps.createPublisher()
+    : createGlanceablePublisher({
         context: ctx,
-        // The tray's row for the session this refresh just answered can still
-        // read permission/question while the control plane's status sync lands,
-        // and it is usually the oldest asking row, so an ended ask's selection
-        // has to skip it: recording it would put Approve back on the
-        // notification the user already actioned. Dropping the selected ask
-        // instead would leave a second waiting session unrecorded, so the skip
-        // happens at selection.
+        // Skip the answered session's row so a stale status sync does not
+        // re-surface Approve while leaving other waiting sessions eligible.
         skipWaitingAskSessionId: input.askEnded ? input.answeredKiloSessionId : undefined,
-        // This publisher lives for one refresh: the binding wait below redraws
-        // it, and a subscription would outlive it in the module-level listener
-        // set.
+        // One-shot refresh publisher: redraws explicitly after binding settles.
         redrawOnAskBound: false,
-      }));
-  const sleep = deps?.sleep ?? defaultSleep;
-  const pollMs = deps?.pollIntervalMs ?? GLANCEABLE_REFRESH_POLL_MS;
-  const deadlineMs = deps?.deadlineMs ?? GLANCEABLE_REFRESH_DEADLINE_MS;
-  const publisher = createPublisher();
-  // Armed once, before the loop: this refresh can run in a fresh headless
-  // process whose ack store has not read its KV yet, so the first derive holds
-  // for hydration to settle (bounded). A tick only awaits the one promise, so no
-  // poll tick accumulates the deadline.
+      });
+  // Armed once before the loop so a fresh headless process waits once for KV hydration.
   const hydrationSettled = whenGlanceableAckHydrationSettled();
-  let elapsedMs = 0;
-  for (;;) {
+  for (let elapsedMs = 0; ; elapsedMs += pollMs) {
     // eslint-disable-next-line no-await-in-loop -- one fetch per poll tick
     const rows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
     if (rows === null) {
-      // The last published snapshot stays; nothing is fabricated.
       break;
     }
     // eslint-disable-next-line no-await-in-loop -- armed once above; already racing the fetch
@@ -517,7 +503,6 @@ export async function refreshGlanceableSnapshot(
     }
     // eslint-disable-next-line no-await-in-loop -- 1 s poll cadence
     await sleep(pollMs);
-    elapsedMs += pollMs;
   }
   // The surface reads the ask's request binding at draw time, and the select
   // above starts that read. The headless caller ends with this promise, so wait

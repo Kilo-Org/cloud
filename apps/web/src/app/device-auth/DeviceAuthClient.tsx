@@ -27,9 +27,9 @@ import {
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
 import {
-  SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
   SignInMethodChangeRefusedError,
   isSignInMethodChangeRefusalCode,
+  signInMethodChangeErrorMessage,
 } from '@/lib/auth/sign-in-method-change-codes';
 
 type DeviceAuthClientProps = {
@@ -600,7 +600,7 @@ export function DeviceAuthClient({
           onError={pageError => {
             setStatus('error');
             setErrorMessage(
-              SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[pageError] ?? 'Failed to authorize device'
+              signInMethodChangeErrorMessage(pageError) ?? 'Failed to authorize device'
             );
           }}
           onVerified={approveWithEmailedCode}

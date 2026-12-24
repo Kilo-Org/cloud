@@ -65,24 +65,6 @@ function isSlackAppUninstalledPayload(payload: unknown): payload is SlackAppUnin
   );
 }
 
-async function handleSlackAppUninstalled(
-  teamId: string,
-  chat: Chat,
-  slackAdapter: SlackAdapter
-): Promise<void> {
-  try {
-    await deleteInstallationByTeamId(teamId);
-    await slackAdapter.deleteInstallation(teamId);
-    await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, teamId);
-  } catch (error) {
-    captureException(error, {
-      level: 'error',
-      tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
-      extra: { teamId },
-    });
-  }
-}
-
 /**
  * Returns a webhook handler that verifies the Slack signature, peels off the
  * `app_uninstalled` event for our own cleanup, and forwards everything else to
@@ -103,13 +85,16 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
 
       if (isSlackAppUninstalledPayload(payload)) {
         try {
-          await handleSlackAppUninstalled(payload.team_id, chat, slackAdapter);
+          await deleteInstallationByTeamId(payload.team_id);
+          await slackAdapter.deleteInstallation(payload.team_id);
+          await unlinkTeamKiloUsers(chat.getState(), PLATFORM.SLACK, payload.team_id);
         } catch (error) {
-          console.error('[Bot] Failed to handle Slack app_uninstalled event:', error);
+          // Every cleanup step is idempotent, so Slack's redelivery finishes it.
           captureException(error, {
             tags: { component: 'kilo-bot', op: 'slack-app-uninstalled' },
             extra: { teamId: payload.team_id },
           });
+          return new Response('Service unavailable', { status: 503 });
         }
 
         return new Response('ok', { status: 200 });

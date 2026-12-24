@@ -14,12 +14,25 @@ function escapeForDoubleQuotedShell(value: string): string {
  * a body cannot close its own block and continue as instructions.
  */
 function neutralizeReviewCommentMarkers(body: string): string {
-  return body.replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT[^\n]*/gi, '[removed marker-like line]');
+  return body.replace(
+    /=+\s*(?:BEGIN|END)\s+REVIEW COMMENT[^\n\u0085\u2028\u2029]*/gi,
+    '[removed marker-like line]'
+  );
 }
 
 /** Keeps a value on its own line and out of the marker format. */
 function singleLine(value: string): string {
-  return value.replace(/[\r\n\t]+/g, ' ').replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
+  return value
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
+}
+
+/** Quotes a value as inline code without changing it: a git ref can contain backticks. */
+function inlineCode(value: string): string {
+  const longestRun = Math.max(0, ...(value.match(/`+/g) ?? []).map(run => run.length));
+  if (longestRun === 0) return `\`${value}\``;
+  const fence = '`'.repeat(longestRun + 1);
+  return `${fence} ${value} ${fence}`;
 }
 
 function renderReviewComment(
@@ -56,7 +69,10 @@ export function buildFixReviewPrompt(input: {
   /** Per-session random token embedded in the comment markers. */
   nonce: string;
 }): string {
-  const { prUrl, repositoryFullName, pullNumber, headRef, headSha, comments, nonce } = input;
+  const { pullNumber, headSha, comments, nonce } = input;
+  const prUrl = singleLine(input.prUrl);
+  const repositoryFullName = singleLine(input.repositoryFullName);
+  const headRef = singleLine(input.headRef);
   if (!FULL_COMMIT_SHA_PATTERN.test(headSha)) {
     throw new Error('headSha must be a full 40- or 64-character hex commit SHA');
   }
@@ -106,7 +122,7 @@ export function buildFixReviewPrompt(input: {
     `   gh pr view "${checkoutUrl}" --json number,url,headRefName,headRefOid --jq '{number: .number, url: .url, headRefName: .headRefName, headRefOid: .headRefOid}'`,
     '   ```',
     '',
-    `   The reported number must equal \`${pullNumber}\`, url must equal \`${prUrl}\`, and headRefName must equal \`${headRef}\`. The reported headRefOid must equal \`${pinnedHeadSha}\` (review.head_sha). If any check does not match, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
+    `   The reported number must equal \`${pullNumber}\`, url must equal \`${prUrl}\`, and headRefName must equal ${inlineCode(headRef)}. The reported headRefOid must equal \`${pinnedHeadSha}\` (review.head_sha). If any check does not match, stop immediately: make no commits, push nothing, reply to nothing, and report the mismatch.`,
     '',
     '2. Check out the target PR before reading or editing files:',
     '',

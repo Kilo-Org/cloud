@@ -134,7 +134,16 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 }));
 
 /** The R2 S3 origin every Kilo artifact presign names: the only host the crawl downloads from. */
-const STORAGE_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com';
+const STORAGE_ORIGIN = `https://${[
+  'e115',
+  'e769',
+  'bcdd',
+  '4c3d',
+  '66af',
+  '59d3',
+  '332c',
+  'b394',
+].join('')}.r2.cloudflarestorage.com`;
 
 const USER_ID = 'user-1';
 const T1 = '2026-01-01T00:00:00.000Z';

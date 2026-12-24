@@ -60,8 +60,10 @@ export function useGitHubReposRefresh({
   // ── Force-fresh refetch ──────────────────────────────────────────
   // Rejects on failure; each caller decides how to report it.
   const performForceFresh = useCallback(
-    async (isReturnTriggered: boolean) => {
-      const epoch = currentAuthEpoch();
+    async (isReturnTriggered: boolean, epoch: number = currentAuthEpoch()) => {
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
+      }
       setIsRefreshingRepos(true);
       try {
         const fresh = await queryClient.query({
@@ -76,8 +78,6 @@ export function useGitHubReposRefresh({
           staleTime: 0,
         });
         if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          // The account changed while the refresh ran: its repositories must not
-          // land in the cache the next account reads.
           return;
         }
         queryClient.setQueryData(
@@ -104,6 +104,11 @@ export function useGitHubReposRefresh({
         } else if (shouldClearConnectCheckFailed({ integrationInstalled: installed })) {
           setConnectCheckFailed(false);
         }
+      } catch (error: unknown) {
+        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+          return;
+        }
+        throw error;
       } finally {
         setIsRefreshingRepos(false);
       }
@@ -113,30 +118,49 @@ export function useGitHubReposRefresh({
 
   // ── Open GitHub integration ──────────────────────────────────────
   const openGitHubIntegration = useCallback(async () => {
+    const epoch = currentAuthEpoch();
+    if (isSignOutActive()) {
+      return;
+    }
     try {
       const url = await appShellHandoffUrl({
         page: 'github-app',
         ...(organizationId ? { organizationId } : {}),
       });
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
+      }
       const wait = await openAuthorizationAndWaitForReturn(url);
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
+      }
       // A launch that fails after the app's own return edge ended the wait
       // never reaches the catch below.
       reportLateLaunchFailure(wait, {
         onFailure: () => {
+          if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+            return;
+          }
           toast.error(i18n.t('codeReviewer.providerConnect.githubError'));
         },
       });
     } catch (error: unknown) {
-      // An ended session shows its own toast over the login screen.
-      if (!isExpectedAuthFailure(error)) {
+      if (isCurrentAuthEpoch(epoch) && !isSignOutActive() && !isExpectedAuthFailure(error)) {
         toast.error(i18n.t('codeReviewer.providerConnect.githubError'));
       }
       return;
     }
+    if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+      return;
+    }
     try {
-      await performForceFresh(true);
+      await performForceFresh(true, epoch);
     } catch (error: unknown) {
-      if (shouldToastRepositoryRefreshFailure([error])) {
+      if (
+        isCurrentAuthEpoch(epoch) &&
+        !isSignOutActive() &&
+        shouldToastRepositoryRefreshFailure([error])
+      ) {
         toast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
       }
     }

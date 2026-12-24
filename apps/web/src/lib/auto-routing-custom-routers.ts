@@ -246,14 +246,20 @@ async function resolveRequestContext(
     auth.userBearerFamily !== 'uts' &&
     queryOrganizationId &&
     authOrganizationId &&
-    queryOrganizationId !== authOrganizationId
+    queryOrganizationId.toLowerCase() !== authOrganizationId.toLowerCase()
   ) {
     throw new CustomRouterApiError(
       'invalid_request',
       'The organizationId query parameter does not match the organization header'
     );
   }
-  const organizationId = verifiedOrganizationId ?? authOrganizationId ?? queryOrganizationId;
+  // Owner locks, the benchmark pause fence and stored rows compare this ID as a
+  // string, so one canonical casing must reach all of them.
+  const organizationId = (
+    verifiedOrganizationId ??
+    authOrganizationId ??
+    queryOrganizationId
+  )?.toLowerCase();
   if (!organizationId)
     return {
       user: auth.user,

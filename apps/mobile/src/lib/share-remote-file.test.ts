@@ -16,6 +16,10 @@ import {
 import { utf8ByteLength } from '@/lib/utf8-utils';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
+const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
+
 type FileRecord = {
   uri: string;
   exists: boolean;
@@ -680,8 +684,7 @@ describe('downloadRemoteFile', () => {
   });
 
   it('blocks a redirect to a disallowed origin and cancels the redirect body', async () => {
-    const r2Url =
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/attachments/a.pdf';
+    const r2Url = `${R2_URL}/attachments/a.pdf`;
     const cancel = vi.fn();
     expoFetchMock.mockResolvedValue({
       ok: false,
@@ -708,8 +711,7 @@ describe('downloadRemoteFile', () => {
   });
 
   it('follows an allowed R2 redirect chain and rejects excessive hops', async () => {
-    const r2Url =
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/attachments/a.pdf';
+    const r2Url = `${R2_URL}/attachments/a.pdf`;
     const redirect = {
       ok: false,
       status: 302,
@@ -728,9 +730,7 @@ describe('downloadRemoteFile', () => {
 
     expect(expoFetchMock).toHaveBeenCalledTimes(2);
     const [secondUrl] = expoFetchMock.mock.calls[1] as [string];
-    expect(secondUrl).toBe(
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/attachments/b.pdf'
-    );
+    expect(secondUrl).toBe(`${R2_URL}/attachments/b.pdf`);
     expect(fileSystem.recordFor(result.uri).bytes).toEqual([7, 8]);
 
     fileSystem.reset();

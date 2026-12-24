@@ -149,6 +149,7 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import {
   KiloPassAuditLogAction,
+  KiloPassAuditLogResult,
   KiloPassCadence,
   KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
@@ -2525,6 +2526,7 @@ describe('processStripePaymentEventHook', () => {
       payment_intent: 'pi_invoice_context',
       amount: 1900,
       amount_refunded: 1900,
+      refunded: true,
     });
     const event: Stripe.Event = {
       ...baseStripeEvent(),
@@ -2549,6 +2551,7 @@ describe('processStripePaymentEventHook', () => {
         return payload.adverseEvent === 'refund';
       });
       expect(adverse).toHaveLength(1);
+      expect(adverse[0]?.payload_json).toMatchObject({ fullyRefunded: true });
       expect(adverse[0]?.kilo_user_id).toBe(testUser.id);
 
       const userRow = await db.query.kilocode_users.findFirst({
@@ -4067,7 +4070,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     const paymentIntent = makePaymentIntent({
       id: piId,
       metadata: withTopUpPrincipalMetadata(
-        { organizationId: org.id, kiloUserId: user.id },
+        { type: 'stripe-checkout-topup', organizationId: org.id, kiloUserId: user.id },
         amountInCents
       ),
     });
@@ -4093,6 +4096,29 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     expect(creditTx?.amount_microdollars).toBe(expectedIncrease);
     expect(creditTx?.is_free).toBe(false);
     expect(creditTx?.description).toBe('Organization top-up via stripe');
+  });
+
+  test('does not credit an organization auto top-up charge that invoice.paid credits', async () => {
+    const user = await insertTestUser();
+    const org = await createOrganization('Org Invoice Charge', user.id);
+
+    await handleSuccessfulChargeWithPayment(
+      makeCharge({
+        id: `ch_org_invoice_${Math.random()}`,
+        amount: 2300,
+        customer: user.stripe_customer_id,
+      }),
+      {
+        ...makePaymentIntent({ id: `pi_org_invoice_${Math.random()}`, metadata: {} }),
+        metadata: { type: 'org-auto-topup', organizationId: org.id, kiloUserId: user.id },
+      }
+    );
+
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.organization_id, org.id));
+    expect(credits).toEqual([]);
   });
 
   test('org-auto-topup-setup processes initial organization top-up as auto with payment intent receipt id', async () => {
@@ -5787,6 +5813,73 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     }
   });
 
+  test.each([
+    { label: 'grants the credits invoice.paid withheld', withheld: true },
+    { label: 'grants nothing again when invoice.paid issued them', withheld: false },
+  ])('charge.dispute.closed won $label', async ({ withheld }) => {
+    await cleanupDbForTest();
+    const testUser = await insertTestUser();
+    const invoiceId = `in_won_dispute_${withheld}`;
+    const invoice = personalKiloPassWebhookInvoice({
+      invoiceId,
+      stripeSubscriptionId: `sub_${crypto.randomUUID()}`,
+      userId: testUser.id,
+    });
+    if (withheld) {
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.BaseCreditsIssued,
+        result: KiloPassAuditLogResult.SkippedIdempotent,
+        kilo_user_id: testUser.id,
+        stripe_invoice_id: invoiceId,
+        payload_json: { outcome: 'adverse_payment_recorded' },
+      });
+    }
+    const provider = mockChargeInvoice(invoice, { customer: testUser.stripe_customer_id });
+    const handleKiloPassInvoicePaid = jest.fn().mockResolvedValue(undefined);
+    const event: Stripe.Event = {
+      ...baseStripeEvent(),
+      id: `evt_won_dispute_${withheld}`,
+      type: 'charge.dispute.closed',
+      data: {
+        object: sampleStripeDispute({
+          id: `dp_won_dispute_${withheld}`,
+          charge: `ch_${crypto.randomUUID()}`,
+          status: 'won',
+        }),
+        previous_attributes: {},
+      },
+    };
+
+    try {
+      jest.resetModules();
+      jest.doMock('@kilocode/web-shared/lib/stripe-client', () => ({
+        ...jest.requireActual<object>('@kilocode/web-shared/lib/stripe-client'),
+        __esModule: true,
+        getStripeClient: async () => client,
+      }));
+      jest.doMock('@/lib/kilo-pass/stripe-handlers', () => {
+        const actual = jest.requireActual<typeof kiloPassStripeHandlersModule>(
+          '@/lib/kilo-pass/stripe-handlers'
+        );
+        return { __esModule: true, ...actual, handleKiloPassInvoicePaid };
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        const { processStripePaymentEventHook: dispatch } = await import('@/lib/stripe');
+        await dispatch(event);
+      });
+
+      expect(handleKiloPassInvoicePaid.mock.calls).toEqual(
+        withheld ? [[expect.objectContaining({ eventId: event.id, invoice })]] : []
+      );
+    } finally {
+      provider.mockRestore();
+      jest.dontMock('@kilocode/web-shared/lib/stripe-client');
+      jest.dontMock('@/lib/kilo-pass/stripe-handlers');
+      jest.resetModules();
+    }
+  });
+
   test('routes an organization Kilo Pass invoice before the personal Kilo Pass handler', async () => {
     const handleOrganizationKiloPassInvoicePaid = jest.fn().mockResolvedValue(undefined);
     const handleKiloPassInvoicePaid = jest.fn().mockResolvedValue(undefined);
@@ -7060,7 +7153,15 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
     expect(rows[0].payload.orgId).toBeUndefined();
   });
 
-  test('charge.succeeded skips a charge tied to an invoice', async () => {
+  test.each([
+    {
+      kind: 'subscription',
+      details: { parent: { subscription_details: { metadata: {} } } },
+      reported: 0,
+    },
+    { kind: 'auto top-up', details: { metadata: { type: 'auto-topup' } }, reported: 0 },
+    { kind: 'Checkout top-up', details: { parent: null, metadata: {} }, reported: 1 },
+  ])('charge.succeeded reports $reported events for a $kind invoice', async testCase => {
     const charge = sampleStripeCharge({
       id: 'ch_bouncer_invoiced',
       amount: 2500,
@@ -7075,7 +7176,7 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
       data: [
         {
           id: 'inpay_bouncer_invoiced',
-          invoice: { id: 'in_bouncer_invoiced', object: 'invoice' },
+          invoice: { id: 'in_bouncer_invoiced', object: 'invoice', ...testCase.details },
           status: 'paid',
           payment: { type: 'payment_intent', payment_intent: 'pi_bouncer_invoiced' },
         },
@@ -7094,7 +7195,7 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
     await processStripePaymentEventHook(event);
 
     const rows = await db.select().from(bouncer_credit_event_outbox);
-    expect(rows).toHaveLength(0);
+    expect(rows).toHaveLength(testCase.reported);
   });
 
   test('charge.failed reports the failing payer', async () => {

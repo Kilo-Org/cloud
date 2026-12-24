@@ -12,7 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   backfillBlockBlacklistedDomainsBatch,
-  findBlacklistedEmailDomains,
+  findBlacklistedEmailHosts,
   type BlockBlacklistedDomainsBackfillResponse,
 } from '@/lib/abuse/block-blacklisted-domains';
 
@@ -33,8 +33,8 @@ export async function GET(): Promise<
     return NextResponse.json({ unblocked: 0 });
   }
 
-  const matchingDomains = await findBlacklistedEmailDomains(domains, readDb);
-  const unblocked = matchingDomains.reduce((sum, row) => sum + row.count, 0);
+  const matchingHosts = await findBlacklistedEmailHosts(domains, readDb);
+  const unblocked = matchingHosts.reduce((sum, row) => sum + row.count, 0);
 
   return NextResponse.json({ unblocked });
 }

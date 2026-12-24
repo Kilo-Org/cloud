@@ -15,7 +15,6 @@ import {
   UtsNativeEmailStartRequestSchema,
   UtsNativeTokenRequestSchema,
   audienceOfScope,
-  utsScopeEntry,
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -385,18 +384,14 @@ export function scopeRefusal(
   if (accountOnlyRefusal(scopes, orgId, deps.scopes) !== null) {
     return refusal('invalid_scope', 'an account-only scope cannot be bound to an organization');
   }
-  // A personal-only scope cannot be minted for an organization. Refusing here keeps the
-  // native sign-in from storing a code that the token exchange must then discard.
-  if (orgId !== null && orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
+  // A personal-only scope cannot be minted for an organization, and an organization scope needs
+  // one. Refusing here keeps the native sign-in from storing a code the exchange must discard.
+  if (orgId === null) {
+    if (orgScopeRefusal(scopes, null, undefined, deps.scopes) !== null) {
+      return refusal('invalid_scope', 'a requested scope needs an organization');
+    }
+  } else if (orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
     return refusal('invalid_scope', 'a requested scope is personal only');
-  }
-  if (
-    scopes.some(scope => {
-      const entry = utsScopeEntry(scope);
-      return entry?.requiresOrgClaim === true && orgId === null;
-    })
-  ) {
-    return refusal('invalid_scope', 'a requested scope needs an organization');
   }
   let audiences: string[];
   if (body.resource !== undefined && body.resource.length > 0) {

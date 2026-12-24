@@ -58,7 +58,7 @@ import { type Params, readForm } from '../oauth/params';
 import { signMinted, type SignedMint } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
-import { clientScopeRefusal } from '../scopes/policy';
+import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../scopes/policy';
 import { sealLinkHandoff } from '../signin/link-handoff';
 import { randomCredential, sha256 } from '../token/credentials';
 import { type JtiUse, authenticateBrowserSessionCall } from './client-auth';
@@ -261,13 +261,20 @@ async function mintSessionToken(
   ) {
     return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
   }
-  // Without an organization no scope that needs one can pass (design 5.8).
-  if (entry.requiresOrgClaim && orgId === null) {
-    return oauthError('invalid_scope', 400, 'this scope needs an organization');
-  }
   // An account-only scope acts for the account alone; an org-bound token would be unusable.
-  if (entry.accountOnly === true && orgId !== null) {
+  if (accountOnlyRefusal([scope.data], orgId, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'this scope is account-only');
+  }
+  // Without an organization no scope that needs one can pass (design 5.8), and a personal-only
+  // scope cannot be bound to one.
+  if (orgScopeRefusal([scope.data], orgId, undefined, deps.scopes) !== null) {
+    return oauthError(
+      'invalid_scope',
+      400,
+      entry.requiresOrgClaim && orgId === null
+        ? 'this scope needs an organization'
+        : 'this scope is personal only'
+    );
   }
   const control = isPersonalRuntimeControlScope(scope.data);
   const cloudSession = params.one('cloud_session');

@@ -203,6 +203,16 @@ export const GUARDED_CHANGES: readonly GuardedChange[] = [
     direction: 'on',
     summaryKey: 'settingsTools.guarded.hideBalanceOn',
   },
+  {
+    name: 'gatewayTranscription',
+    direction: 'on',
+    summaryKey: 'preferences.gatewayTranscriptionSubtitle',
+  },
+  {
+    name: 'toolSummaryTranslation',
+    direction: 'on',
+    summaryKey: 'preferences.toolSummaryTranslationSubtitle',
+  },
 ] as const satisfies readonly GuardedChange[];
 
 /** The guarded entry for a setting name, or nothing when that setting is not guarded. */

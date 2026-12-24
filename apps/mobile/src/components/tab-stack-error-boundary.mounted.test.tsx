@@ -66,6 +66,10 @@ function ThrowingStack({ throwFor }: Readonly<{ throwFor: { current: boolean } }
   return createElement('TabStackContent');
 }
 
+function ThrowingMessage(): never {
+  throw new Error('GET https://example.test:8443/v1/items?token=hidden-value failed');
+}
+
 function mount(children: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -129,6 +133,23 @@ describe('TabStackErrorBoundary', () => {
       'error.subsystem': 'agents',
       'error.operation': 'render_stack',
     });
+  });
+
+  it('strips volatile values from the message fingerprint', () => {
+    mount(
+      createElement(
+        TabStackErrorBoundary,
+        { titleKey: 'common.agents', subsystem: 'agents', queryPrefixes: [] },
+        createElement(ThrowingMessage)
+      )
+    );
+
+    expect(events[0]?.fingerprint).toEqual([
+      'agents',
+      'render_stack',
+      'Error',
+      'GET <host><path> failed',
+    ]);
   });
 
   it('contains a Chat stack render error and retries its list and model reads in place', async () => {

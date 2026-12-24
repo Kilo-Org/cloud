@@ -99,7 +99,7 @@ describe('scrubEvent fingerprint fallback', () => {
     ]);
   });
 
-  it('redacts credential values in an app-set fingerprint while keeping identifier keys', () => {
+  it('strips opaque values in an app-set fingerprint while keeping identifier keys', () => {
     const event: FallbackEvent = {
       fingerprint: [
         'agent-message-render',

@@ -218,6 +218,27 @@ describe('PanelErrorBoundary with the real analysis panel', () => {
     ]);
   });
 
+  it('strips volatile values from the message fingerprint', () => {
+    function ThrowingPanel(): never {
+      throw new Error('GET https://example.test:8443/v1/items?token=hidden-value failed');
+    }
+
+    act(() => {
+      TestRenderer.create(
+        <PanelErrorBoundary onRetry={() => undefined}>
+          <ThrowingPanel />
+        </PanelErrorBoundary>
+      );
+    });
+
+    expect(events[0]?.fingerprint).toEqual([
+      'security-agent-finding-detail',
+      'render_panel',
+      'Error',
+      'GET <host><path> failed',
+    ]);
+  });
+
   it('keeps a healthy panel rendered without emitting telemetry', () => {
     const tree = mountBoundary(
       analysisFixture({ analysis: { sandboxAnalysis: completeSandbox() } })

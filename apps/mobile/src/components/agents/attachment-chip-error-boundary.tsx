@@ -4,6 +4,7 @@ import { Pressable, View } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { fingerprintMessage } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
   attachmentId: string;
@@ -43,7 +44,7 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
     try {
       const componentStack = errorInfo.componentStack?.trim() ?? '';
       const errorName = error instanceof Error ? error.name : '';
-      const errorMessage = error instanceof Error ? error.message : '';
+      const errorMessage = error instanceof Error ? fingerprintMessage(error.message) : '';
       captureTelemetry({
         level: 'error',
         error,

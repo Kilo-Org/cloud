@@ -33,6 +33,10 @@ function ThrowingChip(): never {
   throw new TypeError('cannot read properties of undefined');
 }
 
+function ThrowingRemoteChip(): never {
+  throw new Error('GET https://example.test:8443/v1/items?token=hidden-value failed');
+}
+
 async function mount(
   child: ReactNode,
   onRemove: (id: string) => void = () => undefined
@@ -78,6 +82,17 @@ describe('AttachmentChipErrorBoundary', () => {
       'error.operation': 'render_chip',
     });
     expect(events[0]?.fingerprint?.slice(0, 2)).toEqual(['agent-attachments', 'render_chip']);
+  });
+
+  it('strips volatile values from the message fingerprint', async () => {
+    await mount(<ThrowingRemoteChip />);
+
+    expect(events[0]?.fingerprint).toEqual([
+      'agent-attachments',
+      'render_chip',
+      'Error',
+      'GET <host><path> failed',
+    ]);
   });
 
   it('removes the attachment that could not render', async () => {

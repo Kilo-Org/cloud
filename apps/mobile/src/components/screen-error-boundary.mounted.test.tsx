@@ -194,9 +194,9 @@ describe('ScreenErrorBoundary', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it('scrubs credentials, URLs, and query values from the message fingerprint', () => {
+  it('strips volatile values from the message fingerprint', () => {
     mount({
-      error: new Error('GET https://api.example.com:8443/v1/items?token=hidden-value failed'),
+      error: new Error('GET https://example.test:8443/v1/items?token=hidden-value failed'),
       retry: vi.fn(),
     });
     mount({ error: new Error('Bearer abcdefghijklmnopqrstuvwxyz'), retry: vi.fn() });

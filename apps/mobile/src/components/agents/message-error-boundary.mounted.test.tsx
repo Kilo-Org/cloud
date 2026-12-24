@@ -174,11 +174,11 @@ describe('MessageErrorBoundary — telemetry reporting', () => {
     expect(events[1]?.fingerprint).toEqual(events[0]?.fingerprint);
   });
 
-  it('scrubs tokens, URLs, and query values from the message fingerprint', async () => {
+  it('strips volatile values from the message fingerprint', async () => {
     const boundary = await mountBoundaryInstance();
 
     boundary.componentDidCatch(
-      new Error('GET https://api.example.com:8443/v1/items?token=hidden-value failed'),
+      new Error('GET https://example.test:8443/v1/items?token=hidden-value failed'),
       { componentStack: 'a' }
     );
     boundary.componentDidCatch(new Error('Bearer abcdefghijklmnopqrstuvwxyz'), {

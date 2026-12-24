@@ -31,7 +31,9 @@ import {
   ImpactAdvocateRegistrationState,
   ImpactAttributionTouchProvider,
   ImpactAttributionTouchType,
-  ImpactReferralProduct,
+  type ImpactReferralProduct,
+  resolveImpactAdvocateProgramKey,
+  resolveImpactReferralProduct,
 } from '@kilocode/db/schema-types';
 import { and, eq, sql } from 'drizzle-orm';
 
@@ -55,30 +57,6 @@ const IMPACT_ADVOCATE_REFERRAL_CODE_UNIQUE_CONSTRAINT =
 
 function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
   return database ?? db;
-}
-
-function productForProgramKey(programKey: ImpactAdvocateProgramKey): ImpactReferralProduct {
-  return programKey === ImpactAdvocateProgramKey.KiloPass
-    ? ImpactReferralProduct.KiloPass
-    : ImpactReferralProduct.KiloClaw;
-}
-
-// Kilo Pass is the only live Advocate program, so it is the fallback when a
-// caller supplies neither a product nor a program key.
-function resolveReferralProgramKey(params: {
-  product?: ImpactReferralProduct | null;
-  programKey?: ImpactAdvocateProgramKey | null;
-}): ImpactAdvocateProgramKey {
-  if (params.programKey) return params.programKey;
-  if (params.product === ImpactReferralProduct.KiloClaw) return ImpactAdvocateProgramKey.KiloClaw;
-  return ImpactAdvocateProgramKey.KiloPass;
-}
-
-function resolveReferralProduct(params: {
-  product?: ImpactReferralProduct | null;
-  programKey?: ImpactAdvocateProgramKey | null;
-}): ImpactReferralProduct {
-  return params.product ?? productForProgramKey(resolveReferralProgramKey(params));
 }
 
 function buildHashedDedupeKey(parts: Array<string | null | undefined>): string {
@@ -128,7 +106,7 @@ export async function recordImpactAffiliateTouch(params: {
   touch: ParsedImpactAffiliateTouch;
 }): Promise<void> {
   const database = getDatabaseClient(params.database);
-  const product = resolveReferralProduct({ product: params.product ?? params.touch.product });
+  const product = resolveImpactReferralProduct({ product: params.product ?? params.touch.product });
   const dedupeKey = buildHashedDedupeKey([
     product,
     touchIdentity(params),
@@ -189,11 +167,11 @@ export async function recordImpactReferralTouch(params: {
   touch: ParsedImpactReferralTouch;
 }): Promise<void> {
   const database = getDatabaseClient(params.database);
-  const programKey = resolveReferralProgramKey({
+  const programKey = resolveImpactAdvocateProgramKey({
     product: params.product ?? params.touch.product ?? null,
     programKey: params.programKey ?? params.touch.programKey ?? null,
   });
-  const product = resolveReferralProduct({
+  const product = resolveImpactReferralProduct({
     product: params.product ?? params.touch.product ?? null,
     programKey,
   });
@@ -463,7 +441,7 @@ export async function queueImpactAdvocateParticipantRegistration(params: {
   }
 
   const database = getDatabaseClient(params.database);
-  const programKey = resolveReferralProgramKey({
+  const programKey = resolveImpactAdvocateProgramKey({
     product: params.product ?? params.referralTouch.product ?? null,
     programKey: params.programKey ?? params.referralTouch.programKey ?? null,
   });
@@ -534,7 +512,7 @@ export async function queueImpactAdvocateSelfRegistration(params: {
   countryCode?: string | null;
 }): Promise<void> {
   const database = getDatabaseClient(params.database);
-  const programKey = resolveReferralProgramKey({
+  const programKey = resolveImpactAdvocateProgramKey({
     product: params.product ?? null,
     programKey: params.programKey ?? null,
   });

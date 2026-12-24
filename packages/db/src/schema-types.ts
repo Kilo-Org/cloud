@@ -767,6 +767,68 @@ export const ImpactAdvocateProgramKey = {
 export type ImpactAdvocateProgramKey =
   (typeof ImpactAdvocateProgramKey)[keyof typeof ImpactAdvocateProgramKey];
 
+export type ImpactAdvocateScope = {
+  product?: ImpactReferralProduct | null;
+  programKey?: ImpactAdvocateProgramKey | null;
+};
+
+/**
+ * Exhaustive product-to-program translation. The Record annotation makes adding
+ * a new product without its program key a compile-time error.
+ */
+export const IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT: Record<
+  ImpactReferralProduct,
+  ImpactAdvocateProgramKey
+> = {
+  [ImpactReferralProduct.KiloClaw]: ImpactAdvocateProgramKey.KiloClaw,
+  [ImpactReferralProduct.KiloPass]: ImpactAdvocateProgramKey.KiloPass,
+};
+
+/** Exhaustive program-key-to-product translation, the inverse of the map above. */
+export const IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY: Record<
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct
+> = {
+  [ImpactAdvocateProgramKey.KiloClaw]: ImpactReferralProduct.KiloClaw,
+  [ImpactAdvocateProgramKey.KiloPass]: ImpactReferralProduct.KiloPass,
+};
+
+export function getImpactAdvocateProgramKeyForProduct(
+  product: ImpactReferralProduct
+): ImpactAdvocateProgramKey {
+  return IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT[product];
+}
+
+export function getImpactReferralProductForProgramKey(
+  programKey: ImpactAdvocateProgramKey
+): ImpactReferralProduct {
+  return IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY[programKey];
+}
+
+/**
+ * Resolves the advocate program for a scope: an explicit program key wins,
+ * then an explicit product's mapping, and Kilo Pass is the default because it
+ * is the only live Advocate program.
+ */
+export function resolveImpactAdvocateProgramKey(
+  scope?: ImpactAdvocateScope | null
+): ImpactAdvocateProgramKey {
+  if (scope?.programKey) return scope.programKey;
+  if (scope?.product) return getImpactAdvocateProgramKeyForProduct(scope.product);
+  return ImpactAdvocateProgramKey.KiloPass;
+}
+
+/**
+ * Resolves the referral product for a scope: an explicit product wins, then
+ * the product mapped from the resolved program key (defaulting to Kilo Pass).
+ */
+export function resolveImpactReferralProduct(
+  scope?: ImpactAdvocateScope | null
+): ImpactReferralProduct {
+  if (scope?.product) return scope.product;
+  return getImpactReferralProductForProgramKey(resolveImpactAdvocateProgramKey(scope));
+}
+
 export const ImpactAttributionTouchType = {
   Affiliate: 'affiliate',
   Referral: 'referral',

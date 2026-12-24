@@ -12,7 +12,13 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
-import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
+import {
+  ImpactAdvocateProgramKey,
+  resolveImpactAdvocateProgramKey,
+  type ImpactAdvocateScope,
+} from '@kilocode/db/schema-types';
+
+export { getImpactAdvocateProgramKeyForProduct } from '@kilocode/db/schema-types';
 
 /**
  * SaaSquatch / Impact Advocate expects locale tags formatted as `en_US`,
@@ -28,10 +34,7 @@ function normalizeAdvocateLocale(locale: string | null | undefined): string | nu
 const IMPACT_ADVOCATE_WIDGET_NAME = 'referrerWidget';
 export const IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
 
-type ImpactAdvocateConfigScope = {
-  product?: ImpactReferralProduct;
-  programKey?: ImpactAdvocateProgramKey;
-};
+type ImpactAdvocateConfigScope = ImpactAdvocateScope;
 
 type ImpactAdvocateConfig = {
   accountSid: string;
@@ -41,22 +44,6 @@ type ImpactAdvocateConfig = {
   widgetId: string;
   programKey: ImpactAdvocateProgramKey;
 };
-
-export function getImpactAdvocateProgramKeyForProduct(
-  product: ImpactReferralProduct
-): ImpactAdvocateProgramKey {
-  return product === ImpactReferralProduct.KiloPass
-    ? ImpactAdvocateProgramKey.KiloPass
-    : ImpactAdvocateProgramKey.KiloClaw;
-}
-
-function resolveImpactAdvocateProgramKey(
-  scope?: ImpactAdvocateConfigScope
-): ImpactAdvocateProgramKey {
-  if (scope?.programKey) return scope.programKey;
-  if (scope?.product) return getImpactAdvocateProgramKeyForProduct(scope.product);
-  return ImpactAdvocateProgramKey.KiloPass;
-}
 
 export type ImpactAdvocateIdentityPayload = {
   id: string;

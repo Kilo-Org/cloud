@@ -53,6 +53,14 @@ import {
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT,
+  IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY,
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct,
+  getImpactAdvocateProgramKeyForProduct,
+  getImpactReferralProductForProgramKey,
+  resolveImpactAdvocateProgramKey,
+  resolveImpactReferralProduct,
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
@@ -2016,6 +2024,58 @@ describe('organization browser control contract', () => {
     for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
       expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
     }
+  });
+});
+
+describe('Impact referral product and advocate program mapping', () => {
+  it('maps every product to a program key and back exhaustively', () => {
+    expect(Object.keys(IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT).sort()).toEqual(
+      Object.values(ImpactReferralProduct).sort()
+    );
+    expect(Object.keys(IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY).sort()).toEqual(
+      Object.values(ImpactAdvocateProgramKey).sort()
+    );
+
+    for (const product of Object.values(ImpactReferralProduct)) {
+      const programKey = getImpactAdvocateProgramKeyForProduct(product);
+      expect(getImpactReferralProductForProgramKey(programKey)).toBe(product);
+    }
+    for (const programKey of Object.values(ImpactAdvocateProgramKey)) {
+      const product = getImpactReferralProductForProgramKey(programKey);
+      expect(getImpactAdvocateProgramKeyForProduct(product)).toBe(programKey);
+    }
+  });
+
+  it('resolves program keys with explicit program, then product, then Kilo Pass default', () => {
+    expect(
+      resolveImpactAdvocateProgramKey({
+        programKey: ImpactAdvocateProgramKey.KiloClaw,
+        product: ImpactReferralProduct.KiloPass,
+      })
+    ).toBe(ImpactAdvocateProgramKey.KiloClaw);
+    expect(resolveImpactAdvocateProgramKey({ product: ImpactReferralProduct.KiloClaw })).toBe(
+      ImpactAdvocateProgramKey.KiloClaw
+    );
+    expect(resolveImpactAdvocateProgramKey()).toBe(ImpactAdvocateProgramKey.KiloPass);
+    expect(resolveImpactAdvocateProgramKey({ product: null, programKey: null })).toBe(
+      ImpactAdvocateProgramKey.KiloPass
+    );
+  });
+
+  it('resolves referral products with explicit product, then mapped program, then Kilo Pass default', () => {
+    expect(
+      resolveImpactReferralProduct({
+        product: ImpactReferralProduct.KiloPass,
+        programKey: ImpactAdvocateProgramKey.KiloClaw,
+      })
+    ).toBe(ImpactReferralProduct.KiloPass);
+    expect(resolveImpactReferralProduct({ programKey: ImpactAdvocateProgramKey.KiloClaw })).toBe(
+      ImpactReferralProduct.KiloClaw
+    );
+    expect(resolveImpactReferralProduct()).toBe(ImpactReferralProduct.KiloPass);
+    expect(resolveImpactReferralProduct({ product: null, programKey: null })).toBe(
+      ImpactReferralProduct.KiloPass
+    );
   });
 });
 

@@ -12,6 +12,7 @@ import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
   assertOrganizationSso: jest.fn(),
 }));
 const mockedEnsureMemberOrganizationAccess = jest.fn();

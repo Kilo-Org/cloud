@@ -57,7 +57,9 @@ describe('legacyWelcomeCreditCategories', () => {
   });
 
   it('keeps promoCategoriesOld in sync with the legacy welcome registry', () => {
-    const oldByCategory = new Map(promoCategoriesOld.map(promo => [promo.credit_category, promo]));
+    const oldByCategory = new Map(
+      promoCategoriesOld.map(promo => [promo.credit_category, promo] as const)
+    );
     for (const legacy of LEGACY_WELCOME_CREDIT_CATEGORIES) {
       const oldPromo = oldByCategory.get(legacy.credit_category);
       expect(oldPromo).toBeDefined();
@@ -71,5 +73,17 @@ describe('legacyWelcomeCreditCategories', () => {
       expect(oldPromo).not.toHaveProperty('displayAsWelcome');
     }
     expect(oldByCategory.has('multiplier-promo')).toBe(true);
+  });
+
+  it('preserves the historical promoCategoriesOld order', () => {
+    expect(promoCategoriesOld.map(promo => promo.credit_category)).toEqual([
+      'welcome20',
+      'welcome15',
+      'stytch-validation',
+      'card-validation-no-stytch',
+      'card-validation-upgrade',
+      'multiplier-promo',
+      'automatic-welcome-credits',
+    ]);
   });
 });

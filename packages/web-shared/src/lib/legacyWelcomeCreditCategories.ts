@@ -1,11 +1,23 @@
-import type { NonSelfServicePromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { WELCOME_CREDIT_EXPIRY_HRS } from '@kilocode/web-shared/lib/constants';
 
-export type LegacyWelcomeCreditCategory = NonSelfServicePromoCreditCategoryConfig & {
+export type LegacyWelcomeCreditCategory = {
+  credit_category: string;
+  adminUI_label?: string;
+  amount_usd?: number;
+  description?: string;
+  expiry_hours?: number;
+  is_idempotent?: boolean;
   /** Whether receiving this category disqualifies a user from new free welcome credits. */
   disqualifiesFreeWelcomeCredits: boolean;
   /** Whether a grant in this category is displayed to the member as a welcome grant. */
   displayAsWelcome: boolean;
+};
+
+export type LegacyWelcomePromoCreditCategory = Omit<
+  LegacyWelcomeCreditCategory,
+  'disqualifiesFreeWelcomeCredits' | 'displayAsWelcome'
+> & {
+  obsolete: true;
 };
 
 /**
@@ -13,6 +25,11 @@ export type LegacyWelcomeCreditCategory = NonSelfServicePromoCreditCategoryConfi
  *
  * Eligibility checks, credit grant display classification, and obsolete promo
  * configuration all derive from this registry so they cannot drift apart.
+ *
+ * Keep this module free of imports from the promo configuration modules: the
+ * obsolete catalogue imports it, and the promo config types reach welcome
+ * eligibility through `customerInfo`, so importing them here would create a
+ * dependency cycle.
  */
 export const LEGACY_WELCOME_CREDIT_CATEGORIES: readonly LegacyWelcomeCreditCategory[] = [
   {
@@ -87,7 +104,7 @@ export function isWelcomeDisplayCreditCategory(category: string | null | undefin
 }
 
 /** Obsolete promo catalogue entries for the legacy welcome and validation grants. */
-export const LEGACY_WELCOME_PROMO_CATEGORIES: readonly NonSelfServicePromoCreditCategoryConfig[] =
+export const LEGACY_WELCOME_PROMO_CATEGORIES: readonly LegacyWelcomePromoCreditCategory[] =
   LEGACY_WELCOME_CREDIT_CATEGORIES.map(
     ({ disqualifiesFreeWelcomeCredits: _disqualifies, displayAsWelcome: _display, ...config }) => ({
       ...config,

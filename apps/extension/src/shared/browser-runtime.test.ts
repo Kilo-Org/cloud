@@ -786,40 +786,43 @@ describe('opening a session tab', () => {
 });
 
 describe('a tool the browser cannot run', () => {
-  it('is answered as unsupported before any lease, grant or page script', async () => {
-    const executeScript = vi.fn(async () => []);
-    const leases = createTabLeaseRegistry({});
-    const runtime = createBrowserRuntime({
-      debuggerApi: undefined,
-      downloadsApi: grantedDownloads,
-      leases,
-      scriptingApi: { executeScript },
-      tabsApi: createFakeTabsApi(),
-    });
+  it.each(['browser_drag', 'kilo_browser_drag'])(
+    'answers %s as unsupported by that name, before any lease, grant or page script',
+    async toolName => {
+      const executeScript = vi.fn(async () => []);
+      const leases = createTabLeaseRegistry({});
+      const runtime = createBrowserRuntime({
+        debuggerApi: undefined,
+        downloadsApi: grantedDownloads,
+        leases,
+        scriptingApi: { executeScript },
+        tabsApi: createFakeTabsApi(),
+      });
 
-    await runtime.openSession({
-      controllerId: 'controller-1',
-      sessionHandle: 'session-1',
-      title: 'Work',
-    });
-    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
+      await runtime.openSession({
+        controllerId: 'controller-1',
+        sessionHandle: 'session-1',
+        title: 'Work',
+      });
+      await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: TAB_ID });
 
-    const outcome = await runtime.runTool({
-      agent: { authorized: [] },
-      arguments: { endRef: 'e2', startRef: 'e1' },
-      caller: agent('session-1'),
-      tabId: TAB_ID,
-      toolName: 'browser_drag',
-    });
+      const outcome = await runtime.runTool({
+        agent: { authorized: [] },
+        arguments: { endRef: 'e2', startRef: 'e1' },
+        caller: agent('session-1'),
+        tabId: TAB_ID,
+        toolName,
+      });
 
-    expect(outcome).toStrictEqual({
-      kind: 'unsupported',
-      result: {
-        error: `browser_drag is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`,
-        ok: false,
-      },
-    });
-    expect(executeScript).not.toHaveBeenCalled();
-    expect(leases.holder(TAB_ID)).toBeUndefined();
-  });
+      expect(outcome).toStrictEqual({
+        kind: 'unsupported',
+        result: {
+          error: `${toolName} is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`,
+          ok: false,
+        },
+      });
+      expect(executeScript).not.toHaveBeenCalled();
+      expect(leases.holder(TAB_ID)).toBeUndefined();
+    }
+  );
 });

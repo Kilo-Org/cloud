@@ -345,6 +345,8 @@ const imagePixelSize = (
 export interface BrowserConsoleMessage {
   /** The frame that produced it, when the debugger reported one. */
   readonly frameId?: string;
+  /** Set when a frame that is gone can have produced it: its url then proves no origin, so no agent reads it. */
+  readonly frameUnknown?: boolean;
   readonly level: string;
   readonly text: string;
   readonly timestamp?: number;
@@ -2131,6 +2133,10 @@ export const createBrowserToolSession = ({
 
     pushConsoleMessage({
       ...(frameId === undefined ? {} : { frameId }),
+      // The request is no longer known, so neither is the frame that made it.
+      ...(entry.networkRequestId !== undefined && frameId === undefined
+        ? { frameUnknown: true }
+        : {}),
       level: entry.level ?? 'log',
       text: truncateText(entry.text),
       ...(entry.timestamp === undefined ? {} : { timestamp: entry.timestamp }),
@@ -2237,7 +2243,8 @@ export const createBrowserToolSession = ({
    * the new origin says nothing about what the old one logged and requested.
    * The requests that loaded the new document stay. A console entry that names
    * no frame is judged by its url's origin, so one that names either origin goes
-   * as well, unless the tab's own document can have written it.
+   * as well, unless the tab's own document can have written it. The ones that
+   * stay can still be this frame's, whatever url they name, so they are marked.
    */
   const replaceFrameDocument = (
     frameId: string,
@@ -2279,15 +2286,33 @@ export const createBrowserToolSession = ({
 
       return origin === undefined || origin === mainOrigin || !frameSpans.has(origin);
     };
+    const survivorsOf = (
+      messages: readonly BrowserConsoleMessage[]
+    ): readonly BrowserConsoleMessage[] => {
+      const survivors: BrowserConsoleMessage[] = [];
+
+      for (const message of messages) {
+        if (outlivesFrame(message)) {
+          survivors.push(
+            message.frameId === undefined ? { ...message, frameUnknown: true } : message
+          );
+        }
+      }
+
+      return survivors;
+    };
     const earlier = consoleBuffer.length - readConsoleMessages().length;
-    const keptEarlier = consoleBuffer.slice(0, earlier).filter(message => outlivesFrame(message));
-    const keptSince = consoleBuffer.slice(earlier).filter(message => outlivesFrame(message));
+    const keptEarlier = survivorsOf(consoleBuffer.slice(0, earlier));
+    const keptSince = survivorsOf(consoleBuffer.slice(earlier));
 
     consoleBuffer.splice(0, consoleBuffer.length, ...keptEarlier, ...keptSince);
     consoleMessagesSinceNavigation = keptSince.length;
   };
 
-  /** The loader of a frame's newest document request no commit has claimed yet: the document a process swap brings in. */
+  /**
+   * The loader of a frame's newest document request no commit has claimed yet: the document a process swap brings in.
+   * A newest request that names no loader leaves it unknown: an older request can be of a navigation that never landed.
+   */
   const pendingFrameLoaderId = (frameId: string): string | undefined => {
     let pending: string | undefined = undefined;
 
@@ -2300,7 +2325,7 @@ export const createBrowserToolSession = ({
         request.failure === undefined &&
         meta?.committed !== true
       ) {
-        pending = meta?.loaderId ?? pending;
+        pending = meta?.loaderId;
       }
     }
 

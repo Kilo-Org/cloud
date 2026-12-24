@@ -944,6 +944,42 @@ describe('a download announced after its own item', () => {
     expect(hold.tracked(2)?.kind).toBe('blocked');
   });
 
+  it('owns a repeat whose swallowed announcement named no guid', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+    expect(reports).not.toContain('may-have-saved:q4.pdf');
+  });
+
+  it('leaves the user’s own download of a url the agent tab settled a moment ago', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+    const suggest = vi.fn();
+
+    hold.tab(agentTab());
+    hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.handle({ id: 1, url }, () => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+
+    // Typed in the address bar of another tab: no referrer, and no agent tab announces it.
+    hold.handle({ id: 2, url }, suggest);
+    await vi.advanceTimersByTimeAsync(ATTRIBUTION_WAIT_MS + 20);
+
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(hold.tracked(2)).toBeUndefined();
+  });
+
   it('reports a file as possibly saved even when the same name was stopped before', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);

@@ -37,7 +37,7 @@ export interface TabSessionOwner {
  * - `busy`: the wait ran out (`tab_busy`). Non-panel callers (agents and
  *   workflow runs) time out after `AGENT_TAB_WAIT_MS`; a dropped queue slot
  *   for a disposed caller or an aborted wait also lands here, and so does a
- *   workflow run on a free tab that a live session owns.
+ *   workflow run on a tab that a live session owns, whoever holds it.
  * - `needs_take_over`: a panel asked for a tab an agent holds or a live
  *   session owns. The panel must show its confirmation and ask again with
  *   `takeOver`.
@@ -51,6 +51,8 @@ export type TabLeaseResult =
   | { readonly kind: 'taken' };
 
 export interface TabLeaseAcquireOptions {
+  /** Reads the tab's owner again when a queued workflow run's turn comes: a session can get the tab meanwhile. */
+  readonly currentOwner?: (() => TabSessionOwner | undefined) | undefined;
   /** The live agent session whose group holds the tab, if any. */
   readonly owner?: TabSessionOwner | undefined;
   readonly signal?: AbortSignal | undefined;
@@ -100,6 +102,7 @@ export type PersistedTabLeases = z.infer<typeof persistedTabLeasesSchema>;
 
 interface QueuedWaiter {
   readonly caller: BrowserCaller;
+  readonly currentOwner: TabLeaseAcquireOptions['currentOwner'];
   readonly key: string;
   readonly title?: string;
   readonly resolve: (result: TabLeaseResult) => void;
@@ -352,16 +355,19 @@ export const createTabLeaseRegistry = ({
       return;
     }
 
-    const waiter = queue.shift();
+    for (let waiter = queue.shift(); waiter !== undefined; waiter = queue.shift()) {
+      settleWaiter(waiter);
 
-    if (waiter === undefined) {
-      queues.delete(tabId);
-      return;
+      if (waiter.caller.kind !== 'workflow' || waiter.currentOwner?.() === undefined) {
+        grant(tabId, waiter.caller, waiter.title);
+        waiter.resolve({ kind: 'granted' });
+        return;
+      }
+
+      waiter.resolve({ kind: 'busy' });
     }
 
-    settleWaiter(waiter);
-    grant(tabId, waiter.caller, waiter.title);
-    waiter.resolve({ kind: 'granted' });
+    queues.delete(tabId);
   };
 
   /** A session that holds the tab owes no `tab_taken` for it: whichever of its calls got the tab drives it from here. */
@@ -472,6 +478,16 @@ export const createTabLeaseRegistry = ({
 
     const holder = holders.get(tabId);
 
+    // The owner asking again keeps its lease; calls are serialized separately.
+    if (holder?.key === key) {
+      return { kind: 'granted' };
+    }
+
+    // A workflow run has nobody to ask for the take-over: only a panel that already holds the tab can hand it over.
+    if (caller.kind === 'workflow' && owner !== undefined) {
+      return { kind: 'busy' };
+    }
+
     if (holder === undefined) {
       if (caller.kind === 'panel' && owner !== undefined) {
         if (options?.takeOver !== true) {
@@ -482,18 +498,8 @@ export const createTabLeaseRegistry = ({
         takenBetweenCalls.set(tabId, owner.sessionHandle);
       }
 
-      // A workflow run has nobody to ask for the take-over: only a panel that already holds the tab can hand it over.
-      if (caller.kind === 'workflow' && owner !== undefined) {
-        return { kind: 'busy' };
-      }
-
       grant(tabId, caller, options?.title);
       persist();
-      return { kind: 'granted' };
-    }
-
-    // The owner asking again keeps its lease; calls are serialized separately.
-    if (holder.key === key) {
       return { kind: 'granted' };
     }
 
@@ -520,6 +526,7 @@ export const createTabLeaseRegistry = ({
     const { promise, resolve } = Promise.withResolvers<TabLeaseResult>();
     const waiter: QueuedWaiter = {
       caller,
+      currentOwner: options?.currentOwner,
       key,
       resolve,
       ...(options?.title === undefined ? {} : { title: options.title }),

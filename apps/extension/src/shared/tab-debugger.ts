@@ -918,10 +918,10 @@ const isGuardedEvalEnvelope = (value: unknown): value is GuardedEvalEnvelope =>
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped page-side value.
     (value.ok === false && 'error' in value && typeof value.error === 'string'));
 
+/** Runs only in the isolated world: page script can replace `origin` in its own. */
 const runGuardedEval = async (
   code: string,
-  expectedOrigin: string,
-  world: string
+  expectedOrigin: string
 ): Promise<GuardedEvalEnvelope> => {
   try {
     const pageLocation =
@@ -930,16 +930,42 @@ const runGuardedEval = async (
     // A local file's `location.origin` is `null`, and its grant names every file at once.
     const urlOrigin = pageLocation?.protocol === 'file:' ? 'file://' : pageLocation?.origin;
     // A child frame runs under its own origin, whatever its url spells: a srcdoc frame inherits its parent's and a sandboxed one has none. The tab's own document is granted by url.
-    // The page can replace `origin` in its own world, but not `window`, `top` or `location`: there a child frame's url has to name the origin as well.
-    const urlDecides =
-      globalThis.window === globalThis.top || (world === 'MAIN' && urlOrigin !== expectedOrigin);
-    const documentOrigin = urlDecides ? urlOrigin : globalThis.origin;
+    const documentOrigin = globalThis.window === globalThis.top ? urlOrigin : globalThis.origin;
     if (documentOrigin !== expectedOrigin) {
       return {
         error: `Origin mismatch: expected ${expectedOrigin}, got ${String(documentOrigin)}.`,
         ok: false,
       };
     }
+    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
+    const value: unknown = await new Function(`return (async () => { ${code} })()`)();
+    return { ok: true, value };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error), ok: false };
+  }
+};
+
+/** The attribute both worlds see on a document whose origin the isolated world has just checked. */
+const CHECKED_DOCUMENT_ATTRIBUTE = 'data-kilo-checked-document';
+const getMarkDocumentCode = (mark: string): string =>
+  `document.documentElement.setAttribute(${JSON.stringify(CHECKED_DOCUMENT_ATTRIBUTE)}, ${JSON.stringify(mark)}); return true;`;
+
+/**
+ * Runs in the page's own world, where nothing proves a child document's origin.
+ * The document has to carry the one-time mark instead: one that replaced the
+ * checked document cannot know it, however it rewrites its own globals.
+ */
+const runCheckedDocumentEval = async (
+  code: string,
+  attribute: string,
+  mark: string
+): Promise<GuardedEvalEnvelope> => {
+  try {
+    const root = document.documentElement;
+    if (root.getAttribute(attribute) !== mark) {
+      return { error: 'The document changed before the script ran.', ok: false };
+    }
+    root.removeAttribute(attribute);
     // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
     const value: unknown = await new Function(`return (async () => { ${code} })()`)();
     return { ok: true, value };
@@ -1308,22 +1334,46 @@ export const evalInTabWithScripting = async ({
      * one can't. Revisit if scripting ever gains enforced cancellation.
      */
     const target = frameId === undefined ? { tabId } : { frameIds: [frameId], tabId };
+    const runGuarded = async (origin: string): Promise<BrowserScriptingInjectionResult[]> => {
+      if (world === 'ISOLATED') {
+        return scriptingApi.executeScript({
+          args: [code, origin],
+          func: runGuardedEval,
+          target,
+          world,
+        });
+      }
+
+      const mark = crypto.randomUUID();
+      const checked = await scriptingApi.executeScript({
+        args: [getMarkDocumentCode(mark), origin],
+        func: runGuardedEval,
+        target,
+        world: 'ISOLATED',
+      });
+      const envelope = checked[0]?.result;
+
+      // A failed check is the answer: the page's world runs nothing.
+      return isGuardedEvalEnvelope(envelope) && envelope.ok
+        ? scriptingApi.executeScript({
+            args: [code, CHECKED_DOCUMENT_ATTRIBUTE, mark],
+            func: runCheckedDocumentEval,
+            target,
+            world,
+          })
+        : checked;
+    };
     const [response] = await withTimeout(
-      Promise.resolve(
-        normalizedExpectedOrigin === undefined
-          ? scriptingApi.executeScript({
+      normalizedExpectedOrigin === undefined
+        ? Promise.resolve(
+            scriptingApi.executeScript({
               args: [code],
               func: runInjectedEval,
               target,
               world,
             })
-          : scriptingApi.executeScript({
-              args: [code, normalizedExpectedOrigin, world],
-              func: runGuardedEval,
-              target,
-              world,
-            })
-      ),
+          )
+        : runGuarded(normalizedExpectedOrigin),
       timeoutMs
     );
 

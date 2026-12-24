@@ -282,6 +282,16 @@ describe('body redaction', () => {
     [String.raw`{\"password\":\"SYN_A\",\"n\":1}`, String.raw`{\"password\":"[REDACTED]",\"n\":1}`],
     [String.raw`{"token\"x":"SYN_A","n":1,}`, String.raw`{"token\"x":"[REDACTED]","n":1,}`],
     ['{"password"\f:\u00A0"SYN_A"}', '{"password"\f:\u00A0"[REDACTED]"}'],
+    // Two backslashes do not escape the opening quote, so the escaped quote inside does not end the value.
+    [String.raw`{"password":\\"SYN\"SECRET"}`, '{"password":"[REDACTED]"}'],
+    // A backslash hides a delimiter from the end of a bare value.
+    [String.raw`{"password":SYN\,SECRET}`, '{"password":"[REDACTED]"}'],
+    [String.raw`{"password":\,SECRET}`, '{"password":"[REDACTED]"}'],
+    // A quote inside a key that was escaped once more does not cut the key.
+    [String.raw`{\"token\\\"x\":\"SYN_A\"}`, String.raw`{\"token\\\"x\":"[REDACTED]"}`],
+    [String.raw`{"token\"x\\":"SYN_A",}`, String.raw`{"token\"x\\":"[REDACTED]",}`],
+    // The escaped letter of such a key was escaped once more too.
+    [String.raw`{\"to\\u006ben\":\"SYN_A\"}`, String.raw`{\"to\\u006ben\":"[REDACTED]"}`],
   ])('finds the sensitive key of malformed %s', (body, printed) => {
     expect(redactSensitiveBody(body)).toBe(printed);
   });

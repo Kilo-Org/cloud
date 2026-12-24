@@ -652,7 +652,33 @@ const KEEP_CLOSED_ROOT_FUNCTION = `function () {
   globalThis.__kiloClosedRoots.set(this.host, this);
 }`;
 
-/** `unseen` in its answer says that a candidate was found nowhere the probe can look, so a closed shadow root may show it. */
+/** The most nodes one frame's pierced read may serialize. The snapshot already read an accessibility node for each of them. */
+const MAX_CLOSED_ROOT_SCAN_NODES = 50_000;
+
+/** The frame's document, or `null` past `limit` nodes. What only a closed shadow root holds cannot be counted from here. */
+export const boundedDocumentExpression = (limit: number): string => `(() => {
+  var pending = [document];
+  var left = ${limit};
+  while (pending.length > 0) {
+    var walker = document.createTreeWalker(pending.pop(), NodeFilter.SHOW_ALL);
+    var node = walker.currentNode;
+    while (node !== null) {
+      left -= 1;
+      if (left < 0) { return null; }
+      if (node.shadowRoot) { pending.push(node.shadowRoot); }
+      if (node.contentDocument) { pending.push(node.contentDocument); }
+      node = walker.nextNode();
+    }
+  }
+  return document;
+})()`;
+
+/**
+ * `unproven` in its answer says that a candidate was not found hidden. A closed
+ * shadow root can still hide it: around a slot that shows light text, which
+ * nothing in the page's own tree tells, or as text of its own. `unseen` names
+ * the candidates found nowhere the probe can look.
+ */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
   var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
@@ -891,16 +917,18 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  var unseen = false;
+  if (seen.size >= candidateCount) { return JSON.stringify({ hidden: HIDDEN }); }
+  var unseen = [];
   CANDIDATES.forEach(function (candidate) {
-    if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) { unseen = true; }
+    if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) { unseen.push(candidate); }
   });
-  return JSON.stringify(unseen ? { hidden: HIDDEN, unseen: true } : { hidden: HIDDEN });
+  return JSON.stringify({ hidden: HIDDEN, unproven: true, unseen: unseen });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
-  readonly unseen: boolean;
+  readonly unproven: boolean;
+  readonly unseen: readonly string[];
 }
 
 const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
@@ -909,14 +937,21 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
   }
 
   const { hidden } = value;
-  const unseen = value['unseen'] === true;
+  const unproven = value['unproven'] === true;
+  const unseen = isStringArray(value['unseen']) ? value['unseen'] : [];
 
   if (hidden === undefined) {
-    return { unseen };
+    return { unproven, unseen };
   }
 
-  return isStringArray(hidden) ? { hidden, unseen } : undefined;
+  return isStringArray(hidden) ? { hidden, unproven, unseen } : undefined;
 };
+
+/** A described node's children and shadow roots. A hosted frame's `contentDocument` is left out: that frame has a probe of its own. */
+const describedChildrenOf = (node: Record<string, unknown>): readonly unknown[] =>
+  [node['children'], node['shadowRoots']].flatMap(list =>
+    Array.isArray(list) ? (list as readonly unknown[]) : []
+  );
 
 /** The backend node ids of the closed shadow roots in one frame's own document, from a pierced `DOM.describeNode`. */
 const closedShadowRootsOf = (documentNode: unknown): readonly number[] => {
@@ -931,11 +966,9 @@ const closedShadowRootsOf = (documentNode: unknown): readonly number[] => {
         found.push(node['backendNodeId']);
       }
 
-      // A hosted frame's `contentDocument` is left out: that frame has a probe of its own.
-      for (const list of [node['children'], node['shadowRoots']]) {
-        if (Array.isArray(list)) {
-          pending.push(...(list as readonly unknown[]));
-        }
+      // One push per child: a spread of a huge child list would exceed the engine's argument limit.
+      for (const child of describedChildrenOf(node)) {
+        pending.push(child);
       }
     }
   }
@@ -949,81 +982,149 @@ const remoteObjectIdOf = (response: unknown, key: 'object' | 'result'): string |
   return isRecord(remote) && isString(remote['objectId']) ? remote['objectId'] : undefined;
 };
 
+interface ClosedRootRead {
+  readonly contextId: number;
+  /** Every handle the read takes is in this group, so one command releases them all. */
+  readonly objectGroup: string;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+  readonly sessionId: string | undefined;
+}
+
+/** Hands one closed shadow root to the probe's world, and says whether it got there. */
+const keepClosedRoot = async (
+  { contextId, objectGroup, session, sessionId }: ClosedRootRead,
+  backendNodeId: number
+): Promise<boolean> => {
+  const objectId = remoteObjectIdOf(
+    await session.send(
+      'DOM.resolveNode',
+      { backendNodeId, executionContextId: contextId, objectGroup },
+      sessionId
+    ),
+    'object'
+  );
+
+  if (objectId === undefined) {
+    return false;
+  }
+
+  await session.send(
+    'Runtime.callFunctionOn',
+    { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId },
+    sessionId
+  );
+
+  return true;
+};
+
+/** Hands the frame's closed shadow roots to the probe's world. `unread` is a document too large to look for them in. */
+const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 'unread'> => {
+  const { contextId, objectGroup, session, sessionId } = read;
+  const documentId = remoteObjectIdOf(
+    await session.send(
+      'Runtime.evaluate',
+      {
+        contextId,
+        expression: boundedDocumentExpression(MAX_CLOSED_ROOT_SCAN_NODES),
+        objectGroup,
+      },
+      sessionId
+    ),
+    'result'
+  );
+
+  if (documentId === undefined) {
+    return 'unread';
+  }
+
+  const described: unknown = await session.send(
+    'DOM.describeNode',
+    { depth: -1, objectId: documentId, pierce: true },
+    sessionId
+  );
+  const roots = closedShadowRootsOf(isRecord(described) ? described['node'] : undefined);
+  // A host that left the page during the read takes only its own root with it.
+  const kept = await Promise.allSettled(roots.map(root => keepClosedRoot(read, root)));
+
+  return kept.some(result => result.status === 'fulfilled' && result.value) ? 'kept' : 'none';
+};
+
+const releaseObjectGroup = async ({
+  objectGroup,
+  session,
+  sessionId,
+}: ClosedRootRead): Promise<void> => {
+  try {
+    await session.send('Runtime.releaseObjectGroup', { objectGroup }, sessionId);
+  } catch {
+    // The frame is gone, and its handles with it.
+  }
+};
+
 /**
- * The hidden-text answer once the frame's closed shadow roots are readable, or
- * `undefined` when it has none. Asked only for a frame whose first answer left
- * a printed name unseen, because naming the roots reads the whole document.
+ * Every candidate the frame hides: the first answer's, and what its closed
+ * shadow roots hide once the probe can read them. The page can change between
+ * the two answers, so a name either one found hidden stays hidden. The roots
+ * are read only when the first answer left a printed name unproven, because
+ * naming them reads the whole document.
  */
-const readHiddenTextInClosedRoots = async ({
+const hiddenNamesOf = async ({
   candidates,
+  first,
   frameId,
   session,
   sessionId,
 }: {
   readonly candidates: readonly string[];
+  readonly first: HiddenTextPayload | undefined;
   readonly frameId: string;
   readonly session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>;
   readonly sessionId: string | undefined;
-}): Promise<HiddenTextPayload | undefined> => {
-  const contextId = isolatedWorldCacheOf(session).peek(frameId, sessionId);
+}): Promise<ReadonlySet<string>> => {
+  const hidden = new Set((first?.hidden ?? []).filter(text => text !== ''));
+  const contextId =
+    first?.unproven === true ? isolatedWorldCacheOf(session).peek(frameId, sessionId) : undefined;
 
-  if (contextId === undefined) {
-    return undefined;
+  if (first === undefined || contextId === undefined) {
+    return hidden;
   }
+
+  const read: ClosedRootRead = {
+    contextId,
+    objectGroup: `kilo-closed-roots-${crypto.randomUUID()}`,
+    session,
+    sessionId,
+  };
+  let found: readonly string[] = [];
 
   try {
-    const documentId = remoteObjectIdOf(
-      await session.send('Runtime.evaluate', { contextId, expression: 'document' }, sessionId),
-      'result'
-    );
+    const roots = await keepClosedRoots(read);
 
-    if (documentId === undefined) {
-      return undefined;
+    if (roots === 'unread') {
+      // Nothing says where these names come from, so a closed root can be what holds them.
+      found = first.unseen;
+    } else if (roots === 'kept') {
+      const second = await readProbePayloadInContext(
+        session,
+        contextId,
+        hiddenTextProbeExpression(candidates),
+        parseHiddenTextPayload,
+        sessionId
+      );
+
+      found = second?.hidden ?? [];
     }
-
-    const described: unknown = await session.send(
-      'DOM.describeNode',
-      { depth: -1, objectId: documentId, pierce: true },
-      sessionId
-    );
-    const roots = closedShadowRootsOf(isRecord(described) ? described['node'] : undefined);
-
-    if (roots.length === 0) {
-      return undefined;
-    }
-
-    await Promise.all(
-      roots.map(async backendNodeId => {
-        const objectId = remoteObjectIdOf(
-          await session.send(
-            'DOM.resolveNode',
-            { backendNodeId, executionContextId: contextId },
-            sessionId
-          ),
-          'object'
-        );
-
-        if (objectId !== undefined) {
-          await session.send(
-            'Runtime.callFunctionOn',
-            { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId },
-            sessionId
-          );
-        }
-      })
-    );
   } catch {
     // The frame is gone or changed under the read: the first answer stands.
-    return undefined;
+  } finally {
+    await releaseObjectGroup(read);
   }
 
-  return readProbePayloadInContext(
-    session,
-    contextId,
-    hiddenTextProbeExpression(candidates),
-    parseHiddenTextPayload,
-    sessionId
-  );
+  for (const text of found) {
+    hidden.add(text);
+  }
+
+  return hidden;
 };
 
 /**
@@ -1042,19 +1143,15 @@ export const readFrameHiddenText = async (
   }
 
   try {
-    const payload = await readProbePayload(
+    const first = await readProbePayload(
       session,
       frameId,
       hiddenTextProbeExpression(candidates),
       parseHiddenTextPayload,
       sessionId
     );
-    const closed =
-      payload?.unseen === true
-        ? await readHiddenTextInClosedRoots({ candidates, frameId, session, sessionId })
-        : undefined;
 
-    return new Set(((closed ?? payload)?.hidden ?? []).filter(text => text !== ''));
+    return await hiddenNamesOf({ candidates, first, frameId, session, sessionId });
   } catch {
     return new Set();
   }
@@ -1174,14 +1271,10 @@ export const readFrameAgentProbes = async (
     retryCache,
     retryFrameId
   );
-  const [hidden, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
-  const closed =
-    hidden?.unseen === true
-      ? await readHiddenTextInClosedRoots({ candidates, frameId, session, sessionId })
-      : undefined;
+  const [first, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
 
   return {
-    hiddenText: new Set(((closed ?? hidden)?.hidden ?? []).filter(text => text !== '')),
+    hiddenText: await hiddenNamesOf({ candidates, first, frameId, session, sessionId }),
     sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
   };
 };

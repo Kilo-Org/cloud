@@ -1879,6 +1879,10 @@ export const filterAgentConsoleMessages = (
   const allowedOrigins = new Set(allowedFrames.map(frame => frame.origin));
 
   return messages.filter(message => {
+    if (message.frameUnknown === true) {
+      return false;
+    }
+
     if (message.frameId !== undefined) {
       return allowedIds.has(message.frameId);
     }

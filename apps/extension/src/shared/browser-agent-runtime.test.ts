@@ -4257,6 +4257,114 @@ describe('agent browser calls', () => {
     });
   });
 
+  /** An interceptor record the worker has not read until `read` is called; it names no tab. */
+  const createUnreadInterceptRecord = () => {
+    const gate = Promise.withResolvers<void>();
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => {
+        await gate.promise;
+
+        return { armed: [], late: {} };
+      },
+      write: async () => {},
+    };
+
+    return {
+      persistence,
+      read: () => {
+        gate.resolve();
+      },
+    };
+  };
+  const fetchCommandsOf = (cdp: FakeCdp, tabId: number): readonly string[] =>
+    cdp
+      .sent()
+      .filter(entry => entry.tabId === tabId && entry.method.startsWith('Fetch.'))
+      .map(entry => entry.method);
+
+  it('guards a popup before the stored interceptor record is read, until the record clears its opener', async () => {
+    const record = createUnreadInterceptRecord();
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: record.persistence,
+    });
+
+    await runtime.noteTabCreated(8, TAB_ID);
+    await vi.waitFor(() => {
+      expect(fetchCommandsOf(cdp, 8)).toStrictEqual(['Fetch.enable']);
+    });
+
+    record.read();
+    await vi.waitFor(() => {
+      expect(fetchCommandsOf(cdp, 8)).toContain('Fetch.disable');
+    });
+  });
+
+  it('guards a stored session’s popup before its tabs are checked, and drops it when the opener is gone', async () => {
+    const record = createUnreadInterceptRecord();
+    const checked = Promise.withResolvers<void>();
+    const stored: PersistedTabGroupSession[] = [
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ];
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: record.persistence,
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: async () => stored, write: async () => {} },
+      }),
+      tabsApi: {
+        get: async tabId => {
+          if (tabId === TAB_ID) {
+            await checked.promise;
+            throw new Error(`No tab with id: ${String(tabId)}.`);
+          }
+
+          return { id: tabId, title: 'Popup', url: `${MAIN_ORIGIN}/invoice` };
+        },
+        query: async () => [],
+      },
+    });
+    const noted = runtime.noteTabCreated(8, TAB_ID);
+
+    await vi.waitFor(() => {
+      expect(fetchCommandsOf(cdp, 8)).toStrictEqual(['Fetch.enable']);
+    });
+
+    checked.resolve();
+    await noted;
+
+    expect(cdp.attachedTabs()).not.toContain(8);
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([]);
+  });
+
+  it('sets up nothing for a popup that closed before its session was known', async () => {
+    const record = createUnreadInterceptRecord();
+    const sessionsRead = Promise.withResolvers<PersistedTabGroupSession[]>();
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: record.persistence,
+      share: false,
+      tabGroups: createBrowserTabGroupController({
+        api: {},
+        persistence: { read: () => sessionsRead.promise, write: async () => {} },
+      }),
+    });
+    const noted = runtime.noteTabCreated(8, TAB_ID);
+
+    await runtime.disposeTab(8);
+    sessionsRead.resolve([
+      { ended: false, groupId: 42, sessionHandle: 'session-1', tabs: [TAB_ID], title: 'Work' },
+    ]);
+    await noted;
+    record.read();
+    await runtime.suspend();
+
+    expect(cdp.sent().filter(entry => entry.tabId === 8)).toStrictEqual([]);
+    expect(runtime.listSessions()[0]?.tabs).toStrictEqual([TAB_ID]);
+  });
+
   it('leaves no tab listener behind when the optional permission is missing', async () => {
     const created = new Set<(tab: { readonly id?: number }) => void>();
     const tabsApi: BrowserTabsApi = {

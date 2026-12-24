@@ -1793,6 +1793,12 @@ describe('console and network filtering', () => {
       url: 'https://cdn.example.com/lib.js',
     },
     { level: 'log', text: 'from page', url: 'https://app.example.com/app.js' },
+    {
+      frameUnknown: true,
+      level: 'error',
+      text: 'from page or a frame that is gone',
+      url: 'https://app.example.com/app.js',
+    },
     { level: 'log', text: 'no source' },
   ];
 

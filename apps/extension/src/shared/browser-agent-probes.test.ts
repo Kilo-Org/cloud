@@ -2,6 +2,7 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  boundedDocumentExpression,
   classifyFocusedElement,
   classifyProbeValue,
   classifyTargetElement,
@@ -29,12 +30,19 @@ const unresolvedTarget = (): Promise<undefined> =>
   Promise.resolve(undefined);
 
 /** A page whose one secret sits in a closed shadow root: the probe finds it once `keptRoots` were handed over. */
-const answerWithClosedRoot = (expression: unknown, keptRoots: number): Record<string, unknown> => {
-  if (expression === 'document') {
+const answerWithClosedRoot = (
+  params: Record<string, unknown> | undefined,
+  keptRoots: number
+): Record<string, unknown> => {
+  // Only the read of the document takes a handle.
+  if (params?.['objectGroup'] !== undefined) {
     return { result: { objectId: 'document-1' } };
   }
 
-  const answer = keptRoots === 0 ? { hidden: [], unseen: true } : { hidden: ['secret'] };
+  const answer =
+    keptRoots === 0
+      ? { hidden: ['gone'], unproven: true, unseen: ['secret'] }
+      : { hidden: ['secret'] };
 
   return { result: { value: JSON.stringify(answer) } };
 };
@@ -1238,7 +1246,7 @@ describe('isolated-world caching', () => {
 
   it('asks again with the closed shadow roots only the debugger can name', async () => {
     const kept: unknown[] = [];
-    const { session } = createSession({
+    const { sends, session } = createSession({
       'DOM.describeNode': () => ({
         node: {
           backendNodeId: 1,
@@ -1267,12 +1275,91 @@ describe('isolated-world caching', () => {
 
         return {};
       },
-      'Runtime.evaluate': params => answerWithClosedRoot(params?.['expression'], kept.length),
+      'Runtime.evaluate': params => answerWithClosedRoot(params, kept.length),
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+    const probes = await readFrameAgentProbes(session, 'main', ['secret', 'gone']);
+
+    // The page removed `gone` between the two answers; it was hidden when the snapshot was taken.
+    expect([...probes.hiddenText].toSorted()).toStrictEqual(['gone', 'secret']);
+    expect(kept).toStrictEqual(['node-4']);
+
+    // Every handle the read took is in the one group it releases at its end.
+    const groupsOf = (method: string) =>
+      sends
+        .filter(entry => entry.method === method && entry.params?.['objectGroup'] !== undefined)
+        .map(entry => entry.params?.['objectGroup']);
+    const [group] = groupsOf('Runtime.releaseObjectGroup');
+
+    expect(group).toBeTypeOf('string');
+    expect(groupsOf('Runtime.evaluate')).toStrictEqual([group]);
+    expect(groupsOf('DOM.resolveNode')).toStrictEqual([group]);
+    expect(sends.at(-1)?.method).toBe('Runtime.releaseObjectGroup');
+  });
+
+  it('reads the closed shadow roots that are left when one host leaves the page', async () => {
+    const kept: unknown[] = [];
+    const { session } = createSession({
+      'DOM.describeNode': () => ({
+        node: {
+          shadowRoots: [3, 4].map(backendNodeId => ({ backendNodeId, shadowRootType: 'closed' })),
+        },
+      }),
+      'DOM.resolveNode': params => {
+        if (params?.['backendNodeId'] === 3) {
+          throw new Error('No node with given id found');
+        }
+
+        return { object: { objectId: 'node-4' } };
+      },
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': params => {
+        kept.push(params?.['objectId']);
+
+        return {};
+      },
+      'Runtime.evaluate': params => answerWithClosedRoot(params, kept.length),
     });
     const probes = await readFrameAgentProbes(session, 'main', ['secret']);
 
-    expect([...probes.hiddenText]).toStrictEqual(['secret']);
     expect(kept).toStrictEqual(['node-4']);
+    expect(probes.hiddenText.has('secret')).toBe(true);
+  });
+
+  it('describes no document past the node bound, and hides the names it found nowhere', async () => {
+    const { sends, session } = createSession({
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': params =>
+        params?.['objectGroup'] === undefined
+          ? answerWithClosedRoot(params, 0)
+          : { result: { subtype: 'null', type: 'object', value: null } },
+      'Runtime.releaseObjectGroup': () => ({}),
+    });
+    const probes = await readFrameAgentProbes(session, 'main', ['secret', 'gone', 'shown']);
+
+    expect([...probes.hiddenText].toSorted()).toStrictEqual(['gone', 'secret']);
+    expect(sends.map(entry => entry.method)).not.toContain('DOM.describeNode');
+  });
+
+  it('counts the nodes of open shadow roots toward the bound', () => {
+    const { window } = new JSDOM('<!doctype html><body><div></div></body>');
+    const { document } = window;
+    const run = (limit: number): unknown =>
+      // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call -- runs the page-side source against a real DOM
+      new Function('document', 'NodeFilter', `return ${boundedDocumentExpression(limit)};`)(
+        document,
+        window.NodeFilter
+      );
+
+    // The document, its doctype, and html, head, body and div.
+    expect(run(6)).toBe(document);
+    expect(run(5)).toBeNull();
+
+    queryElement<HTMLDivElement>(document, 'div').attachShadow({ mode: 'open' }).innerHTML =
+      '<p></p>';
+
+    expect(run(7)).toBeNull();
+    expect(run(8)).toBe(document);
   });
 
   it('keeps a surviving snapshot probe result when the other probe fails', async () => {

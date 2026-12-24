@@ -297,17 +297,23 @@ const redactJsonBody = (text: string): RedactedBody | undefined => {
   }
 };
 
-/** The unescaped spelling of a JSON key, so an escaped letter does not hide a sensitive name. */
-const jsonKeyText = (raw: string): string => {
-  if (!raw.includes('\\')) {
-    return raw;
+/**
+ * The spelling of a JSON key once `passes` layers of escapes are gone, so an
+ * escaped letter does not hide a sensitive name. It only has to match a name:
+ * a malformed escape stands for its own character and hides none of the others.
+ */
+const jsonKeyText = (raw: string, passes: number): string => {
+  let text = raw;
+
+  for (let pass = 0; pass < passes && text.includes('\\'); pass += 1) {
+    text = text.replaceAll(
+      /\\(?:u([\da-fA-F]{4})|(.))/gsu,
+      (_escape: string, code: string | undefined, character: string | undefined) =>
+        code === undefined ? (character ?? '') : String.fromCodePoint(Number.parseInt(code, 16))
+    );
   }
 
-  try {
-    return String(JSON.parse(`"${raw}"`));
-  } catch {
-    return raw;
-  }
+  return text;
 };
 
 /** The index of the first non-space at or after `start`. Any white space counts: this text is not valid JSON anyway. */
@@ -331,6 +337,27 @@ const backslashesBefore = (text: string, index: number): number => {
   return index - start;
 };
 
+/** More layers than the backslashes of the longest string can spell: each layer doubles them. */
+const MAX_QUOTE_LAYERS = 32;
+
+/**
+ * How many layers of escapes a quote behind this many backslashes sits under:
+ * 0 for a plain quote, 1 for `\"`, 2 for `\\\"`. A layer writes each backslash
+ * twice and adds one before the quote, so an even count is backslashes the
+ * text itself holds.
+ */
+const quoteLayer = (backslashes: number): number => {
+  let layer = 0;
+  let left = backslashes;
+
+  while (left % 2 === 1) {
+    left = (left - 1) / 2;
+    layer += 1;
+  }
+
+  return layer;
+};
+
 /** The end of a string whose opening quote is at `opening`. In text that was escaped once more, both its quotes carry backslashes. */
 const jsonStringEnd = (text: string, opening: number): number => {
   const depth = backslashesBefore(text, opening);
@@ -342,7 +369,8 @@ const jsonStringEnd = (text: string, opening: number): number => {
   ) {
     const backslashes = backslashesBefore(text, quote);
 
-    if (depth === 0 ? backslashes % 2 === 0 : backslashes <= depth) {
+    // An even count does not escape the opening quote, so the string is a plain one.
+    if (depth % 2 === 0 ? backslashes % 2 === 0 : backslashes <= depth) {
       return quote + 1;
     }
   }
@@ -368,8 +396,11 @@ const jsonValueEnd = (text: string, start: number): number => {
     return jsonStringEnd(text, index);
   }
 
+  index = start;
+
+  // A backslash hides the character after it, so an escaped delimiter does not end the value.
   while (index < text.length && !/[,}\]\s]/u.test(text[index] ?? '')) {
-    index += 1;
+    index += text[index] === '\\' ? 2 : 1;
   }
 
   return index;
@@ -381,35 +412,40 @@ const jsonValueEnd = (text: string, start: number): number => {
  * per line. A key is the text between two neighbouring quotes that a colon
  * follows, so a stray quote cannot hide the next key. A quote behind a backslash
  * can end a key too, because the text can be JSON that was escaped once more,
- * but it does not split a key that ends at a plain one. The scan reads each
- * character a fixed number of times.
+ * but a quote under more layers of escapes than the one that ends the key is
+ * part of the key. The scan reads each character a fixed number of times.
  */
 const redactJsonText = (text: string): RedactedBody | undefined => {
   const parts: string[] = [];
   let copied = 0;
-  /** What follows the last quote of any kind, and the last one no backslash escapes. */
-  let afterQuote = 0;
-  let afterPlainQuote = 0;
+  /** Where a key starts that a quote of each layer ends: after the last quote under that many layers or fewer. */
+  const keyStarts = Array.from({ length: MAX_QUOTE_LAYERS }, () => 0);
   let quote = text.indexOf('"');
 
   while (quote !== -1) {
-    const escaped = backslashesBefore(text, quote) % 2 === 1;
-    const key = escaped ? text.slice(afterQuote, quote - 1) : text.slice(afterPlainQuote, quote);
+    const layer = quoteLayer(backslashesBefore(text, quote));
     const colon = skipSpace(text, quote + 1);
+    let next = quote + 1;
 
-    if (text[colon] === ':' && matchesAnyFragment(jsonKeyText(key), REPLACED_BODY_KEY_FRAGMENTS)) {
+    if (
+      text[colon] === ':' &&
+      matchesAnyFragment(
+        // The backslashes of the closing quote itself are no part of the key.
+        jsonKeyText(text.slice(keyStarts[layer] ?? 0, quote - (2 ** layer - 1)), layer + 1),
+        REPLACED_BODY_KEY_FRAGMENTS
+      )
+    ) {
       const start = skipSpace(text, colon + 1);
 
       parts.push(text.slice(copied, start), `"${BODY_MASK}"`);
       copied = jsonValueEnd(text, start);
-      afterQuote = copied;
-      afterPlainQuote = copied;
+      next = copied;
+      keyStarts.fill(next);
     } else {
-      afterQuote = quote + 1;
-      afterPlainQuote = escaped ? afterPlainQuote : quote + 1;
+      keyStarts.fill(next, layer);
     }
 
-    quote = text.indexOf('"', afterQuote);
+    quote = text.indexOf('"', next);
   }
 
   return parts.length === 0

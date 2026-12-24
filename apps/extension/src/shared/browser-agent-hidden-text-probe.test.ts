@@ -67,6 +67,8 @@ interface ProbePage {
   readonly texts: readonly string[];
   /** Runs one probe expression in the page; returns its hidden texts and the work it did. */
   readonly run: (expression: string) => {
+    /** The probe's own answer, as the string the debugger returns. */
+    readonly answer: string;
     readonly ariaHiddenAttributeReads: number;
     readonly closestCalls: number;
     readonly getComputedStyleCalls: number;
@@ -263,17 +265,18 @@ const probePage = (
       viewportReads = 0;
       viewportReadsByKey.clear();
 
-      let payload: { hidden: string[] } = { hidden: [] };
+      let answer = '';
 
       try {
-        payload = JSON.parse(
-          String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter))
-        ) as { hidden: string[] };
+        answer = String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter));
       } finally {
         replaceSpy.mockRestore();
       }
 
+      const payload = JSON.parse(answer) as { hidden: string[] };
+
       return {
+        answer,
         ariaHiddenAttributeReads,
         closestCalls,
         getComputedStyleCalls,
@@ -655,6 +658,53 @@ describe('candidate-scoped hidden text probe', () => {
 });
 
 describe('reading a frame’s hidden text', () => {
+  it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card>Slotted text</x-card><p>Shown text</p>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+    const answers: Record<string, (params?: Record<string, unknown>) => Record<string, unknown>> = {
+      'DOM.describeNode': () => ({
+        node: { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] },
+      }),
+      'DOM.resolveNode': () => ({ object: { objectId: 'root-4' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': () => {
+        vi.stubGlobal('__kiloClosedRoots', roots);
+
+        return {};
+      },
+      'Runtime.evaluate': params => ({
+        result:
+          params?.['objectGroup'] === undefined
+            ? { value: page.run(String(params?.['expression'])).answer }
+            : { objectId: 'document-1' },
+      }),
+    };
+    const send = (method: string, params?: Record<string, unknown>) =>
+      Promise.resolve(answers[method]?.(params) ?? {});
+
+    try {
+      // The page's own tree shows the slotted text under a visible host, so the first answer calls it visible.
+      await expect(
+        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
+      ).resolves.toStrictEqual(new Set(['Slotted text']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends nothing when the snapshot prints no name', async () => {
     const send = vi.fn();
 

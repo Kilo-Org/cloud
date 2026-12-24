@@ -437,6 +437,44 @@ describe('tab leases', () => {
     ).resolves.toStrictEqual({ kind: 'needs_take_over', owner: { sessionHandle: 'session-1' } });
   });
 
+  it.each([
+    ['an agent call', agent('session-1')],
+    ['a panel', panel('conversation-1')],
+  ])(
+    'refuses a workflow run a live session’s tab at once while %s holds it',
+    async (_name, holder) => {
+      const leases = createTabLeaseRegistry({});
+      const owner = { sessionHandle: 'session-1' };
+
+      await leases.acquire(7, holder, { owner, takeOver: true });
+
+      await expect(leases.acquire(7, workflow('run-1'), { owner })).resolves.toStrictEqual({
+        kind: 'busy',
+      });
+
+      leases.release(7, holder);
+      expect(leases.holder(7)).toBeUndefined();
+    }
+  );
+
+  it('passes over a queued workflow run once a session got the tab it waits for', async () => {
+    const leases = createTabLeaseRegistry({});
+    const holder = panel('conversation-1');
+    const next = panel('conversation-2');
+    let owner: { readonly sessionHandle: string } | undefined = undefined;
+
+    await leases.acquire(7, holder);
+    const run = leases.acquire(7, workflow('run-1'), { currentOwner: () => owner });
+    const queued = leases.acquire(7, next);
+
+    owner = { sessionHandle: 'session-1' };
+    leases.release(7, holder);
+
+    await expect(run).resolves.toStrictEqual({ kind: 'busy' });
+    await expect(queued).resolves.toStrictEqual({ kind: 'granted' });
+    expect(leases.holder(7)?.caller).toStrictEqual(next);
+  });
+
   it('does not let a panel take a tab from another panel or a workflow', async () => {
     vi.useFakeTimers();
     const leases = createTabLeaseRegistry({});

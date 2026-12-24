@@ -2121,6 +2121,8 @@ export const createBrowserRuntime = ({
   // Tabs this runtime opened for an agent session. They start blank, and a blank url is unreadable without the
   // `tabs` permission, so the inspectability precheck cannot judge them; the debugger attach does.
   const sessionOwnedTabs = new Set<number>();
+  /** The opened tabs whose session is still being worked out. Disposing the tab drops its entry, so nothing is set up for it later. */
+  const openingTabs = new Set<{ readonly tabId: number }>();
   // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
   const autoAttachedTabs = new Set<number>();
   /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
@@ -4119,6 +4121,11 @@ export const createBrowserRuntime = ({
     if (!interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
     }
+    for (const opening of openingTabs) {
+      if (opening.tabId === tabId) {
+        openingTabs.delete(opening);
+      }
+    }
     // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
     forgetDownloadTab(tabId);
     releasedInterceptorTabs.forgetTab(tabId);
@@ -4719,7 +4726,10 @@ export const createBrowserRuntime = ({
     const owner = liveSessionOwner(tabId);
 
     if (from?.kind !== 'panel') {
-      const lease = await leases.acquire(tabId, caller, { owner });
+      const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
+        owner,
+      });
 
       return lease.kind === 'granted';
     }
@@ -4841,7 +4851,7 @@ export const createBrowserRuntime = ({
       }
 
       // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
-      const unavailable = sessionFor(tabId).getToolUnavailableError(toolName);
+      const unavailable = sessionFor(tabId).getToolUnavailableError(requestedToolName);
 
       if (unavailable !== undefined) {
         return finishEarly({ kind: 'unsupported', result: { error: unavailable, ok: false } });
@@ -4861,6 +4871,7 @@ export const createBrowserRuntime = ({
       }
 
       const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
         owner: liveSessionOwner(tabId),
         ...(takeOver === undefined ? {} : { takeOver }),
         ...(title === undefined ? {} : { title }),
@@ -6678,7 +6689,10 @@ export const createBrowserRuntime = ({
       await restoreSessions();
     }
 
-    const lease = await leases.acquire(tabId, caller, { owner: liveSessionOwner(tabId) });
+    const lease = await leases.acquire(tabId, caller, {
+      currentOwner: () => liveSessionOwner(tabId),
+      owner: liveSessionOwner(tabId),
+    });
 
     if (lease.kind !== 'granted') {
       return { error: TAB_BUSY_ERROR, ok: false };
@@ -6786,50 +6800,53 @@ export const createBrowserRuntime = ({
     await Promise.all([...revoked].map(({ session, tabId }) => revokeAgentTab(session, tabId)));
   };
 
-  const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
-    if (openerTabId === undefined) {
-      return;
-    }
-
-    // A session already in memory is read without an await: its popup must be registered before anything else runs.
-    if (groups.sessionForTab(openerTabId) === undefined) {
-      await restoreSessions();
-    }
-
-    const openerSession = groups.sessionForTab(openerTabId);
-
-    if (openerSession === undefined) {
-      return;
-    }
-
+  /** Puts the download guards on a tab a session's page opened, without an await: its first document can already be a file. */
+  const guardOpenedTab = ({
+    openerTabId,
+    session,
+    tabId,
+  }: {
+    readonly openerTabId: number;
+    readonly session: string;
+    readonly tabId: number;
+  }): void => {
     // The tab joins this session, and a tab the session opens may start blank: the attach judges it, not the precheck.
     sessionOwnedTabs.add(tabId);
 
-    // Register before any await: the tab can start a download as soon as it exists, and the hold must know it first.
-    if (downloadHold !== undefined && !closedSessions.has(openerSession)) {
-      registerOpenedDownloadTab({ openerTabId, session: openerSession, tabId });
+    // The tab can start a download as soon as it exists, and the hold must know it first.
+    if (downloadHold !== undefined && !closedSessions.has(session)) {
+      registerOpenedDownloadTab({ openerTabId, session, tabId });
     }
 
-    // Without the hold the opener's response interceptor is the guard, and a popup's first document can already be
-    // The file, so the popup gets its own interceptor before anything else happens to it.
-    const incarnation = sessionIncarnation(openerSession);
+    // Without the hold the opener's response interceptor is the guard, so the popup gets its own interceptor.
+    const incarnation = sessionIncarnation(session);
     /** An idle disarm only parks the opener's guard, and a woken worker knows it once the record is read. */
     const openerGuarded = (): boolean =>
-      tabInterceptors.get(openerTabId)?.ownedBy(openerSession) === true ||
-      dormantInterceptors.get(openerTabId)?.ownerSession === openerSession;
+      tabInterceptors.get(openerTabId)?.ownedBy(session) === true ||
+      dormantInterceptors.get(openerTabId)?.ownerSession === session;
 
     if (openerGuarded()) {
-      void armTabInterceptor(tabId, openerSession, { active: false, incarnation });
-    } else if (responseInterceptPersistence !== undefined && !interceptStateHydrated) {
+      void armTabInterceptor(tabId, session, { active: false, incarnation });
+    } else if (
+      responseInterceptPersistence !== undefined &&
+      !interceptStateHydrated &&
+      downloadsApi?.() === undefined
+    ) {
+      // The record may still name the opener, so the popup is guarded until it says otherwise.
+      void armTabInterceptor(tabId, session, { active: false, incarnation });
       void (async () => {
         await interceptHydration.promise;
 
-        if (openerGuarded()) {
-          await armTabInterceptor(tabId, openerSession, { active: false, incarnation });
+        // A record that could not be read says nothing about the opener: the guard stays.
+        if (!interceptHydrationFailed && !openerGuarded()) {
+          await disarmTabInterceptor(tabId, false, { incarnation, session });
         }
       })();
     }
+  };
 
+  /** Adds a tab that a session's tab opened to the session's group. */
+  const joinOpenerGroup = async (tabId: number, openerSession: string): Promise<void> => {
     const groupId = groups
       .listSessions()
       .find(session => session.sessionHandle === openerSession)?.groupId;
@@ -6845,6 +6862,54 @@ export const createBrowserRuntime = ({
     for (const ownedTab of owned) {
       // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
       await groups.shareActiveTab({ sessionHandle: openerSession, tabId: ownedTab });
+    }
+  };
+
+  const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
+    if (openerTabId === undefined) {
+      return;
+    }
+
+    const opening = { tabId };
+    const closed = (): boolean => !openingTabs.has(opening);
+
+    openingTabs.add(opening);
+
+    try {
+      // A session already in memory is read without an await: its popup must be guarded before anything else runs.
+      const inMemory = groups.sessionForTab(openerTabId) !== undefined;
+
+      if (!inMemory) {
+        // Only the stored groups say whether this is a session's popup or the user's own tab, which nothing may attach
+        // To. That one read is all the guard waits for; the check of every stored tab comes after it.
+        await groups.restore();
+      }
+
+      const openerSession = groups.sessionForTab(openerTabId);
+
+      if (openerSession === undefined || closed()) {
+        return;
+      }
+
+      guardOpenedTab({ openerTabId, session: openerSession, tabId });
+
+      if (!inMemory) {
+        await restoreSessions();
+
+        if (closed()) {
+          return;
+        }
+
+        // The opener closed or left its group while no worker ran, so its popup is not the session's either.
+        if (groups.sessionForTab(openerTabId) !== openerSession) {
+          await revokeAgentTab(openerSession, tabId);
+          return;
+        }
+      }
+
+      await joinOpenerGroup(tabId, openerSession);
+    } finally {
+      openingTabs.delete(opening);
     }
   };
 

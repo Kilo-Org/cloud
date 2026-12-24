@@ -3013,9 +3013,21 @@ describe('the buffered history of a child frame', () => {
     log('evil script', `${evil}/app.js`);
     log('pay script loaded by evil', `${PAY_ORIGIN}/app.js`);
     log('shop script', `${SHOP_ORIGIN}/app.js`);
+    log('forgotten request', `${SHOP_ORIGIN}/api`, 'evicted');
+
+    const unknownFrames = () =>
+      session
+        .consoleMessages()
+        .filter(message => message.frameUnknown === true)
+        .map(message => message.text);
+
+    // Its request is gone, so nothing says which frame made it.
+    expect(unknownFrames()).toStrictEqual(['forgotten request']);
     navigate('l-pay', PAY_ORIGIN);
 
-    expect(historyOf(session)).toStrictEqual(['from main', 'shop script']);
+    expect(historyOf(session)).toStrictEqual(['from main', 'shop script', 'forgotten request']);
+    // The frame that left can have loaded the shop's script, so no agent may read the entry as the shop's.
+    expect(unknownFrames()).toStrictEqual(['shop script', 'forgotten request']);
   });
 
   it('goes when the frame returns from a document whose origin was never reported', async () => {
@@ -3034,8 +3046,6 @@ describe('the buffered history of a child frame', () => {
     const { debuggerApi, navigate, request, session } = await startEvilFrame();
 
     request('pay-doc', 'l-pay', 'Document');
-    // A later request without a loader does not hide which document is on its way.
-    request('unnamed-doc', '', 'Document');
     debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child', reason: 'swap' });
     debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
       sessionId: 'child-session',
@@ -3046,6 +3056,21 @@ describe('the buffered history of a child frame', () => {
     request('shop-doc', 'l-shop', 'Document');
     navigate('l-shop', SHOP_ORIGIN, 'child-session');
     expect(historyOf(session)).toStrictEqual(['shop-doc', 'from main']);
+  });
+
+  it('keeps no older document request when the newest one names no loader', async () => {
+    const { debuggerApi, request, session } = await startEvilFrame();
+
+    // A navigation that never landed, then the one that moves the frame to another process.
+    request('aborted-doc', 'l-aborted', 'Document');
+    request('unnamed-doc', '', 'Document');
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child', reason: 'swap' });
+    debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
+      sessionId: 'child-session',
+      targetInfo: { targetId: 'child', type: 'iframe', url: `${PAY_ORIGIN}/` },
+    });
+
+    expect(historyOf(session)).toStrictEqual(['from main']);
   });
 });
 

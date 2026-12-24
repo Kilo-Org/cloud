@@ -438,7 +438,15 @@ type Attribution =
   | { readonly kind: 'wait' };
 
 /** One announcement waiting for the item that claims it: `claimed` flips once an item takes it. */
-type OpenAnnouncement = DownloadHoldAnnouncement & { claimed: boolean };
+type OpenAnnouncement = DownloadHoldAnnouncement & {
+  claimed: boolean;
+  readonly startedAt: number;
+  /**
+   * A file the tab settled already took this announcement as its own late event. It can be a repeat's instead, and
+   * a repeat that hides its referrer has no other tie to the tab, so for a moment the repeat's item can claim it.
+   */
+  readonly swallowed: boolean;
+};
 
 /**
  * A file this hold already decided on a tab, remembered by the download it was. Chrome raises
@@ -638,7 +646,7 @@ export const createDownloadHold = ({
   /** Forgets announcements past their window: an item that lands later opens a fresh decision. */
   const pruneAnnouncements = (at: number): void => {
     for (const [tabId, list] of announcements) {
-      const live = list.filter(entry => (entry.startedAt ?? 0) + ANNOUNCEMENT_TTL_MS >= at);
+      const live = list.filter(entry => entry.startedAt + ANNOUNCEMENT_TTL_MS >= at);
 
       if (live.length === 0) {
         announcements.delete(tabId);
@@ -648,17 +656,32 @@ export const createDownloadHold = ({
     }
   };
 
-  const announcementMatches = (entry: DownloadHoldAnnouncement, url: string | undefined): boolean =>
-    url === undefined ||
-    entry.url === undefined ||
-    entry.url === url ||
-    pageOf(entry.url) === pageOf(url);
+  /** Whether an item of this url can claim the announcement. A swallowed one waits only as long as an item trails its announcement, and for its exact url. */
+  const claimable = (entry: OpenAnnouncement, url: string | undefined): boolean => {
+    if (entry.claimed) {
+      return false;
+    }
+
+    if (entry.swallowed) {
+      return (
+        url !== undefined && entry.url === url && now() - entry.startedAt <= ATTRIBUTION_WAIT_MS
+      );
+    }
+
+    return (
+      url === undefined ||
+      entry.url === undefined ||
+      entry.url === url ||
+      pageOf(entry.url) === pageOf(url)
+    );
+  };
 
   /** The announcement this item claims, marked claimed: the strongest attribution there is. */
-  const claim = (item: DownloadHoldItem, tabId: number): DownloadHoldAnnouncement | undefined => {
-    const list = announcements.get(tabId);
+  const claim = (item: DownloadHoldItem, tabId: number): OpenAnnouncement | undefined => {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
-    const found = list?.findLast(entry => !entry.claimed && announcementMatches(entry, url));
+    const open = (announcements.get(tabId) ?? []).filter(entry => claimable(entry, url));
+    // The tripwire watches an announcement of its own, so that one goes before a swallowed one.
+    const found = open.findLast(entry => !entry.swallowed) ?? open.at(-1);
 
     if (found !== undefined) {
       found.claimed = true;
@@ -748,29 +771,7 @@ export const createDownloadHold = ({
     }
 
     for (const [tabId, list] of announcements) {
-      if (tabs.has(tabId) && list.some(entry => !entry.claimed && entry.url === url)) {
-        return tabId;
-      }
-    }
-
-    return undefined;
-  };
-
-  /**
-   * The agent tab that settled this exact url a moment ago. A file settled with no announcement of its own takes the
-   * next one of its url, which can be a repeat's: the repeat's item then has only its url left to name its tab.
-   */
-  const tabBySettledFile = (item: DownloadHoldItem, at: number): number | undefined => {
-    for (const [tabId, files] of settledFiles) {
-      if (
-        tabs.has(tabId) &&
-        files.some(
-          file =>
-            file.guid !== undefined &&
-            file.url === item.url &&
-            at - file.since <= ANNOUNCEMENT_TTL_MS
-        )
-      ) {
+      if (tabs.has(tabId) && list.some(entry => entry.url === url && claimable(entry, url))) {
         return tabId;
       }
     }
@@ -801,8 +802,7 @@ export const createDownloadHold = ({
       // announcement, which Chrome sends a millisecond before the item, is the only tie left —
       // And a navigation this runtime itself sent is the other: the browser reports neither a
       // referrer nor an announcement for it, so the call's own expectation is the only record.
-      const at = now();
-      const owner = tabByNavigation(item, at) ?? tabBySettledFile(item, at);
+      const owner = tabByNavigation(item, now());
 
       if (owner !== undefined) {
         return { kind: 'owned', tabId: owner };
@@ -981,7 +981,7 @@ export const createDownloadHold = ({
 
     for (;;) {
       for (const [tabId, list] of announcements) {
-        if (list.some(entry => !entry.claimed && announcementMatches(entry, url))) {
+        if (list.some(entry => claimable(entry, url))) {
           return tabId;
         }
       }
@@ -1034,7 +1034,11 @@ export const createDownloadHold = ({
     // download while the cancel is still in flight, and that announcement is this item's own event.
     if (state.url !== undefined) {
       noteSettled(state.tabId, {
-        guid: announcement?.guid === '' ? undefined : announcement?.guid,
+        // A swallowed announcement already names another settled file, so this one still takes its own.
+        guid:
+          announcement?.swallowed === true || announcement?.guid === ''
+            ? undefined
+            : announcement?.guid,
         since: state.since,
         url: state.url,
       });
@@ -1119,7 +1123,7 @@ export const createDownloadHold = ({
       const session = tabs.get(download.tabId)?.session;
       const open = announcements
         .get(download.tabId)
-        ?.some(entry => !entry.claimed && announcementKey(entry) === key);
+        ?.some(entry => !entry.claimed && !entry.swallowed && announcementKey(entry) === key);
 
       if (session === undefined || open !== true) {
         return;
@@ -1155,15 +1159,13 @@ export const createDownloadHold = ({
       const list = announcements.get(download.tabId);
       // A browser that names no time still named the file now: without a stamp the pruner
       // Would take it for an ancient announcement and drop it before its item could claim it.
-      const entry = { ...download, claimed: false, startedAt: download.startedAt ?? now() };
-
+      const startedAt = download.startedAt ?? now();
       // Chrome names an attachment's download before its item while the response is in flight, and after it when the
       // Response only becomes a file later. An announcement that names a download this tab already settled is that
       // download's own event: it is nothing to watch, and the tripwire must not report a file the hold already
       // answered for. The url decides it exactly; a page that downloads the same name again is a new download.
-      if (isSettled(entry)) {
-        return;
-      }
+      const swallowed = isSettled({ ...download, startedAt });
+      const entry: OpenAnnouncement = { ...download, claimed: false, startedAt, swallowed };
 
       // An announcement only says where a click's file is going: the item is the only
       // thing decided, so an announcement never spends a need by itself.
@@ -1174,8 +1176,11 @@ export const createDownloadHold = ({
       }
 
       wakeWaiters(announcementWaiters);
-      wakeWaiters(settleWaiters);
-      watch(entry);
+
+      if (!swallowed) {
+        wakeWaiters(settleWaiters);
+        watch(entry);
+      }
     },
     arm: need => {
       needs.set(need.session, need);

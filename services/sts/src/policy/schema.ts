@@ -26,6 +26,7 @@ import {
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import compiledPolicies from './compiled.generated.json';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
@@ -396,6 +397,8 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
   );
 }
 
+export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
+
 /** One policy's pinned `github-app-token` grant: every field, limits included, matches exactly. */
 type PinnedGithubAppGrant = {
   installation: GithubAppInstallationName;
@@ -439,25 +442,58 @@ const KILO_MCP_RELEASE_APP_GRANT = {
  * ids, one GitHub environment, one ref, one workflow file, one event and one pinned
  * `github-app-token` grant, with no bundle secret, token or environment grant. `githubProblems`
  * refuses `issue_comment` for every other policy, so adding an event here never widens another one.
+ * The fields are derived from `policy/ci-meta-janitor-approve.yaml` as compiled into
+ * `compiled.generated.json`, so the YAML declaration is the single source of truth; the pin
+ * deliberately leaves `requireRefProtected` unpinned to preserve its existing contract.
  */
-export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
-  {
-    workload: 'ci-meta-janitor-approve',
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    environment: 'meta-janitor-approve',
-    refs: ['refs/heads/main'],
-    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
-    events: ['issue_comment'],
-    environments: ['production'],
-    secrets: [],
+const CI_META_JANITOR_POLICY_KEY = 'ci-meta-janitor-approve.yaml';
+
+type CompiledGithubPolicyDocument = Pick<
+  Policy,
+  'workload' | 'environments' | 'identity' | 'secrets' | 'dynamic'
+>;
+
+export function pinnedCiMetaJanitorPolicy(
+  document: CompiledGithubPolicyDocument = compiledPolicies[
+    CI_META_JANITOR_POLICY_KEY
+  ] as unknown as CompiledGithubPolicyDocument
+): PinnedPolicy {
+  const identity = document.identity;
+  const grant = document.dynamic.find(
+    (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
+  );
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.environment === undefined ||
+    grant === undefined
+  ) {
+    throw new Error(
+      'compiled ci-meta-janitor-approve policy must declare a github-oidc identity with an environment and one github-app-token grant'
+    );
+  }
+  const { installation, repositories, permissions, maxPerHour, maxPerRun } = grant;
+  return {
+    workload: document.workload,
+    repository: identity.repository,
+    repositoryId: identity.repositoryId,
+    repositoryOwnerId: identity.repositoryOwnerId,
+    environment: identity.environment,
+    refs: identity.refs,
+    jobWorkflowRefs: identity.jobWorkflowRefs,
+    events: identity.events,
+    environments: document.environments,
+    secrets: document.secrets,
     githubAppToken: {
-      installation: 'kilo-maintainer',
-      repositories: ['Kilo-Org/cloud'],
-      permissions: { pull_requests: 'write' },
-      maxPerHour: 12,
+      installation,
+      repositories,
+      permissions,
+      maxPerHour,
+      ...(maxPerRun === undefined ? {} : { maxPerRun }),
     },
-  },
-] as const;
+  };
+}
+
+export const CI_META_JANITOR_BUNDLE_EXCEPTION = [pinnedCiMetaJanitorPolicy()] as const;
 
 /** One policy pin: every listed field must match, and nothing may add a grant outside `secrets`. */
 type PinnedPolicy = {
@@ -677,8 +713,6 @@ export const CloudflareDeployGrantSchema = z.strictObject({
 });
 
 export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
-
-export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
 /**
  * The most mints a `github-oidc` grant may allow per hour through `maxPerHour`; `maxPerRun`

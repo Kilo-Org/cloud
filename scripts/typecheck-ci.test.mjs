@@ -612,6 +612,19 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   );
 });
 
+test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
+  const lane = fallback =>
+    `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (${fallback}) }}`;
+  for (const [id, fallback] of [
+    ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
+    ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
+    ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
+  ]) {
+    assert.equal(ciJobs[id].services, undefined, `${id}: no service containers on the fast lane`);
+    assert.equal(ciJobs[id]['runs-on'], lane(fallback), `${id} prefers the fast lane`);
+  }
+});
+
 test('the required CI check runs the scoped webhook execution callback fixtures', () => {
   const id = 'webhook-execution-callbacks';
   const job = ciJobs[id];
@@ -1939,7 +1952,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /"\$SHARD\/24"/);
+  assert.match(workers.run, /--shard="\$SHARD\/24"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
   assert.match(unit.run, /--shard="\$SHARD\/4"/);

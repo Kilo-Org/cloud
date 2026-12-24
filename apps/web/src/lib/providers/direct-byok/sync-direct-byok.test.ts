@@ -20,26 +20,26 @@ describe('directByokMetadataSources', () => {
       .map(source => source.url)
       .filter(url => !url.startsWith('https://models.dev/'));
 
-    const listProviderIds = [
-      'neuralwatt',
-      'nvidia-byok',
-      'chutes-byok',
-      'orcarouter',
-      'inceptron-byok',
-      'synthetic',
-      'morph-byok',
-      'edenai',
-      'ollama-cloud',
-      'opencode-go',
-    ];
-    const expectedUrls = listProviderIds.map(providerId => {
+    const expectedUrls = new Map<string, string>([
+      ['neuralwatt', 'https://api.neuralwatt.com/v1/models'],
+      ['nvidia-byok', 'https://integrate.api.nvidia.com/v1/models'],
+      ['chutes-byok', 'https://llm.chutes.ai/v1/models'],
+      ['orcarouter', 'https://api.orcarouter.ai/v1/models'],
+      ['inceptron-byok', 'https://api.inceptron.io/v1/models'],
+      ['synthetic', 'https://api.synthetic.new/v1/models'],
+      ['morph-byok', 'https://www.morphllm.com/api/models/json'],
+      ['edenai', 'https://api.edenai.run/v3/models'],
+      ['ollama-cloud', 'https://ollama.com/v1/models'],
+      ['opencode-go', 'https://opencode.ai/zen/go/v1/models'],
+    ]);
+
+    expect(providerUrls.sort()).toEqual([...expectedUrls.values()].sort());
+
+    for (const [providerId, expectedUrl] of expectedUrls) {
       const provider = directByokProviderList.find(entry => entry.id === providerId);
       if (!provider) throw new Error(`missing provider definition for ${providerId}`);
-      return directByokProviderModelListUrl(provider);
-    });
-
-    expect(providerUrls.sort()).toEqual(expectedUrls.sort());
-    expect(expectedUrls).toContain('https://www.morphllm.com/api/models/json');
+      expect(directByokProviderModelListUrl(provider)).toBe(expectedUrl);
+    }
   });
 });
 

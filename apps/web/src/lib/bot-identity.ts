@@ -140,6 +140,9 @@ export async function resolveKiloUserId(
   const key = botIdentityRedisKey(platform, teamId, userId);
   const kiloUserId = await state.get<string>(key);
   if (!kiloUserId) return null;
+  // Linear links have a non-sliding hard expiry enforced by their
+  // authorization record; reading the identity must not extend their lifetime.
+  if (platform === PLATFORM.LINEAR) return kiloUserId;
 
   // Renew an active link's idle expiry without rewriting the value: a plain
   // EXPIRE cannot resurrect a link deleted between the read and this call.

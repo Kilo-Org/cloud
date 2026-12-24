@@ -39,6 +39,10 @@ import {
 } from './inference-authorization';
 import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
+import {
+  assertLinearBotLinkAuthorized,
+  LinearBotLinkReconnectRequired,
+} from './linear-link-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
@@ -95,6 +99,14 @@ jest.mock('./cloud-agent-authorization', () => ({
   BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {
     constructor() {
       super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
+}));
+jest.mock('./linear-link-authorization', () => ({
+  assertLinearBotLinkAuthorized: jest.fn(async () => ({})),
+  LinearBotLinkReconnectRequired: class LinearBotLinkReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this integration, then mention Kilo again.');
     }
   },
 }));
@@ -489,6 +501,23 @@ it('refuses unavailable accounts before repository lookups, token minting, or in
   expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
   expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
   expect(mockGenerate).not.toHaveBeenCalled();
+});
+
+it('blocks Linear token minting and asks to reconnect when link authorization is rejected', async () => {
+  jest
+    .mocked(assertLinearBotLinkAuthorized)
+    .mockRejectedValueOnce(new LinearBotLinkReconnectRequired());
+  jest.mocked(generateApiToken).mockClear();
+  jest.mocked(generateCloudAgentWorkflowToken).mockClear();
+
+  const result = await runBotAgent(runParams('linear'));
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(result.finalText).toMatch(/reconnect your kilo account/i);
+  expect(generateApiToken).not.toHaveBeenCalled();
+  expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+  expect(createCloudAgentNextClient).not.toHaveBeenCalled();
+  expect(mockPrepareSession).not.toHaveBeenCalled();
 });
 
 describe('Cloud Agent launch token', () => {

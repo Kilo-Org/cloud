@@ -21,6 +21,11 @@ import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
 import { MAX_GITHUB_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
+import { PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  assertLinearBotLinkAuthorized,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-link-authorization';
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({
@@ -127,6 +132,42 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         state: chatBot.getState(),
       });
       return;
+    }
+
+    if (identity.platform === PLATFORM.LINEAR) {
+      try {
+        await assertLinearBotLinkAuthorized({
+          state: chatBot.getState(),
+          platform: platformIntegration.platform,
+          adapter: thread.adapter.name,
+          integrationId: platformIntegration.id,
+          organizationId: platformIntegration.platform_installation_id ?? '',
+          ownerOrganizationId: platformIntegration.owned_by_organization_id ?? null,
+          providerAccountId: identity.userId,
+          subject: user.id,
+          user,
+        });
+      } catch (error) {
+        if (!(error instanceof LinearBotLinkReconnectRequired)) throw error;
+        await unlinkKiloUser(chatBot.getState(), identity);
+        const authorization = await botPlatform.authorizeBotActions?.({
+          thread,
+          message,
+          platformIntegration,
+          requireActorWriteAccess: true,
+        });
+        if (authorization && !authorization.allowed) {
+          return;
+        }
+        await botPlatform.promptLinkAccount({
+          thread,
+          message,
+          identity,
+          platformIntegration,
+          state: chatBot.getState(),
+        });
+        return;
+      }
     }
 
     try {

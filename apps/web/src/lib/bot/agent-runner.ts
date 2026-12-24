@@ -17,6 +17,11 @@ import {
 } from '@/lib/bot/cloud-agent-authorization';
 import { getBotState } from '@/lib/bot/state';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
+import {
+  assertLinearBotLinkAuthorized,
+  LinearBotLinkReconnectRequired,
+} from '@/lib/bot/linear-link-authorization';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
   type SpawnCloudAgentInput,
@@ -284,6 +289,23 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     value => ({ ok: true as const, value }),
     error => ({ ok: false as const, error })
   );
+  const linearAuthorizationResultPromise =
+    params.platformIntegration.platform === PLATFORM.LINEAR || chatPlatform === PLATFORM.LINEAR
+      ? assertLinearBotLinkAuthorized({
+          state: getBotState(),
+          platform: params.platformIntegration.platform,
+          adapter: chatPlatform,
+          integrationId: params.platformIntegration.id,
+          organizationId: params.platformIntegration.platform_installation_id ?? '',
+          ownerOrganizationId: params.platformIntegration.owned_by_organization_id ?? null,
+          providerAccountId: sourceMessage?.author.userId,
+          subject: params.user.id,
+          user: params.user,
+        }).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error })
+        )
+      : null;
   const modelSlugResultPromise = resolveBotRunModel(params.platformIntegration).then(
     value => ({ ok: true as const, value }),
     error => ({ ok: false as const, error })
@@ -337,6 +359,21 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
       collectedSteps: params.initialSteps ?? [],
       responseTimeMs: Date.now() - startedAt,
     };
+  }
+  if (linearAuthorizationResultPromise) {
+    const linearAuthorizationResult = await linearAuthorizationResultPromise;
+    if (!linearAuthorizationResult.ok) {
+      const error = linearAuthorizationResult.error;
+      if (!(error instanceof LinearBotLinkReconnectRequired)) throw error;
+      const postedToThread = await promptReconnect();
+      return {
+        finalText: reconnectReply(error, postedToThread),
+        replyAlreadyPosted: postedToThread,
+        startedCloudAgentSession: false,
+        collectedSteps: params.initialSteps ?? [],
+        responseTimeMs: Date.now() - startedAt,
+      };
+    }
   }
   const authorization = authorizationResult.value;
   const provider = createOpenAICompatible({
@@ -422,6 +459,17 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
 
           let cloudAgentToken: string;
           try {
+            if (linearAuthorizationResultPromise) {
+              const linearAuthorizationResult = await linearAuthorizationResultPromise;
+              if (!linearAuthorizationResult.ok) {
+                if (linearAuthorizationResult.error instanceof LinearBotLinkReconnectRequired) {
+                  postedReconnectPromptToThread =
+                    (await promptReconnect()) || postedReconnectPromptToThread;
+                  return { response: linearAuthorizationResult.error.message };
+                }
+                throw linearAuthorizationResult.error;
+              }
+            }
             cloudAgentToken =
               (await botCloudAgentToken({
                 platform: params.platformIntegration.platform,

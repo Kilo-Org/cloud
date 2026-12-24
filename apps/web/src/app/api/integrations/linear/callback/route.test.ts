@@ -17,6 +17,7 @@ import {
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
 import { linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
+import { recordLinearBotLinkAuthorization } from '@/lib/bot/linear-link-authorization';
 import { verifyLinearBotLinkState } from '@/lib/bot/linear-link-state';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -117,6 +118,11 @@ jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(async () => undefined),
   unlinkTeamKiloUsers: jest.fn(async () => 0),
 }));
+jest.mock('@/lib/bot/linear-link-authorization', () => ({
+  recordLinearBotLinkAuthorization: jest.fn(async () => undefined),
+  assertLinearBotLinkAuthorized: jest.fn(async () => ({})),
+  LinearBotLinkReconnectRequired: class LinearBotLinkReconnectRequired extends Error {},
+}));
 jest.mock('@/lib/bot/linear-link-state', () => ({
   verifyLinearBotLinkState: jest.fn(async () => null),
 }));
@@ -153,6 +159,7 @@ const mockedGetConflictingLinearInstallation = jest.mocked(getConflictingLinearI
 const mockedRetirePreviousLinearWorkspace = jest.mocked(retirePreviousLinearWorkspace);
 const mockedRevokeLinearToken = jest.mocked(revokeLinearToken);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
+const mockedRecordLinearBotLinkAuthorization = jest.mocked(recordLinearBotLinkAuthorization);
 const mockedVerifyLinearBotLinkState = jest.mocked(verifyLinearBotLinkState);
 const mockedGetPlatformIntegrationById = jest.mocked(getPlatformIntegrationById);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
@@ -1109,6 +1116,35 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     );
 
     expect(mockedRevokeLinearToken).toHaveBeenCalledWith('lin_user_tok', 'access_token');
+  });
+
+  test('records the link authorization with the verified session pepper and SSO provenance', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, api_token_pepper: 'api-token-pepper' },
+      authFailedResponse: null,
+      webSessionPepper: 'web-session-pepper',
+      ssoSourceOrganizationId: 'org_1',
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedRecordLinearBotLinkAuthorization).toHaveBeenCalledWith({
+      state: expect.anything(),
+      identity: {
+        platform: PLATFORM.LINEAR,
+        teamId: ORGANIZATION_ID,
+        userId: OAUTH_VIEWER_LINEAR_ID,
+      },
+      integrationId: PLATFORM_INTEGRATION_ID,
+      organizationId: ORGANIZATION_ID,
+      userId: USER_ID,
+      webSessionPepper: 'web-session-pepper',
+      apiTokenPepper: 'api-token-pepper',
+      browserSso: { ssoOrganizationId: 'org_1' },
+    });
   });
 
   test('also revokes the refresh token if Linear returned one', async () => {

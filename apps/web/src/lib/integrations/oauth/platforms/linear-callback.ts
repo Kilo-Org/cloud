@@ -37,6 +37,7 @@ import {
   type VerifiedLinearBotLinkState,
   verifyLinearBotLinkState,
 } from '@/lib/bot/linear-link-state';
+import { recordLinearBotLinkAuthorization } from '@/lib/bot/linear-link-authorization';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
@@ -191,15 +192,23 @@ async function handleLinearBotLinkCallback(
 
     const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
-    await linkKiloUser(
-      bot.getState(),
-      {
-        platform: PLATFORM.LINEAR,
-        teamId: identity.organizationId,
-        userId: identity.viewerId,
-      },
-      user.id
-    );
+    const botState = bot.getState();
+    const linkIdentity = {
+      platform: PLATFORM.LINEAR,
+      teamId: identity.organizationId,
+      userId: identity.viewerId,
+    };
+    await recordLinearBotLinkAuthorization({
+      state: botState,
+      identity: linkIdentity,
+      integrationId: integration.id,
+      organizationId: identity.organizationId,
+      userId: user.id,
+      webSessionPepper: auth.webSessionPepper ?? null,
+      apiTokenPepper: auth.user.api_token_pepper ?? null,
+      browserSso: buildInteractiveOrganizationSsoContext(auth).browserSso,
+    });
+    await linkKiloUser(botState, linkIdentity, user.id);
 
     return htmlPage(
       'Linear account linked',

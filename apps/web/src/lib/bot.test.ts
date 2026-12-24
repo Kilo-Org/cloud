@@ -186,6 +186,14 @@ jest.mock('@/lib/bot-identity', () => ({
   resolveKiloUserId: jest.fn(),
   unlinkKiloUser: jest.fn(async () => undefined),
 }));
+jest.mock('@/lib/bot/linear-link-authorization', () => ({
+  assertLinearBotLinkAuthorized: jest.fn(async () => ({})),
+  LinearBotLinkReconnectRequired: class LinearBotLinkReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this integration, then mention Kilo again.');
+    }
+  },
+}));
 
 jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),

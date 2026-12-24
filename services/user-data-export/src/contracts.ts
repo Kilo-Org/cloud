@@ -1,8 +1,4 @@
-import * as z from 'zod';
-import {
-  EXPORT_MESSAGE_OPERATION,
-  EXPORT_MESSAGE_SCHEMA_VERSION,
-} from '@kilocode/db/user-data-export-file';
+import { EXPORT_MESSAGE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
 
 /**
  * The queue and download message contract, not the export file's format.
@@ -18,28 +14,17 @@ export const EXPORT_SCHEMA_VERSION = EXPORT_MESSAGE_SCHEMA_VERSION;
  * the format of a file one writes and the other records. See that module for what the
  * versions mean and why this one is safe to raise while `EXPORT_SCHEMA_VERSION` is not.
  */
-export { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
-export { EXPORT_MESSAGE_OPERATION };
-
-export const ExportQueueMessageSchema = z
-  .object({
-    version: z.literal(EXPORT_SCHEMA_VERSION),
-    operation: z.literal(EXPORT_MESSAGE_OPERATION),
-    exportId: z.string().uuid(),
-    generation: z.number().int().nonnegative(),
-  })
-  .strict();
-
-export type ExportQueueMessage = z.infer<typeof ExportQueueMessageSchema>;
-
-export const AdmitExportSchema = ExportQueueMessageSchema;
-
-export const DownloadRequestSchema = z
-  .object({
-    version: z.literal(EXPORT_SCHEMA_VERSION),
-    exportId: z.string().uuid(),
-  })
-  .strict();
+export {
+  EXPORT_FILE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+  ExportQueueMessageSchema,
+  AdmitExportSchema,
+  DownloadRequestSchema,
+  DownloadResponseSchema,
+  type ExportQueueMessage,
+  type DownloadRequest,
+  type DownloadResponse,
+} from '@kilocode/db/user-data-export-file';
 
 /**
  * Ordinal cursor for the warehouse sources, which have no `created_at` column.

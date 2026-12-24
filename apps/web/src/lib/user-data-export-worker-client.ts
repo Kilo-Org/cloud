@@ -1,10 +1,12 @@
 import 'server-only';
 
-import { z } from 'zod';
 import { resourceOriginOf, USER_DATA_EXPORT_UTS_ROUTES } from '@kilocode/uts-contracts';
 import {
+  DownloadResponseSchema,
   EXPORT_MESSAGE_OPERATION,
   EXPORT_MESSAGE_SCHEMA_VERSION,
+  type DownloadRequest,
+  type ExportQueueMessage,
 } from '@kilocode/db/user-data-export-file';
 import { USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -39,7 +41,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const LOCAL_EXPORT_WORKER_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const DEPLOYED_EXPORT_WORKER_HOST = 'user-data-export.kilosessions.ai';
+const DEPLOYED_EXPORT_WORKER_ORIGIN = resourceOriginOf('production', USER_DATA_EXPORT_AUDIENCE);
 const REQUEST_TIMEOUT_MS = 10_000;
 const EXPORT_REQUEST_SCOPES = {
   [USER_DATA_EXPORT_UTS_ROUTES.dispatch.path]: STS_USER_DATA_EXPORT_DISPATCH,
@@ -63,17 +65,12 @@ type ExportBrowserSession = Pick<
   | 'utsBrowserSession'
 >;
 
-const DownloadResponseSchema = z.object({
-  downloadUrl: z.string().url().startsWith('https://'),
-  expiresAt: z.string().datetime(),
-});
-
 function exportWorkerUrl(value: string | undefined): URL | null {
   if (!value) return null;
   try {
     const url = new URL(value);
     const isLocal = url.protocol === 'http:' && LOCAL_EXPORT_WORKER_HOSTS.has(url.hostname);
-    const isDeployed = url.protocol === 'https:' && url.hostname === DEPLOYED_EXPORT_WORKER_HOST;
+    const isDeployed = url.origin === DEPLOYED_EXPORT_WORKER_ORIGIN;
     return isLocal || isDeployed ? url : null;
   } catch {
     return null;
@@ -148,12 +145,12 @@ async function postExportWorker(
 ): Promise<Response | null> {
   const configuredUrl = USER_DATA_EXPORT_WORKER_URL;
   const baseUrl = exportWorkerUrl(configuredUrl);
-  if (!baseUrl) return null;
+  if (!baseUrl || DEPLOYED_EXPORT_WORKER_ORIGIN === null) return null;
   const credential = await serviceSenderHeaders({
     sender: resolveServiceSenderAuth({
       auth: 'sts',
       url: configuredUrl,
-      productionOrigin: `https://${DEPLOYED_EXPORT_WORKER_HOST}`,
+      productionOrigin: DEPLOYED_EXPORT_WORKER_ORIGIN,
       runtime: process.env,
     }),
     label: 'User Data Export',
@@ -216,15 +213,16 @@ export async function dispatchUserDataExport(input: {
   kiloUserId: string;
   browserSession?: ExportBrowserSession;
 }): Promise<DispatchWorkerResponse> {
+  const message = {
+    version: EXPORT_MESSAGE_SCHEMA_VERSION,
+    operation: EXPORT_MESSAGE_OPERATION,
+    exportId: input.exportId,
+    generation: input.generation,
+  } satisfies ExportQueueMessage;
   const response = await postExportWorker(
     USER_DATA_EXPORT_UTS_ROUTES.dispatch.path,
     input.kiloUserId,
-    {
-      version: EXPORT_MESSAGE_SCHEMA_VERSION,
-      operation: EXPORT_MESSAGE_OPERATION,
-      exportId: input.exportId,
-      generation: input.generation,
-    },
+    message,
     undefined,
     input.browserSession,
     { exportId: input.exportId, generation: input.generation }
@@ -242,10 +240,14 @@ export async function requestUserDataExportDownload(input: {
   kiloUserId: string;
   browserSession?: ExportBrowserSession;
 }): Promise<DownloadWorkerResponse> {
+  const request = {
+    version: EXPORT_MESSAGE_SCHEMA_VERSION,
+    exportId: input.exportId,
+  } satisfies DownloadRequest;
   const response = await postExportWorker(
     USER_DATA_EXPORT_UTS_ROUTES.download.path,
     input.kiloUserId,
-    { version: EXPORT_MESSAGE_SCHEMA_VERSION, exportId: input.exportId },
+    request,
     undefined,
     input.browserSession
   );

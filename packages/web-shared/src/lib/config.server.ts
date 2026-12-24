@@ -1,4 +1,5 @@
 import { AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
+import { resourceOriginOf, USER_DATA_EXPORT_AUDIENCE } from '@kilocode/uts-contracts';
 import { BOUNCER_STS_ORIGIN } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { APP_URL, DEFAULT_APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -75,7 +76,9 @@ export const STS_URL = getEnvVariable('STS_URL') || '';
 
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
-  (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
+  (process.env.NODE_ENV === 'development'
+    ? (resourceOriginOf('development', USER_DATA_EXPORT_AUDIENCE) ?? '')
+    : '');
 export const IMPACT_CAMPAIGN_ID = getEnvVariable('IMPACT_CAMPAIGN_ID') || '';
 export const IMPACT_ADVOCATE_TENANT_ALIAS = getEnvVariable('IMPACT_ADVOCATE_TENANT_ALIAS') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID =

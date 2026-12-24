@@ -1,5 +1,6 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
+import { resourceOriginOf, USER_DATA_EXPORT_AUDIENCE } from '@kilocode/uts-contracts';
 import { BOUNCER_STS_ORIGIN } from './bouncer/sts-auth-contract';
 import type * as ConfigServer from './config.server';
 import {
@@ -253,6 +254,45 @@ describe('Gateway credentials at configuration import', () => {
   it.each(legacyEnvironments)('keeps the env fallback in %s', (_name, overrides) => {
     withConfig(configEnv(overrides), config => {
       for (const name of legacyExports) expect(config[name]).toBe(`test-${name}`);
+    });
+  });
+});
+
+describe('USER_DATA_EXPORT_WORKER_URL', () => {
+  function withConfigEnv(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DATA_EXPORT_WORKER_URL: undefined,
+      NODE_ENV: 'test',
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('defaults to the canonical development origin in development', () => {
+    withConfigEnv({ NODE_ENV: 'development' }, config => {
+      const expected = resourceOriginOf('development', USER_DATA_EXPORT_AUDIENCE);
+      expect(expected).not.toBeNull();
+      expect(config.USER_DATA_EXPORT_WORKER_URL).toBe(expected);
+    });
+  });
+
+  it('keeps an explicit value and has no default outside development', () => {
+    withConfigEnv(
+      { NODE_ENV: 'development', USER_DATA_EXPORT_WORKER_URL: 'https://explicit.example.test' },
+      config => {
+        expect(config.USER_DATA_EXPORT_WORKER_URL).toBe('https://explicit.example.test');
+      }
+    );
+    withConfigEnv({ NODE_ENV: 'production' }, config => {
+      expect(config.USER_DATA_EXPORT_WORKER_URL).toBe('');
     });
   });
 });

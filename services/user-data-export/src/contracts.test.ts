@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { ORGANIZATION_EXPORT_ROLES } from '@kilocode/db/organization-export-access';
 import {
+  DownloadRequestSchema as SharedDownloadRequestSchema,
+  DownloadResponseSchema as SharedDownloadResponseSchema,
   EXPORT_MESSAGE_OPERATION,
   EXPORT_MESSAGE_SCHEMA_VERSION,
+  ExportQueueMessageSchema as SharedExportQueueMessageSchema,
 } from '@kilocode/db/user-data-export-file';
 import {
   DownloadRequestSchema,
+  DownloadResponseSchema,
   EXPORT_FILE_SCHEMA_VERSION,
   EXPORT_SCHEMA_VERSION,
   ExportQueueMessageSchema,
@@ -54,6 +58,24 @@ describe('schema versions', () => {
   it('derives the message contract from the shared database contract', () => {
     expect(EXPORT_SCHEMA_VERSION).toBe(EXPORT_MESSAGE_SCHEMA_VERSION);
     expect(EXPORT_MESSAGE_OPERATION).toBe('generate');
+  });
+
+  it('re-exports the shared wire schemas from the database contract', () => {
+    expect(ExportQueueMessageSchema).toBe(SharedExportQueueMessageSchema);
+    expect(DownloadRequestSchema).toBe(SharedDownloadRequestSchema);
+    expect(DownloadResponseSchema).toBe(SharedDownloadResponseSchema);
+    expect(
+      DownloadResponseSchema.safeParse({
+        downloadUrl: 'https://example.test',
+        expiresAt: '2026-01-01T00:00:00.000Z',
+      }).success
+    ).toBe(true);
+    expect(
+      DownloadResponseSchema.safeParse({
+        downloadUrl: 'http://example.test',
+        expiresAt: '2026-01-01T00:00:00.000Z',
+      }).success
+    ).toBe(false);
   });
 
   it('keeps the message contract at the version in-flight messages carry', () => {

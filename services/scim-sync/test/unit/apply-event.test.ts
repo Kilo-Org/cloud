@@ -383,3 +383,79 @@ describe('directory sync event taxonomy', () => {
     ).toBeNull();
   });
 });
+
+describe('SCIM contract NUL and C0/DEL control-character rejection (X-16be66ada2)', () => {
+  it('rejects NUL, C0, and DEL bytes in organization, sub-organization, and user name schemas while allowing Unicode names', async () => {
+    const {
+      DirectoryOrganizationUpsertSchema,
+      DirectorySubOrganizationUpsertSchema,
+      DirectoryUserUpsertSchema,
+    } = await import('@kilocode/scim-contracts');
+
+    for (const bad of [
+      'Acme\u0000Corp',
+      'Acme\u0007Corp',
+      'Acme\nCorp',
+      'Acme\u001FCorp',
+      'Acme\u007FCorp',
+    ]) {
+      expect(
+        DirectoryOrganizationUpsertSchema.safeParse({
+          workOSOrganizationId: 'org_1',
+          name: bad,
+        }).success
+      ).toBe(false);
+      expect(
+        DirectorySubOrganizationUpsertSchema.safeParse({
+          directoryId: 'dir_1',
+          directoryIdpId: 'idp_1',
+          name: bad,
+        }).success
+      ).toBe(false);
+      expect(
+        DirectoryUserUpsertSchema.safeParse({
+          directoryId: 'dir_1',
+          email: 'ada@acme.test',
+          firstName: bad,
+          lastName: 'Lovelace',
+        }).success
+      ).toBe(false);
+      expect(
+        DirectoryUserUpsertSchema.safeParse({
+          directoryId: 'dir_1',
+          email: 'ada@acme.test',
+          firstName: 'Ada',
+          lastName: bad,
+        }).success
+      ).toBe(false);
+    }
+
+    expect(
+      DirectoryOrganizationUpsertSchema.safeParse({
+        workOSOrganizationId: 'org_1',
+        name: 'Équipe 日本語 — Acme',
+      }).success
+    ).toBe(true);
+    expect(
+      DirectoryUserUpsertSchema.safeParse({
+        directoryId: 'dir_1',
+        email: 'ada@acme.test',
+        firstName: 'Ada-Marie',
+        lastName: 'O’Connor',
+      }).success
+    ).toBe(true);
+  });
+
+  it('parks a dsync.user.created event with a NUL byte in firstName as terminal before calling fetch', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const outcome = await applyEvent(
+      ctx,
+      userCreatedEvent({ ...USER, state: 'active', firstName: 'Ada\u0000Evil' })
+    );
+
+    expect(outcome).toMatchObject({ class: 'terminal', status: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

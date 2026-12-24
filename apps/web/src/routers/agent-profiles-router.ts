@@ -30,6 +30,7 @@ import {
   combinedProfileMetadataResultSchema,
   combinedProfilesResultSchema,
   createProfileBodySchema,
+  MAX_PROFILE_VARS,
   profileAgentResponseSchema as ProfileAgentResponseSchema,
   profileCommandResponseSchema as ProfileCommandResponseSchema,
   profileCommandsInputSchema,
@@ -582,6 +583,30 @@ export const agentProfilesRouter = createTRPCRouter({
         input.isSecret,
         owner,
         input.networkSecret
+      );
+      return { success: true };
+    }),
+
+  /**
+   * Set or update a batch of environment variables in one transaction.
+   */
+  setVars: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
+    .input(
+      ProfileIdSchema.extend({
+        organizationId: z.uuid().optional(),
+        vars: z.array(profileVarInputSchema).max(MAX_PROFILE_VARS),
+      })
+    )
+    .output(z.object({ success: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'manage');
+      await profileVarsService.setVars(
+        db,
+        agentSecretEncryption(),
+        input.profileId,
+        input.vars,
+        owner
       );
       return { success: true };
     }),

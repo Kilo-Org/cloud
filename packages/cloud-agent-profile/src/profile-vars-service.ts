@@ -2,7 +2,11 @@ import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profile_vars } from '@kilocode/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { buildAgentProfileNetworkSecretAad, buildAgentProfileVarAad } from '@kilocode/encryption';
+import {
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  mapWithKmsConcurrency,
+} from '@kilocode/encryption';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
@@ -71,8 +75,24 @@ export async function profileVarColumns(
 }
 
 /**
- * Set or update an environment variable, or a network secret when
+ * One variable in a batch write. `networkSecret` marks the row as a network
+ * secret; otherwise it is an environment variable.
+ */
+export type ProfileVarSetInput = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  networkSecret?: ProfileNetworkSecretPolicy;
+};
+
+/**
+ * Set or update a batch of environment variables, or network secrets when
  * `networkSecret` is provided, for a profile.
+ *
+ * The whole batch is validated and sealed before a single transaction opens,
+ * then written as one profile row lock, one key lookup, and one multi-row
+ * upsert. Duplicate keys are rejected before any database work so a multi-row
+ * `ON CONFLICT DO UPDATE` never targets the same row twice.
  *
  * Network-secret inputs are validated (key, value, and host/injection policy)
  * and always stored encrypted with delivery `'network'` and their policy
@@ -81,33 +101,44 @@ export async function profileVarColumns(
  *
  * A key's delivery mode is immutable: updating an existing key cannot switch it
  * between env and network. Env/network keys cannot collide, network secrets are
- * bounded by NETWORK_SECRET_LIMITS.MAX_SECRETS, and every write passes the
- * environment-key rules for new env keys. A profile holds at most
- * MAX_PROFILE_VARS variables; an update to an existing key skips the profile
- * cap, and only an update to an existing env key skips fresh env-key validation.
+ * bounded by NETWORK_SECRET_LIMITS.MAX_SECRETS, and every new key passes the
+ * environment-key rules. A profile holds at most MAX_PROFILE_VARS variables; an
+ * update to an existing key skips the profile cap, and only an update to an
+ * existing env key skips fresh env-key validation.
  */
-export async function setVar(
+export async function setVars(
   db: WorkerDb,
   encryption: SecretEncryption,
   profileId: string,
-  key: string,
-  value: string,
-  isSecret: boolean,
-  owner: ProfileOwner,
-  networkSecret?: ProfileNetworkSecretPolicy
+  vars: readonly ProfileVarSetInput[],
+  owner: ProfileOwner
 ): Promise<void> {
+  if (vars.length === 0) return;
+
+  const seen = new Set<string>();
+  for (const variable of vars) {
+    if (seen.has(variable.key)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Duplicate environment variable key: ${variable.key}`,
+      });
+    }
+    seen.add(variable.key);
+  }
+
   // A caller that does not hold the profile is refused before any Cloud KMS call; the locked
   // check below still decides the write.
-  if (sealsWithKms(encryption) && (isSecret || networkSecret !== undefined)) {
+  if (
+    sealsWithKms(encryption) &&
+    vars.some(variable => variable.isSecret || variable.networkSecret !== undefined)
+  ) {
     await verifyProfileOwnership(db, profileId, owner);
   }
   // Sealed before the transaction, so no profile lock is held across Cloud KMS.
-  const columns = await profileVarColumns(encryption, profileId, {
-    key,
-    value,
-    isSecret,
-    networkSecret,
-  });
+  const rows = await mapWithKmsConcurrency(vars, async variable => ({
+    profile_id: profileId,
+    ...(await profileVarColumns(encryption, profileId, variable)),
+  }));
 
   await db.transaction(async tx => {
     // Lock the owning profile row so ownership, the key lookup, the cap check
@@ -121,24 +152,32 @@ export async function setVar(
       })
       .from(agent_environment_profile_vars)
       .where(eq(agent_environment_profile_vars.profile_id, profileId));
-    const current = heldKeys.find(row => row.key === key);
-    if (current && current.delivery !== columns.delivery) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `"${key}" cannot be both an environment variable and a network secret`,
-      });
-    }
-    assertNetworkSecretKeySpace(
-      heldKeys.filter(row => row.delivery === 'env').map(row => row.key),
-      [
-        ...heldKeys.filter(row => row.delivery === 'network').map(row => row.key),
-        ...(networkSecret ? [key] : []),
-      ]
-    );
 
-    if (!heldKeys.some(row => row.key === key)) {
-      assertValidEnvironmentKey(key);
-      if (heldKeys.length >= MAX_PROFILE_VARS) {
+    const heldByKey = new Map(heldKeys.map(row => [row.key, row.delivery]));
+    for (const row of rows) {
+      const current = heldByKey.get(row.key);
+      if (current !== undefined && current !== row.delivery) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `"${row.key}" cannot be both an environment variable and a network secret`,
+        });
+      }
+    }
+
+    const envKeys = new Set(heldKeys.filter(row => row.delivery === 'env').map(row => row.key));
+    const networkKeys = new Set(
+      heldKeys.filter(row => row.delivery === 'network').map(row => row.key)
+    );
+    for (const row of rows) {
+      if (row.delivery === 'network') networkKeys.add(row.key);
+      else envKeys.add(row.key);
+    }
+    assertNetworkSecretKeySpace(envKeys, networkKeys);
+
+    const newRows = rows.filter(row => !heldByKey.has(row.key));
+    if (newRows.length > 0) {
+      for (const row of newRows) assertValidEnvironmentKey(row.key);
+      if (heldKeys.length + newRows.length > MAX_PROFILE_VARS) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message: `Profiles are limited to ${MAX_PROFILE_VARS} variables`,
@@ -148,18 +187,36 @@ export async function setVar(
 
     await tx
       .insert(agent_environment_profile_vars)
-      .values({
-        profile_id: profileId,
-        ...columns,
-      })
+      .values(rows)
       .onConflictDoUpdate({
         target: [agent_environment_profile_vars.profile_id, agent_environment_profile_vars.key],
         set: {
-          ...columns,
+          value: sql`excluded.value`,
+          is_secret: sql`excluded.is_secret`,
+          delivery: sql`excluded.delivery`,
+          allowed_hosts: sql`excluded.allowed_hosts`,
+          injection_locations: sql`excluded.injection_locations`,
           updated_at: new Date().toISOString(),
         },
       });
   });
+}
+
+/**
+ * Set or update one environment variable, or a network secret when
+ * `networkSecret` is provided, for a profile. Delegates to {@link setVars}.
+ */
+export async function setVar(
+  db: WorkerDb,
+  encryption: SecretEncryption,
+  profileId: string,
+  key: string,
+  value: string,
+  isSecret: boolean,
+  owner: ProfileOwner,
+  networkSecret?: ProfileNetworkSecretPolicy
+): Promise<void> {
+  await setVars(db, encryption, profileId, [{ key, value, isSecret, networkSecret }], owner);
 }
 
 /**

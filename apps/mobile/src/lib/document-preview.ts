@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 
 import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
@@ -135,6 +136,9 @@ async function openRemoteDocument({
     return 'unavailable';
   }
   const epoch = currentAuthEpoch();
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    return 'account-changed';
+  }
   const materialized = await materializePreviewCopy({ url, key, filename, target });
   if (materialized === 'file-unavailable') {
     return 'file-unavailable';
@@ -144,7 +148,7 @@ async function openRemoteDocument({
   }
   // A download can outlast the account it started under; the copy belongs to
   // the previous owner and must never reach the viewer.
-  if (!isCurrentAuthEpoch(epoch)) {
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
     materialized.owned?.delete();
     return 'account-changed';
   }
@@ -237,23 +241,22 @@ async function presentDocumentPreview({
     file = renamed.file;
     ownedCopy = renamed.owned;
   }
-  let previewable = false;
   try {
-    previewable = await file.canPreview({ mimeType: target.mimeType });
+    const previewable = await file.canPreview({ mimeType: target.mimeType });
+    if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+      if (ownedCopy !== owned) {
+        owned?.delete();
+      }
+      ownedCopy?.delete();
+      return 'account-changed';
+    }
+    if (!previewable) {
+      ownedCopy?.delete();
+      return 'unavailable';
+    }
   } catch {
     ownedCopy?.delete();
     return 'failed';
-  }
-  if (!isCurrentAuthEpoch(epoch)) {
-    if (ownedCopy !== owned) {
-      owned?.delete();
-    }
-    ownedCopy?.delete();
-    return 'account-changed';
-  }
-  if (!previewable) {
-    ownedCopy?.delete();
-    return 'unavailable';
   }
   try {
     await file.preview({ mimeType: target.mimeType, title });
@@ -263,6 +266,13 @@ async function presentDocumentPreview({
     // path instead of an unhandled rejection.
     ownedCopy?.delete();
     return 'failed';
+  }
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    if (ownedCopy !== owned) {
+      owned?.delete();
+    }
+    ownedCopy?.delete();
+    return 'account-changed';
   }
   // The viewer reads the copy after the handoff returns, so the TTL reap owns
   // it from here; deleting now would truncate that read.

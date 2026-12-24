@@ -4,10 +4,11 @@ import { readNativeConversation } from '@kilocode/cloud-agent-sdk/native-convers
 import { kilo2AssetKey } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { FilePartRenderer } from './file-part-renderer';
 import {
   __resetFilePartCacheForTests,
@@ -200,6 +201,7 @@ function makeFilePart(input: {
 beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
+  setSignOutActive(false);
   __resetFilePartCacheForTests();
   __resetFilePartUrlResolverForTests();
   reactNativeMock.Platform.OS = 'ios';
@@ -227,6 +229,10 @@ beforeEach(() => {
       delete: vi.fn(),
     })
   );
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 async function mount(
@@ -2071,6 +2077,53 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
+  it('drops a data: share and deletes its cache copy while a sign-out is pending', async () => {
+    const write = Promise.withResolvers<undefined>();
+    const deleteSpy = vi.fn();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePendingSignOut(
+      directoryOrUri: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri:
+          typeof directoryOrUri === 'string'
+            ? directoryOrUri
+            : `file:///cache/session-file-parts/${filename}`,
+        exists: true,
+        write: vi.fn(() => write.promise),
+        writeSync: vi.fn(),
+        text: vi.fn().mockResolvedValue('stale body'),
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        copy: vi.fn(() => Promise.resolve()),
+        extension: '.pdf',
+        delete: deleteSpy,
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await act(async () => {
+      setSignOutActive(true);
+      write.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
   it('deletes a materialized data: share copy when the auth epoch changes during sharing', async () => {
     const share = Promise.withResolvers<undefined>();
     shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
@@ -2137,6 +2190,40 @@ describe('FilePartRenderer mounted', () => {
     await press(first(pressableByLabel(renderer.root, 'Preview readme.md')));
     await act(async () => {
       bumpAuthEpoch();
+      download.resolve({
+        uri: 'file:///cache/session-file-parts/part-1-readme.md',
+        delete: () => {
+          deleteSpy();
+        },
+      });
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(findByType(renderer.root, 'ChatMarkdownText')).toHaveLength(0);
+    expect(texts(renderer.root)).not.toContain('stale body');
+    expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('drops a remote text preview and deletes its copy while a sign-out is pending', async () => {
+    const download = Promise.withResolvers<{
+      uri: string;
+      delete: () => void;
+    }>();
+    const deleteSpy = vi.fn();
+    shareRemoteFileMock.downloadRemoteFile.mockReturnValueOnce(download.promise);
+    expoFileSystemMock.fileText.mockResolvedValue('stale body');
+    const url = `${R2_URL}/readme.md`;
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'text/markdown', filename: 'readme.md', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Preview readme.md')));
+    await act(async () => {
+      setSignOutActive(true);
       download.resolve({
         uri: 'file:///cache/session-file-parts/part-1-readme.md',
         delete: () => {

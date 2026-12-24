@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- one suite: the transfer's streaming, deadline, and failure boundaries plus the share naming contract read against one fake disk */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
@@ -185,8 +186,13 @@ function survivingRecords(): FileRecord[] {
 beforeEach(() => {
   vi.clearAllMocks();
   fileSystem.reset();
+  setSignOutActive(false);
   expoSharingMock.isAvailableAsync.mockResolvedValue(true);
   expoSharingMock.shareAsync.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 describe('getSafeCacheFilename', () => {
@@ -241,7 +247,22 @@ describe('shareLocalFile', () => {
     const sharing = shareLocalFile('file:///tmp/a.pdf');
     bumpAuthEpoch();
     available.resolve(true);
-    await sharing;
+    await expect(sharing).resolves.toBe('cancelled');
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(fileSystem.recordFor('file:///tmp/a.pdf').exists).toBe(true);
+  });
+
+  it('does not open the share sheet while a sign-out is pending before the epoch moves', async () => {
+    const available = Promise.withResolvers<boolean>();
+    expoSharingMock.isAvailableAsync.mockReturnValueOnce(available.promise);
+    const record = fileSystem.recordFor('file:///tmp/a.pdf');
+    record.exists = true;
+
+    const sharing = shareLocalFile('file:///tmp/a.pdf');
+    setSignOutActive(true);
+    available.resolve(true);
+    await expect(sharing).resolves.toBe('cancelled');
 
     expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     expect(fileSystem.recordFor('file:///tmp/a.pdf').exists).toBe(true);
@@ -302,7 +323,27 @@ describe('shareMaterializedRemoteFile', () => {
     );
     bumpAuthEpoch();
     share.resolve(undefined);
-    await sharing;
+    await expect(sharing).resolves.toBe('cancelled');
+
+    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('deletes the copy and skips the temp registry while a sign-out is pending during sharing', async () => {
+    const share = Promise.withResolvers<undefined>();
+    const deleted: string[] = [];
+    const sharing = shareMaterializedRemoteFile(
+      {
+        uri: 'file:///cache/org-invoices/a.pdf',
+        delete: () => {
+          deleted.push('file:///cache/org-invoices/a.pdf');
+        },
+      },
+      () => share.promise
+    );
+    setSignOutActive(true);
+    share.resolve(undefined);
+    await expect(sharing).resolves.toBe('cancelled');
 
     expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
     expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
@@ -320,7 +361,7 @@ describe('shareMaterializedRemoteFile', () => {
     });
     bumpAuthEpoch();
     available.resolve(true);
-    await sharing;
+    await expect(sharing).resolves.toBe('cancelled');
 
     expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
@@ -696,13 +737,25 @@ describe('shareRemoteFile', () => {
       return Promise.resolve(okResponse(new Uint8Array([1, 2, 3])));
     });
 
-    await shareRemoteFile(shareInput());
+    await expect(shareRemoteFile(shareInput())).resolves.toBe('cancelled');
 
     expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     const registeredUris = tempFileRegistryMock.registerTempFile.mock.calls.map(
       ([uri]) => uri as string
     );
     expect(registeredUris.some(uri => !uri.includes('.part-'))).toBe(false);
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('deletes the materialized copy without sharing while a sign-out is pending', async () => {
+    expoFetchMock.mockImplementationOnce(() => {
+      setSignOutActive(true);
+      return Promise.resolve(okResponse(new Uint8Array([1, 2, 3])));
+    });
+
+    await expect(shareRemoteFile(shareInput())).resolves.toBe('cancelled');
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     expect(survivingRecords()).toEqual([]);
   });
 

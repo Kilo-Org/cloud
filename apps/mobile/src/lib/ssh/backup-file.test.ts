@@ -1,6 +1,8 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { type File } from 'expo-file-system';
+
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import {
   MAX_SSH_BACKUP_BYTES,
@@ -51,9 +53,14 @@ const backup: SshBackup = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   state.encrypt.mockResolvedValue('age-armored-ciphertext');
   state.decrypt.mockResolvedValue(JSON.stringify(backup));
   state.share.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 it('encrypts the versioned JSON with the module and shares only armored ciphertext under the age filename', async () => {
@@ -74,6 +81,21 @@ it('removes the encrypted cache file when sharing fails', async () => {
   state.share.mockRejectedValueOnce(new Error('share unavailable'));
   await expect(shareSshBackup(backup, 'long-test-passphrase')).rejects.toThrow('share unavailable');
   expect(state.delete).toHaveBeenCalledOnce();
+  expect(state.registerTempFile).not.toHaveBeenCalled();
+});
+
+it('removes the encrypted cache file and skips registration when sharing is cancelled', async () => {
+  state.share.mockResolvedValueOnce('cancelled');
+  await expect(shareSshBackup(backup, 'long-test-passphrase')).resolves.toBe('cancelled');
+  expect(state.delete).toHaveBeenCalledOnce();
+  expect(state.registerTempFile).not.toHaveBeenCalled();
+});
+
+it('stops before writing while a sign-out is pending', async () => {
+  setSignOutActive(true);
+  await expect(shareSshBackup(backup, 'long-test-passphrase')).resolves.toBe('cancelled');
+  expect(state.write).not.toHaveBeenCalled();
+  expect(state.delete).not.toHaveBeenCalled();
   expect(state.registerTempFile).not.toHaveBeenCalled();
 });
 

@@ -3,7 +3,8 @@ import {
   type FeedReaderBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { NO_STORE_HEADERS, bearerChallengeHeader, type VerifySuccess } from '@kilocode/verify';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
+import type { VerifySuccess } from '@kilocode/verify';
 import { classifyBearerFamily } from '@kilocode/verify/bearer-family';
 import type { FeedAuth } from './feed-auth';
 

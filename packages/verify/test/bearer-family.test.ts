@@ -1,7 +1,9 @@
 import {
   BotKeyLookupResultSchema as CanonicalBotKeyLookupResultSchema,
   KeySetAgesSchema as CanonicalKeySetAgesSchema,
+  NO_STORE_HEADERS as canonicalNoStoreHeaders,
   PatLookupResultSchema as CanonicalPatLookupResultSchema,
+  bearerChallengeHeader as canonicalBearerChallengeHeader,
   patRecordScopes as canonicalPatRecordScopes,
 } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, it } from 'vitest';
@@ -9,7 +11,9 @@ import {
   BotKeyLookupResultSchema,
   KeySetAgesSchema,
   MAX_ENCODED_HEADER_LENGTH,
+  NO_STORE_HEADERS,
   PatLookupResultSchema,
+  bearerChallengeHeader,
   classifyBearerFamily,
   decodeBase64UrlJsonSegment,
   isUtsProtectedHeader,
@@ -84,6 +88,18 @@ describe('canonical verification contracts', () => {
     expect(PatLookupResultSchema).toBe(CanonicalPatLookupResultSchema);
     expect(BotKeyLookupResultSchema).toBe(CanonicalBotKeyLookupResultSchema);
     expect(patRecordScopes).toBe(canonicalPatRecordScopes);
+  });
+
+  it('shares the canonical no-store headers and authentication challenge formatter', () => {
+    expect(NO_STORE_HEADERS).toBe(canonicalNoStoreHeaders);
+    expect(bearerChallengeHeader).toBe(canonicalBearerChallengeHeader);
+    const scheme = 'Bearer';
+    expect(bearerChallengeHeader({ resourceMetadataUrl: 'https://example.test/resource' })).toBe(
+      `${scheme} resource_metadata="https://example.test/resource"`
+    );
+    expect(bearerChallengeHeader({ error: 'invalid_token', scope: 'kilo:read' })).toBe(
+      `${scheme} error="invalid_token", scope="kilo:read"`
+    );
   });
 });
 

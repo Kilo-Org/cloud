@@ -4,6 +4,16 @@
  * carries a token value.
  */
 
+import {
+  NO_STORE_HEADERS,
+  bearerChallengeHeader,
+  type BearerChallengeOptions,
+  type FailureError,
+} from '@kilocode/sts-contracts/service-names';
+
+export { NO_STORE_HEADERS, bearerChallengeHeader };
+export type { BearerChallengeOptions, FailureError };
+
 /** Which rule refused the request. */
 export type FailureReason =
   | 'missing_credential'
@@ -66,14 +76,6 @@ export type FailureReason =
   | 'feed_unavailable'
   | 'pat_lookup_unavailable';
 
-export type FailureError =
-  | 'invalid_request'
-  | 'invalid_token'
-  | 'insufficient_scope'
-  | 'org_mismatch'
-  | 'temporarily_unavailable'
-  | 'too_many_requests';
-
 export type FailureBody = { error: FailureError; scope?: string };
 
 export type VerifyFailure = {
@@ -100,35 +102,6 @@ export type Failures = {
   invalidRequest(reason: FailureReason): VerifyFailure;
 };
 
-/** Shared headers of every uncached failure response. */
-export const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
-
-export type BearerChallengeOptions = {
-  error?: FailureError | undefined;
-  scope?: string | undefined;
-  resourceMetadataUrl?: string | null | undefined;
-};
-
-/**
- * Formats an RFC 6750/9728 Bearer challenge: an optional error and scope, then the
- * `resource_metadata` parameter only when the service serves that document.
- */
-export function bearerChallengeHeader({
-  error,
-  scope,
-  resourceMetadataUrl,
-}: BearerChallengeOptions = {}): string {
-  const params: string[] = [];
-  if (error !== undefined) {
-    params.push(`error="${error}"`);
-    if (scope !== undefined) params.push(`scope="${scope}"`);
-  }
-  if (resourceMetadataUrl !== undefined && resourceMetadataUrl !== null) {
-    params.push(`resource_metadata="${resourceMetadataUrl}"`);
-  }
-  return params.length === 0 ? 'Bearer' : `Bearer ${params.join(', ')}`;
-}
-
 export function createFailures(resourceMetadataUrl?: string): Failures {
   const metadata =
     resourceMetadataUrl === undefined ? '' : `, resource_metadata="${resourceMetadataUrl}"`;
@@ -151,10 +124,7 @@ export function createFailures(resourceMetadataUrl?: string): Failures {
       reason,
       headers: {
         ...NO_STORE_HEADERS,
-        'www-authenticate': bearerChallengeHeader({
-          error: 'invalid_token',
-          resourceMetadataUrl,
-        }),
+        'www-authenticate': bearerChallengeHeader({ error: 'invalid_token', resourceMetadataUrl }),
       },
       body: { error: 'invalid_token' },
     }),

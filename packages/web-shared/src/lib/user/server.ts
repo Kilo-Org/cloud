@@ -151,7 +151,7 @@ import {
   type KiloTokenPolicyClaims,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
-import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/verify';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_RESOURCE_METADATA_PATH,
   type KiloApiUtsPolicy,

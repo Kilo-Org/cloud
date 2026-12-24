@@ -1,10 +1,10 @@
 import { z } from 'zod';
 
 /**
- * Canonical audience/scope spellings and UTS verification wire names shared by the STS and UTS
- * contract packages. Leaf: imports only zod, so uts-contracts consumes it via the `service-names`
- * subpath without pulling the rest of the sts-contracts barrel into its program. Registration,
- * grants and receiver checks stay with their owners.
+ * Canonical audience/scope spellings, UTS verification wire names and shared HTTP failure/challenge
+ * contracts used by STS, UTS and the verifier. Leaf: imports only zod, so consumers reach it via
+ * the `service-names` subpath without pulling the rest of the sts-contracts barrel into their
+ * program. Registration, grants and receiver checks stay with their owners.
  */
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 /** A workload name equals the Worker name or the policy file name. */
@@ -27,6 +27,44 @@ export function isAccessTokenType(typ: unknown): typ is string {
   return (
     typeof typ === 'string' && typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
   );
+}
+
+/** Which HTTP error an OAuth-protected resource names in a failure response and challenge. */
+export type FailureError =
+  | 'invalid_request'
+  | 'invalid_token'
+  | 'insufficient_scope'
+  | 'org_mismatch'
+  | 'temporarily_unavailable'
+  | 'too_many_requests';
+
+/** Shared headers of every uncached failure response. */
+export const NO_STORE_HEADERS = { 'cache-control': 'no-store' } as const;
+
+export type BearerChallengeOptions = {
+  error?: FailureError | undefined;
+  scope?: string | undefined;
+  resourceMetadataUrl?: string | null | undefined;
+};
+
+/**
+ * Formats an HTTP authentication challenge per RFC 6750 and RFC 9728: an optional error and
+ * scope, then the `resource_metadata` parameter only when the service serves that document.
+ */
+export function bearerChallengeHeader({
+  error,
+  scope,
+  resourceMetadataUrl,
+}: BearerChallengeOptions = {}): string {
+  const params: string[] = [];
+  if (error !== undefined) {
+    params.push(`error="${error}"`);
+    if (scope !== undefined) params.push(`scope="${scope}"`);
+  }
+  if (resourceMetadataUrl !== undefined && resourceMetadataUrl !== null) {
+    params.push(`resource_metadata="${resourceMetadataUrl}"`);
+  }
+  return params.length === 0 ? 'Bearer' : ['Bearer', params.join(', ')].join(' ');
 }
 
 /** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */
@@ -268,7 +306,10 @@ export const PatRecordSchema = z
 export type PatRecord = z.infer<typeof PatRecordSchema>;
 
 /** Effective scopes of a PAT record, returning a fresh copy so cached entries cannot be mutated. */
-export function patRecordScopes(record: Pick<PatRecord, 'scope' | 'scopes'>): readonly string[] {
+export function patRecordScopes(record: {
+  readonly scope: string;
+  readonly scopes?: readonly string[] | undefined;
+}): readonly string[] {
   return record.scopes === undefined ? [record.scope] : [...record.scopes];
 }
 

@@ -419,11 +419,18 @@ export type FeedReaderBinding = {
   ): Promise<unknown>;
 };
 
+type JwksSourcePortAnswer = Omit<Awaited<ReturnType<JwksSource>>, 'age' | 'oldestAge'> & {
+  age: number;
+  oldestAge: number;
+};
+
 /**
- * `@kilocode/verify`'s `JwksSource`, shared from `@kilocode/sts-contracts/service-names` so
- * producer and verifier contracts cannot drift. Any rejection is a failed fetch.
+ * `@kilocode/verify`'s `JwksSource` for a UTS set, shared from
+ * `@kilocode/sts-contracts/service-names` so producer and verifier contracts cannot drift. The
+ * shared contract allows null ages only for an STS set; this UTS source always answers both. Any
+ * rejection is a failed fetch.
  */
-export type JwksSourcePort = JwksSource;
+export type JwksSourcePort = (signal: AbortSignal) => Promise<JwksSourcePortAnswer>;
 
 /**
  * `@kilocode/verify`'s `RevocationFeedSource`, shared from `@kilocode/sts-contracts/service-names`.

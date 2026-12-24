@@ -1,10 +1,12 @@
 import {
   createWorkerBrokerProof,
-  createWorkerSecretReader,
   readLegacyBinding,
+  SecretUnavailableError,
   secretsSource as sharedSecretsSource,
+  workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
+  type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
@@ -29,6 +31,14 @@ const BINDINGS = {
 export type SecurityAutoAnalysisSecretName = keyof typeof BINDINGS;
 
 type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
+
+/**
+ * Production callback credentials share one `/shared` row with `web` and the Code Review Worker.
+ * The canonical row is preferred; the legacy name is read only as a rollout fallback.
+ */
+const CANONICAL_STS_NAMES: Partial<Record<SecurityAutoAnalysisSecretName, string>> = {
+  CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+};
 
 /**
  * `ENVIRONMENT` fixes where every read goes. `production` reads the bundle over the `STS` service
@@ -59,16 +69,27 @@ export function secretsSource(
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export const readSecurityAutoAnalysisSecret = createWorkerSecretReader<
-  SecurityAutoAnalysisSecretsEnv,
-  SecurityAutoAnalysisSecretName
->({
-  source: secretsSource,
-  unsupportedSourceMessage: 'ENVIRONMENT must be "production" or "development"',
-  bindingName: name => BINDINGS[name],
-  brokerProof: stsBrokerProof,
-  missingStsBindingMessage: 'production requires the STS service binding',
-});
+export async function readSecurityAutoAnalysisSecret(
+  env: SecurityAutoAnalysisSecretsEnv,
+  name: SecurityAutoAnalysisSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  const source = secretsSource(env);
+  if (source === undefined) throw new Error('ENVIRONMENT must be "production" or "development"');
+  if (source === 'secrets-store') return readLegacyBinding(env, BINDINGS[name]);
+  if (env.STS === undefined) throw new Error('production requires the STS service binding');
+  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+  const canonical = CANONICAL_STS_NAMES[name];
+  if (canonical === undefined) return secrets.get(name, ctx);
+  const { values, missing } = await secrets.getMany([canonical, name], ctx);
+  const canonicalValue = values[canonical];
+  if (canonicalValue !== undefined) return canonicalValue;
+  const legacyValue = values[name];
+  if (legacyValue !== undefined) return legacyValue;
+  throw new SecretUnavailableError(missing.has(name) ? 'missing' : 'not_granted', {
+    secretName: name,
+  });
+}
 
 /**
  * The legacy shared secret the development Web push presents. Production pins the lifecycle push

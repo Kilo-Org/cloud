@@ -2203,11 +2203,19 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('development', 'o11y')).toBeNull();
     expect(policyIndex.get('development', 'audit-relay')).toBeNull();
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The two runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
-    expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual([
+    // The runtime reads of each callback consumer, production only: both grant the canonical
+    // shared callback row alongside the rollout fallback.
+    const callbackSecrets = [
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
-    ]);
+      'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+    ];
+    expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual(
+      callbackSecrets
+    );
+    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual(
+      callbackSecrets
+    );
     expect(policyIndex.get('development', 'cloudflare-webhook-agent-ingest')).toBeNull();
     expect(policyIndex.get('production', 'not-a-workload')).toBeNull();
   });

@@ -7,6 +7,7 @@ import { clearSessionAutoApprove } from '@/components/agents/session-auto-approv
 import { clearUserSessionTitles } from '@/components/agents/session-detail-rename-state';
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
 import { clearSessionPreviewStore } from '@/components/agents/session-preview-state';
+import { clearToolRunRowCache } from '@/components/agents/session-tool-run';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
@@ -170,8 +171,8 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * Clear the session-scoped local state that must not leak across an account
  * boundary: delivered OS notifications and in-memory needs-input presentation
  * tracking, trusted hosts, trusted image hosts, confirmed markdown images, media
- * caches, typed profile form drafts, per-session auto-approve and goal-disclosure
- * flags, the remote MCP
+ * caches and condensed tool-run rows, typed profile form drafts, per-session
+ * auto-approve and goal-disclosure flags, the remote MCP
  * connection and the stored servers behind it, the app-settings-tools group
  * switch, the debounced repository-selection send state, the browsable
  * artifact mirror, app-owned temp copies, the stored PR recents and viewed files,
@@ -212,6 +213,9 @@ export async function clearSessionScopedState(): Promise<void> {
     clearMarkdownImageConfirmMemory,
     clearToolCardImageCache,
     clearFilePartCache,
+    // Condensed tool-run rows project the previous account's tool parts, so the
+    // boundary drops them with the other session-scoped memory.
+    clearToolRunRowCache,
     clearClipboardImages,
     // Profile form drafts hold what someone typed, including a secret value, in
     // this process's memory, so the account boundary drops them with the other

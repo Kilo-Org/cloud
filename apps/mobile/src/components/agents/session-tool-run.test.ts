@@ -318,6 +318,24 @@ describe('buildToolRunRows cache', () => {
     expect(updated[3]?.label).toBe('d.ts');
   });
 
+  it('keys the cache by part identity, not by part id', () => {
+    const first = makeToolPart('t1', 'read', { filePath: '/repo/old.ts' });
+    const second = makeToolPart('t1', 'read', { filePath: '/repo/new.ts' });
+
+    const firstRows = buildToolRunRows([first], 'en');
+    expect(firstRows[0]?.label).toBe('old.ts');
+
+    getToolDisplayCalls.count = 0;
+    const secondRows = buildToolRunRows([second], 'en');
+    expect(getToolDisplayCalls.count).toBe(1);
+    expect(secondRows[0]?.label).toBe('new.ts');
+
+    getToolDisplayCalls.count = 0;
+    const again = buildToolRunRows([first], 'en');
+    expect(getToolDisplayCalls.count).toBe(0);
+    expect(again[0]).toBe(firstRows[0]);
+  });
+
   it('invalidates cached rows when the language changes', () => {
     const parts = [
       makeToolPart('t1', 'read', { filePath: '/repo/app.ts' }),

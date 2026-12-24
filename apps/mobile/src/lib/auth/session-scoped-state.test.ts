@@ -264,6 +264,7 @@ const mocks = vi.hoisted(() => ({
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
   clearToolCardImageCache: vi.fn(),
+  clearToolRunRowCache: vi.fn(),
   clearRemoteMcpServers: vi.fn(),
   waitForRemoteMcpServersClear: vi.fn<() => Promise<void>>(),
   clearSettingsToolsEnabled: vi.fn(),
@@ -306,6 +307,12 @@ vi.mock('@/components/agents/session-auto-approve', () => ({
 // observed through this spy, and the store's own suite pins what it clears.
 vi.mock('@/components/agents/session-detail-rename-state', () => ({
   clearUserSessionTitles: mocks.clearUserSessionTitles,
+}));
+// Condensed tool-run rows live in a module-level cache beside the agent
+// components; the boundary's call is observed through this spy, and the
+// projection suite pins what the clear drops.
+vi.mock('@/components/agents/session-tool-run', () => ({
+  clearToolRunRowCache: mocks.clearToolRunRowCache,
 }));
 // Partial on purpose: the mirror's manifest reads `extensionForMime` from this
 // module, and `clearArtifactMirror` never calls it.
@@ -379,6 +386,7 @@ const SESSION_MEMBERS = [
   mocks.clearMarkdownImageConfirmMemory,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
+  mocks.clearToolRunRowCache,
   mocks.clearClipboardImages,
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,

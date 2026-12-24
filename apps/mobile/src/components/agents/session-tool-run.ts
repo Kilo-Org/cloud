@@ -99,12 +99,16 @@ type ToolRunRowCacheEntry = {
 };
 
 // Parts are immutable snapshots, so a settled part's projected row is reusable
-// until the language changes or the entry expires. The map is bounded and
-// evicts the least recently used entry when full; recency is tracked with a
-// plain counter instead of reordering the map on every hit.
+// until the language changes or the entry expires. Part identity is mapped to an
+// opaque id held in a WeakMap so the bounded cache never keeps a whole `ToolPart`
+// (its input, output, and metadata) alive through its map keys. The map is
+// bounded and evicts the least recently used entry when full; recency is tracked
+// with a plain counter instead of reordering the map on every hit.
 let toolRunRowCacheLanguage: string | undefined = undefined;
 let toolRunRowClock = 0;
-const toolRunRowCache = new Map<ToolPart, ToolRunRowCacheEntry>();
+let nextToolRunRowKey = 1;
+const toolRunRowKeys = new WeakMap<ToolPart, number>();
+const toolRunRowCache = new Map<number, ToolRunRowCacheEntry>();
 
 /** Drops every cached condensed-run row, e.g. after a locale or catalog change. */
 export function clearToolRunRowCache(): void {
@@ -112,17 +116,42 @@ export function clearToolRunRowCache(): void {
   toolRunRowCacheLanguage = undefined;
 }
 
+function toolRunRowKeyFor(part: ToolPart): number {
+  const held = toolRunRowKeys.get(part);
+  if (held !== undefined) {
+    return held;
+  }
+  const key = nextToolRunRowKey;
+  nextToolRunRowKey += 1;
+  toolRunRowKeys.set(part, key);
+  return key;
+}
+
 function evictLeastRecentlyUsedToolRunRow(): void {
-  let oldestPart: ToolPart | undefined = undefined;
+  let oldestKey: number | undefined = undefined;
   let oldestUsed = Infinity;
-  for (const [part, entry] of toolRunRowCache) {
+  for (const [key, entry] of toolRunRowCache) {
     if (entry.lastUsed < oldestUsed) {
       oldestUsed = entry.lastUsed;
-      oldestPart = part;
+      oldestKey = key;
     }
   }
-  if (oldestPart !== undefined) {
-    toolRunRowCache.delete(oldestPart);
+  if (oldestKey !== undefined) {
+    toolRunRowCache.delete(oldestKey);
+  }
+}
+
+function setBoundedToolRunRow(key: number, entry: ToolRunRowCacheEntry, now: number): void {
+  // Prune rows whose TTL elapsed even if they are never looked up again, so
+  // expired snapshots do not stay resident until the LRU bound turns over.
+  for (const [existingKey, existing] of toolRunRowCache) {
+    if (existing.expiresAt <= now) {
+      toolRunRowCache.delete(existingKey);
+    }
+  }
+  toolRunRowCache.set(key, entry);
+  while (toolRunRowCache.size > TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
+    evictLeastRecentlyUsedToolRunRow();
   }
 }
 
@@ -143,13 +172,14 @@ export function buildToolRunRows(
   }
   return parts.map(part => {
     const usedAt = (toolRunRowClock += 1);
-    const entry = toolRunRowCache.get(part);
+    const key = toolRunRowKeyFor(part);
+    const entry = toolRunRowCache.get(key);
     if (entry !== undefined) {
       if (entry.expiresAt > now) {
         entry.lastUsed = usedAt;
         return entry.row;
       }
-      toolRunRowCache.delete(part);
+      toolRunRowCache.delete(key);
     }
     const display = getToolDisplay(part);
     const row: ToolRunRow = {
@@ -161,14 +191,15 @@ export function buildToolRunRows(
     if (display.badge !== undefined) {
       row.badge = display.badge;
     }
-    toolRunRowCache.set(part, {
-      row,
-      expiresAt: now + TOOL_RUN_ROW_CACHE_TTL_MS,
-      lastUsed: usedAt,
-    });
-    while (toolRunRowCache.size > TOOL_RUN_ROW_CACHE_MAX_ENTRIES) {
-      evictLeastRecentlyUsedToolRunRow();
-    }
+    setBoundedToolRunRow(
+      key,
+      {
+        row,
+        expiresAt: now + TOOL_RUN_ROW_CACHE_TTL_MS,
+        lastUsed: usedAt,
+      },
+      now
+    );
     return row;
   });
 }

@@ -55,8 +55,6 @@ import {
 
 registerSandboxControlV2CredentialsCleanup();
 
-
-
 describe('shared admission persistence', () => {
   it('renews expired capability material through the real DO and preserves its alias', async () => {
     const provider = createFakeProvider();
@@ -1267,5 +1265,4 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect((await wrapper.next())?.type).toBe('session.prompt');
     expect(issueMcpGrant).toHaveBeenCalledTimes(atPrepare + 1);
   });
-
 });

@@ -10,7 +10,6 @@ import {
   RETIRED_VERCEL_BILLING_SCHEDULE_KEY,
   SANDBOX_ID,
   TIMERS,
-  alarmAt,
   awaitLaunch,
   awaitStarting,
   connectAndHello,
@@ -1303,4 +1302,3 @@ describe('SandboxControlV2 pending alarm', () => {
     expect(outcome.kind).toBe('stopping');
   }, 20_000);
 });
-

@@ -33,7 +33,6 @@ import {
   rearm,
   registerSandboxControlV2Cleanup,
   releaseGate,
-  reset,
   resolveSecret,
   runAlarm,
   runInDurableObject,
@@ -1326,5 +1325,4 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect((await readState(stub)).connectionId).toBe(before.connectionId);
     expect(provider.stopCalls).toEqual([]);
   });
-
 });

@@ -409,5 +409,4 @@ describe('SandboxSessionV2 queued transport recovery', () => {
       }
     }
   );
-
 });

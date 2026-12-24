@@ -393,7 +393,7 @@ async function countAllocationWrites(
 ): Promise<number> {
   let writes = 0;
   const restore = await runInDurableObject(stub, (_instance, state) => {
-    const exec = state.storage.sql.exec;
+    const exec = state.storage.sql.exec.bind(state.storage.sql);
     state.storage.sql.exec = ((query: string, ...bindings: unknown[]) => {
       if (/^\s*(insert into|update) "allocation"/i.test(query)) writes += 1;
       return exec.call(state.storage.sql, query, ...bindings);
@@ -562,5 +562,3 @@ export function registerSandboxControlV2Cleanup(): void {
     await reset();
   });
 }
-
-

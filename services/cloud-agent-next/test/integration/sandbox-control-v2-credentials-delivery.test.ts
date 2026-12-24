@@ -6,7 +6,6 @@ import {
   OUTBOUND_CONTAINER_ID,
   SESSION,
   SESSION_NEXT,
-  SandboxControlV2,
   USER_SECRET,
   WORKTREE_CREDENTIAL_CONTAINMENT,
   allocationTable,
@@ -21,7 +20,6 @@ import {
   failedAttemptId,
   fakeOutboundContainerId,
   installGrantBroker,
-  logger,
   prepareInput,
   prepareWarmRoute,
   readRouteRow,
@@ -34,6 +32,7 @@ import {
 import type {
   ControlPlanePrepareInput,
   FakeProvider,
+  SandboxControlV2,
 } from './helpers/sandbox-control-v2-credentials-test-support.js';
 
 registerSandboxControlV2CredentialsCleanup();

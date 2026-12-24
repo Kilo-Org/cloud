@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FakeSandboxPeer,
   alarmAt,
   bounded,
   expectStatusCheck,
@@ -147,40 +146,6 @@ describe('SandboxSessionV2 queued transport recovery', () => {
       abort.resolve('sent');
     }
   }, 10_000);
-
-  it.each(['status', 'prepare'] as const)(
-    'bounds hung %s in a recovery pass and arms the next pass of the same window',
-    async operation => {
-      const { stub, peer } = await setup();
-      peer.prepareError = new Error('unreachable');
-      await stub.send(prompt('m1'));
-      const pending = held<ReturnType<FakeSandboxPeer['view']>>();
-      if (operation === 'status') {
-        peer.status = async input => ({
-          sessionId: input.sessionId,
-          view: await pending.promise,
-          workspacePreparing: false,
-          workspaceStopEpoch: 0,
-          workspaceStopAt: 0,
-        });
-      } else {
-        peer.prepareView = { state: 'unknown' };
-        peer.prepare = async () => pending.promise;
-      }
-      try {
-        const before = Date.now();
-        const due = await bounded(recover(stub, peer));
-        const next = await storedRecovery(stub);
-        expect(next?.since).toBe(due.since);
-        expect(next?.dueAt).toBeGreaterThanOrEqual(before + 30_000);
-        expect(next?.dueAt).toBeLessThanOrEqual(Date.now() + 30_000);
-        expect((await rows(stub))[0]?.state).toBe('queued');
-        expect(await alarmAt(stub)).toBe(next?.dueAt);
-      } finally {
-        pending.resolve(peer.view('preparing'));
-      }
-    }
-  );
 
   it('shares one 2 s recovery budget across passive status and delivery', async () => {
     const { stub, peer } = await setup();

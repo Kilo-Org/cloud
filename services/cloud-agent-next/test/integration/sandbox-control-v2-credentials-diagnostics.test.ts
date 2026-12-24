@@ -13,7 +13,6 @@ import {
   SESSION,
   SESSION_NEXT,
   SUPER_SECRET_TOKEN,
-  SandboxControlV2,
   TIMERS,
   USER_SECRET,
   captureRouteFailed,
@@ -23,7 +22,6 @@ import {
   createGrantBroker,
   credentialsSource,
   drizzle,
-  env,
   failedAttemptId,
   installGrantBroker,
   logger,
@@ -53,6 +51,7 @@ import type {
   GrantBrokerService,
   GrantDiagnosticSnapshot,
   RouteContext,
+  SandboxControlV2,
 } from './helpers/sandbox-control-v2-credentials-test-support.js';
 
 registerSandboxControlV2CredentialsCleanup();
@@ -1230,5 +1229,4 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
       )
     ).toBe(true);
   });
-
 });

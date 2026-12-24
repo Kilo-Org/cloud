@@ -22,7 +22,10 @@ import {
   allocation as allocationTable,
   scopeGrants,
 } from '../../../src/control-plane/sandbox/sqlite-schema.js';
-import { readScopeGrant, listScopeGrants } from '../../../src/control-plane/sandbox/scope-grants.js';
+import {
+  readScopeGrant,
+  listScopeGrants,
+} from '../../../src/control-plane/sandbox/scope-grants.js';
 import { deleteRoute } from '../../../src/control-plane/sandbox/routes.js';
 import { createControlPlaneCredential } from '../../../src/sandbox-control/managed-credential.js';
 import {
@@ -311,7 +314,10 @@ async function prepareWarmRoute(
   allocationId: string;
 }> {
   const view = await stub.prepare(input);
-  expect(view).toMatchObject({ state: 'preparing', attemptId: expect.any(String) });
+  expect(view).toMatchObject({
+    state: 'preparing',
+    attemptId: expect.any(String) as unknown,
+  });
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
   const launchEnv = provider.launchEnvs[0];
   if (!launchEnv) throw new Error('provider.launch was not called');
@@ -340,7 +346,7 @@ async function prepareWarmRoute(
   await waitFor(async () => {
     expect(await stub.status({ sessionId: input.spec.sessionId })).toMatchObject({
       sessionId: input.spec.sessionId,
-      view: { state: 'ready', attemptId: expect.any(String) },
+      view: { state: 'ready', attemptId: expect.any(String) as unknown },
     });
   });
   return { wrapper, prepareFrame, credential, allocationId };
@@ -679,5 +685,3 @@ export type {
   SandboxControlNamespace,
   StopResult,
 };
-
-

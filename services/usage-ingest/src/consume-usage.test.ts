@@ -9,9 +9,11 @@ import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 import type * as WriterAuth from './writer-auth';
 
+type CredentialTestResult = WriterAuth.WriterCredential | undefined;
 const credentialTest = vi.hoisted(() => ({
   calls: 0,
   onCall: undefined as ((call: number) => Promise<void> | void) | undefined,
+  resultForCall: undefined as ((call: number) => CredentialTestResult) | undefined,
 }));
 
 vi.mock('./writer-auth', async importOriginal => {
@@ -24,7 +26,7 @@ vi.mock('./writer-auth', async importOriginal => {
         const call = ++credentialTest.calls;
         const credential = await read();
         await credentialTest.onCall?.(call);
-        return credential;
+        return credentialTest.resultForCall?.(call) ?? credential;
       };
     },
   };
@@ -58,6 +60,7 @@ function acknowledgement(status = 'recorded', usageId = usage.core.id) {
 function setup() {
   credentialTest.calls = 0;
   credentialTest.onCall = undefined;
+  credentialTest.resultForCall = undefined;
   const fetch = vi.fn<typeof globalThis.fetch>();
   vi.stubGlobal('fetch', fetch);
   vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -73,6 +76,7 @@ function setup() {
 }
 afterEach(() => {
   credentialTest.onCall = undefined;
+  credentialTest.resultForCall = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -1470,6 +1474,194 @@ describe('tagged Enkrypt usage messages', () => {
     expect(outcomes(processingLogs)[0]).not.toHaveProperty('invocation_failure');
   });
 
+  const batchRecords = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      ...enkryptRecord,
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      microdollarUsageId: `00000000-0000-4000-9000-${String(index).padStart(12, '0')}`,
+    }));
+  const batchMessage = (records: (typeof enkryptRecord)[]) => ({
+    kind: 'enkrypt_usage_batch',
+    v: 1,
+    record: { records },
+  });
+
+  it('stops a 32-record fallback at the launch budget and redelivers idempotently', async () => {
+    const { fetch, processingLogs } = setup();
+    const records = batchRecords(32);
+    const written = new Set<string>();
+    let now = 0;
+    let stepMs = 160_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      now += stepMs;
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      const duplicate = written.has(body.id ?? '');
+      written.add(body.id ?? '');
+      return Response.json({ status: duplicate ? 'duplicate' : 'recorded', usageId: body.id });
+    });
+    const first = message(batchMessage(records));
+    await worker.queue(batch([first]), env);
+
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(written.size).toBe(4);
+    expect(first.ack).not.toHaveBeenCalled();
+    expect(first.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({ reason: 'invocation_budget', queue_action: 'retry' }),
+    ]);
+
+    now = 0;
+    stepMs = 0;
+    const redelivery = message(batchMessage(records));
+    await worker.queue(batch([redelivery]), env);
+    expect(written.size).toBe(32);
+    expect(fetch).toHaveBeenCalledTimes(5 + 33);
+    expect(redelivery.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(redelivery.retry).not.toHaveBeenCalled();
+  });
+
+  it('stops a fallback single write when the slow credential read exhausts the launch budget', async () => {
+    const { fetch, processingLogs } = setup();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    credentialTest.onCall = call => {
+      if (call === 2) now = 700_000;
+    };
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      throw new Error('unexpected fallback single write');
+    });
+    const msg = message(batchMessage([enkryptRecord, batchRecords(2)[1]]));
+    await worker.queue(batch([msg]), env);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({ reason: 'invocation_budget', queue_action: 'retry' }),
+    ]);
+  });
+
+  it('refreshes the writer credential before each fallback single write', async () => {
+    const { fetch } = setup();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    credentialTest.resultForCall = call => ({ serviceToken: `synthetic.refreshed.token.${call}` });
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown; id?: string };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      now += 120_000;
+      return Response.json({ status: 'recorded', usageId: body.id });
+    });
+    const records = batchRecords(3);
+    const msg = message(batchMessage(records));
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(credentialTest.calls).toBe(4);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(
+      fetch.mock.calls.map(
+        ([, init]) => (init?.headers as Record<string, string> | undefined)?.authorization
+      )
+    ).toEqual([
+      'Bearer synthetic.refreshed.token.1',
+      'Bearer synthetic.refreshed.token.2',
+      'Bearer synthetic.refreshed.token.3',
+      'Bearer synthetic.refreshed.token.4',
+    ]);
+  });
+
+  it('stops fallback writes and preserves an earlier overload failure when renewal fails', async () => {
+    const { fetch, processingLogs } = setup();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    credentialTest.resultForCall = call =>
+      call === 2 ? { unavailable: 'writer_token_unavailable' } : undefined;
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      throw new Error('unexpected fallback single write');
+    });
+    const msg = message(batchMessage(batchRecords(2)));
+    await worker.queue(batch([msg]), env);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({ reason: 'writer_token_unavailable', queue_action: 'retry' }),
+    ]);
+
+    credentialTest.resultForCall = undefined;
+    credentialTest.calls = 0;
+    let singleCalls = 0;
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown };
+      if (body.records !== undefined) return new Response(null, { status: 400 });
+      singleCalls += 1;
+      now = 700_000;
+      return new Response(null, { status: 503 });
+    });
+    const overloaded = message(
+      batchMessage(
+        batchRecords(2).map((record, index) => ({
+          ...record,
+          id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+        }))
+      )
+    );
+    await expect(worker.queue(batch([overloaded]), env)).rejects.toThrow(
+      'Usage writer overloaded (HTTP 429/503)'
+    );
+    expect(singleCalls).toBe(1);
+    expect(overloaded.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(outcomes(processingLogs).at(-1)).toMatchObject({
+      reason: 'http_error',
+      writer_status: 503,
+      invocation_failure: 'writer_overloaded',
+    });
+  });
+
+  it('short-circuits fallback singles when a peer slot marks the batch overloaded', async () => {
+    const { fetch, processingLogs } = setup();
+    const overloaded = Promise.withResolvers<void>();
+    fetch.mockImplementation(async (_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a JSON request body');
+      const body = JSON.parse(init.body) as { records?: unknown };
+      if (body.records !== undefined) {
+        await overloaded.promise;
+        return new Response(null, { status: 400 });
+      }
+      if ('core' in body) return new Response(null, { status: 503 });
+      throw new Error('unexpected fallback single write');
+    });
+    const batchMsg = message(batchMessage([enkryptRecord]));
+    const llmMsg = message();
+    llmMsg.retry = vi.fn(() => {
+      overloaded.resolve();
+    });
+    await expect(worker.queue(batch([batchMsg, llmMsg]), env)).rejects.toThrow(
+      'Usage writer overloaded (HTTP 429/503)'
+    );
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(batchMsg.ack).not.toHaveBeenCalled();
+    expect(batchMsg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+    expect(
+      outcomes(processingLogs).find(
+        log => log.usage_kind === 'enkrypt_usage_batch' && log.queue_action === 'retry'
+      )
+    ).toMatchObject({ reason: 'batch_overloaded' });
+  });
   it('conservatively retries a batch whose response does not echo every record id', async () => {
     const { fetch, processingLogs } = setup();
     fetch.mockResolvedValue(

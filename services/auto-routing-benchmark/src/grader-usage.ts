@@ -5,6 +5,7 @@ import {
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import { buildDefaultedLlmUsageRecord } from '@kilocode/worker-utils/llm-usage-record';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
 import type { LlmUsageWriteOutcome } from '@kilocode/worker-utils/usage-writer-client';
 import { writeWebInternalLlmUsage } from '@kilocode/worker-utils/web-internal-llm-usage';
 import {
@@ -15,7 +16,11 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 export const GRADER_USAGE_MODEL = AUTO_ROUTING_GRADER_MODEL;
-/** Bills judged grading to the paying owner (ADR 0005 invariant 6), keyed by graded case. */
+/**
+ * Bills judged grading to the paying owner (ADR 0005 invariant 6), keyed by graded case and grading
+ * time. The id embeds `createdAt`, so an id never recurs with another timestamp: resend a built
+ * record unchanged, and build a new one only for a new grading.
+ */
 export async function buildGraderUsage(
   billing: ClientEvalBilling,
   gradedCase: readonly (string | number | null)[],
@@ -23,7 +28,7 @@ export async function buildGraderUsage(
   createdAt: string
 ): Promise<UsageRecordRequest> {
   const hash = await sha256Hex(JSON.stringify([GRADER_USAGE_MODEL, ...gradedCase]));
-  const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-${((parseInt(hash[16] ?? '0', 16) & 3) | 8).toString(16)}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  const id = deterministicUuidV7(Date.parse(createdAt), hash);
   return buildDefaultedLlmUsageRecord({
     id,
     createdAt,

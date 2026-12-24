@@ -6,12 +6,16 @@
  */
 
 export {
+  BotKeyLookupResultSchema,
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  KeySetAgesSchema,
+  PatLookupResultSchema,
   orgMembershipRevocationKey,
   parseIncompleteSignersHeader,
+  patRecordScopes,
   signerOfTokenKid,
   UTS_FEED_KID_PREFIX,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -20,4 +24,12 @@ export {
   UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PATTERN,
   UTS_TOKEN_KID_PREFIX,
+  type BotKeyLookupResult,
+  type JwksSource,
+  type KeySetAges,
+  type PatLookupResult,
+  type RevocationFeedHeadAnswer,
+  type RevocationFeedSource,
+  type UtsBootstrapAnswer,
+  type UtsBootstrapSource,
 } from './service-names';

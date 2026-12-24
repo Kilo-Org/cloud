@@ -16,6 +16,19 @@ export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-crede
 export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
+/** Keep signing EdDSA until all readers accept both algorithms. */
+export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
+export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const;
+/** JWS `typ` of every access token (RFC 9068 section 2.1). */
+export const ACCESS_TOKEN_TYPE = 'at+jwt';
+
+/** RFC 9068 section 4: `at+jwt` or `application/at+jwt`, compared case-insensitively. */
+export function isAccessTokenType(typ: unknown): typ is string {
+  return (
+    typeof typ === 'string' && typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
+  );
+}
+
 /** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */
 export const MlDsa87PublicJwkSchema = z.strictObject({
   kty: z.literal('AKP'),
@@ -120,6 +133,61 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+/**
+ * The two ages of a UTS key set in whole seconds, measured when it was answered: `newest` since
+ * its newest signer keys were read, `oldest` since its oldest ones were read, `0 <= newest <=
+ * oldest`. Strict: older and newer readers agree on the same wire shape.
+ */
+export const KeySetAgesSchema = z
+  .strictObject({
+    newest: z.number().int().nonnegative(),
+    oldest: z.number().int().nonnegative(),
+  })
+  .refine(ages => ages.newest <= ages.oldest, 'newest age above oldest age');
+export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
+
+/** Fetches an issuer's key set: the parsed JSON body and the response's ages in whole seconds. */
+export type JwksSource = (signal: AbortSignal) => Promise<{
+  body: unknown;
+  age: number | null;
+  oldestAge: number | null;
+  /**
+   * When the set's oldest keys were read, in epoch seconds (`Kilo-Key-Set-Oldest-Read-At`).
+   * Absent or null from a source that cannot name it.
+   */
+  oldestReadAtSeconds?: number | null;
+  /**
+   * The signers whose keys this set carries no fresh answer for. Absent or null from a source
+   * that cannot name them.
+   */
+  incompleteSigners?: readonly number[] | null;
+}>;
+
+/** One `RevocationFeedSource.head` answer: the compact JWS head alone, or with its list. */
+export type RevocationFeedHeadAnswer = string | { head: string; list?: Uint8Array<ArrayBuffer> };
+
+/** The UTS revocation feed source shared by the feed worker, its bindings and verifiers. */
+export type RevocationFeedSource = {
+  head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswer>;
+  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+  lists(
+    listHashes: readonly string[],
+    signal: AbortSignal
+  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
+};
+
+/** One UTS bootstrap answer: the key set with its ages, a signed head and its list. */
+export type UtsBootstrapAnswer = {
+  jwks: unknown;
+  keyAges: KeySetAges;
+  head: string;
+  list: Uint8Array<ArrayBuffer>;
+  incompleteSigners?: readonly number[] | null;
+};
+
+/** The UTS bootstrap endpoint; any rejection is a failed call. */
+export type UtsBootstrapSource = (signal: AbortSignal) => Promise<UtsBootstrapAnswer>;
+
 const ORG_MEMBERSHIP_REVOCATION_PREFIX = 'uts_org_member\u001f';
 const ORG_MEMBERSHIP_REVOCATION_HASH_PREFIX = 'uts_org_member_sha256\u001f';
 const ORG_MEMBERSHIP_REVOCATION_MAX_LENGTH = 255;
@@ -198,6 +266,38 @@ export const PatRecordSchema = z
     { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
   );
 export type PatRecord = z.infer<typeof PatRecordSchema>;
+
+/** Effective scopes of a PAT record, returning a fresh copy so cached entries cannot be mutated. */
+export function patRecordScopes(record: Pick<PatRecord, 'scope' | 'scopes'>): readonly string[] {
+  return record.scopes === undefined ? [record.scope] : [...record.scopes];
+}
+
+const CredentialLookupRateLimitedSchema = z.strictObject({
+  status: z.literal('rate_limited'),
+  retryAfterSeconds: z.number().int().positive(),
+});
+const CredentialLookupUnavailableSchema = z.strictObject({
+  status: z.literal('unavailable'),
+  retryAfterSeconds: z.number().int().positive(),
+});
+
+/** A UTS hash lookup answer for a PAT. */
+export const PatLookupResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('found'), record: PatRecordSchema }),
+  z.strictObject({ status: z.literal('not_found') }),
+  CredentialLookupRateLimitedSchema,
+  CredentialLookupUnavailableSchema,
+]);
+export type PatLookupResult = z.infer<typeof PatLookupResultSchema>;
+
+/** A UTS hash lookup answer for an org bot key. */
+export const BotKeyLookupResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('found'), record: BotKeyRecordSchema }),
+  z.strictObject({ status: z.literal('not_found') }),
+  CredentialLookupRateLimitedSchema,
+  CredentialLookupUnavailableSchema,
+]);
+export type BotKeyLookupResult = z.infer<typeof BotKeyLookupResultSchema>;
 
 export function stsScope<A extends string, S extends string>(
   audience: A,

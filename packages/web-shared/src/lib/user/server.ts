@@ -151,6 +151,7 @@ import {
   type KiloTokenPolicyClaims,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/verify';
 import {
   KILO_API_RESOURCE_METADATA_PATH,
   type KiloApiUtsPolicy,
@@ -437,7 +438,7 @@ async function resolveUtsBrowserSession(
     return null;
   }
   const utsRefusal = (auth: BrowserAuthFailure): BrowserAuthFailure => {
-    auth.authFailedResponse.headers.set('cache-control', 'no-store');
+    auth.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     return { ...auth, utsBrowserRefusal: true };
   };
   const ended = (retirement: 'none' | 'pending') =>
@@ -1965,7 +1966,7 @@ function bearerGateRefusal(
     user: null,
     authFailedResponse: NextResponse.json(
       { ...failureResult(body.error), ...(body.scope !== undefined && { scope: body.scope }) },
-      { status, headers: { ...headers, 'cache-control': 'no-store' } }
+      { status, headers: { ...headers, ...NO_STORE_HEADERS } }
     ),
     credentialsRejected: true,
     authorizationRefused: false,
@@ -1973,18 +1974,24 @@ function bearerGateRefusal(
   };
 }
 
-function resourceMetadataParameter(resource: string): string {
-  return `resource_metadata="${resource}${KILO_API_RESOURCE_METADATA_PATH}"`;
+function resourceMetadataUrl(resource: string | null): string | null {
+  return resource === null ? null : `${resource}${KILO_API_RESOURCE_METADATA_PATH}`;
 }
 
 /**
  * A Bearer challenge (RFC 6750, RFC 9728). It names the resource metadata only when this instance
  * serves it, that is while it accepts UTS tokens and its verifier is configured.
  */
-function bearerChallenge(params: string, resource: string | null): string {
-  return resource === null
-    ? `Bearer ${params}`
-    : `Bearer ${params}, ${resourceMetadataParameter(resource)}`;
+function bearerChallenge(
+  error: 'invalid_token' | 'insufficient_scope',
+  resource: string | null,
+  scope?: string
+): string {
+  return bearerChallengeHeader({
+    error,
+    ...(scope === undefined ? {} : { scope }),
+    resourceMetadataUrl: resourceMetadataUrl(resource),
+  });
 }
 
 /** 403 `insufficient_scope`, naming the required scope when there is one. */
@@ -1993,12 +2000,17 @@ function utsInsufficientScope(
   resource: string,
   requiredScope: string | null
 ): GetAuthResponse {
-  const scope = requiredScope === null ? '' : `, scope="${requiredScope}"`;
   return bearerGateRefusal(
     403,
     reason,
     { error: 'insufficient_scope', ...(requiredScope !== null && { scope: requiredScope }) },
-    { 'www-authenticate': bearerChallenge(`error="insufficient_scope"${scope}`, resource) }
+    {
+      'www-authenticate': bearerChallenge(
+        'insufficient_scope',
+        resource,
+        requiredScope ?? undefined
+      ),
+    }
   );
 }
 
@@ -2074,7 +2086,7 @@ async function resolveKiloApiBearer(
       401,
       'caller_kind',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
   if (uts.refuseVerified === true) {
@@ -2088,7 +2100,7 @@ async function resolveKiloApiBearer(
       401,
       'expired',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
@@ -2228,11 +2240,11 @@ async function resolveKiloApiBearer(
     // route sends it unchanged rather than as a missing session. Its body keeps the account
     // refusal's own message; the code a tRPC client reads is the standard one for its status.
     const status = result.authFailedResponse.status;
-    result.authFailedResponse.headers.set('cache-control', 'no-store');
+    result.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     if (status === 401) {
       result.authFailedResponse.headers.set(
         'www-authenticate',
-        bearerChallenge('error="invalid_token"', verifierState.resource)
+        bearerChallenge('invalid_token', verifierState.resource)
       );
     }
     const error =
@@ -2299,9 +2311,9 @@ async function withUtsDiscoveryChallenge(
   if (state.status !== 'ready') return unauthorized;
   unauthorized.authFailedResponse.headers.set(
     'www-authenticate',
-    `Bearer ${resourceMetadataParameter(state.resource)}`
+    bearerChallengeHeader({ resourceMetadataUrl: resourceMetadataUrl(state.resource) })
   );
-  unauthorized.authFailedResponse.headers.set('cache-control', 'no-store');
+  unauthorized.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
   return { ...unauthorized, utsDiscoveryChallenge: true };
 }
 

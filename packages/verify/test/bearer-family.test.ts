@@ -1,9 +1,19 @@
+import {
+  BotKeyLookupResultSchema as CanonicalBotKeyLookupResultSchema,
+  KeySetAgesSchema as CanonicalKeySetAgesSchema,
+  PatLookupResultSchema as CanonicalPatLookupResultSchema,
+  patRecordScopes as canonicalPatRecordScopes,
+} from '@kilocode/sts-contracts/service-names';
 import { describe, expect, it } from 'vitest';
 import {
+  BotKeyLookupResultSchema,
+  KeySetAgesSchema,
   MAX_ENCODED_HEADER_LENGTH,
+  PatLookupResultSchema,
   classifyBearerFamily,
   decodeBase64UrlJsonSegment,
   isUtsProtectedHeader,
+  patRecordScopes,
 } from '../src/index';
 
 const UTS_HEADER = { alg: 'EdDSA', typ: 'at+jwt' };
@@ -48,6 +58,8 @@ describe('isUtsProtectedHeader', () => {
     expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: ['at+jwt'] })).toBe(false);
     expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: { toString: () => 'at+jwt' } })).toBe(false);
     expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: 42 })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'HS256', typ: 'at+jwt' })).toBe(false);
+    expect(isUtsProtectedHeader({ alg: 'none', typ: 'AT+JWT' })).toBe(false);
     expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: null })).toBe(false);
     expect(isUtsProtectedHeader({ alg: 'EdDSA', typ: true })).toBe(false);
     expect(isUtsProtectedHeader(LEGACY_HEADER)).toBe(false);
@@ -55,6 +67,23 @@ describe('isUtsProtectedHeader', () => {
     expect(isUtsProtectedHeader({ typ: 'at+jwt' })).toBe(false);
     expect(isUtsProtectedHeader(null)).toBe(false);
     expect(isUtsProtectedHeader(undefined)).toBe(false);
+  });
+});
+
+describe('canonical verification contracts', () => {
+  it('shares the strict key-set ages schema with sts-contracts', () => {
+    expect(KeySetAgesSchema).toBe(CanonicalKeySetAgesSchema);
+    expect(KeySetAgesSchema.safeParse({ newest: 1, oldest: 2 }).success).toBe(true);
+    expect(KeySetAgesSchema.safeParse({ newest: 2, oldest: 1 }).success).toBe(false);
+    expect(KeySetAgesSchema.safeParse({ newest: -1, oldest: 0 }).success).toBe(false);
+    expect(KeySetAgesSchema.safeParse({ newest: 0.5, oldest: 1 }).success).toBe(false);
+    expect(KeySetAgesSchema.safeParse({ newest: 0, oldest: 1, extra: true }).success).toBe(false);
+  });
+
+  it('shares the canonical credential lookup schemas and scope helper by reference', () => {
+    expect(PatLookupResultSchema).toBe(CanonicalPatLookupResultSchema);
+    expect(BotKeyLookupResultSchema).toBe(CanonicalBotKeyLookupResultSchema);
+    expect(patRecordScopes).toBe(canonicalPatRecordScopes);
   });
 });
 

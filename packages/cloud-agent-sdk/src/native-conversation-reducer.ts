@@ -298,6 +298,29 @@ type StoredMessage = NativeSnapshotMessage['message'];
  */
 const liveLengths = new WeakMap<StoredMessage, number>();
 
+/** Characters live frames added to one entry; entries from outside projection carry none. */
+const entryLengths = new WeakMap<NativeSnapshotMessage, number>();
+
+/** Live characters held by one transcript array, tracked as projection results pass through. */
+const transcriptLengths = new WeakMap<readonly NativeSnapshotMessage[], number>();
+
+/** Copies an entry with its new message, recording the live length without reading the message. */
+function withLiveMessage(
+  entry: NativeSnapshotMessage,
+  message: StoredMessage
+): NativeSnapshotMessage {
+  const next = { ...entry, message };
+  entryLengths.set(next, liveLengths.get(message) ?? 0);
+  return next;
+}
+
+/** Copies an entry marked incomplete, keeping its live length tracked. */
+function withIncomplete(entry: NativeSnapshotMessage): NativeSnapshotMessage {
+  const next = { ...entry, incomplete: true };
+  entryLengths.set(next, liveLengths.get(entry.message) ?? 0);
+  return next;
+}
+
 /** Carries the count to a message whose fields, but not its content parts, were replaced. */
 function carryLiveLength(previous: StoredMessage, next: StoredMessage): StoredMessage {
   const growth =
@@ -306,21 +329,44 @@ function carryLiveLength(previous: StoredMessage, next: StoredMessage): StoredMe
   return next;
 }
 
+/** Live characters held by a transcript array; scans entries once when it was built externally. */
+function transcriptLength(messages: readonly NativeSnapshotMessage[]): number {
+  const known = transcriptLengths.get(messages);
+  if (known !== undefined) return known;
+  let total = 0;
+  for (const entry of messages) total += entryLengths.get(entry) ?? 0;
+  transcriptLengths.set(messages, total);
+  return total;
+}
+
 /** Appends one entry, dropping the oldest entries that no longer fit the transcript budget. */
 function appendEntry(
   messages: NativeSnapshotMessage[],
   entry: NativeSnapshotMessage
 ): NativeSnapshotMessage[] {
-  liveLengths.set(entry.message, valueLength(entry.message));
-  const start = transcriptStart(messages, entry);
-  return [...messages.slice(start), entry];
+  const length = valueLength(entry.message);
+  liveLengths.set(entry.message, length);
+  entryLengths.set(entry, length);
+  const total = transcriptLength(messages) + length;
+  if (total <= NATIVE_TRANSCRIPT_MAX_LENGTH) {
+    const next = [...messages, entry];
+    transcriptLengths.set(next, total);
+    return next;
+  }
+  const trimmed = trimTranscript(messages, entry);
+  const next = [...messages.slice(trimmed.start), entry];
+  transcriptLengths.set(next, trimmed.total);
+  return next;
 }
 
-/** Index of the oldest entry that still fits the transcript budget; the newest always stays. */
-function transcriptStart(
+/**
+ * The oldest entry that still fits the transcript budget, and the kept entries' live characters.
+ * The newest entry always stays.
+ */
+function trimTranscript(
   messages: readonly NativeSnapshotMessage[],
   newest?: NativeSnapshotMessage
-): number {
+): { start: number; total: number } {
   const count = messages.length + (newest === undefined ? 0 : 1);
   let total = 0;
   let start = count;
@@ -328,18 +374,31 @@ function transcriptStart(
     const index = start - 1;
     const entry = newest !== undefined && index === messages.length ? newest : messages[index];
     if (!entry) break;
-    const length = liveLengths.get(entry.message) ?? 0;
+    const length = entryLengths.get(entry) ?? liveLengths.get(entry.message) ?? 0;
     if (start < count && total + length > NATIVE_TRANSCRIPT_MAX_LENGTH) break;
     total += length;
     start--;
   }
-  return start;
+  return { start, total };
 }
 
-/** Drops the oldest entries that no longer fit the transcript budget. */
-function fitTranscript(messages: NativeSnapshotMessage[]): NativeSnapshotMessage[] {
-  const start = transcriptStart(messages);
-  return start === 0 ? messages : messages.slice(start);
+/** Drops the oldest entries when the transcript exceeds its budget, without scanning under it. */
+function fitTranscript(
+  messages: NativeSnapshotMessage[],
+  total: number
+): { messages: NativeSnapshotMessage[]; total: number } {
+  if (total <= NATIVE_TRANSCRIPT_MAX_LENGTH) {
+    transcriptLengths.set(messages, total);
+    return { messages, total };
+  }
+  const trimmed = trimTranscript(messages);
+  if (trimmed.start === 0) {
+    transcriptLengths.set(messages, trimmed.total);
+    return { messages, total: trimmed.total };
+  }
+  const fitted = messages.slice(trimmed.start);
+  transcriptLengths.set(fitted, trimmed.total);
+  return { messages: fitted, total: trimmed.total };
 }
 
 /** Characters one part may still grow by and its message may still hold. */
@@ -475,7 +534,7 @@ export function projectNativeEvent(
       return {
         messages: messages.map(entry =>
           entry.message.id === message.id
-            ? { ...entry, message: carryLiveLength(entry.message, message) }
+            ? withLiveMessage(entry, carryLiveLength(entry.message, message))
             : entry
         ),
         changed: undefined,
@@ -496,13 +555,13 @@ export function projectNativeEvent(
     return {
       messages: [
         ...messages.filter(item => item !== current),
-        {
-          ...current,
-          message: carryLiveLength(current.message, {
+        withLiveMessage(
+          current,
+          carryLiveLength(current.message, {
             ...current.message,
             time: { ...current.message.time, created: requireCreated(created) },
-          }),
-        },
+          })
+        ),
       ],
       changed: undefined,
     };
@@ -579,9 +638,9 @@ export function projectNativeEvent(
       messages: messages.map(item =>
         item.message.type !== 'shell' || item.message['shellID'] !== shell.id
           ? item
-          : {
-              ...item,
-              message: carryLiveLength(
+          : withLiveMessage(
+              item,
+              carryLiveLength(
                 item.message,
                 messageSchema.parse({
                   ...item.message,
@@ -590,8 +649,8 @@ export function projectNativeEvent(
                   output: data.output,
                   time: { ...item.message.time, completed: created },
                 })
-              ),
-            }
+              )
+            )
       ),
       changed: undefined,
     };
@@ -610,10 +669,10 @@ export function projectNativeEvent(
     }
     const settled = messages.map((item, index) =>
       index === currentAssistant && item.message.retry
-        ? {
-            ...item,
-            message: carryLiveLength(item.message, { ...item.message, retry: undefined }),
-          }
+        ? withLiveMessage(
+            item,
+            carryLiveLength(item.message, { ...item.message, retry: undefined })
+          )
         : item
     );
     if (event.type === 'session.execution.interrupted' && event.data.reason === 'shutdown')
@@ -699,7 +758,7 @@ export function projectNativeEvent(
       messages: messages.map(item =>
         item !== current
           ? item
-          : { ...item, message: carryLiveLength(item.message, messageSchema.parse(value)) }
+          : withLiveMessage(item, carryLiveLength(item.message, messageSchema.parse(value)))
       ),
       changed: undefined,
     };
@@ -720,9 +779,9 @@ export function projectNativeEvent(
     }
     const prior = messages.map((item, index) =>
       index === priorAssistant
-        ? {
-            ...item,
-            message: carryLiveLength(
+        ? withLiveMessage(
+            item,
+            carryLiveLength(
               item.message,
               validateMessageWithoutContent(
                 {
@@ -732,8 +791,8 @@ export function projectNativeEvent(
                 },
                 item.message.content
               )
-            ),
-          }
+            )
+          )
         : item
     );
     const { data } = event;
@@ -852,7 +911,7 @@ export function projectNativeEvent(
           if (content.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
           // A replay may start with an ephemeral delta at the durable snapshot frontier.
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
-          if (ordinal !== seen) return { ...item, incomplete: true };
+          if (ordinal !== seen) return withIncomplete(item);
           index = content.length;
           content.push({
             type: kind,
@@ -935,7 +994,7 @@ export function projectNativeEvent(
         }
         touched = index;
         const previous = content[index];
-        if (!previous?.state) return { ...item, incomplete: true };
+        if (!previous?.state) return withIncomplete(item);
         const part = { ...previous };
         content[index] = part;
         const state = previous.state;
@@ -1026,6 +1085,7 @@ export function projectNativeEvent(
       message: validated,
     };
     if (event.type === 'session.message.content.updated') delete updated.partOrdinals;
+    entryLengths.set(updated, liveLengths.get(validated) ?? 0);
     return updated;
   };
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -1033,14 +1093,21 @@ export function projectNativeEvent(
     if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
     const updated = update(item);
     if (updated === item) return { messages, changed: [] };
+    const oldLength = liveLengths.get(item.message) ?? 0;
+    const newLength = liveLengths.get(updated.message) ?? 0;
+    const baseTotal = transcriptLength(messages);
     const replaced = mutable ? messages : messages.slice();
     replaced[index] = updated;
-    const grew = (liveLengths.get(updated.message) ?? 0) > (liveLengths.get(item.message) ?? 0);
-    if (!grew) return { messages: replaced, changed: [updated] };
-    const fitted = fitTranscript(replaced);
-    if (fitted === replaced) return { messages: replaced, changed: [updated] };
-    if (mutable) replaced.splice(0, replaced.length - fitted.length);
-    return { messages: mutable ? replaced : fitted, changed: undefined };
+    const total = Math.max(0, baseTotal - (entryLengths.get(item) ?? oldLength) + newLength);
+    transcriptLengths.set(replaced, total);
+    if (newLength <= oldLength) return { messages: replaced, changed: [updated] };
+    const fitted = fitTranscript(replaced, total);
+    if (fitted.messages === replaced) return { messages: replaced, changed: [updated] };
+    if (mutable) {
+      replaced.splice(0, replaced.length - fitted.messages.length);
+      transcriptLengths.set(replaced, fitted.total);
+    }
+    return { messages: mutable ? replaced : fitted.messages, changed: undefined };
   }
   return { messages, changed: [] };
 }

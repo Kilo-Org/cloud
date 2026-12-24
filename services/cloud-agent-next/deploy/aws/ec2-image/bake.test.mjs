@@ -287,6 +287,20 @@ test('a terminated builder fails the bake at once, and a failed termination is r
   }
 });
 
+test('the publish role creates templates only with If-None-Match: *', () => {
+  const template = JSON.parse(
+    readFileSync(new URL('../template.release-account.json', import.meta.url), 'utf8')
+  );
+  const uploads = template.Resources.PublishRole.Properties.Policies.flatMap(
+    policy => policy.PolicyDocument.Statement
+  ).filter(statement => [statement.Action].flat().includes('s3:PutObject'));
+  // A mere presence check would admit an ETag precondition that overwrites a published template.
+  assert.deepEqual(
+    uploads.map(statement => statement.Condition),
+    [{ StringEquals: { 's3:if-none-match': '*' } }]
+  );
+});
+
 test('the image tag contract matches the release-account IAM policy and resource tags', () => {
   const contract = tagContract();
   const template = JSON.parse(

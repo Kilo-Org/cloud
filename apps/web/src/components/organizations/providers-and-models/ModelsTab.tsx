@@ -373,7 +373,7 @@ export function ModelsTab({
                         {routePolicyByModelId && (
                           <>
                             <DataPrivacyCells
-                              policy={routePolicy ?? { trains: true, retainsPrompts: true }}
+                              policy={routePolicy ?? { noTraining: false, zdr: false }}
                               className="hidden @2xl:table-cell"
                             />
                             {showRegions && (

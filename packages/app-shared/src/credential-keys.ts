@@ -92,8 +92,8 @@ export function isCredentialToken(token: string): boolean {
   if (CREDENTIAL_KEY_WORDS.some(word => word === token || word === singular)) return true;
   for (const word of CREDENTIAL_KEY_WORDS) {
     for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      if (CREDENTIAL_SUFFIX_WORDS.includes(word) && index + word.length === token.length)
-        return true;
+      const rest = token.slice(index + word.length, index + word.length + 2);
+      if (CREDENTIAL_SUFFIX_WORDS.includes(word) && (rest === '' || rest === 's')) return true;
       // A token that starts with an unambiguous credential word names a
       // credential key, unless the word begins ordinary words (`pass`, `key`) or
       // is a morphological derivative (`tokenizer`, `tokenize`, `tokenization`).

@@ -8,6 +8,7 @@ import {
   type PaidBenchmarkAdminRequest,
 } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { formatError } from './error-log';
 import { drainPaidBillingOutbox, type PaidBillingEnv } from './paid-billing';
 import { deliverPaidCaseCancellations } from './run';
 import {
@@ -682,7 +683,7 @@ export async function pausePaidBenchmarkAdminRequest(
         JSON.stringify({
           event: 'benchmark_paid_pause_cancel_delivery_failed',
           requestId,
-          error: error instanceof Error ? error.message : 'unknown',
+          error: formatError(error).error,
         })
       );
     }

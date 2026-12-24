@@ -147,14 +147,40 @@ resulting partitioning.
 `microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
 for all queries, rollups, exports and redelivery checks. `microdollar_usage_v2`
 is an incomplete shadow ledger: one row per inference, partitioned by UTC
-`created_at` month. Read cutover and retiring legacy writes are separate future
-changes. Do not use v2 as a read fallback.
+`created_at` month. Do not use v2 as a read fallback.
+
+### Rollout
+
+Current phase: dual writes and historical backfill. Later phases are separate PRs:
+
+1. **Verify.** Compare row counts, cost and token sums, and ids with the legacy
+   tables for every month. No reader moves before its data matches.
+2. **Switch readers** one at a time, including rollups and consumers outside this
+   repository. Legacy writes continue, so each reader can switch back.
+3. **Stop legacy writes** once nothing reads the legacy tables. This is hard to
+   undo. First make v2 the redelivery check, and make the debit and every other
+   side effect depend on the v2 insert: today only the legacy `id` conflict,
+   which aborts the statement, stops a redelivery from debiting twice. The v2 key
+   `(id, created_at)` also accepts an id reused with a new `created_at`, so no
+   writer may do that.
+
+Update this section when the phase changes.
+
+### Writes
 
 - Mirror every insert, update, delete and reset of either legacy table in the
   same statement or transaction, including demo and seed code. Match the core
   `(id, created_at)` exactly; metadata can be absent. Use
   `@kilocode/db/microdollar-usage-v2`. The gateway consumes the legacy inserts'
   `RETURNING` rows in its existing billing statement. Never debit twice.
+- Every new usage id must be a UUIDv7 from `@kilocode/worker-utils/usage-id`,
+  set explicitly rather than by the legacy column's v4 default. Use
+  `createUsageId()`, or `deterministicUuidV7()` when the id must be derived, with
+  the row's `created_at` as its milliseconds. Never derive an id without that
+  timestamp, for example from a content hash alone.
+- An id must never recur with another `created_at`: v2's key is
+  `(id, created_at)`, so it would accept and bill the second row. Resend a record
+  with both values unchanged. The UUID version alone does not guarantee this.
 - Reflect legacy schema changes in v2, its writer and the schema parity test in
   the same change. Reuse metadata lookup ids. Use bounded `usage_model`,
   `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
@@ -170,43 +196,36 @@ changes. Do not use v2 as a read fallback.
   organization. Personal usage keeps the live user and has a null
   `organization_numeric_id`. Like the legacy ledger, existing v2 rows are billing
   records retained on soft deletion.
-- Keep the row narrow: nullable when absent, smallest adequate numeric type,
-  no foreign keys, no new raw text, JSON, arrays, request bodies or duplicated
-  diagnostics. `client_request_id` is the existing per-request exception.
+
+### Adding columns or indexes
+
+Every request pays for each v2 byte, and new legacy columns must be mirrored, so
+these rules apply to columns on all three tables.
+
+- Add a column only for a named query that needs the value per request across
+  long history. Otherwise use R2 ([retention differs per bucket](../web-shared/AGENTS.md#r2-request-logs-and-provider-metadata)),
+  a rollup, or a sparse side table for data few rows have. Do not store what a
+  join or an existing column provides.
+- State the reader, expected fill rate, and measured bytes per row
+  (`pg_column_size`) and per month in the PR.
+- Keep v2 columns nullable when absent and use the smallest adequate numeric
+  type. Add no foreign keys, raw text, JSON, arrays, request bodies or
+  diagnostics. `client_request_id` is the existing text exception.
   `cache_discount` is retired; routing candidates and their count belong in R2.
-  Measure incremental bytes with `pg_column_size` and justify any index with a
-  query. Keep per-leaf vacuum settings in sync between migration and
+- Add an index only for a named query that existing indexes cannot serve.
+- `schema.test.ts` allowlists v2 types and indexes. Extending a list needs the
+  same justification.
+- Keep per-leaf vacuum settings in sync between migration and
   `apps/web/src/lib/usage-partitions.ts`.
 
 ### Temporary v2 backfill
 
-- Before retiring the UUID column, confirm numeric-only writers have rolled out,
-  the operator reset is complete, and no UUID-only v2 rows remain.
-- Use **Gateway → Monitoring → Usage backfill** (`/admin/gateway?tab=usage-backfill`)
-  to enable, pause or resume the cron. First enable creates the checkpoint on
-  the primary. The cron copies from March 1,
-  2025 up to **but not including December 23, 2026 UTC**, once the cutoff is one hour old.
-- Only an operator changes `paused`. Unhealthy or missing replica probes,
-  ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
-  v2 leaf end the current run. A replica disabled for reads still receives WAL, so
-  `replica_disabled` also ends the run. The cron rechecks every minute and resumes
-  automatically when safe. Replicas supply health signals only.
-- Stop at ≥10,000 pending on `usage-ingest-processing-eu`, missing or stale health
-  data, or unavailable Redis. Stop after two consecutive minutes of ≥1% writer
-  rejections or two consecutive minutes with persistence failures. Divide rejections
-  by rejections plus completions (weight successes by `1 / sample_rate`). Resume at
-  the saved pace after healthy observations in two adjacent minutes below 5,000 pending.
-- Start at 500 rows every 5 s, ten batches per run. After checking replica lag,
-  WAL and vacuum progress, an admin can adjust batch size and minimum start
-  interval in **Usage backfill**. A change ends the current run after any
-  in-flight batch and applies on the next run. Never ramp automatically. The UI,
-  admin API and cron share the ranges in `apps/web/src/lib/usage-backfill-pacing.ts`.
-- In Axiom `vercel`, filter parsed `message.type` on `microdollar_usage_backfill`
-  and group by `runId`. The summary ETA uses planner estimates and the current
-  scheduled rate, not a full ledger count.
-- To replay a gap, pause, rewind `cursor_at` and clear `cursor_id`. Existing
-  `(id, created_at)` rows are skipped. At `cursor_at = end_at`, verify parity
-  and remove the temporary cron by PR.
+- A cron copies usage from March 1, 2025 up to, but not including, December 23,
+  2026 UTC. The code is `apps/web/src/lib/microdollar-usage-backfill.ts`.
+- Do not weaken or bypass its replication, vacuum and ingest safety stops.
+- Only an operator changes `paused` or the pace. Never ramp automatically.
+- For operation, monitoring, replay and removal, see
+  [the backfill runbook](../../docs/usage-v2-backfill-operations.md).
 
 ## Usage rollups
 

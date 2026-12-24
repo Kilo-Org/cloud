@@ -11,6 +11,7 @@ import { FixedPartRow } from './fixed-part-row';
 import { MonoScrollBlock } from './mono-scroll-block';
 import { SuggestionCard } from './suggestion-card';
 import { GenericToolCardBody } from './tool-cards/generic-tool-card';
+import { ToolErrorText } from './tool-cards/tool-error-text';
 import { SelectableText } from '@/components/ui/selectable-text';
 
 const { state, manager, openPartDetail } = vi.hoisted(() => ({
@@ -42,6 +43,7 @@ vi.mock('./fixed-part-row', () => ({ FixedPartRow: 'FixedPartRow' }));
 vi.mock('./mono-scroll-block', () => ({ MonoScrollBlock: 'MonoScrollBlock' }));
 vi.mock('./suggestion-card', () => ({ SuggestionCard: 'SuggestionCard' }));
 vi.mock('./tool-cards/generic-tool-card', () => ({ GenericToolCardBody: 'GenericToolCardBody' }));
+vi.mock('./tool-cards/tool-error-text', () => ({ ToolErrorText: 'ToolErrorText' }));
 vi.mock('./open-part-detail-context', () => ({ useOpenPartDetail: () => openPartDetail }));
 vi.mock('@/components/ui/selectable-text', () => ({ SelectableText: 'SelectableText' }));
 vi.mock('@/components/ui/icons', () => ({ Sparkles: 'Sparkles' }));
@@ -200,9 +202,7 @@ describe('SuggestToolCardBody', () => {
 
   it('shows the actual error text', () => {
     const body = renderSuggestToolCardBody({ part: makeSuggestPart('error') });
-    expect(findAll(body, SelectableText).map(node => node.props.children)).toContain(
-      'Request failed'
-    );
+    expect(findAll(body, ToolErrorText).map(node => node.props.error)).toContain('Request failed');
   });
 
   it('keeps a completed dismissal inspectable', () => {

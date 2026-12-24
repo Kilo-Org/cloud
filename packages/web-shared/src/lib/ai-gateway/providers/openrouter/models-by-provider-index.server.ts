@@ -23,8 +23,10 @@ import {
   mapResolvedModelIdToVercel,
   type VercelModelIdOverrides,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import { modelTrains } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import { modelHasNoTraining } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
+import type { StoredModelsByProvider } from '@kilocode/db/schema-types';
 import { desc } from 'drizzle-orm';
 
 export type ModelIdToProviderSlugsIndex = ReadonlyMap<string, ReadonlySet<string>>;
@@ -130,8 +132,8 @@ export function buildModelIdToProviderSlugsIndex(
  * no prompt training. Models present in the snapshot with no non-training providers
  * have an empty set, distinguishing them from unindexed models.
  *
- * Snapshot retention describes all routes together. A retaining offering may still have a
- * ZDR-capable route, so enforce ZDR at the gateway rather than filtering on `retainsPrompts`.
+ * Snapshot retention describes all routes together. An offering without `zdr` may still have a
+ * ZDR-capable route, so enforce ZDR at the gateway rather than filtering on the snapshot's `zdr`.
  */
 export function buildModelNonTrainingProviderSlugsIndex(
   snapshot: NormalizedOpenRouterResponse
@@ -146,7 +148,7 @@ export function buildModelNonTrainingProviderSlugsIndex(
         slugs = new Set();
         index.set(modelId, slugs);
       }
-      if (!modelTrains(model, provider.dataPolicy.training)) {
+      if (modelHasNoTraining(model, provider.dataPolicy.noTraining)) {
         slugs.add(providerSlug);
       }
     }
@@ -295,8 +297,9 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
   };
 }
 
+/** Convert with `fromStoredModelsByProvider` before reading a data policy. */
 export async function fetchLatestModelsByProviderSnapshotFromDb(): Promise<
-  NormalizedOpenRouterResponse | undefined
+  StoredModelsByProvider | undefined
 > {
   const result = await readDb
     .select({ data: modelsByProvider.data })
@@ -320,7 +323,10 @@ export const MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS = 600_000;
 const MODELS_BY_PROVIDER_INDEX_TTL_MS = 30_000;
 
 const defaultLoader = createModelsByProviderIndexLoader({
-  fetchSnapshot: fetchLatestModelsByProviderSnapshotFromDb,
+  fetchSnapshot: async () => {
+    const snapshot = await fetchLatestModelsByProviderSnapshotFromDb();
+    return snapshot && fromStoredModelsByProvider(snapshot);
+  },
   fetchOpenRouterModels: getOpenRouterModelsMetadataFromDatabase,
   fetchVercelModels: getVercelModelsMetadataFromDatabase,
   ttlMs: MODELS_BY_PROVIDER_INDEX_TTL_MS,

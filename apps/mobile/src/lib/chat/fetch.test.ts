@@ -32,6 +32,7 @@ it('sends the canonical lowercase feature header while preserving caller headers
     method: 'POST',
     headers: { authorization: 'Bearer token', 'content-type': 'application/json' },
     body: '{"model":"kilo"}',
+    credentials: 'omit',
   });
 
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -40,6 +41,7 @@ it('sends the canonical lowercase feature header while preserving caller headers
   expect(init.method).toBe('POST');
   expect(init.body).toBe('{"model":"kilo"}');
   expect(init.signal).toBeNull();
+  expect(init.credentials).toBe('omit');
   expect(init.headers).toEqual({
     authorization: 'Bearer token',
     'content-type': 'application/json',

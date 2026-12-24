@@ -378,6 +378,16 @@ describe('existing customer environment build calls', () => {
     expect(harness.stub.requestBuild).not.toHaveBeenCalled();
   });
 
+  it.each([500, 503] as const)('starts no build while the balance answers %i', async status => {
+    readReference.mockResolvedValue(customerEnvironment);
+    balance.mockResolvedValue({ success: false, status, message: 'Failed to verify balance' });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+
   it('refuses a build when the coordinator resolves a different target than the waived one', async () => {
     readReference.mockResolvedValue(customerEnvironment);
     targetPolicy.mockResolvedValue({ policy: 'exempt', admitted: true });

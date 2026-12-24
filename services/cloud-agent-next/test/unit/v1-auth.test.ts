@@ -1719,6 +1719,25 @@ it('checks the grant organization balance before dispatching a Factory chat', as
   expect(mocks.createChat).not.toHaveBeenCalled();
 });
 
+it('refuses a Factory chat when the grant is revoked during admission', async () => {
+  const verify = liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  const fail = vi.fn();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail });
+  mocks.balance.mockImplementation(async () => {
+    verify.mockResolvedValue(new Response(null, { status: 403 }));
+    return { success: true };
+  });
+  const response = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(response.status).toBe(401);
+  expect(fail).toHaveBeenCalledOnce();
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
 it('rejects Factory BYOC chat admission but still accepts its stop request', async () => {
   liveGrant();
   const { control, handle } = installWorkspace();
@@ -2772,6 +2791,25 @@ it('replays a buffered exec without running its command again', async () => {
   expect(await replay.json()).toEqual(result);
   expect(control.execWorkspaceCommand).toHaveBeenCalledOnce();
   expect(completed).toHaveBeenCalledWith({ status: 200, body: result, resourceId: 'process-1' });
+});
+
+it('refuses a streamed exec replay after the workspace loses its compute entitlement', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  mocks.billing.mockResolvedValue('shadow');
+  mocks.claim.mockResolvedValueOnce({
+    kind: 'replay',
+    status: 200,
+    body: null,
+    resourceId: 'process-1',
+  });
+  const replay = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
+    accept: 'application/x-ndjson',
+    'idempotency-key': 'exec-once',
+  });
+  expect(replay.status).toBe(403);
+  expect(await replay.json()).toMatchObject({ error: { code: 'byoc_or_paid_compute_required' } });
+  expect(control.readWorkspaceProcessOutput).not.toHaveBeenCalled();
 });
 
 it('refuses deleted sandbox, chat or message data during HTTP replay', async () => {

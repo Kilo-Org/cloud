@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 
 import { DEPENDENCY_INPUTS } from '../affected-workspaces.mjs';
-import { evaluateFilters, loadFilters, matchesFilterPattern } from './match-path-filters.mjs';
+
+import {
+  WEB_SOURCE_GUARD_TESTS,
+  evaluateFilters,
+  loadFilters,
+  matchesFilterPattern,
+} from './match-path-filters.mjs';
 
 test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
   const filters = loadFilters();
@@ -30,7 +38,7 @@ test('invalid base fails closed by enabling every filter and full web tests', ()
   assert.equal(out.web_test_mode, 'full');
   assert.equal(
     out.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 });
 
@@ -46,7 +54,7 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 48 shards', () => {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 24 shards', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
@@ -57,7 +65,10 @@ test('scoped PR and merge_group web source changes select related web test mode 
     assert.equal(out.test_scripts, 'false', eventName);
     assert.equal(out.web_test_mode, 'related', eventName);
     assert.equal(out.web_test_shards, '[1]', eventName);
-    assert.deepEqual(JSON.parse(out.web_test_files), ['apps/web/src/routers/user-router.ts']);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/routers/user-router.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
   }
 
   const push = evaluateFilters({
@@ -68,7 +79,7 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_mode, 'full');
   assert.equal(
     push.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 });
 
@@ -93,8 +104,15 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
         'services/cloud-agent-next/src/shared/preview-port.ts',
       ],
     ],
-    ['a high-fanout shared web lib file', ['apps/web/src/lib/auth/session.ts']],
-    ['a high-fanout web-shared file', ['packages/web-shared/src/lib/user.ts']],
+    ['a kfactory migration under web lib', ['apps/web/src/lib/kfactory/migrations/0001.sql']],
+    ['usage partition provisioner', ['apps/web/src/lib/usage-partitions.ts']],
+    [
+      'webhook event partition provisioner',
+      ['apps/web/src/lib/integrations/db/webhook-event-partitions.ts'],
+    ],
+    ['a web-shared email template', ['packages/web-shared/src/emails/welcome.tsx']],
+    ['core drizzle hub', ['packages/web-shared/src/lib/drizzle.ts']],
+    ['core config.server hub', ['packages/web-shared/src/lib/config.server.ts']],
     [
       'more than 30 files',
       Array.from({ length: 31 }, (_, index) => `apps/web/src/routers/file-${index}.ts`),
@@ -105,7 +123,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     assert.equal(out.web_test_mode, 'full', label);
     assert.equal(
       out.web_test_shards,
-      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]',
+      '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]',
       label
     );
     assert.deepEqual(JSON.parse(out.web_test_files), [], label);
@@ -119,7 +137,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(invalidBase.web_test_mode, 'full');
   assert.equal(
     invalidBase.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 
   const empty = evaluateFilters({
@@ -128,6 +146,24 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     eventName: 'merge_group',
   });
   assert.equal(empty.web_test_mode, 'full');
+
+  for (const [label, changedFiles] of [
+    ['shared web lib source', ['apps/web/src/lib/auth/session.ts']],
+    ['web-shared source', ['packages/web-shared/src/lib/user.ts']],
+  ]) {
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({ changedFiles, baseValid: true, eventName });
+      assert.equal(out.web_test_mode, 'related-sharded', `${label} (${eventName})`);
+      assert.equal(out.web_test_shards, '[1,2,3,4]', `${label} (${eventName})`);
+      assert.deepEqual(
+        JSON.parse(out.web_test_files),
+        [...changedFiles, ...WEB_SOURCE_GUARD_TESTS],
+        `${label} (${eventName})`
+      );
+    }
+    const push = evaluateFilters({ changedFiles, baseValid: true, eventName: 'push' });
+    assert.equal(push.web_test_mode, 'full', `${label} (push)`);
+  }
 
   const docsOnly = evaluateFilters({
     changedFiles: ['docs/notes.md'],
@@ -145,6 +181,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(neutralPlusWeb.web_test_shards, '[1]');
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',
+    ...WEB_SOURCE_GUARD_TESTS,
   ]);
 });
 
@@ -219,7 +256,39 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
-test('PR touching both web source and another workspace falls back to full 48-shard web-test', () => {
+test('WEB_SOURCE_GUARD_TESTS covers every readdirSync-based Jest test under web, web-shared, and ai-gateway', () => {
+  const out = execFileSync(
+    'git',
+    [
+      'grep',
+      '-l',
+      'readdirSync(',
+      '--',
+      ':(glob)apps/ai-gateway/src/**/*.test.ts*',
+      ':(glob)apps/web/src/**/*.test.ts*',
+      ':(glob)packages/web-shared/src/**/*.test.ts*',
+    ],
+    { encoding: 'utf8' }
+  );
+  const excluded = new Set([
+    'apps/web/src/scripts/d2026-03-18_expire-free-credits-revert.test.ts',
+    'packages/web-shared/src/lib/email.test.ts',
+  ]);
+  const found = out
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line && !excluded.has(line));
+  const missing = found.filter(file => !WEB_SOURCE_GUARD_TESTS.includes(file));
+  assert.deepEqual(
+    missing,
+    [],
+    'Every readdirSync-based source-guard test must be listed in WEB_SOURCE_GUARD_TESTS'
+  );
+  const nonexistent = WEB_SOURCE_GUARD_TESTS.filter(file => !existsSync(file));
+  assert.deepEqual(nonexistent, [], 'Every WEB_SOURCE_GUARD_TESTS path must exist on disk');
+});
+
+test('PR touching both web source and another workspace falls back to full 24-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
       'apps/web/src/routers/user-router.ts',
@@ -232,7 +301,7 @@ test('PR touching both web source and another workspace falls back to full 48-sh
   assert.equal(mixed.web_test_mode, 'full');
   assert.equal(
     mixed.web_test_shards,
-    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48]'
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]'
   );
 
   const withDocs = evaluateFilters({

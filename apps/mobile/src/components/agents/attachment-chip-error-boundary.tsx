@@ -4,6 +4,7 @@ import { Pressable, View } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
   attachmentId: string;
@@ -17,9 +18,6 @@ type State = {
 };
 
 const MAX_COMPONENT_STACK_LENGTH = 2000;
-
-/** Fingerprint parts stay short so grouping is stable and the event stays small. */
-const MAX_FINGERPRINT_PART_LENGTH = 120;
 
 /**
  * Keeps one attachment from taking the composer down with it. A chip that
@@ -42,8 +40,6 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
   override componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
     try {
       const componentStack = errorInfo.componentStack?.trim() ?? '';
-      const errorName = error instanceof Error ? error.name : '';
-      const errorMessage = error instanceof Error ? error.message : '';
       captureTelemetry({
         level: 'error',
         error,
@@ -54,12 +50,7 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
         ...(componentStack.length > 0
           ? { extra: { componentStack: componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH) } }
           : {}),
-        fingerprint: [
-          'agent-attachments',
-          'render_chip',
-          errorName.slice(0, MAX_FINGERPRINT_PART_LENGTH) || 'unknown',
-          errorMessage.slice(0, MAX_FINGERPRINT_PART_LENGTH) || 'unknown',
-        ],
+        fingerprint: ['agent-attachments', 'render_chip', ...errorFingerprintParts(error)],
       });
     } catch {
       // Telemetry must never throw into the render path.

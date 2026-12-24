@@ -6,13 +6,14 @@ import {
   webMcpDiscoveryResultSchema,
 } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
-import { capRemoteMcpToolResult } from '@/src/shared/remote-mcp-tools';
+import { capRemoteMcpToolResult, MAX_REMOTE_MCP_RESULT_CHARS } from '@/src/shared/remote-mcp-tools';
 import { sendTabDebuggerMessage } from './tab-debugger-transport';
 
 /*
  * Chrome's eval returns a JSON string. Parse it into a structured value so the
  * result enters conversation state as an object, not a quoted string. A
- * non-JSON string and null pass through verbatim.
+ * non-JSON string and null pass through verbatim. The page controls the length,
+ * so a string past the result cap is never parsed: it is about to be truncated.
  */
 const stringSchema = z.string();
 
@@ -20,6 +21,10 @@ const parseWebMcpResult = (value: unknown) => {
   const asString = stringSchema.safeParse(value);
   if (!asString.success) {
     return value;
+  }
+
+  if (asString.data.length > MAX_REMOTE_MCP_RESULT_CHARS) {
+    return asString.data;
   }
 
   try {

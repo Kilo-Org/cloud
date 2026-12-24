@@ -421,6 +421,13 @@ type SessionManagerConfig = {
   readCachedSnapshotPage?: (
     kiloSessionId: KiloSessionId
   ) => CachedSessionSnapshotPage | null | Promise<CachedSessionSnapshotPage | null>;
+  /**
+   * Optional subscription to cache updates. The manager listens for a page
+   * that becomes available after an open began (for example streamed server
+   * hydration) and re-reads `readCachedSnapshotPage` while that open still
+   * accepts a cached page. Returns an unsubscribe callback.
+   */
+  subscribeCachedSnapshotPage?: (listener: (kiloSessionId: KiloSessionId) => void) => () => void;
   writeCachedSnapshotPage?: (page: CachedSessionSnapshotPage) => void;
   /**
    * Optional request to remove the caller-persisted page for a session.
@@ -1225,6 +1232,7 @@ type SessionOpen = {
   pendingSendConfirmationsReady: Promise<void>;
   /** False once live replay can start, so a slower cache cannot overwrite it. */
   acceptCachedPage: boolean;
+  cachedPageApplied: boolean;
   cacheReadPending: boolean;
   surfaceDeferredOpenFailure: (() => void) | null;
 };
@@ -1731,6 +1739,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   let interruptAwaitingIdleSession: CloudAgentSession | null = null;
   let stateUnsub: (() => void) | null = null;
   let metadataRecoveryCleanups: Array<() => void> = [];
+  let cachedPageSubscriptionCleanup: (() => void) | null = null;
   let indicatorTimer: ReturnType<typeof setTimeout> | null = null;
   let childSessionHydrationGeneration = 0;
   let activeCloudSessionId: CloudAgentSessionId | null = null;
@@ -3238,6 +3247,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       preserveTranscript,
       resolvedFailures
     );
+    watchCachedPage(open);
     const data = await fetchOpenSessionData(open);
     if (!data) return;
     store.set(fetchedSessionDataAtom, data);
@@ -3277,6 +3287,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
 
   /** Retires the previous open and reserves the generations this open checks. */
   function beginSessionOpen(kiloSessionId: KiloSessionId): number {
+    stopCachedPageSubscription();
     for (const cleanup of metadataRecoveryCleanups) cleanup();
     metadataRecoveryCleanups = [];
     resetChildSessionHydration();
@@ -3409,40 +3420,91 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       // A session the server already refused does not use the caller's page
       // until it confirms access again.
       acceptCachedPage: !deniedSessionIds.has(kiloSessionId),
+      cachedPageApplied: false,
       cacheReadPending: false,
       surfaceDeferredOpenFailure: null,
     };
   }
 
+  function applyCachedPage(open: SessionOpen, cachedPage: CachedSessionSnapshotPage | null): void {
+    if (
+      !cachedPage ||
+      !open.acceptCachedPage ||
+      open.cachedPageApplied ||
+      open.expectedGeneration !== switchGeneration
+    ) {
+      return;
+    }
+    if (applyPage({ ...cachedPage, kind: 'success' }, open.initialPageGeneration, true) === null)
+      return;
+    open.cachedPageApplied = true;
+    open.cacheReadPending = false;
+    stopCachedPageSubscription();
+    store.set(cachedTranscriptSessionIdAtom, open.kiloSessionId);
+    transcriptRows.restore(cachedPage);
+    // Settings are cached only for Cloud Agent sessions, so the composer can show
+    // that session's controls until the live metadata confirms them.
+    if (cachedPage.sessionConfig && store.get(sessionConfigAtom) === null) {
+      store.set(sessionConfigAtom, cachedPage.sessionConfig);
+      if (store.get(activeSessionTypeAtom) === null) {
+        store.set(activeSessionTypeAtom, 'cloud-agent');
+        store.set(supportsAttachmentsAtom, true);
+      }
+    }
+    store.set(isLoadingAtom, false);
+    // Rows are on screen but they are the cached page: the live transcript
+    // is still being fetched, so the open is refreshing, not done.
+    store.set(isRefreshingCachedTranscriptAtom, true);
+  }
+
+  function readCachedPageForOpen(open: SessionOpen): Promise<void> | null {
+    const { readCachedSnapshotPage } = config;
+    if (
+      !readCachedSnapshotPage ||
+      open.preserveTranscript ||
+      !open.acceptCachedPage ||
+      open.cachedPageApplied
+    ) {
+      return null;
+    }
+    return readCachedPage(
+      () => readCachedSnapshotPage(open.kiloSessionId),
+      cachedPage => applyCachedPage(open, cachedPage)
+    );
+  }
+
+  function stopCachedPageSubscription(): void {
+    cachedPageSubscriptionCleanup?.();
+    cachedPageSubscriptionCleanup = null;
+  }
+
+  /**
+   * Watches for a cache page that lands after the open started, such as a
+   * streamed server hydration, and applies it while live replay has not begun.
+   */
+  function watchCachedPage(open: SessionOpen): void {
+    stopCachedPageSubscription();
+    const subscribe = config.subscribeCachedSnapshotPage;
+    if (!subscribe || !config.readCachedSnapshotPage) return;
+    if (open.preserveTranscript || !open.acceptCachedPage || open.cachedPageApplied) return;
+    let stopped = false;
+    const unsubscribe = subscribe(kiloSessionId => {
+      if (stopped || kiloSessionId !== open.kiloSessionId) return;
+      // Hydration can notify while React is rendering; apply after the render.
+      queueMicrotask(() => {
+        if (stopped) return;
+        void readCachedPageForOpen(open);
+      });
+    });
+    cachedPageSubscriptionCleanup = () => {
+      stopped = true;
+      unsubscribe();
+    };
+  }
+
   /** Starts this open's cached-transcript read, when the caller keeps a cache. */
   function startCachedPageRead(open: SessionOpen): void {
-    const applyCachedPage = (cachedPage: CachedSessionSnapshotPage | null) => {
-      if (!cachedPage || !open.acceptCachedPage || open.expectedGeneration !== switchGeneration) {
-        return;
-      }
-      if (applyPage({ ...cachedPage, kind: 'success' }, open.initialPageGeneration, true) === null)
-        return;
-      store.set(cachedTranscriptSessionIdAtom, open.kiloSessionId);
-      transcriptRows.restore(cachedPage);
-      // Settings are cached only for Cloud Agent sessions, so the composer can show
-      // that session's controls until the live metadata confirms them.
-      if (cachedPage.sessionConfig && store.get(sessionConfigAtom) === null) {
-        store.set(sessionConfigAtom, cachedPage.sessionConfig);
-        if (store.get(activeSessionTypeAtom) === null) {
-          store.set(activeSessionTypeAtom, 'cloud-agent');
-          store.set(supportsAttachmentsAtom, true);
-        }
-      }
-      store.set(isLoadingAtom, false);
-      // Rows are on screen but they are the cached page: the live transcript
-      // is still being fetched, so the open is refreshing, not done.
-      store.set(isRefreshingCachedTranscriptAtom, true);
-    };
-    const { readCachedSnapshotPage } = config;
-    const pendingCacheRead =
-      readCachedSnapshotPage && !open.preserveTranscript && open.acceptCachedPage
-        ? readCachedPage(() => readCachedSnapshotPage(open.kiloSessionId), applyCachedPage)
-        : null;
+    const pendingCacheRead = readCachedPageForOpen(open);
     if (!pendingCacheRead) return;
     // While this open's cached-transcript read is in flight a retryable
     // metadata failure must not decide the screen: a warm offline open would
@@ -3576,6 +3638,9 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       } else {
         open.surfaceDeferredOpenFailure = surfaceFailure;
       }
+      // A failed open will not paint a page that lands later, so stop waiting
+      // for streamed cache updates.
+      stopCachedPageSubscription();
       return null;
     }
     if (open.expectedGeneration !== switchGeneration || open.denied) return null;
@@ -3589,6 +3654,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   function denySessionOpen(open: SessionOpen, error: unknown): boolean {
     const { code } = readCloudAgentErrorFields(error);
     if (code !== 'NOT_FOUND' && code !== 'UNAUTHORIZED' && code !== 'FORBIDDEN') return false;
+    stopCachedPageSubscription();
     if (code === 'NOT_FOUND' && takeSpawnedRetry(open.kiloSessionId)) {
       open.denied = true;
       open.acceptCachedPage = false;
@@ -4090,6 +4156,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   /** Builds the transport callbacks and the session for one prepared open. */
   function createOpenSession(open: SessionOpen): CloudAgentSession {
     const { kiloSessionId, initialPageGeneration, storage, resolvedFailures } = open;
+    stopCachedPageSubscription();
 
     // Persist the bounded page's cursor / hasOlderMessages / omittedItemCount
     // so `loadOlderMessages` can continue from where the transport left off.
@@ -4780,6 +4847,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
 
   function destroy(): void {
     unsubDeliveredFailedPrompt();
+    stopCachedPageSubscription();
     cacheActiveSessionPage();
     for (const cleanup of metadataRecoveryCleanups) cleanup();
     metadataRecoveryCleanups = [];

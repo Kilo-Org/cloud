@@ -12,6 +12,7 @@ import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { toStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { buildOpenRouterSnapshot as buildCatalogSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 import {
   type User,
@@ -121,11 +122,13 @@ const actualOrganizationAutoModelLib = jest.requireActual<typeof OrganizationAut
 
 async function storeCatalogSnapshot() {
   await db.insert(modelsByProvider).values({
-    data: buildCatalogSnapshot([
-      { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
-      { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
-      { slug: 'byok-only', models: ['byok/only-model'], byokOnly: true },
-    ]),
+    data: toStoredModelsByProvider(
+      buildCatalogSnapshot([
+        { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
+        { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
+        { slug: 'byok-only', models: ['byok/only-model'], byokOnly: true },
+      ])
+    ),
   });
 }
 
@@ -1017,9 +1020,9 @@ describe('organizations settings trpc router', () => {
 
       it('rejects a model edit when a snapshot has no routable models', async () => {
         await db.insert(modelsByProvider).values({
-          data: buildCatalogSnapshot([
-            { slug: 'byok-only', models: ['byok/model'], byokOnly: true },
-          ]),
+          data: toStoredModelsByProvider(
+            buildCatalogSnapshot([{ slug: 'byok-only', models: ['byok/model'], byokOnly: true }])
+          ),
         });
         const caller = await createCallerForUser(owner.id);
 
@@ -2618,9 +2621,9 @@ describe('organizations settings trpc router', () => {
           'openai/gpt-4o',
         ]);
         await db.insert(modelsByProvider).values({
-          data: buildCatalogSnapshot([
-            { slug: 'openai', models: ['openai/gpt-4o', 'openai/later'] },
-          ]),
+          data: toStoredModelsByProvider(
+            buildCatalogSnapshot([{ slug: 'openai', models: ['openai/gpt-4o', 'openai/later'] }])
+          ),
         });
         const retry = await caller.organizations.settings.updateNewModelsPolicy(input);
         expect(retry.settings).toEqual(pinned.settings);

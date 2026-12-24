@@ -244,6 +244,10 @@ export type McpConnectVerdict =
  * records the decision without asking the client to enforce it. The verdict
  * carries the range so the instruction is self-contained; a client that ignores
  * it must apply the range from the organization guardrails endpoint.
+ *
+ * A remote server stored without a query admits every query on that URL. Entries
+ * saved before the query became part of the identity all have that form. An entry
+ * stored with a query admits only that query.
  */
 export function evaluateMcpConnect(params: {
   allowedServers: readonly Pick<AllowedMcpServer, 'identityKey' | 'config'>[];
@@ -253,7 +257,10 @@ export function evaluateMcpConnect(params: {
 }): McpConnectVerdict {
   const { target } = params;
   if (!target) return { decision: 'denied', reason: 'unsupported_target' };
-  const server = params.allowedServers.find(entry => entry.identityKey === target.identityKey);
+  const [urlWithoutQuery] = target.identityKey.split('?');
+  const server =
+    params.allowedServers.find(entry => entry.identityKey === target.identityKey) ??
+    params.allowedServers.find(entry => entry.identityKey === urlWithoutQuery);
   if (!server) return { decision: 'denied', reason: 'not_allowed' };
   const config = normalizeGuardrailConfig(server.config);
   if (config.kind !== 'package') {

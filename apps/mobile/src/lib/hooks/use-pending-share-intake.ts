@@ -17,6 +17,7 @@ import {
   persistPendingShareIdDraft,
   putSharePayload,
   restoreSharePayloads,
+  setSharePersistUserId,
   type ShareId,
   type SharePayload,
   subscribeAccountStagedShareClear,
@@ -83,6 +84,14 @@ export function usePendingShareIntake(input: {
       }),
     []
   );
+
+  // Scope share persistence to the account that owns this intake (DEC-01):
+  // null while signed out, so a share captured signed out never persists
+  // (in-memory only, and a same-process sign-in can still open the gate). This
+  // runs before restore and ingest so both see the same owner.
+  useEffect(() => {
+    setSharePersistUserId(userId ?? null);
+  }, [userId]);
 
   // Cold-start share restore. The pending-share hint is read first: it is the
   // only thing that re-opens the gate after process death, so both restores

@@ -329,7 +329,11 @@ async function answerGitSign(
   }
   if (!result.success) {
     return deny(
-      result.reason === 'signing_unavailable' ? 503 : 403,
+      result.reason === 'quota_exceeded'
+        ? 429
+        : result.reason === 'signing_unavailable'
+          ? 503
+          : 403,
       result.reason,
       claims.sessionId
     );

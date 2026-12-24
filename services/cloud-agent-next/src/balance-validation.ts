@@ -197,8 +197,9 @@ function trimSlashes(path: string): string {
  * splits it on commas. Empty segments stay in place because tRPC pairs each
  * segment with the input at the same index.
  *
- * Returns `null` when the path cannot be decoded, matching the request tRPC
- * itself would reject rather than silently treating it as unbillable.
+ * Returns `null` when the path cannot be decoded, or decodes to something no
+ * procedure name contains (`/`, or a second layer of `%` encoding), so an
+ * ambiguous path is rejected rather than silently treated as unbillable.
  */
 export function extractProcedureNames(pathname: string, isBatch: boolean): string[] | null {
   const trimmed = trimSlashes(pathname);
@@ -214,6 +215,7 @@ export function extractProcedureNames(pathname: string, isBatch: boolean): strin
   } catch {
     return null;
   }
+  if (/[/%]/.test(path)) return null;
 
   return isBatch ? path.split(',') : [path];
 }

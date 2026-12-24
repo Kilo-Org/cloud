@@ -17,8 +17,8 @@ export type FilterState = {
   supportedParameters: string[];
   providers: string[];
   providerLocations: string[];
-  training: 'all' | 'yes' | 'no';
-  retainsPrompts: 'all' | 'yes' | 'no';
+  noTraining: 'all' | 'yes' | 'no';
+  zdr: 'all' | 'yes' | 'no';
   canPublish: 'all' | 'yes' | 'no';
   showFreeOnly: boolean;
   sortBySelected: boolean;
@@ -74,8 +74,8 @@ export const INITIAL_FILTER_STATE: FilterState = {
   supportedParameters: [],
   providers: [],
   providerLocations: [],
-  training: 'all',
-  retainsPrompts: 'all',
+  noTraining: 'all',
+  zdr: 'all',
   canPublish: 'all',
   showFreeOnly: false,
   sortBySelected: false,

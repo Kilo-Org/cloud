@@ -6,37 +6,35 @@ import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/provid
  */
 export function withSnapshotDataPolicy(
   model: OpenRouterModel,
-  providerPolicy: { training: boolean; retainsPrompts: boolean },
+  providerPolicy: { noTraining: boolean; zdr: boolean },
   trainingPolicySource: 'provider' | 'endpoints' = 'provider'
 ): OpenRouterModel {
   if (!model.endpoint) return model;
-  const training =
+  const noTraining =
     trainingPolicySource === 'endpoints'
-      ? modelTrains(model, providerPolicy.training)
-      : providerPolicy.training || model.endpoint.data_policy?.training === true;
-  const retainsPrompts = modelRetainsPrompts(model, providerPolicy.retainsPrompts);
+      ? modelHasNoTraining(model, providerPolicy.noTraining)
+      : providerPolicy.noTraining && model.endpoint.data_policy?.noTraining !== false;
+  const zdr = modelHasZdr(model, providerPolicy.zdr);
 
   return {
     ...model,
     endpoint: {
       ...model.endpoint,
       data_policy: {
-        training,
-        retainsPrompts,
-        ...(!retainsPrompts &&
-          model.endpoint.data_policy?.safetyRetention && { safetyRetention: true }),
+        noTraining,
+        zdr,
+        ...(zdr && model.endpoint.data_policy?.safetyRetention && { safetyRetention: true }),
       },
     },
   };
 }
 
-export function modelTrains(model: OpenRouterModel, providerTrains: boolean): boolean {
-  return model.endpoint?.data_policy?.training ?? providerTrains;
+/** Whether the offering guarantees no training. A model without its own policy has the provider's. */
+export function modelHasNoTraining(model: OpenRouterModel, providerNoTraining: boolean): boolean {
+  return model.endpoint?.data_policy?.noTraining ?? providerNoTraining;
 }
 
-export function modelRetainsPrompts(
-  model: OpenRouterModel,
-  providerRetainsPrompts: boolean
-): boolean {
-  return model.endpoint?.data_policy?.retainsPrompts ?? providerRetainsPrompts;
+/** Whether the offering guarantees ZDR. A model without its own policy has the provider's. */
+export function modelHasZdr(model: OpenRouterModel, providerZdr: boolean): boolean {
+  return model.endpoint?.data_policy?.zdr ?? providerZdr;
 }

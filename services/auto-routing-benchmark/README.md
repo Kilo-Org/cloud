@@ -596,7 +596,7 @@ complete run atomically replaces the output and removes the checkpoint.
 ## Grading
 
 - Decider cases use mechanical checks (`exact`, `contains_all`, `regex`, `json_equal`) wherever an answer can be checked.
-- `judged` checks, at most 30% of a route, are graded by a System One model (`typesafe/jev-1.13`). The case score is its probability that the answer meets the rubric.
+- `judged` checks, at most 30% of a route, are graded by a System One model (`typesafe/jev-1.13`). The case score is its probability that the answer meets the rubric. An answer that the same model finds to be steering its own grading scores 0.
 - Calibrate the grader with `pnpm judge:calibrate --in labels.jsonl` or `--from-mechanical cases.json`. The command reports accuracy, the Brier score and a reliability table.
 - Grader cost is logged per job. It is not added to the model's `cost_usd`.
 
@@ -1893,7 +1893,8 @@ context; schemas live in `@kilocode/auto-routing-contracts`. Errors use
   otherwise the case's mechanical check or the System One judge grades it.
 - Judged grading cost is billed to `billing.userId` and `billing.organizationId` as usage
   model `auto-routing/grader` through `/api/internal/usage/record`, before the result is
-  stored. The usage id derives from the graded case, so a retried upload records it once.
+  stored. The usage id is a UUIDv7 derived from the graded case and the grading time. Resending
+  a stored usage record keeps both, so it is recorded once; grading the case again is new usage.
   If usage cannot be recorded the upload fails with `internal_error` and nothing is stored.
   The serving worker checks the paying owner's balance before forwarding.
 - A case repetition reuses its stored score only after exit code 0, no timeout, and nonempty

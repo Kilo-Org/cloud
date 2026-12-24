@@ -48,6 +48,7 @@ export interface IsolatedAgentFrame {
 /** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
 export interface IsolatedTargetProbe {
   readonly fields: readonly { readonly kind: string }[];
+  readonly inPaymentForm?: boolean | undefined;
   readonly paymentFormSubmit: boolean;
 }
 
@@ -74,6 +75,7 @@ const framePayloadSchema = z.object({
 });
 const targetProbeSchema = z.object({
   fields: z.array(z.object({ kind: z.string() })),
+  inPaymentForm: z.boolean().optional(),
   paymentFormSubmit: z.boolean(),
 });
 const targetPayloadSchema = z.object({
@@ -157,11 +159,15 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
     const payload = parsePayload(result, framePayloadSchema);
 
     if (payload !== undefined) {
-      const declared =
-        payload.origin === '' || payload.origin === 'null' ? 'opaque:null' : payload.origin;
+      const opaque = payload.origin === '' || payload.origin === 'null';
+      const fromUrl = toBrowserOrigin(payload.url);
       const frame = {
         id: String(frameId),
-        origin: toBrowserOrigin(payload.url) ?? declared,
+        // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
+        origin:
+          opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
+            ? 'opaque:null'
+            : (fromUrl ?? payload.origin),
         url: payload.url,
       };
 

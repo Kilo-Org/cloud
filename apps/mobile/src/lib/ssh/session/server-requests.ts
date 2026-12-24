@@ -5,7 +5,7 @@ import {
 } from '../../../../modules/kilo-ssh/src';
 
 import { hostPattern } from '../known-host-pattern';
-import { findKnownHost, trustHostKey } from '../known-hosts';
+import { trustHostKey } from '../known-hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
 import { forgetSession } from './connection';
@@ -138,6 +138,7 @@ async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Pro
     algorithm: request.algorithm,
     publicKeyBase64: request.publicKeyBase64,
     fingerprintSha256: request.fingerprintSha256,
+    knownAlgorithm: null,
     knownFingerprintSha256: null,
   };
   const verdict = await readVerdict(awaiting);
@@ -155,7 +156,11 @@ async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Pro
   }
   entry.hostKey =
     verdict.kind === 'mismatch'
-      ? { ...awaiting, knownFingerprintSha256: verdict.knownFingerprintSha256 }
+      ? {
+          ...awaiting,
+          knownAlgorithm: verdict.knownAlgorithm,
+          knownFingerprintSha256: verdict.knownFingerprintSha256,
+        }
       : awaiting;
   setPhase(entry, { kind: 'awaiting-host-key', hostKey: entry.hostKey });
 }
@@ -178,31 +183,35 @@ async function recordDecision(
   const capturedAttemptId = pending.connectAttemptId;
   if (
     decision === 'cancel' ||
+    pending.knownFingerprintSha256 !== null ||
     entry.connectAttemptId !== capturedAttemptId ||
     !canProceedWithSessionWork(entry)
   ) {
     await answerHostKey(pending.requestId, false);
     return;
   }
-  if (decision === 'save') {
-    try {
-      const db = await sshDatabase();
-      if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
-        await answerHostKey(pending.requestId, false);
-        return;
-      }
-      if (findKnownHost(db, pending.hostPattern, pending.algorithm) === null) {
-        trustHostKey(db, {
-          hostPattern: pending.hostPattern,
-          keyAlgorithm: pending.algorithm,
-          publicKeyBase64: pending.publicKeyBase64,
-          fingerprintSha256: pending.fingerprintSha256,
-        });
-      }
-    } catch {
-      // The connection is still trusted for its own lifetime; the next one asks
-      // again because nothing was stored.
+  try {
+    const db = await sshDatabase();
+    if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
+      await answerHostKey(pending.requestId, false);
+      return;
     }
+    const verdict = judgeHostKey(db, pending);
+    if (verdict.kind === 'mismatch') {
+      await answerHostKey(pending.requestId, false);
+      return;
+    }
+    if (decision === 'save' && verdict.kind === 'unknown') {
+      trustHostKey(db, {
+        hostPattern: pending.hostPattern,
+        keyAlgorithm: pending.algorithm,
+        publicKeyBase64: pending.publicKeyBase64,
+        fingerprintSha256: pending.fingerprintSha256,
+      });
+    }
+  } catch {
+    // The connection is still trusted for its own lifetime; the next one asks
+    // again because nothing was stored.
   }
   if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
     await answerHostKey(pending.requestId, false);

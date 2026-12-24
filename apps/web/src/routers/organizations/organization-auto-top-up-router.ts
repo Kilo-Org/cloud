@@ -133,9 +133,17 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           .where(eq(organizations.id, organizationId));
         return { enabled: false } as const;
       } else {
-        // Enabling auto-top-up: lock the config row so re-enabling cannot clear
-        // an active in-flight attempt lock and permit duplicate charges.
+        // Enabling auto-top-up: lock the owner before the config row, then lock
+        // the config row so re-enabling cannot clear an active in-flight attempt
+        // lock and permit duplicate charges. Account deletion uses the same order.
         const enableState = await db.transaction(async tx => {
+          await tx
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(eq(organizations.id, organizationId))
+            .for('no key update')
+            .limit(1);
+
           const [config] = await tx
             .select()
             .from(auto_top_up_configs)

@@ -55,6 +55,14 @@ describe('classifyCreateSessionResult', () => {
     });
   });
 
+  it.each(['/', '?', '#', '%'])('refuses a session id that holds %s', character => {
+    const sessionID = `${VALID_SESSION_ID.slice(0, -1)}${character}`;
+    expect(
+      classifyCreateSessionResult({ status: 'fulfilled', value: { protocolVersion: 1, sessionID } })
+        .status
+    ).toBe('nonRetryable');
+  });
+
   it('shares the session-owner-not-found wire literal with the producer', () => {
     expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
   });

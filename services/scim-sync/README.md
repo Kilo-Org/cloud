@@ -192,7 +192,7 @@ acts on.
 | `GET /status` | Environment, interval, cursor and its source, the held failure, the parked count — rows still inside the retention window at read time — next alarm time, and the last poll result. |
 
 Both routes are unauthenticated, so the Worker has no *HTTP* ingress: no
-`workers_dev` hostname, no `routes`, and no service binding. Neither route is
+`workers_dev` or preview hostname, no `routes`, and no service binding. Neither route is
 callable in production; read the poll output from Workers Logs, or stream it
 with `wrangler tail` — the cron trigger and the alarm both invoke the Worker,
 so there is traffic to see. Add

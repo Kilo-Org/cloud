@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ConfigPatch, PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
@@ -17,7 +19,9 @@ type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
   onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
-  onSettled?: () => Promise<void> | void;
+  onSettled?: (
+    ...args: [data?: unknown, error?: unknown, vars?: unknown, context?: unknown]
+  ) => Promise<void> | void;
   onSuccess?: (data: unknown) => void;
   scope?: { id: string };
 };
@@ -224,6 +228,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSignOutActive(false);
   vi.clearAllMocks();
 });
 
@@ -751,6 +756,154 @@ describe('useToggleReviewer (generation guard + chain join)', () => {
 
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
     expect(toastErrorMock).not.toHaveBeenCalledWith(ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
+  });
+});
+
+describe('useSaveReviewConfig and useToggleReviewer account boundary', () => {
+  it('does not send a queued save after the auth epoch advances', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    bumpAuthEpoch();
+
+    await expect(opts.mutationFn?.({ reviewStyle: 'strict' })).rejects.toThrow();
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a queued toggle after the auth epoch advances', async () => {
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'github');
+    bumpAuthEpoch();
+
+    await expect(opts.mutationFn?.({ isEnabled: true })).rejects.toThrow();
+    expect(personalToggleMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a write while sign-out is active', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    setSignOutActive(true);
+
+    await expect(opts.mutationFn?.({ reviewStyle: 'strict' })).rejects.toThrow();
+    expect(personalPatchMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('does not write the GitLab warning when the epoch advances while a save is in flight', async () => {
+    const gate = Promise.withResolvers<unknown>();
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    const pending = opts.mutationFn?.({ selectedRepositoryIds: [7] });
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    gate.resolve({ success: true, webhookSync: { errors: ['repo 7 webhook sync failed'] } });
+
+    await expect(pending).rejects.toThrow();
+    expect(setQueryDataMock).not.toHaveBeenCalledWith(
+      ['codeReviewerGitLabWebhookWarning', 'org_42', 'gitlab'],
+      true
+    );
+  });
+
+  it('rejects an in-flight toggle when the epoch advances before it resolves', async () => {
+    const gate = Promise.withResolvers<unknown>();
+    personalToggleMutateMock.mockReturnValueOnce(gate.promise);
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'github');
+
+    const pending = opts.mutationFn?.({ isEnabled: true });
+    expect(personalToggleMutateMock).toHaveBeenCalledTimes(1);
+
+    bumpAuthEpoch();
+    gate.resolve({ success: true });
+
+    await expect(pending).rejects.toThrow();
+  });
+
+  it('does not optimistically update a stale save in onMutate', async () => {
+    getQueryDataMock.mockReturnValue({ reviewStyle: 'lenient' });
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    bumpAuthEpoch();
+
+    await expect(opts.onMutate?.({ reviewStyle: 'strict' })).rejects.toThrow();
+    expect(cancelQueriesMock).not.toHaveBeenCalled();
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('does not optimistically update a save whose epoch changes while cancelQueries is pending', async () => {
+    const cancelGate = Promise.withResolvers<undefined>();
+    cancelQueriesMock.mockReturnValueOnce(cancelGate.promise);
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    const pending = opts.onMutate?.({ reviewStyle: 'strict' });
+    bumpAuthEpoch();
+    cancelGate.resolve(undefined);
+
+    await expect(pending).rejects.toThrow();
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('does not optimistically update a stale toggle in onMutate', async () => {
+    getQueryDataMock.mockReturnValue({ isEnabled: false });
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'github');
+    setSignOutActive(true);
+
+    await expect(opts.onMutate?.({ isEnabled: true })).rejects.toThrow();
+    expect(cancelQueriesMock).not.toHaveBeenCalled();
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('skips rollback and failure toast for a stale save onError', async () => {
+    getQueryDataMock.mockReturnValue({ reviewStyle: 'lenient' });
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    const context = await opts.onMutate?.({ reviewStyle: 'strict' });
+
+    setQueryDataMock.mockClear();
+    bumpAuthEpoch();
+    opts.onError?.(new Error('boom'), { reviewStyle: 'strict' }, context);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('skips rollback and failure toast for a stale toggle onError', async () => {
+    getQueryDataMock.mockReturnValue({ isEnabled: false });
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'github');
+    const context = await opts.onMutate?.({ isEnabled: true });
+
+    setQueryDataMock.mockClear();
+    setSignOutActive(true);
+    opts.onError?.(new Error('boom'), { isEnabled: true }, context);
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('skips invalidation and audit refresh for a stale save onSettled', async () => {
+    const opts = getSaveOptions('org_42', 'github');
+    const context = await opts.onMutate?.({ focusAreas: ['bugs'] });
+
+    bumpAuthEpoch();
+    await opts.onSettled?.(undefined, undefined, { focusAreas: ['bugs'] }, context);
+
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+  });
+
+  it('skips invalidation and audit refresh for a stale toggle onSettled', async () => {
+    const opts = getToggleOptions('org_42', 'github');
+    const context = await opts.onMutate?.({ isEnabled: true });
+
+    setSignOutActive(true);
+    await opts.onSettled?.(undefined, undefined, { isEnabled: true }, context);
+
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+  });
+
+  it('skips invalidation when a save settles without context under a later epoch', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    bumpAuthEpoch();
+
+    await opts.onSettled?.();
+
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 });
 

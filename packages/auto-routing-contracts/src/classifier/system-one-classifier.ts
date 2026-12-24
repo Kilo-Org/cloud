@@ -1,3 +1,4 @@
+import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import * as z from 'zod';
 import {
   ClassifierOutputSchema,
@@ -194,12 +195,18 @@ export function buildClassifierRequest(
   };
 }
 
+// A full answer is a few KiB: one probability per criterion of each question.
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const MAX_PROBABILITIES = 256;
+
 const probability = z.number().min(0).max(1);
 const choiceAnswer = z.object({
   type: z.literal('choice'),
   choice: z.string(),
   confidence: probability,
-  probabilities: z.record(z.string(), probability),
+  probabilities: z
+    .record(z.string(), probability)
+    .refine(probabilities => Object.keys(probabilities).length <= MAX_PROBABILITIES),
 });
 
 const SystemOneClassifierResponseSchema = z.object({
@@ -255,6 +262,16 @@ function decodeClassification(answers: ClassifierAnswers) {
 
 function issuePaths(error: z.ZodError): string[] {
   return error.issues.map(issue => `${issue.path.join('.')}:${issue.code}`);
+}
+
+/** The parsed JSON body, or `null` when it is oversized, malformed, or cannot be read. */
+async function readResponseBody(response: Response): Promise<unknown> {
+  try {
+    const text = await readBoundedResponseText(response, MAX_RESPONSE_BYTES);
+    return text === null ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 function billedCost(body: unknown): number | null {
@@ -366,7 +383,7 @@ export async function classifyWithSystemOne(
     options
   );
 
-  const responseBody: unknown = await response.json().catch(() => null);
+  const responseBody = await readResponseBody(response);
   const parsed = SystemOneClassifierResponseSchema.safeParse(responseBody);
   if (!parsed.success) {
     throw new ClassifierRunError('System One returned an invalid classifier response', {

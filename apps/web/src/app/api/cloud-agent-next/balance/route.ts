@@ -17,6 +17,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -24,6 +26,8 @@ const continuationSchema = z.strictObject({
   operation: z.enum(['answerQuestion', 'rejectQuestion', 'answerPermission']),
   sessionId: z.string().min(1).max(255),
 });
+
+const MAX_CONTINUATION_BODY_BYTES = 4 * 1024;
 
 let verifier: Verifier<false> | undefined;
 
@@ -71,7 +75,14 @@ function unauthorized(error?: 'invalid_token') {
 export async function POST(request: Request): Promise<Response> {
   const authorization = request.headers.get('authorization');
   if (!authorization) return unauthorized();
-  const parsed = continuationSchema.safeParse(await request.json().catch(() => null));
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_CONTINUATION_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return status(413);
+  }
+  const parsed = continuationSchema.safeParse(body);
   if (!parsed.success) return status(400);
   const currentVerifier = balanceVerifier();
   if (!currentVerifier) return status(503);
@@ -106,7 +117,9 @@ export async function POST(request: Request): Promise<Response> {
     findUserById(caller.subject),
     queryPersonalRuntimeControlTarget(db, caller.subject, sessionId),
   ]);
-  if (!user || user.blocked_at || user.blocked_reason) return unauthorized('invalid_token');
+  if (!user || user.blocked_at || user.blocked_reason || (await isUserBlacklistedByDomain(user))) {
+    return unauthorized('invalid_token');
+  }
   if (!session) return status(403);
   const { balance } = await getBalanceAndOrgSettings(undefined, user);
   return status(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);

@@ -167,7 +167,10 @@ import {
 } from '@/lib/code-reviews/action-required';
 import type { Owner } from '@/lib/code-reviews/core';
 import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
-import { parseCodeReviewAnalyticsManifest } from '@/lib/code-reviews/analytics/contracts';
+import {
+  parseCodeReviewAnalyticsManifest,
+  type CodeReviewAnalyticsFinding,
+} from '@/lib/code-reviews/analytics/contracts';
 import { finalizeCompletedCodeReviewWithAnalytics } from '@/lib/code-reviews/analytics/db';
 import {
   computeCouncilResultForReview,
@@ -714,11 +717,22 @@ function isSupersededReview(review: CloudAgentCodeReview): boolean {
   return review.terminal_reason === 'superseded';
 }
 
+/** The finding severities each merge-gate threshold blocks on. */
+const BLOCKING_SEVERITIES: Record<
+  NonNullable<CodeReviewAgentConfig['gate_threshold']>,
+  readonly CodeReviewAnalyticsFinding['severity'][]
+> = {
+  off: [],
+  critical: ['critical'],
+  warning: ['critical', 'warning'],
+  all: ['critical', 'warning', 'suggestion'],
+};
+
 /**
- * Resolves the org/user Code Reviewer config for a review, used as the council-config source for
- * AUTOMATED (webhook) council reviews, which carry no `manual_config`. Manual reviews resolve
- * their council from `manual_config` and never need this. Returns null on any gap (no owner, no
- * config) so council finalization fails safe rather than throwing.
+ * Resolves the org/user Code Reviewer config for a review: the council-config source for
+ * AUTOMATED (webhook) council reviews, which carry no `manual_config`, and the merge-gate
+ * threshold of standard ones. Returns null on any gap (no owner, no config) so council
+ * finalization fails safe rather than throwing.
  */
 async function resolveOrgCodeReviewAgentConfig(
   review: CloudAgentCodeReview
@@ -1812,6 +1826,9 @@ export async function POST(
     // Code-owned council outcome for a completed council run. Set on whichever completion path
     // runs below, then used to drive the merge gate (the council LLM never sets `gateResult`).
     let councilResult: CodeReviewCouncilResult | null = null;
+    // Set when the findings stored with this completion reach the owner's merge-gate threshold.
+    // The agent reports `gateResult` itself, so a `pass` never overrides its own findings.
+    let storedFindingsBlockMerge = false;
     // Council-config source for AUTOMATED (webhook) council reviews, which carry no `manual_config`.
     // Fetched once (only for completed council reviews without a manual config) and reused on
     // whichever completion path runs. Manual/standard reviews skip the lookup.
@@ -1855,6 +1872,17 @@ export async function POST(
           rawPayload.lastAssistantMessageText === undefined &&
           rawPayload.lastAssistantMessageTextTruncation?.retainedUtf8ByteLength === 0,
       });
+      if (
+        capture.status === 'captured' &&
+        capture.manifest.findings.length > 0 &&
+        review.review_type !== 'council' &&
+        !isManualReview
+      ) {
+        const threshold = (await resolveOrgCodeReviewAgentConfig(review))?.gate_threshold ?? 'off';
+        storedFindingsBlockMerge = capture.manifest.findings.some(finding =>
+          BLOCKING_SEVERITIES[threshold].includes(finding.severity)
+        );
+      }
       // Compute once here: persisted atomically with the completion claim below AND reused to
       // drive the merge gate. `null` for standard (non-council) runs.
       councilResult = computeCouncilResultForReview({
@@ -2710,7 +2738,9 @@ export async function POST(
       ? councilGates && councilResult && councilDecisionBlocksMerge(councilResult.decision)
         ? 'fail'
         : 'pass'
-      : validGateResult;
+      : storedFindingsBlockMerge
+        ? 'fail'
+        : validGateResult;
     // Code-owned Council Review section (decision, governance, per-specialist table), injected into
     // the summary comment below alongside the footer/history update (one fetch + one update).
     const councilSection =

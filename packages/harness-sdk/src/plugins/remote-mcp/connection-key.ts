@@ -20,12 +20,19 @@ const identityOf = (value: object): number => {
   return identitySequence.next;
 };
 
-const identityAt = (holder: object, name: string): number => {
+/**
+ * An inherited method is one function for every instance of its class, and reads
+ * the state it needs off the instance. Such a member is identified by its
+ * holder as well, so two callers of one class never share a connection.
+ */
+const identityAt = (holder: object, name: string): readonly number[] => {
   const value: unknown = Reflect.get(holder, name);
   if (typeof value === 'function' || (typeof value === 'object' && value !== null)) {
-    return identityOf(value);
+    return Object.hasOwn(holder, name)
+      ? [identityOf(value)]
+      : [identityOf(value), identityOf(holder)];
   }
-  return 0;
+  return [];
 };
 
 const compareText = (left: string, right: string): number => {

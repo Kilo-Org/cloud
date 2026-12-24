@@ -11,6 +11,17 @@ describe('scrubTransactionEvent', () => {
     expect(result?.spans).toEqual([{ data: { 'http.target': '/trpc/user.get', url: '' } }]);
   });
 
+  it('strips the query and userinfo of a URL in a name or a description', () => {
+    const userinfo = ['user', 'short'].join(':');
+    const result = scrubTransactionEvent({
+      transaction: '/agent-chat/list?owner=short',
+      spans: [{ description: `GET https://${userinfo}@api.example.com/trpc/user.get?input=1#x` }],
+    });
+
+    expect(result?.transaction).toBe('/agent-chat/list');
+    expect(result?.spans).toEqual([{ description: 'GET https://api.example.com/trpc/user.get' }]);
+  });
+
   it('drops the transaction when a span scrub fails', () => {
     const spans = [
       {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { scrubBreadcrumb } from './sentry-scrub';
+import { errorFingerprintParts, FINGERPRINT_MESSAGE_LIMIT, scrubBreadcrumb } from './sentry-scrub';
 import { scrubEvent } from './sentry-scrub.test-helpers';
 
 // Assembled from parts so the fixture reads as a plain URL value.
@@ -89,6 +89,25 @@ describe('scrubEvent message redaction', () => {
     });
   });
 
+  it('drops the query and userinfo a response-derived name carries', () => {
+    const url = `https://${USERINFO}@api.example.com/v1/x?pin=1234`;
+    const result = scrubEvent({
+      contexts: {
+        network: { procedure: url },
+        'network.body': { code: 'BAD_REQUEST', path: url, invalidFields: 'a,/v1/x?pin=1234' },
+      },
+      tags: { 'trpc.procedure': url },
+    });
+
+    expect(result.contexts.network.procedure).toBe('https://api.example.com/v1/x');
+    expect(result.contexts['network.body']).toEqual({
+      code: 'BAD_REQUEST',
+      path: 'https://api.example.com/v1/x',
+      invalidFields: 'a,/v1/x',
+    });
+    expect(result.tags['trpc.procedure']).toBe('https://api.example.com/v1/x');
+  });
+
   it('applies the declared context policies together', () => {
     const event = {
       exception: {
@@ -126,6 +145,61 @@ describe('scrubEvent message redaction', () => {
       NetworkError: { detail: 'retry [redacted]' },
     });
     expect(result.exception.values[0]?.value).toBe('request failed [redacted]');
+  });
+});
+
+describe('scrubEvent exception text', () => {
+  const messageOf = (value: string): string | undefined =>
+    scrubEvent({ exception: { values: [{ type: 'Error', value }] } }).exception.values[0]?.value;
+
+  it('reduces a URL inside a message to its origin and path', () => {
+    expect(
+      messageOf(`GET https://${USERINFO}@api.example.com/v1/users?email=a@b.test#top failed`)
+    ).toBe('GET https://api.example.com/v1/users failed');
+    expect(messageOf('no route for /shared/list?owner=short&pin=1234')).toBe(
+      'no route for /shared/[redacted]'
+    );
+  });
+
+  it('drops the bound parameters of a failed statement', () => {
+    expect(
+      messageOf('Failed query: insert into kv values (?, ?)\nparams: draft:u1,"my\nnotes"')
+    ).toBe('Failed query: insert into kv values (?, ?)\nparams: [redacted]');
+  });
+
+  it('redacts a credential after its scheme name inside a message', () => {
+    expect(messageOf('refused Bearer short.token/1 by gateway')).toBe(
+      'refused Bearer [redacted] by gateway'
+    );
+  });
+});
+
+describe('scrubBreadcrumb text redaction', () => {
+  it('redacts tokens in the message and in every string data field', () => {
+    const result = scrubBreadcrumb({
+      category: 'auth',
+      message: `retry with Bearer short.token/1 and ${OPAQUE_RUN}`,
+      data: { detail: `kept ${OPAQUE_RUN}`, target: '/v1/x?pin=1234', status: 401 },
+    });
+
+    expect(result?.message).toBe('retry with Bearer [redacted] and [redacted]');
+    expect(result?.data).toEqual({ detail: 'kept [redacted]', target: '/v1/x', status: 401 });
+  });
+});
+
+describe('errorFingerprintParts', () => {
+  it('redacts and bounds the message and keeps a readable class name', () => {
+    const [name, message] = errorFingerprintParts(
+      new TypeError(`bad value ${OPAQUE_RUN} ${'word '.repeat(500)}`)
+    );
+
+    expect(name).toBe('TypeError');
+    expect(message.startsWith('bad value [redacted] word')).toBe(true);
+    expect(message.length).toBeLessThanOrEqual(FINGERPRINT_MESSAGE_LIMIT);
+  });
+
+  it('groups a non-Error throw under one signature', () => {
+    expect(errorFingerprintParts(`thrown ${OPAQUE_RUN}`)).toEqual(['unknown', 'unknown']);
   });
 });
 

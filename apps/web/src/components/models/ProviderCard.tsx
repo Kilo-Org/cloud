@@ -84,7 +84,7 @@ export function ProviderCard({
                   <h3 className="font-semibold">{provider.displayName}</h3>
                   {/* Data Policy Badges */}
                   <div className="flex gap-1">
-                    {provider.dataPolicy.training && (
+                    {!provider.dataPolicy.noTraining && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Badge
@@ -99,7 +99,7 @@ export function ProviderCard({
                         </TooltipContent>
                       </Tooltip>
                     )}
-                    {provider.dataPolicy.retainsPrompts && (
+                    {!provider.dataPolicy.zdr && (
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Badge

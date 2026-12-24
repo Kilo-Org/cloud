@@ -558,7 +558,7 @@ function positiveLimit(value: number | undefined): number | undefined {
 
 /**
  * The reasoning options models.dev states for a model, as direct BYOK's models.dev sync keeps them
- * (`toRawModel`), when a private model can store them; otherwise the gateway guesses from the id.
+ * (`toRawModel`), when a private model can store them; otherwise clients offer no effort choice.
  */
 function storableReasoningOptions(
   options: ReasoningOption[] | undefined

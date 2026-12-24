@@ -409,6 +409,54 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   assert.equal(missingMountResult.status, 0, missingMountResult.stderr);
 });
 
+test('warm-spot pnpm store seeding hardlinks on same filesystem and removes workspace duplicate', t => {
+  if (process.platform !== 'linux') {
+    t.skip('GNU stat/cp -al and flock are Linux-only runner tools');
+    return;
+  }
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(configure?.run);
+
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-warm-seed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace');
+  const warmStore = join(root, 'warm-store');
+  const githubEnv = join(root, 'github.env');
+  const srcFile = join(workspace, 'node_modules/.pnpm-store/v11/files/abc');
+  mkdirSync(join(workspace, 'node_modules/.pnpm-store/v11/files'), { recursive: true });
+  mkdirSync(warmStore, { recursive: true });
+  writeFileSync(srcFile, 'store payload');
+  writeFileSync(githubEnv, '');
+  const originalInode = lstatSync(srcFile).ino;
+
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', configure.run], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_ENV: githubEnv,
+      IS_WARM_SPOT: 'true',
+      WARM_STORE: warmStore,
+      MAIN_CACHE_REFRESH: 'false',
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(warmStore, '.ready')), true);
+  assert.equal(existsSync(join(workspace, 'node_modules/.pnpm-store')), false);
+  const seededFile = join(warmStore, 'v11/files/abc');
+  assert.equal(readFileSync(seededFile, 'utf8'), 'store payload');
+  assert.equal(
+    lstatSync(seededFile).ino,
+    originalInode,
+    'same-filesystem warm store seeding must hardlink without duplicating bytes'
+  );
+  assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
+});
+
 // The reset runs before install and again after the job, so it must never reach
 // anything except the checkout's own node_modules tree.
 test('pnpm reset keeps every deletion inside the checkout', t => {
@@ -1809,10 +1857,10 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ fromJSON(needs.changes.outputs.web_test_shards) }}',
     'web-test shards come from changes outputs'
   );
-  assert.match(job.name, /web-test \(\{0\}\/48\)/);
+  assert.match(job.name, /web-test \(\{0\}\/24\)/);
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/48"/);
+  assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/24"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches
@@ -2679,8 +2727,18 @@ test('the typecheck script caps the native compiler threads per workspace', () =
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // four shards and the node suite in two shards.
-  const suites = ['mint', 'rest-1', 'rest-2', 'rest-3', 'rest-4', 'node-1', 'node-2'];
+  // six shards and the node suite in two shards.
+  const suites = [
+    'mint',
+    'rest-1',
+    'rest-2',
+    'rest-3',
+    'rest-4',
+    'rest-5',
+    'rest-6',
+    'node-1',
+    'node-2',
+  ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
@@ -2715,7 +2773,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     rest?.run,
-    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/4"/
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/6"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
@@ -2727,6 +2785,35 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.match(
     node?.run,
     /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/2"/
+  );
+});
+
+test('the UTS suite partitions are in the required test fan-in', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  const suites = [
+    'shard-1',
+    'shard-2',
+    'shard-3',
+    'shard-4',
+    'shard-5',
+    'shard-6',
+    'shard-7',
+    'shard-8',
+    'repo-script',
+  ];
+  for (const suite of suites) {
+    assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
+  }
+  const workspace = ciJobs['workspace-tests'];
+  const uts = workspace.steps.find(step => step.name === 'Run UTS Worker test shards');
+  assert.equal(
+    uts?.if,
+    "matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+  );
+  assert.equal(uts?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    uts?.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/8"/
   );
 });
 
@@ -3279,6 +3366,8 @@ test('a group checks every workspace when the selection is a full check', t => {
     '--filter !kilo-app',
     '--filter !kilo-extension',
     ...packageGroups['packages-2'].map(name => `--filter !${name}`),
+    ...packageGroups['packages-3'].map(name => `--filter !${name}`),
+    ...packageGroups['packages-4'].map(name => `--filter !${name}`),
     'run typecheck',
   ].join(' ');
   const p1 = runTypecheck(t, {
@@ -3304,8 +3393,8 @@ test('a group checks every workspace when the selection is a full check', t => {
 
 test('a group typechecks the packages the selection names', t => {
   const packageGroups = packageTypecheckGroupsForRepository();
-  const group = packageGroups['packages-1'].includes('ai-gateway') ? 'packages-1' : 'packages-2';
-  const otherGroup = group === 'packages-1' ? 'packages-2' : 'packages-1';
+  const group = Object.keys(packageGroups).find(key => packageGroups[key].includes('ai-gateway'));
+  const otherGroup = Object.keys(packageGroups).find(key => key !== group);
   const result = runTypecheck(t, {
     root: true,
     group,
@@ -3533,12 +3622,12 @@ test('the lint groups cover every workspace exactly once', () => {
     assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
   }
   assert.deepEqual(
-    [...byGroup.get('services')].sort(),
+    [...byGroup.get('services-1'), ...byGroup.get('services-2')].sort(),
     workspaces
       .map(({ dir }) => dir)
       .filter(dir => dir.startsWith('services/'))
       .sort(),
-    'the services group covers every workspace under services/'
+    'the services-1 and services-2 groups cover every workspace under services/'
   );
   assert.ok(
     byGroup

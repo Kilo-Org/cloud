@@ -44,6 +44,7 @@ import {
   type PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
+import { formatError } from './error-log';
 import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
@@ -3959,7 +3960,7 @@ export async function drainPaidDisplayBackfill(
         JSON.stringify({
           event: 'benchmark_paid_display_backfill_row_failed',
           requestId: row.request_id,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }

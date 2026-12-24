@@ -87,12 +87,22 @@ runs:
                 if [ ! -f "$WARM_STORE/.ready" ]; then
                   find "$WARM_STORE/" -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
                   if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
-                    cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                    src_dev=$(stat -c %d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" 2>/dev/null || echo "")
+                    dst_dev=$(stat -c %d "$WARM_STORE" 2>/dev/null || echo "")
+                    if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ]; then
+                      # Same filesystem (e.g. shared tmpfs under _work): hardlink so
+                      # seeding never doubles tmpfs RAM and OOM-kills small Spot runners.
+                      cp -al "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                    else
+                      cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                    fi
                   fi
                   touch "$WARM_STORE/.ready"
                 fi
               ) 9>"$WARM_STORE/.seed.lock"
             fi
+            # Reclaim the restored workspace store once the warm store is ready.
+            rm -rf "$GITHUB_WORKSPACE/node_modules/.pnpm-store"
             USE_WARM_STORE=true
           fi
         fi

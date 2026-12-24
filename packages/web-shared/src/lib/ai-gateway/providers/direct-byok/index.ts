@@ -39,7 +39,6 @@ import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gatewa
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { getAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
-import { getFallbackReasoningOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
@@ -205,8 +204,7 @@ function convertModel(
     isFree: false,
     opencode: withLegacyVariants({
       ai_sdk_provider: getDirectByokAiSdkProvider(provider, model, id),
-      reasoning_options:
-        model.reasoning_options ?? (hasReasoning ? getFallbackReasoningOptions(id) : undefined),
+      reasoning_options: model.reasoning_options,
     }),
   };
 }

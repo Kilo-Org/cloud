@@ -63,6 +63,15 @@ describe('getTrustedSignupClientIp', () => {
     ).toBeUndefined();
   });
 
+  test('does not trust a caller-supplied platform header in production outside Vercel', () => {
+    process.env = { ...process.env, NODE_ENV: 'production' };
+    const headers = new Headers({ 'x-vercel-forwarded-for': '198.51.100.5' });
+    expect(getTrustedSignupClientIp(headers)).toBeUndefined();
+
+    process.env = { ...process.env, VERCEL: '1' };
+    expect(getTrustedSignupClientIp(headers)).toBe('198.51.100.5');
+  });
+
   test('does not read an unlabelled forwarded chain when a Vercel environment is set', () => {
     process.env.VERCEL_ENV = 'development';
     expect(

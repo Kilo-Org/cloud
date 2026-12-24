@@ -194,12 +194,13 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
       };
     }
 
-    const { code, error } = conflict.data;
+    // The body's `error` text names directory groups and email domains, so only the code leaves here.
+    const { code } = conflict.data;
     return {
       class: isTerminalConflictCode(code) ? 'terminal' : 'conflict',
       status: 409,
       code,
-      reason: `${init.method} ${init.path} conflicted: ${error}`,
+      reason: `${init.method} ${init.path} conflicted: ${code}`,
     };
   }
 

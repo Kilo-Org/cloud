@@ -27,6 +27,7 @@ import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
 import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
@@ -202,7 +203,9 @@ export function BitbucketOverview({
   }
 
   const pushField = (field: string) => {
-    pushOnce(`/(app)/code-reviewer/${scope}/bitbucket/${field}` as Href);
+    pushOnce(
+      `/(app)/code-reviewer/${encodeRouteSegment(scope)}/bitbucket/${encodeRouteSegment(field)}` as Href
+    );
   };
 
   const data = config.data;

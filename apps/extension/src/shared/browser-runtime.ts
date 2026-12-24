@@ -6,6 +6,7 @@ import {
   canStartDownload,
   createStepTokenStore,
   DOWNLOAD_PERMISSION_MISSING_ERROR,
+  DOWNLOAD_PERMISSION_REQUIRED_ERROR,
   DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
   downloadsStoppedWithoutPermissionError,
@@ -31,7 +32,7 @@ import type {
 } from './browser-agent-checks';
 import { postAgentNavigate, preflightAgentCall, takeStartedDownloads } from './browser-agent-gate';
 import type { BrowserSensitiveStep } from './browser-agent-gate';
-import { ATTRIBUTION_WAIT_MS, targetOf } from './browser-download-hold';
+import { ATTRIBUTION_WAIT_MS, DOWNLOAD_PATH_SEPARATOR, targetOf } from './browser-download-hold';
 import type {
   DownloadHold,
   DownloadHoldNavigation,
@@ -48,7 +49,9 @@ import {
   downloadResponsePause,
   INTERCEPT_IDLE_DISARM_MS,
   isDownloadResponse,
+  needsBodySniff,
 } from './browser-download-intercept';
+import { isDownloadBody } from './browser-download-body-sniff';
 import type { DownloadResponsePause } from './browser-download-intercept';
 import { INTERCEPT_POLL_MS, interceptWait } from './browser-download-intercept-wait';
 import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
@@ -85,7 +88,7 @@ import {
   watchForDialog,
   withModalState,
 } from './browser-tool-dialog';
-import { runKiloBrowserTool } from './browser-tool-dispatch';
+import { runKiloBrowserTool, toUpstreamToolName } from './browser-tool-dispatch';
 import type { BrowserToolDispatchOptions } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
 import type {
@@ -94,6 +97,7 @@ import type {
   BrowserToolSession,
   BrowserToolTabsApi,
 } from './browser-tool-session';
+import { AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
 import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
@@ -507,8 +511,7 @@ const keptDownloadText = async (
         created = true;
         // An item the browser is still writing carries its target directory as the filename, not a file name: keep
         // Polling until the browser names the file it wrote, so the model is told a name it can look for.
-        const written = item.filename?.endsWith('/') === true ? undefined : item.filename;
-        const name = written?.split('/').findLast(Boolean);
+        const name = item.filename?.split(DOWNLOAD_PATH_SEPARATOR).at(-1);
 
         if (name !== undefined && name !== '') {
           return `${name}: The file was downloaded; the page did not change.`;
@@ -722,7 +725,7 @@ const finishDownload = async (api: BrowserDownloadsApi, id: number): Promise<voi
 /** The name of the file a download wrote, for a refusal that has to name it. */
 const fileNameOf = (item: BrowserDownloadItem): string => {
   const name =
-    item.filename?.split('/').pop() ??
+    item.filename?.split(DOWNLOAD_PATH_SEPARATOR).pop() ??
     item.finalUrl?.split('/').pop() ??
     item.url?.split('/').pop();
 
@@ -962,6 +965,12 @@ interface InterceptSettlement {
 
 /** How many answered request ids the tab's interceptor remembers before forgetting the oldest. */
 const INTERCEPT_ANSWERED_LIMIT = 1024;
+/** How long a response that names no media type may take to hand over its body before it is stopped unread. */
+const INTERCEPT_BODY_SNIFF_MS = 1000;
+const pausedBodySchema = z.object({
+  base64Encoded: z.boolean().default(false),
+  body: z.string().default(''),
+});
 /** How many delayed stops one session's interceptor queues before dropping the oldest. */
 const LATE_INTERCEPTED_LIMIT = 64;
 
@@ -1028,6 +1037,8 @@ const createTabResponseInterceptor = (
   let ownerSession: string | undefined = undefined;
   let ownedArmIncarnation = 0;
   let activeStopped: InterceptedStop[] | undefined = undefined;
+  /** How often this interceptor was armed: request ids from before the last arm mean nothing after it. */
+  let arms = 0;
   let disarmed = false;
   let disarmPromise: Promise<void> | undefined = undefined;
   const disarmSignal = Promise.withResolvers<void>();
@@ -1061,17 +1072,57 @@ const createTabResponseInterceptor = (
   const pauseIds = (pause: DownloadResponsePause): readonly string[] =>
     pause.networkId === undefined ? [pause.requestId] : [pause.requestId, pause.networkId];
 
+  /**
+   * Whether the body of a response that names no media type would be saved. A body the browser cannot hand over in
+   * time stays unproven, so it is stopped like a file: a page that streams without naming its type is the rare case.
+   */
+  const bodyIsDownload = async (pause: DownloadResponsePause): Promise<boolean> => {
+    const late = Promise.withResolvers<undefined>();
+    const timer = setTimeout(late.resolve, INTERCEPT_BODY_SNIFF_MS);
+
+    try {
+      const answered = await Promise.race([
+        session.send('Fetch.getResponseBody', { requestId: pause.requestId }),
+        late.promise,
+      ]);
+
+      if (answered === undefined) {
+        return true;
+      }
+
+      const { base64Encoded, body } = pausedBodySchema.parse(answered);
+
+      return isDownloadBody(body, base64Encoded);
+    } catch {
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const answer = async (pause: DownloadResponsePause): Promise<void> => {
+    const sniffed = needsBodySniff(pause);
+    // The call this pause belongs to: reading the body can outlast it, and the next call has a ledger of its own.
+    const armedAs = arms;
+    const ledger = activeStopped;
+    const owner = ownerSession;
     // A redirect's headers describe the hop, not the followed response: only a terminal response can be a file.
-    const failed = pause.redirect !== true && isDownloadResponse(pause);
+    const failed = sniffed
+      ? await bodyIsDownload(pause)
+      : pause.redirect !== true && isDownloadResponse(pause);
+
+    // The settle reads this set to know a Document was decided, so a sniffed one joins only once it is.
+    if (sniffed && armedAs === arms) {
+      rememberIn(answeredIds, pauseIds(pause));
+    }
 
     if (failed) {
       const stop = { filename: downloadResponseName(pause), url: pause.url };
 
-      if (activeStopped === undefined) {
-        onLateStopped(ownerSession, stop);
+      if (ledger === undefined || ledger !== activeStopped) {
+        onLateStopped(owner, stop);
       } else {
-        activeStopped.push(stop);
+        ledger.push(stop);
       }
     }
 
@@ -1115,7 +1166,10 @@ const createTabResponseInterceptor = (
     rememberIn(answeredPauseIds, [pause.requestId]);
     // A redirect reuses its network id for the followed request: only a terminal answer settles the Document.
     const terminal = pause.redirect !== true;
-    rememberIn(answeredIds, terminal ? pauseIds(pause) : [pause.requestId]);
+
+    if (!needsBodySniff(pause)) {
+      rememberIn(answeredIds, terminal ? pauseIds(pause) : [pause.requestId]);
+    }
 
     void trackAnswer(pause);
   });
@@ -1165,6 +1219,7 @@ const createTabResponseInterceptor = (
         return false;
       }
 
+      arms += 1;
       ownerSession = owner;
       ownedArmIncarnation = incarnation;
       activeStopped = active ? [] : undefined;
@@ -2066,6 +2121,11 @@ export const createBrowserRuntime = ({
   // Tabs this runtime opened for an agent session. They start blank, and a blank url is unreadable without the
   // `tabs` permission, so the inspectability precheck cannot judge them; the debugger attach does.
   const sessionOwnedTabs = new Set<number>();
+  /** The opened tabs whose session is still being worked out. Disposing the tab drops its entry, so nothing is set up for it later. */
+  const openingTabs = new Set<{ readonly tabId: number }>();
+  /** Sessions opened in this worker. Any other one comes from storage, and its tabs are proven only once {@link restoreSessions} checked them. */
+  const sessionsOpenedHere = new Set<string>();
+  let storedTabsChecked = false;
   // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
   const autoAttachedTabs = new Set<number>();
   /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
@@ -2712,6 +2772,7 @@ export const createBrowserRuntime = ({
   const clearSessionRecords = (session: string): void => {
     // The session's released tabs go with its records so a long-lived worker does not retain them.
     releasedInterceptorTabs.forgetSession(session);
+    tokens.clearSession(session);
     downloadRecords.delete(session);
 
     if (lateInterceptedDownloads.delete(session)) {
@@ -4063,6 +4124,11 @@ export const createBrowserRuntime = ({
     if (!interceptStateHydrated) {
       disarmedTabsBeforeHydration.add(tabId);
     }
+    for (const opening of openingTabs) {
+      if (opening.tabId === tabId) {
+        openingTabs.delete(opening);
+      }
+    }
     // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
     forgetDownloadTab(tabId);
     releasedInterceptorTabs.forgetTab(tabId);
@@ -4363,10 +4429,11 @@ export const createBrowserRuntime = ({
 
     const tabSession = sessions.get(tabId);
 
-    await enableAgentFrameAutoAttach(session);
+    const enabled = await enableAgentFrameAutoAttach(session);
 
     // The tab session may have been disposed while auto-attach was in flight: do not leave a stale entry behind.
-    if (tabSession !== undefined && sessions.get(tabId) === tabSession) {
+    // A refused attempt is made again by the next call.
+    if (enabled && tabSession !== undefined && sessions.get(tabId) === tabSession) {
       autoAttachedTabs.add(tabId);
     }
   };
@@ -4567,7 +4634,9 @@ export const createBrowserRuntime = ({
     // The repeat keeps the one file this report is about: the tab the download belongs to and the url it was named
     // By. Without it the repeat would run with no guard and every file it starts would be kept and never reported.
     const need: StepTokenNeed | undefined =
-      started?.url === undefined ? undefined : needOfUrl(started.tabId, started.url, 'page');
+      started?.url === undefined
+        ? undefined
+        : needOfUrl(started.tabId, started.url, files.length === 1 ? 'page' : 'exact');
     const stepToken =
       step === undefined
         ? undefined
@@ -4637,18 +4706,6 @@ export const createBrowserRuntime = ({
     });
   };
 
-  const claimTab = async ({ caller, from, tabId }: BrowserTabClaimInput): Promise<boolean> => {
-    // The handover runs before the acquire, in one message.
-    // An agent's tab is never freed for someone else without a confirmation.
-    if (from?.kind === 'panel') {
-      leases.release(tabId, from);
-    }
-
-    const lease = await leases.acquire(tabId, caller);
-
-    return lease.kind === 'granted';
-  };
-
   const liveSessionOwner = (tabId: number): TabSessionOwner | undefined => {
     const sessionHandle = groups.sessionForTab(tabId);
 
@@ -4665,6 +4722,38 @@ export const createBrowserRuntime = ({
     return { sessionHandle, ...(title === undefined || title === '' ? {} : { title }) };
   };
 
+  const claimTab = async ({ caller, from, tabId }: BrowserTabClaimInput): Promise<boolean> => {
+    // A restarted worker learns which tabs belong to a session from the stored groups.
+    await restoreSessions();
+
+    if (from?.kind !== 'panel') {
+      const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
+      });
+
+      return lease.kind === 'granted';
+    }
+
+    // An agent's tab is never freed for someone else without a confirmation: a panel that hands one over holds it
+    // Already, which is what its own confirmed take-over left behind.
+    if (liveSessionOwner(tabId) !== undefined) {
+      const held = await leases.acquire(tabId, from, {
+        currentOwner: () => liveSessionOwner(tabId),
+        signal: AbortSignal.timeout(AGENT_TAB_WAIT_MS),
+      });
+
+      if (held.kind !== 'granted') {
+        return false;
+      }
+    }
+
+    // The handover runs before the acquire, in one message.
+    leases.release(tabId, from);
+    const lease = await leases.acquire(tabId, caller);
+
+    return lease.kind === 'granted';
+  };
+
   const runTool = async ({
     agent,
     arguments: toolArguments,
@@ -4675,8 +4764,11 @@ export const createBrowserRuntime = ({
     tabId,
     takeOver,
     title,
-    toolName,
+    toolName: requestedToolName,
   }: BrowserToolRunInput): Promise<BrowserToolRunOutcome> => {
+    // The dispatch accepts the panel's `kilo_` spelling too. Every check below reads one name, so an alias cannot
+    // Skip the gate or a download guard; only the texts a caller reads keep the name it used.
+    const toolName = toUpstreamToolName(requestedToolName);
     const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
     // The incarnation this call observes: its arms and deferred cleanup belong to it alone, across a close or reopen.
     const callerIncarnation = callerSession === undefined ? 0 : sessionIncarnation(callerSession);
@@ -4742,6 +4834,12 @@ export const createBrowserRuntime = ({
         await interceptHydration.promise;
       }
 
+      // A restarted worker learns which tabs belong to a session from the stored groups: without them a panel or
+      // Workflow call would take an agent's tab without asking. An agent call's bridge already restored them.
+      if (caller.kind !== 'agent') {
+        await restoreSessions();
+      }
+
       if (sessionClosed()) {
         return finishEarly(closedOutcome());
       }
@@ -4753,14 +4851,27 @@ export const createBrowserRuntime = ({
       }
 
       // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
-      const unavailable = sessionFor(tabId).getToolUnavailableError(toolName);
+      const unavailable = sessionFor(tabId).getToolUnavailableError(requestedToolName);
 
       if (unavailable !== undefined) {
         return finishEarly({ kind: 'unsupported', result: { error: unavailable, ok: false } });
       }
 
+      // Without the permission and without a debugger nothing can stop a file this call starts, so it does not run.
+      if (
+        caller.kind === 'agent' &&
+        debuggerApi === undefined &&
+        downloadsApi?.() === undefined &&
+        canStartDownload(toolName, parseToolArguments(toolArguments))
+      ) {
+        return finishEarly({
+          kind: 'result',
+          result: { error: DOWNLOAD_PERMISSION_REQUIRED_ERROR, ok: false },
+        });
+      }
+
       const lease = await leases.acquire(tabId, caller, {
-        owner: liveSessionOwner(tabId),
+        currentOwner: () => liveSessionOwner(tabId),
         ...(takeOver === undefined ? {} : { takeOver }),
         ...(title === undefined ? {} : { title }),
         signal: accessAbort.signal,
@@ -4801,8 +4912,26 @@ export const createBrowserRuntime = ({
       throw error;
     }
 
-    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
+    // A call still queued behind another one has no hook a take-over could fire, so the lease itself says whether an
+    // Agent's tab went to someone else while the call waited.
+    const lostTab = (): boolean => {
       if (taken || sessionClosed()) {
+        return true;
+      }
+
+      if (caller.kind !== 'agent') {
+        return false;
+      }
+
+      const holder = leases.holder(tabId)?.key;
+
+      // A panel that took the tab can have released it again, which leaves no holder: this call's lease is gone either
+      // Way. A tab that left the session's group has no holder too, and the caller answers for that itself.
+      return holder === undefined ? accessAllowed(tabId) : holder !== browserCallerKey(caller);
+    };
+
+    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
+      if (lostTab()) {
         return finishEarly(closedOutcome());
       }
 
@@ -4821,7 +4950,7 @@ export const createBrowserRuntime = ({
         await disarmAllTabInterceptors();
       }
 
-      if (taken || sessionClosed()) {
+      if (lostTab()) {
         return finishEarly(closedOutcome());
       }
 
@@ -4843,7 +4972,7 @@ export const createBrowserRuntime = ({
 
         const owed = lateDownloadRefusal(await collectDownloadReports(caller.sessionHandle));
 
-        if (taken || sessionClosed()) {
+        if (lostTab()) {
           return finishEarly(closedOutcome());
         }
 
@@ -4859,7 +4988,7 @@ export const createBrowserRuntime = ({
 
       const unreachable = await reachable(tabId);
 
-      if (taken || sessionClosed()) {
+      if (lostTab()) {
         return finishEarly(closedOutcome());
       }
 
@@ -4923,7 +5052,11 @@ export const createBrowserRuntime = ({
         const dialogRefusal = (dialog: BrowserToolDialog): BrowserToolRunOutcome => ({
           kind: 'result',
           result: {
-            error: dialogRefusalText(dialog, toolName, dialogReading(dialog, agentContext)),
+            error: dialogRefusalText(
+              dialog,
+              requestedToolName,
+              dialogReading(dialog, agentContext)
+            ),
             ok: false,
           },
         });
@@ -4939,7 +5072,8 @@ export const createBrowserRuntime = ({
         // Navigate on the tab it opened), and the token must still bind the call the model has to repeat.
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
-        const stepToolName = stepInput?.toolName ?? toolName;
+        const stepToolName =
+          stepInput === undefined ? toolName : toUpstreamToolName(stepInput.toolName);
         const stepHash = hashStepTokenArguments(stepArgumentsRecord);
         // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
         const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
@@ -5464,7 +5598,7 @@ export const createBrowserRuntime = ({
                 cancelled: () => taken,
               });
         const runIsTranslation = reusedTab !== undefined || openedForStep !== undefined;
-        const runToolName = runIsTranslation ? 'browser_navigate' : toolName;
+        const runToolName = runIsTranslation ? 'browser_navigate' : requestedToolName;
         const runArguments = runIsTranslation ? { url: stepUrl ?? '' } : toolArguments;
         /**
          * The origin this call's navigation was approved for, or `undefined` when the call sent none: a
@@ -6145,7 +6279,8 @@ export const createBrowserRuntime = ({
             }
 
             return browserBlockedRefusal({
-              need: { kind: 'page', tabId: approvedNeed.tabId, url: approvedNeed.url },
+              // The re-issued approval buys what the first one did: one named file stays that one file.
+              need: approvedNeed,
               origin: preflight?.ok ? preflight.origin : '',
               step: downloadStep,
               tokenTabId: runTabId,
@@ -6263,7 +6398,7 @@ export const createBrowserRuntime = ({
         if (dialogAfterCall !== undefined) {
           const modalState = modalStateText(
             dialogAfterCall,
-            toolName,
+            requestedToolName,
             dialogReading(dialogAfterCall, agentContext)
           );
 
@@ -6477,7 +6612,7 @@ export const createBrowserRuntime = ({
             result: {
               error: dialogRefusalText(
                 blocking,
-                toolName,
+                requestedToolName,
                 dialogReading(
                   blocking,
                   caller.kind === 'agent' ? (agent ?? { authorized: [] }) : undefined
@@ -6549,7 +6684,13 @@ export const createBrowserRuntime = ({
       await interceptHydration.promise;
     }
 
-    const lease = await leases.acquire(tabId, caller);
+    if (caller.kind !== 'agent') {
+      await restoreSessions();
+    }
+
+    const lease = await leases.acquire(tabId, caller, {
+      currentOwner: () => liveSessionOwner(tabId),
+    });
 
     if (lease.kind !== 'granted') {
       return { error: TAB_BUSY_ERROR, ok: false };
@@ -6657,25 +6798,53 @@ export const createBrowserRuntime = ({
     await Promise.all([...revoked].map(({ session, tabId }) => revokeAgentTab(session, tabId)));
   };
 
-  const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
-    if (openerTabId === undefined) {
-      return;
-    }
-
-    const openerSession = groups.sessionForTab(openerTabId);
-
-    if (openerSession === undefined) {
-      return;
-    }
-
+  /** Puts the download guards on a tab a session's page opened, without an await: its first document can already be a file. */
+  const guardOpenedTab = ({
+    openerTabId,
+    session,
+    tabId,
+  }: {
+    readonly openerTabId: number;
+    readonly session: string;
+    readonly tabId: number;
+  }): void => {
     // The tab joins this session, and a tab the session opens may start blank: the attach judges it, not the precheck.
     sessionOwnedTabs.add(tabId);
 
-    // Register before any await: the tab can start a download as soon as it exists, and the hold must know it first.
-    if (downloadHold !== undefined && !closedSessions.has(openerSession)) {
-      registerOpenedDownloadTab({ openerTabId, session: openerSession, tabId });
+    // The tab can start a download as soon as it exists, and the hold must know it first.
+    if (downloadHold !== undefined && !closedSessions.has(session)) {
+      registerOpenedDownloadTab({ openerTabId, session, tabId });
     }
 
+    // Without the hold the opener's response interceptor is the guard, so the popup gets its own interceptor.
+    const incarnation = sessionIncarnation(session);
+    /** An idle disarm only parks the opener's guard, and a woken worker knows it once the record is read. */
+    const openerGuarded = (): boolean =>
+      tabInterceptors.get(openerTabId)?.ownedBy(session) === true ||
+      dormantInterceptors.get(openerTabId)?.ownerSession === session;
+
+    if (openerGuarded()) {
+      void armTabInterceptor(tabId, session, { active: false, incarnation });
+    } else if (
+      responseInterceptPersistence !== undefined &&
+      !interceptStateHydrated &&
+      downloadsApi?.() === undefined
+    ) {
+      // The record may still name the opener, so the popup is guarded until it says otherwise.
+      void armTabInterceptor(tabId, session, { active: false, incarnation });
+      void (async () => {
+        await interceptHydration.promise;
+
+        // A record that could not be read says nothing about the opener: the guard stays.
+        if (!interceptHydrationFailed && !openerGuarded()) {
+          await disarmTabInterceptor(tabId, false, { incarnation, session });
+        }
+      })();
+    }
+  };
+
+  /** Adds a tab that a session's tab opened to the session's group. */
+  const joinOpenerGroup = async (tabId: number, openerSession: string): Promise<void> => {
     const groupId = groups
       .listSessions()
       .find(session => session.sessionHandle === openerSession)?.groupId;
@@ -6691,6 +6860,54 @@ export const createBrowserRuntime = ({
     for (const ownedTab of owned) {
       // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
       await groups.shareActiveTab({ sessionHandle: openerSession, tabId: ownedTab });
+    }
+  };
+
+  const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
+    if (openerTabId === undefined) {
+      return;
+    }
+
+    const opening = { tabId };
+    const closed = (): boolean => !openingTabs.has(opening);
+
+    openingTabs.add(opening);
+
+    try {
+      // A session already in memory is read without an await: its popup must be guarded before anything else runs.
+      if (groups.sessionForTab(openerTabId) === undefined) {
+        // Only the stored groups say whether this is a session's popup or the user's own: the browser names an opener
+        // For a link the user opens too. A guard set before the answer would attach the debugger to the user's tab and
+        // Stop its downloads. That one read is all the guard waits for; the check of every stored tab comes after it.
+        await groups.restore();
+      }
+
+      const openerSession = groups.sessionForTab(openerTabId);
+
+      if (openerSession === undefined || closed()) {
+        return;
+      }
+
+      guardOpenedTab({ openerTabId, session: openerSession, tabId });
+
+      // The controller reads the stored groups on its own, so a session in memory can still name tabs that are gone.
+      if (!storedTabsChecked && !sessionsOpenedHere.has(openerSession)) {
+        await restoreSessions();
+
+        if (closed()) {
+          return;
+        }
+
+        // The opener closed or left its group while no worker ran, so its popup is not the session's either.
+        if (groups.sessionForTab(openerTabId) !== openerSession) {
+          await revokeAgentTab(openerSession, tabId);
+          return;
+        }
+      }
+
+      await joinOpenerGroup(tabId, openerSession);
+    } finally {
+      openingTabs.delete(opening);
     }
   };
 
@@ -6781,6 +6998,7 @@ export const createBrowserRuntime = ({
         const get = tabsApi.get?.bind(tabsApi);
 
         if (get === undefined) {
+          storedTabsChecked = true;
           return;
         }
 
@@ -6815,6 +7033,7 @@ export const createBrowserRuntime = ({
             }
           })
         );
+        storedTabsChecked = true;
       } catch (error) {
         console.warn('Failed to restore browser agent sessions:', error);
       }
@@ -6827,6 +7046,7 @@ export const createBrowserRuntime = ({
     adoptEnded: input => groups.adoptEnded(input),
     claimTab,
     closeSession: async input => {
+      sessionsOpenedHere.delete(input.sessionHandle);
       beginSessionCleanup(input.sessionHandle);
 
       try {
@@ -6855,6 +7075,7 @@ export const createBrowserRuntime = ({
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);
+      sessionsOpenedHere.add(input.sessionHandle);
 
       return groups.openSession(input);
     },

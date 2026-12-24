@@ -4,6 +4,7 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
 const mockVerify = jest.fn();
@@ -14,6 +15,9 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   utsEnvironmentTransport: () => mockUtsEnvironmentTransport(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  isUserBlacklistedByDomain: jest.fn(),
+}));
 jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryPersonalRuntimeControlTarget: jest.fn(),
 }));
@@ -246,6 +250,33 @@ describe('scoped continuation balance', () => {
     balance.mockResolvedValue({ balance: 1 });
 
     expect((await responsePromise).status).toBe(204);
+  });
+
+  it('refuses an oversized body before verifying the token', async () => {
+    const oversized = new Request('http://127.0.0.1/api/cloud-agent-next/balance', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'answerQuestion', sessionId, pad: 'x'.repeat(5_000) }),
+    });
+
+    expect((await POST(oversized)).status).toBe(413);
+    expect(mockVerify).not.toHaveBeenCalled();
+  });
+
+  it('refuses an account whose email domain is blocked before reading its balance', async () => {
+    verified(['sso']);
+    jest.mocked(findUserById).mockResolvedValue(user as User);
+    jest.mocked(isUserBlacklistedByDomain).mockResolvedValue(true);
+    jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue({
+      kiloSessionId: 'test-session',
+      worktreeId: 'test-worktree',
+    });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    expect(balance).not.toHaveBeenCalled();
   });
 
   it('returns 401 before 403 when the user is blocked and the session is missing', async () => {

@@ -143,6 +143,12 @@ Keep requested IDs, resolved targets and served models distinct. Only the
 requested ID grants free access; `resolveAdmissionModel` rejects a free alias
 with a known paid target or with no known target. Unresolved paid aliases pass.
 
+For direct requests, organization model access applies to the requested ID, so a latest alias has
+its own setting: denying its target does not deny the alias, and allowing the target does not
+allow the alias. The Auto classifier follows the same rule for its configured ID. Custom router
+pools are stricter: they also check an alias's target and pin. Data collection rules apply to the
+resolved target.
+
 **Deliberate decision: unavailable model entries match exact IDs.** A bare ID does
 not block its variants (`:free`, `:online`, etc.), and a suffixed entry blocks only
 that exact ID. This lets admins block a paid model while keeping its free variant,
@@ -247,8 +253,12 @@ for feedback or training. `zdr: true` (Vercel: `zeroDataRetention`) also
 excludes routine retention, but neither gateway's ZDR rules out retention for
 abuse prevention or legal obligations. Never call ZDR "no retention at all",
 and keep user-facing retention text free of gateway names. The organization
-Data Collection Policy maps to `data_collection`, never `zdr`. Provider
-`training` and `retainsPrompts` follow the same split. See
+Data Collection Policy maps to `data_collection`, never `zdr`. Provider and model
+data policies follow the same split: `noTraining` and `zdr` are what the provider
+guarantees, not the `provider.zdr` request preference, and an absent flag is not a
+guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
+`models_by_provider` snapshot and the public catalog endpoints use the opposite flags,
+`training` and `retainsPrompts`; convert with `providers/openrouter/stored-catalog.ts`. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 

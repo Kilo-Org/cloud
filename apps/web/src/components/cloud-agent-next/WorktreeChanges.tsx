@@ -107,7 +107,7 @@ export function WorktreeChangesButton({
     cloudAgentSessionId,
     organizationId,
     worktreeId,
-    enabled: true,
+    enabled: false,
   });
   const handledSignal = useRef(refreshSignal);
   const refresher = useRef<ReturnType<typeof createWorktreeChangesRefresher> | null>(null);
@@ -121,23 +121,36 @@ export function WorktreeChangesButton({
   }, [queryClient, queryKey]);
   useEffect(() => {
     const previous = handledSignal.current;
-    if (previous === refreshSignal) return;
-    handledSignal.current = refreshSignal;
+    if (previous !== refreshSignal) {
+      handledSignal.current = refreshSignal;
+      if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
+      const reconnected =
+        previous?.cloudSessionId !== refreshSignal.cloudSessionId ||
+        previous?.connectionVersion !== refreshSignal.connectionVersion;
+      const cached = queryClient.getQueryData<typeof saved.data>(queryKey);
+      if (
+        !reconnected &&
+        refreshSignal.revision !== undefined &&
+        (cached?.snapshot?.revision ?? 0) >= refreshSignal.revision
+      )
+        return;
+      void refresher.current?.request({
+        revision: refreshSignal.revision ?? 0,
+        force: reconnected,
+      });
+      return;
+    }
+    // On mount (or a query key change), invalidate a cached snapshot that a
+    // refresh revision observed before this hook mounted has already superseded.
     if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
-    const reconnected =
-      previous?.cloudSessionId !== refreshSignal.cloudSessionId ||
-      previous?.connectionVersion !== refreshSignal.connectionVersion;
     const cached = queryClient.getQueryData<typeof saved.data>(queryKey);
     if (
-      !reconnected &&
+      cached !== undefined &&
       refreshSignal.revision !== undefined &&
-      (cached?.snapshot?.revision ?? 0) >= refreshSignal.revision
-    )
-      return;
-    void refresher.current?.request({
-      revision: refreshSignal.revision ?? 0,
-      force: reconnected,
-    });
+      (cached.snapshot?.revision ?? 0) < refreshSignal.revision
+    ) {
+      void refresher.current?.request({ revision: refreshSignal.revision, force: false });
+    }
   }, [refreshSignal, cloudAgentSessionId, queryClient, queryKey]);
 
   const totals = getWorktreeChangesTotals(saved.data?.snapshot);

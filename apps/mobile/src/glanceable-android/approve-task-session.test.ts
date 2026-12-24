@@ -20,6 +20,18 @@ const mocks = vi.hoisted(() => ({
   }),
   runGlanceableApprove: vi.fn(),
   renderStoredSnapshotWithNotice: vi.fn(),
+  readStoredValue: vi.fn(async (): Promise<string | null> => {
+    await Promise.resolve();
+    return null;
+  }),
+  reportSecureStoreFailure: vi.fn(),
+}));
+
+vi.mock('@/lib/auth/secure-store-value', () => ({
+  readStoredValue: mocks.readStoredValue,
+}));
+vi.mock('@/lib/telemetry/secure-store-events', () => ({
+  reportSecureStoreFailure: mocks.reportSecureStoreFailure,
 }));
 
 vi.mock('@/lib/glanceable/session-follow', () => ({
@@ -126,5 +138,47 @@ describe('handleApproveTask for a session notification', () => {
     await handleApproveTask({ action: SESSION_DISMISS_ACTION });
 
     expect(mocks.unfollowDismissedSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses to answer a session Approve when Biometric App Lock is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+
+    await expect(
+      handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'session-1',
+        approval_key: 'a'.repeat(64),
+      })
+    ).resolves.toBeUndefined();
+
+    expect(mocks.restoreFollowedSessionsFromStorage).not.toHaveBeenCalled();
+    expect(mocks.approveFollowedSession).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on a session Approve when the App Lock preference cannot be read', async () => {
+    const error = new Error('keychain locked');
+    mocks.readStoredValue.mockRejectedValueOnce(error);
+
+    await expect(
+      handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'session-1',
+        approval_key: 'a'.repeat(64),
+      })
+    ).resolves.toBeUndefined();
+
+    expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+    expect(mocks.restoreFollowedSessionsFromStorage).not.toHaveBeenCalled();
+    expect(mocks.approveFollowedSession).not.toHaveBeenCalled();
+  });
+
+  it('unfollows a dismissed session even when Biometric App Lock is enabled', async () => {
+    mocks.readStoredValue.mockResolvedValueOnce('enabled');
+
+    await handleApproveTask({ action: SESSION_DISMISS_ACTION, session_id: 'session-1' });
+
+    expect(mocks.unfollowDismissedSession).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(mocks.readStoredValue).not.toHaveBeenCalled();
   });
 });

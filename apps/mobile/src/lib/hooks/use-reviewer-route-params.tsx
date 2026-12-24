@@ -3,11 +3,11 @@ import { useLocalSearchParams } from 'expo-router';
 
 import {
   parseReviewerPlatform,
+  parseReviewerScope,
   PERSONAL_SCOPE,
   type ReviewerPlatform,
   type ReviewerScopePlatform,
 } from '@/lib/code-reviewer-config';
-import { parseParam } from '@/lib/route-params';
 
 /** The `scope` string and platform every code-reviewer screen takes. */
 export type ReviewerRouteParams = { scope: string; platform: ReviewerPlatform };
@@ -31,7 +31,7 @@ export function useValidatedReviewerRouteParams(): ReviewerScopePlatform | null 
     scope: string;
     platform: string;
   }>();
-  const scope = parseParam(rawScope);
+  const scope = parseReviewerScope(rawScope);
   if (!scope) {
     return null;
   }

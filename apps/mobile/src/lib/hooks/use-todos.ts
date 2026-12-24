@@ -1,12 +1,23 @@
+/* eslint-disable max-lines -- list and item mutations share the auth-session fencing and optimistic cache helpers in one hook module. */
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { type TodoItem, type TodoList } from '@/lib/todos/todo-types';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
+import { type TodoItem, type TodoItemDetail, type TodoList } from '@/lib/todos/todo-types';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type TodosInputs = inferRouterInputs<MobileRouter>['todos'];
@@ -85,33 +96,76 @@ function withoutHeldDeletes(items: TodoItem[]): TodoItem[] {
   return heldDeletes.size === 0 ? items : items.filter(item => !heldDeletes.has(item.id));
 }
 
+type MutationAuthContext = {
+  epoch?: number;
+};
+
+type TodoItemUpdateContext = MutationAuthContext & {
+  previous?: TodoItem[];
+  generation?: number;
+  detailKeyHash: string;
+  detailGeneration?: number;
+  previousDetail?: TodoItemDetail;
+};
+
+function isMutationSessionCurrent(epoch: number | undefined): boolean {
+  return epoch !== undefined && isCurrentAuthEpoch(epoch) && !isSignOutActive();
+}
+
 /** The optimistic write, rollback and reconcile one cached array shares across mutations. */
 function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const keyHash = hashKey(queryKey);
   return function optimistic<TInput>(
     apply: (rows: TRow[], input: TInput) => TRow[],
     /** The mutation's failure surface; the shared toast unless a form shows it inline. */
     reportFailure: MutationFailureReporter = showMutationError
   ) {
+    const write = async (input: TInput, epoch: number) => {
+      const isCurrent = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
+      if (!isCurrent()) {
+        return { epoch, generation: undefined, previous: undefined };
+      }
+      await queryClient.cancelQueries({ queryKey });
+      if (!isCurrent()) {
+        return { epoch, generation: undefined, previous: undefined };
+      }
+      const generation = nextMutationGeneration(keyHash);
+      const previous = queryClient.getQueryData<TRow[]>(queryKey);
+      queryClient.setQueryData<TRow[]>(queryKey, rows => (rows ? apply(rows, input) : rows));
+      return { epoch, generation, previous };
+    };
     return {
-      onMutate: async (input: TInput) => {
-        await queryClient.cancelQueries({ queryKey });
-        const previous = queryClient.getQueryData<TRow[]>(queryKey);
-        queryClient.setQueryData<TRow[]>(queryKey, rows => (rows ? apply(rows, input) : rows));
-        return { previous };
-      },
+      write,
+      onMutate: (input: TInput) => write(input, currentAuthEpoch()),
       onError: (
         error: { message: string },
         _input: TInput,
-        context: { previous?: TRow[] } | undefined
+        context: { previous?: TRow[]; generation?: number; epoch?: number } | undefined
       ) => {
-        if (context?.previous) {
+        if (!isMutationSessionCurrent(context?.epoch)) {
+          return;
+        }
+        if (
+          context?.previous &&
+          context.generation !== undefined &&
+          isLatestMutationGeneration(keyHash, context.generation)
+        ) {
           queryClient.setQueryData(queryKey, context.previous);
         }
         reportFailure(error);
       },
-      onSettled: async () => {
+      // eslint-disable-next-line max-params -- React Query's onSettled callback signature is (data, error, variables, context)
+      onSettled: async (
+        _data: unknown,
+        _error: unknown,
+        _input: TInput,
+        context: MutationAuthContext | undefined
+      ) => {
+        if (!isMutationSessionCurrent(context?.epoch)) {
+          return;
+        }
         await invalidateTodoQueries(queryClient, trpc);
       },
     };
@@ -145,15 +199,36 @@ export function useTodoListMutations(
 
   const create = useMutation(
     trpc.todos.lists.create.mutationOptions({
-      onError: reportFailure,
-      onSuccess: created => {
+      onMutate: () => ({ epoch: currentAuthEpoch() }),
+      onError: (
+        error: { message: string },
+        _input: unknown,
+        context: MutationAuthContext | undefined
+      ) => {
+        if (isMutationSessionCurrent(context?.epoch)) {
+          reportFailure(error);
+        }
+      },
+      onSuccess: (created: TodoList, _input: unknown, context: MutationAuthContext | undefined) => {
+        if (!isMutationSessionCurrent(context?.epoch)) {
+          return;
+        }
         // The created list's screen reads this cache as it mounts, before the
         // invalidation below lands; without the row it renders its not-found state.
         queryClient.setQueryData<TodoList[]>(listsKey, lists =>
           lists ? [...lists.filter(list => list.id !== created.id), created] : [created]
         );
       },
-      onSettled: async () => {
+      // eslint-disable-next-line max-params -- React Query's onSettled callback signature is (data, error, variables, context)
+      onSettled: async (
+        _data: unknown,
+        _error: unknown,
+        _input: unknown,
+        context: MutationAuthContext | undefined
+      ) => {
+        if (!isMutationSessionCurrent(context?.epoch)) {
+          return;
+        }
         await invalidateTodoQueries(queryClient, trpc);
       },
     })
@@ -228,8 +303,26 @@ export function useTodoItemMutations(listId: string) {
   const itemsKey = trpc.todos.items.list.queryKey({ listId });
   const optimistic = useOptimisticArray<TodoItem>(itemsKey);
   const reconcile = {
-    onError: showMutationError,
-    onSettled: async () => {
+    onMutate: () => ({ epoch: currentAuthEpoch() }),
+    onError: (
+      error: { message: string },
+      _input: unknown,
+      context: MutationAuthContext | undefined
+    ) => {
+      if (isMutationSessionCurrent(context?.epoch)) {
+        showMutationError(error);
+      }
+    },
+    // eslint-disable-next-line max-params -- React Query's onSettled callback signature is (data, error, variables, context)
+    onSettled: async (
+      _data: unknown,
+      _error: unknown,
+      _input: unknown,
+      context: MutationAuthContext | undefined
+    ) => {
+      if (!isMutationSessionCurrent(context?.epoch)) {
+        return;
+      }
       await invalidateTodoQueries(queryClient, trpc);
     },
   };
@@ -263,15 +356,42 @@ export function useTodoItemMutations(listId: string) {
     trpc.todos.items.update.mutationOptions({
       ...listUpdate,
       // The detail screen reads `items.get`, so the same patch lands there too.
-      onMutate: async input => {
+      onMutate: async (input: UpdateInput) => {
+        const epoch = currentAuthEpoch();
+        const isCurrent = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
         const detailKey = trpc.todos.items.get.queryKey({ id: input.id });
-        await queryClient.cancelQueries({ queryKey: detailKey });
-        const previousDetail = queryClient.getQueryData(detailKey);
-        queryClient.setQueryData(detailKey, detail => (detail ? patchItem(detail, input) : detail));
-        return { ...(await listUpdate.onMutate(input)), previousDetail };
+        const detailKeyHash = hashKey(detailKey);
+        let previousDetail: TodoItemDetail | undefined = undefined;
+        let detailGeneration: number | undefined = undefined;
+        if (isCurrent()) {
+          await queryClient.cancelQueries({ queryKey: detailKey });
+        }
+        if (isCurrent()) {
+          detailGeneration = nextMutationGeneration(detailKeyHash);
+          previousDetail = queryClient.getQueryData<TodoItemDetail>(detailKey);
+          queryClient.setQueryData(detailKey, detail =>
+            detail ? patchItem(detail, input) : detail
+          );
+        }
+        const listContext = await listUpdate.write(input, epoch);
+        return {
+          ...listContext,
+          detailKeyHash,
+          detailGeneration,
+          previousDetail,
+        };
       },
-      onError: (error, input, context) => {
-        if (context?.previousDetail) {
+      onError: (
+        error: { message: string },
+        input: UpdateInput,
+        context: TodoItemUpdateContext | undefined
+      ) => {
+        if (
+          isMutationSessionCurrent(context?.epoch) &&
+          context?.previousDetail &&
+          context.detailGeneration !== undefined &&
+          isLatestMutationGeneration(context.detailKeyHash, context.detailGeneration)
+        ) {
           queryClient.setQueryData(
             trpc.todos.items.get.queryKey({ id: input.id }),
             context.previousDetail
@@ -302,7 +422,7 @@ export function useTodoItemMutations(listId: string) {
       refreshItems();
       let settled = false;
       const epoch = currentAuthEpoch();
-      const isCurrentSession = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
+      const isCurrentSession = () => isMutationSessionCurrent(epoch);
       const commit = async () => {
         if (!isCurrentSession()) {
           heldDeletes.delete(item.id);

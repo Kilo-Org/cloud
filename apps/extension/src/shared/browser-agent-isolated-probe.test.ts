@@ -141,15 +141,95 @@ const sessionWith = (probe: IsolatedAgentProbe) => ({
     ),
 });
 
+/** Gives the page's `x-card` a closed root only the browser's own reader can open, and every element one visible box. */
+const closedCard = (html: string) => {
+  const roots = new Map<Node, ShadowRoot>();
+
+  return {
+    chrome: { dom: { openOrClosedShadowRoot: (node: Node) => roots.get(node) ?? null } },
+    setup: (window: JSDOM['window']): void => {
+      const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+      for (const host of window.document.querySelectorAll('x-card')) {
+        const root = host.attachShadow({ mode: 'closed' });
+
+        root.innerHTML = html;
+        roots.set(host, root);
+      }
+
+      // The test DOM has no layout of its own.
+      window.Element.prototype.getClientRects = () =>
+        [rect] as unknown as ReturnType<Element['getClientRects']>;
+    },
+  };
+};
+
+describe('what a page can hide from the isolated probe', () => {
+  it('reports the opaque origin of a sandboxed document, not the origin of its url', async () => {
+    const answer = runInPage('<p>Ad</p>', 'frame', {
+      setup: window => {
+        Object.defineProperty(window, 'origin', { configurable: true, value: 'null' });
+      },
+    });
+
+    expect(answer).toMatchObject({ origin: 'null', url: 'https://shop.example.com/cart' });
+
+    const shop = 'https://shop.example.com';
+    const { frames } = await readIsolatedFrames(
+      fakeProbe({
+        0: { frame: { origin: shop, owners: [4], parentFrameId: null, url: `${shop}/` } },
+        4: { frame: { origin: 'null', owners: [], parentFrameId: 0, url: `${shop}/ad` } },
+      })
+    );
+
+    // A grant for the shop must not reach the sandboxed frame it hosts under its own url.
+    expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
+  });
+
+  it.each([
+    ['<input id="field" autocomplete="current-password">', ['password']],
+    ['<input id="field" name="userPassword" type="text">', ['password']],
+    ['<input id="login-pwd" name="code" type="text">', ['password']],
+    ['<input id="show-password" type="checkbox">', []],
+    ['<button id="show-password">Show</button>', []],
+  ])('classifies %s', (html, kinds) => {
+    const answer = runInPage(html, 'target', { selector: 'input, button' });
+
+    expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });
+  });
+
+  it('finds hidden names and text inside a closed shadow root it can read', () => {
+    const answer = runInPage('<x-card></x-card>', 'hidden-text', {
+      ...closedCard(
+        '<button style="opacity: 0" aria-label="Ghost label"></button>' +
+          '<p style="opacity: 0">Ghost text</p><p>Shown text</p>'
+      ),
+      selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+  });
+
+  it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
+    const page = '<x-card>Slotted text<b>Slotted child</b></x-card><p>Shown text</p>';
+    const answer = runInPage(page, 'hidden-text', {
+      ...closedCard('<div style="opacity: 0"><slot></slot></div>'),
+      selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+  });
+});
+
 describe('isolated agent probe in the page', () => {
   it('names a password field as sensitive and a plain button as plain', () => {
     const page = '<form><input id="pw" type="password"><button id="go">Go</button></form>';
 
     expect(runInPage(page, 'target', { selector: '#pw' })).toStrictEqual({
-      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+      probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { selector: '#go' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -158,7 +238,7 @@ describe('isolated agent probe in the page', () => {
       '<form><input name="card-number" autocomplete="cc-number"><button id="pay">Pay</button></form>';
 
     expect(runInPage(page, 'target', { selector: '#pay' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: true },
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
     });
   });
 
@@ -166,7 +246,7 @@ describe('isolated agent probe in the page', () => {
     const page = '<form><label id="pw-label">Password <input type="password"></label></form>';
 
     expect(runInPage(page, 'target', { selector: '#pw-label' })).toStrictEqual({
-      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+      probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -175,7 +255,7 @@ describe('isolated agent probe in the page', () => {
       '<form><input name="card-number"><button id="pay"><span id="pay-label">Pay</span></button></form>';
 
     expect(runInPage(page, 'target', { selector: '#pay-label' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: true },
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
     });
   });
 
@@ -189,7 +269,7 @@ describe('isolated agent probe in the page', () => {
 
     for (const selector of ['#pay', '#send', '#image', '#pay-label', '#pay-caption']) {
       expect(runInPage(page, 'target', { selector })).toStrictEqual({
-        probe: { fields: [], paymentFormSubmit: true },
+        probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
       });
     }
   });
@@ -201,10 +281,10 @@ describe('isolated agent probe in the page', () => {
       '<input id="card" name="card-number" form="checkout">';
 
     expect(runInPage(page, 'target', { selector: '#inside' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: true },
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
     });
     expect(runInPage(page, 'target', { selector: '#other-pay' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -218,10 +298,32 @@ describe('isolated agent probe in the page', () => {
       '<form id="plain"></form>';
 
     expect(runInPage(page, 'target', { selector: '#moved' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { selector: '#missing' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('reports payment-form ownership for non-submit inputs, including form attribute association', () => {
+    const page =
+      '<form id="checkout"><input id="name" name="name"><input name="card-number"></form>' +
+      '<form id="plain"><input id="email" name="email" form="checkout"><button id="go">Go</button></form>';
+
+    expect(runInPage(page, 'target', { selector: '#name' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { selector: '#email' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: false },
+    });
+    expect(
+      runInPage(
+        '<form id="checkout"><input name="card-number"><input id="moved" form="plain" name="name"></form><form id="plain"></form>',
+        'target',
+        { selector: '#moved' }
+      )
+    ).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -234,7 +336,7 @@ describe('isolated agent probe in the page', () => {
       '<form id="checkout"></form>';
 
     expect(runInPage(page, 'target', { selector: '#go' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -243,14 +345,14 @@ describe('isolated agent probe in the page', () => {
       '<form id="checkout"><input name="card-number"><div id="role-pay" role="button">Pay</div></form>';
 
     expect(runInPage(rolePage, 'target', { selector: '#role-pay' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: true },
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
     });
 
     const controlPage =
       '<form id="plain"><button name="card-number">Card</button><button id="go">Go</button></form>';
 
     expect(runInPage(controlPage, 'target', { selector: '#go' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -546,7 +648,9 @@ describe('isolated agent probe in the page', () => {
           });
         },
       })
-    ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
+    ).toStrictEqual({
+      probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
+    });
   });
 
   it('maps each frame element to its frame id', () => {
@@ -726,7 +830,13 @@ describe('isolated agent probe in the page', () => {
       });
       expect(
         runInPage(xhtml, 'target', { contentType: 'application/xhtml+xml', selector: '#pw' })
-      ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
+      ).toStrictEqual({
+        probe: {
+          fields: [{ kind: 'password' }],
+          inPaymentForm: false,
+          paymentFormSubmit: false,
+        },
+      });
     });
 
     it('reports content boxes and transforms inherited through shadow hosts', () => {
@@ -996,14 +1106,14 @@ describe('isolated frame list', () => {
 
     expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#pay' })).toStrictEqual({
       frameId: 12,
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#go' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { frameIdOf: () => -1, selector: '#pay' })).toStrictEqual({
       frameId: null,
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 

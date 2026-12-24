@@ -4,8 +4,8 @@ import {
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
 import {
-  modelRetainsPrompts,
-  modelTrains,
+  modelHasZdr,
+  modelHasNoTraining,
   withSnapshotDataPolicy,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { buildDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
@@ -80,7 +80,7 @@ function nvidiaModel(): OpenRouterModel {
       provider_display_name: 'NVIDIA',
       is_free: true,
       pricing: { prompt: '0', completion: '0' },
-      data_policy: { training: true, retainsPrompts: true },
+      data_policy: { noTraining: false, zdr: false },
     },
   };
 }
@@ -110,8 +110,8 @@ describe('injectVercelModels under OpenRouter providers', () => {
       [
         {
           provider: provider('nvidia', 'NVIDIA', {
-            training: false,
-            retainsPrompts: false,
+            noTraining: true,
+            zdr: true,
             canPublish: false,
           }),
           models: [standard, free],
@@ -125,7 +125,7 @@ describe('injectVercelModels under OpenRouter providers', () => {
   });
 
   test('requires OpenRouter only for the provider without a matching Vercel endpoint', async () => {
-    const policy = { training: false, retainsPrompts: false, canPublish: false };
+    const policy = { noTraining: true, zdr: true, canPublish: false };
     const data: ProviderModelData = [
       { provider: provider('nvidia', 'NVIDIA', policy), models: [nvidiaModel()] },
       { provider: provider('amazon-bedrock', 'Amazon Bedrock', policy), models: [nvidiaModel()] },
@@ -154,16 +154,16 @@ describe('injectVercelModels under OpenRouter providers', () => {
     const providerModelData = [
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: true,
-          retainsPrompts: true,
+          noTraining: false,
+          zdr: false,
           canPublish: false,
         }),
         models: [nvidia],
       },
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
@@ -197,13 +197,13 @@ describe('injectVercelModels under OpenRouter providers', () => {
       provider_display_name: 'Amazon Bedrock',
       is_free: false,
       pricing: { prompt: '0.15', completion: '0.65' },
-      data_policy: { training: false, retainsPrompts: false },
+      data_policy: { noTraining: true, zdr: true },
     });
-    expect(injected && modelTrains(injected, false)).toBe(false);
-    expect(injected && modelRetainsPrompts(injected, false)).toBe(false);
-    expect(nvidia.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
-    expect(modelTrains(nvidia, true)).toBe(true);
-    expect(modelRetainsPrompts(nvidia, true)).toBe(true);
+    expect(injected && modelHasNoTraining(injected, true)).toBe(true);
+    expect(injected && modelHasZdr(injected, true)).toBe(true);
+    expect(nvidia.endpoint?.data_policy).toEqual({ noTraining: false, zdr: false });
+    expect(modelHasNoTraining(nvidia, false)).toBe(false);
+    expect(modelHasZdr(nvidia, false)).toBe(false);
   });
 
   test('injects offerings for providers outside the known provider registry', async () => {
@@ -211,16 +211,16 @@ describe('injectVercelModels under OpenRouter providers', () => {
     const providerModelData = [
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: true,
-          retainsPrompts: true,
+          noTraining: false,
+          zdr: false,
           canPublish: false,
         }),
         models: [model],
       },
       {
         provider: provider('future-provider', 'Future Provider', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
@@ -248,16 +248,16 @@ describe('injectVercelModels under OpenRouter providers', () => {
     const providerModelData = [
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: true,
-          retainsPrompts: true,
+          noTraining: false,
+          zdr: false,
           canPublish: false,
         }),
         models: [model],
       },
       {
         provider: provider('future-provider', 'Future Provider', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
@@ -284,15 +284,15 @@ describe('injectVercelModels under OpenRouter providers', () => {
   });
 
   test('keeps variants sharing a slug and merges repeated endpoints of one provider', async () => {
-    const policy = { training: false, retainsPrompts: false, canPublish: false };
+    const policy = { noTraining: true, zdr: true, canPublish: false };
     const standard = nvidiaModel();
     const free = nvidiaModel();
     if (!standard.endpoint || !free.endpoint) throw new Error('Expected provider endpoints');
     standard.endpoint.variant = 'standard';
     standard.endpoint.is_free = false;
-    standard.endpoint.data_policy = { training: false, retainsPrompts: false };
+    standard.endpoint.data_policy = { noTraining: true, zdr: true };
     free.endpoint.variant = 'free';
-    free.endpoint.data_policy = { training: false, retainsPrompts: false };
+    free.endpoint.data_policy = { noTraining: true, zdr: true };
     const data: ProviderModelData = [
       { provider: provider('nvidia', 'NVIDIA', policy), models: [standard, free] },
     ];
@@ -322,8 +322,8 @@ describe('injectVercelModels under OpenRouter providers', () => {
     );
 
     expect(data[0]?.models).toEqual([standard, free]);
-    expect(standard.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
-    expect(free.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(standard.endpoint?.data_policy).toEqual({ noTraining: false, zdr: false });
+    expect(free.endpoint?.data_policy).toEqual({ noTraining: true, zdr: true });
     expect(standard.endpoint?.vercel_inference_regions).toEqual(['us', 'eu']);
   });
 
@@ -339,8 +339,8 @@ describe('injectVercelModels under OpenRouter providers', () => {
       const data: ProviderModelData = [
         {
           provider: provider('nvidia', 'NVIDIA', {
-            training: false,
-            retainsPrompts: false,
+            noTraining: true,
+            zdr: true,
             canPublish: false,
           }),
           models,
@@ -370,16 +370,16 @@ describe('injectVercelModels with providers only Vercel lists', () => {
     return [
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: true,
-          retainsPrompts: true,
+          noTraining: false,
+          zdr: false,
           canPublish: false,
         }),
         models: [nvidiaModel()],
       },
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
@@ -447,8 +447,8 @@ describe('injectVercelModels with providers only Vercel lists', () => {
       displayName: 'RunInfra',
       slug: 'runinfra',
       dataPolicy: {
-        training: false,
-        retainsPrompts: false,
+        noTraining: true,
+        zdr: true,
         canPublish: false,
         termsOfServiceURL: 'https://runinfra.ai/terms-of-service',
         privacyPolicyURL: 'https://runinfra.ai/privacy-policy',
@@ -462,7 +462,7 @@ describe('injectVercelModels with providers only Vercel lists', () => {
       provider_display_name: 'RunInfra',
       is_free: false,
       pricing: { prompt: '0.0000001', completion: '0.0000004' },
-      data_policy: { training: false, retainsPrompts: false },
+      data_policy: { noTraining: true, zdr: true },
     });
   });
 
@@ -510,8 +510,8 @@ describe('injectVercelModels with providers only Vercel lists', () => {
     )?.provider;
     expect(futureProvider?.displayName).toBe('Future Provider');
     expect(futureProvider?.dataPolicy).toEqual({
-      training: true,
-      retainsPrompts: true,
+      noTraining: false,
+      zdr: false,
       canPublish: false,
     });
   });
@@ -533,15 +533,15 @@ describe('injectVercelModels with providers only Vercel lists', () => {
 
     const boundless = providerModelData.find(({ provider }) => provider.slug === 'boundless');
     expect(boundless?.provider.dataPolicy).toEqual({
-      training: true,
-      retainsPrompts: false,
+      noTraining: false,
+      zdr: true,
       canPublish: false,
       termsOfServiceURL: 'https://boundless.network/terms-of-service',
       privacyPolicyURL: 'https://boundless.network/privacy-policy',
     });
     expect(boundless?.models[0]?.endpoint?.data_policy).toEqual({
-      training: true,
-      retainsPrompts: false,
+      noTraining: false,
+      zdr: true,
     });
   });
 
@@ -610,8 +610,8 @@ describe('injectVercelModels with models only Vercel serves', () => {
     return [
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
@@ -656,8 +656,8 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
     expect(data.map(({ provider }) => provider.slug)).toEqual(['amazon-bedrock', 'alibaba']);
     expect(data[0]?.provider.dataPolicy).toEqual({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
       canPublish: false,
     });
     expect(data[0]?.models).toEqual([
@@ -675,11 +675,11 @@ describe('injectVercelModels with models only Vercel serves', () => {
           provider_display_name: 'Amazon Bedrock',
           is_free: false,
           pricing: { prompt: '0.0000002', completion: '0.0000008' },
-          data_policy: { training: false, retainsPrompts: false },
+          data_policy: { noTraining: true, zdr: true },
         },
       },
     ]);
-    expect(data[1]?.provider.dataPolicy).toMatchObject({ training: true, retainsPrompts: true });
+    expect(data[1]?.provider.dataPolicy).toMatchObject({ noTraining: false, zdr: false });
     expect(data[1]?.models.map(model => [model.slug, model.endpoint?.pricing])).toEqual([
       ['qwen/qwen3.5-flash', { prompt: '0.0000001', completion: '0.0000004' }],
     ]);
@@ -773,14 +773,14 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
     const reflection = data.find(({ provider }) => provider.slug === 'reflection');
     expect(reflection?.provider.dataPolicy).toMatchObject({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
     });
     expect(reflection?.models[0]?.endpoint).toEqual({
       provider_display_name: 'Reflection',
       is_free: true,
       pricing: { prompt: '0', completion: '0' },
-      data_policy: { training: true, retainsPrompts: true },
+      data_policy: { noTraining: false, zdr: false },
     });
   });
 
@@ -812,10 +812,10 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
     const snapshot = toSnapshot(data);
     const reflection = snapshot.providers.find(provider => provider.slug === 'reflection');
-    expect(reflection?.dataPolicy).toMatchObject({ training: true, retainsPrompts: true });
+    expect(reflection?.dataPolicy).toMatchObject({ noTraining: false, zdr: false });
     expect(reflection?.models.find(model => model.slug === paid)?.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
     });
     expect(buildDataCollectionRequiredModelIds(snapshot)).toEqual(new Set([contributor]));
   });
@@ -843,7 +843,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
       provider_display_name: 'Amazon Bedrock',
       is_free: true,
       pricing: { prompt: '0', completion: '0' },
-      data_policy: { training: true, retainsPrompts: true },
+      data_policy: { noTraining: false, zdr: false },
     });
   });
 
@@ -852,8 +852,8 @@ describe('injectVercelModels with models only Vercel serves', () => {
       ...providerModelData(),
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: true,
-          retainsPrompts: true,
+          noTraining: false,
+          zdr: false,
           canPublish: false,
         }),
         models: [nvidiaModel()],
@@ -884,8 +884,8 @@ describe('injectVercelModels with models only Vercel serves', () => {
     expect(runinfra).toHaveLength(1);
     expect(runinfra[0]?.models.map(model => model.slug)).toEqual([MODEL_SLUG, 'runinfra/fast-1']);
     expect(runinfra[0]?.provider.dataPolicy).toMatchObject({
-      training: true,
-      retainsPrompts: true,
+      noTraining: false,
+      zdr: false,
     });
     expect(data.at(-1)?.provider.slug).toBe('runinfra');
   });
@@ -893,18 +893,18 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
 describe('injectVercelModels data policy of paid Vercel-only models under OpenRouter providers', () => {
   test.each([
-    [true, { training: false, retainsPrompts: false, safetyRetention: true }],
-    [false, { training: false, retainsPrompts: true }],
+    [true, { noTraining: true, zdr: true, safetyRetention: true }],
+    [false, { noTraining: true, zdr: false }],
   ])('merges a safety-only route with Vercel has_zdr=%s', async (has_zdr, expected) => {
     const model = nvidiaModel();
     if (!model.endpoint) throw new Error('expected endpoint');
     model.endpoint.is_free = false;
-    model.endpoint.data_policy = { training: false, retainsPrompts: false, safetyRetention: true };
+    model.endpoint.data_policy = { noTraining: true, zdr: true, safetyRetention: true };
     const data = [
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: false,
-          retainsPrompts: true,
+          noTraining: true,
+          zdr: false,
           canPublish: false,
         }),
         models: [model],
@@ -929,8 +929,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
   function tencentProviderData(slug = 'tencent') {
     return {
       provider: provider(slug, 'Tencent', {
-        training: false,
-        retainsPrompts: false,
+        noTraining: true,
+        zdr: true,
         canPublish: false,
       }),
       models: [] as OpenRouterModel[],
@@ -968,8 +968,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       await injectVercelOnlyModel(data, [{ provider_name: 'tencent', ...guarantees }]);
 
       expect(data[0]?.provider.dataPolicy).toEqual({
-        training: false,
-        retainsPrompts: false,
+        noTraining: true,
+        zdr: true,
         canPublish: false,
       });
       expect(data[0]?.models.map(model => [model.slug, model.endpoint])).toEqual([
@@ -979,7 +979,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
             provider_display_name: 'Tencent',
             is_free: false,
             pricing: { prompt: '0.0000001', completion: '0.0000002' },
-            data_policy: { training: true, retainsPrompts: true },
+            data_policy: { noTraining: false, zdr: false },
           },
         ],
       ]);
@@ -996,23 +996,23 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     ]);
 
     expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
     });
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });
 
   test("does not let endpoint guarantees override the provider's own data policy", async () => {
     const tencent = tencentProviderData();
-    tencent.provider.dataPolicy.training = true;
+    tencent.provider.dataPolicy.noTraining = false;
     const data = [tencent];
     await injectVercelOnlyModel(data, [
       { provider_name: 'tencent', has_no_training: true, has_zdr: true },
     ]);
 
     expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-      training: true,
-      retainsPrompts: false,
+      noTraining: false,
+      zdr: true,
     });
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(
       new Set([VERCEL_ONLY_MODEL])
@@ -1037,8 +1037,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
 
       expect(data[0]?.models).toHaveLength(1);
       expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-        training: true,
-        retainsPrompts: true,
+        noTraining: false,
+        zdr: false,
       });
     }
   );
@@ -1047,16 +1047,16 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     const data = [
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
       },
       {
         provider: provider('bedrock', 'Bedrock', {
-          training: false,
-          retainsPrompts: true,
+          noTraining: true,
+          zdr: false,
           canPublish: false,
         }),
         models: [] as OpenRouterModel[],
@@ -1069,8 +1069,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     expect(
       toSnapshot(data).providers.map(({ models }) => models[0]?.endpoint?.data_policy)
     ).toEqual([
-      { training: false, retainsPrompts: false },
-      { training: false, retainsPrompts: false },
+      { noTraining: true, zdr: true },
+      { noTraining: true, zdr: true },
     ]);
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });
@@ -1091,8 +1091,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       ...data,
       {
         provider: provider('nvidia', 'NVIDIA', {
-          training: true,
-          retainsPrompts: true,
+          noTraining: false,
+          zdr: false,
           canPublish: false,
         }),
         models: [nvidiaModel()],
@@ -1101,8 +1101,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
 
     expect(data[0]?.models[0]?.slug).toBe(MODEL_SLUG);
     expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-      training: true,
-      retainsPrompts: true,
+      noTraining: false,
+      zdr: false,
     });
   });
 
@@ -1131,8 +1131,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
         ...data,
         {
           provider: provider('nvidia', 'NVIDIA', {
-            training: true,
-            retainsPrompts: true,
+            noTraining: false,
+            zdr: false,
             canPublish: false,
           }),
           models: [nvidiaModel()],
@@ -1141,8 +1141,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
 
       expect(data[0]?.models).toHaveLength(1);
       expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-        training: true,
-        retainsPrompts: true,
+        noTraining: false,
+        zdr: false,
       });
     }
   );
@@ -1158,7 +1158,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
         is_free: false,
         variant: 'standard',
         pricing: { prompt: '0.0000008', completion: '0.0000031' },
-        data_policy: { training: false, retainsPrompts: true },
+        data_policy: { noTraining: true, zdr: false },
       },
     };
     const freeVariant: OpenRouterModel = {
@@ -1168,14 +1168,14 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
         is_free: false,
         variant: 'nitro',
         pricing: { prompt: '0.0000008', completion: '0.0000031' },
-        data_policy: { training: false, retainsPrompts: false },
+        data_policy: { noTraining: true, zdr: true },
       },
     };
     const data = [
       {
         provider: provider('minimax', 'MiniMax', {
-          training: false,
-          retainsPrompts: true,
+          noTraining: true,
+          zdr: false,
           canPublish: false,
         }),
         models: [minimaxModel, freeVariant],
@@ -1192,15 +1192,15 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     await injectSnapshotModels(vercelModels, data);
 
     expect(minimaxModel.endpoint?.data_policy).toEqual({
-      training: true,
-      retainsPrompts: true,
+      noTraining: false,
+      zdr: false,
     });
     // Non-standard variants keep their own policy since Vercel serves the standard variant.
     expect(minimaxModel.endpoint?.openrouter_required).toBeUndefined();
     expect(freeVariant.endpoint?.openrouter_required).toBe(true);
     expect(freeVariant.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
     });
     expect(buildDataCollectionRequiredModelIds(toSnapshot([data[0]]))).toEqual(
       new Set(['minimax/minimax-m4'])
@@ -1217,14 +1217,14 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
         provider_display_name: 'MiniMax',
         is_free: false,
         pricing: { prompt: '0.0000008', completion: '0.0000031' },
-        data_policy: { training: false, retainsPrompts: true },
+        data_policy: { noTraining: true, zdr: false },
       },
     };
     const data = [
       {
         provider: provider('minimax', 'MiniMax', {
-          training: false,
-          retainsPrompts: true,
+          noTraining: true,
+          zdr: false,
           canPublish: false,
         }),
         models: [listedModel],
@@ -1241,15 +1241,15 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     await injectSnapshotModels(vercelModels, data);
 
     expect(listedModel.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: true,
+      noTraining: true,
+      zdr: false,
     });
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });
 });
 
 describe('injectVercelModels inference regions', () => {
-  const policy = { training: false, retainsPrompts: false, canPublish: false };
+  const policy = { noTraining: true, zdr: true, canPublish: false };
 
   test('prefers Vercel headquarters by mapped provider without using regions as datacenters', async () => {
     const data: ProviderModelData = [
@@ -1411,7 +1411,7 @@ describe('injectVercelModels pricing of models OpenRouter already lists', () => 
         provider_display_name: 'Amazon Bedrock',
         is_free: false,
         pricing: { prompt: '0.000001', completion: '0.000004' },
-        data_policy: { training: false, retainsPrompts: false },
+        data_policy: { noTraining: true, zdr: true },
         ...endpoint,
       },
     } satisfies OpenRouterModel;
@@ -1424,8 +1424,8 @@ describe('injectVercelModels pricing of models OpenRouter already lists', () => 
     const providerModelData = [
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
-          training: false,
-          retainsPrompts: false,
+          noTraining: true,
+          zdr: true,
           canPublish: false,
         }),
         models: [listing],

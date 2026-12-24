@@ -1772,6 +1772,18 @@ describe('ContainersOutbound WebSocket diagnostics', () => {
     expect(JSON.stringify(attempts())).not.toMatch(/runner|vsn|join-secret|Bearer/);
   });
 
+  it.each([
+    `kcp1.c2J4.secret.${'a'.repeat(64)}.example.com`,
+    `prefix-kcp1.c2J4.kilo.${'b'.repeat(64)}`,
+  ])('redacts a hostname that carries a control-plane credential', async hostname => {
+    const { attempts } = captureDiagnostics();
+
+    await outbound({ containerId: 'container-1' }).fetch(upgradeRequest(`https://${hostname}/`));
+
+    expect(attempts()).toEqual([expect.objectContaining({ host: '[redacted]' })]);
+    expect(JSON.stringify(attempts())).not.toContain('kcp1');
+  });
+
   it('does not log a request without a WebSocket upgrade', async () => {
     const { attempts } = captureDiagnostics();
 

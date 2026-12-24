@@ -27,6 +27,7 @@ import {
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
 import { PublicTokenJwkSchema, type TokenJwk } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { AlarmRuns } from './common';
 import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
@@ -555,9 +556,27 @@ export class TokenKeySetDO extends DurableObject<Env> {
     return { ok: true };
   }
 
-  async alarm(): Promise<void> {
-    this.#alarm.clear();
-    for (const document of [...this.#documents.values()]) await this.#refresh(document);
+  readonly #alarmRuns = new AlarmRuns();
+  /** Alarm calls, including those that joined an active run. */
+  #wakeups = 0;
+
+  alarm(): Promise<void> {
+    this.#wakeups += 1;
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  /**
+   * One pass over the documents, and another while an alarm joined during the last one: its
+   * wake-up is spent, and it can be for a document that pass skipped (an `invalidate` replaced
+   * it) or already left for a retry.
+   */
+  async #runAlarm(): Promise<void> {
+    let handled: number;
+    do {
+      handled = this.#wakeups;
+      this.#alarm.clear();
+      for (const document of [...this.#documents.values()]) await this.#refresh(document);
+    } while (this.#wakeups !== handled);
   }
 
   /** The alarm's work for one document: refresh ahead, rebuild a stale one, retry for a while. */

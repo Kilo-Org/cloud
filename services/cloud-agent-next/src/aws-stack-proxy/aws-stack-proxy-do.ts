@@ -21,6 +21,7 @@ import {
   verifyAwsStackProxyProof,
 } from '@kilocode/worker-utils/aws-stack-proxy-proof';
 import { markRetryable } from '../utils/retryable-registry.js';
+import { assertDoCapability } from '../do-capability.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
@@ -277,7 +278,8 @@ export class AwsStackProxy extends DurableObject<Env> {
    * connection check calls it after reading the stack. A disconnect is final for the installation:
    * the marker stays, so no later call restores authority. A fresh setup uses a new installation.
    */
-  async configure(stack: AwsStackProxyStack): Promise<boolean> {
+  async configure(stack: AwsStackProxyStack, capability?: string): Promise<boolean> {
+    this.authorizeCall('configure', capability);
     const next = awsStackProxyStackSchema.parse(stack);
     const current = await this.stackAuthority();
     if (current && JSON.stringify(current) === JSON.stringify(next)) return true;
@@ -298,7 +300,8 @@ export class AwsStackProxy extends DurableObject<Env> {
   }
 
   /** Disconnects the stack proxy and keeps its authority revoked across later grants and boots. */
-  async disconnect(): Promise<void> {
+  async disconnect(capability?: string): Promise<void> {
+    this.authorizeCall('disconnect', capability);
     await this.ctx.storage.put(KEYS.disconnected, { at: Date.now() });
     await this.ctx.storage.delete([KEYS.stack, KEYS.activeLink, KEYS.freshSentAt]);
     this.activeLinkCache = null;
@@ -312,7 +315,8 @@ export class AwsStackProxy extends DurableObject<Env> {
   }
 
   /** A snapshot alone cannot prove that the proxy has applied it. */
-  async releaseHealth(account: string, region: string) {
+  async releaseHealth(account: string, region: string, capability?: string) {
+    this.authorizeCall('releaseHealth', capability);
     const requested = awsStackProxyStackSchema.safeParse({ accountId: account, region });
     if (!requested.success) return null;
     const stack = await this.stackAuthority();
@@ -344,7 +348,8 @@ export class AwsStackProxy extends DurableObject<Env> {
   }
 
   /** Current live proxy link status for stack verification and settings display. */
-  async status(): Promise<AwsProxyStatus> {
+  async status(capability?: string): Promise<AwsProxyStatus> {
+    this.authorizeCall('status', capability);
     const active = await this.loadActiveLink();
     const ready = active ? this.readyLink(active.seq) : undefined;
     if (!active || !ready) return { connected: false };
@@ -358,7 +363,12 @@ export class AwsStackProxy extends DurableObject<Env> {
   }
 
   /** Gives a sandbox address egress. A newer allocation on the address replaces the older one. */
-  async grant(stack: AwsStackProxyStack, value: AwsStackProxyGrant): Promise<void> {
+  async grant(
+    stack: AwsStackProxyStack,
+    value: AwsStackProxyGrant,
+    capability?: string
+  ): Promise<void> {
+    this.authorizeCall('grant', capability);
     const authority = await this.stackAuthority();
     if (!authority) throw new Error('AWS stack proxy is not configured');
     if (JSON.stringify(authority) !== JSON.stringify(awsStackProxyStackSchema.parse(stack)))
@@ -379,7 +389,12 @@ export class AwsStackProxy extends DurableObject<Env> {
    * acknowledged the revoke, replaced its grants from a later snapshot, or has had no renewal for
    * longer than its grants last. Only then may the caller stop, reuse or terminate the address.
    */
-  async revoke(address: string, allocationId: string): Promise<'revoked' | 'pending'> {
+  async revoke(
+    address: string,
+    allocationId: string,
+    capability?: string
+  ): Promise<'revoked' | 'pending'> {
+    this.authorizeCall('revoke', capability);
     const key = KEYS.revocation(z.ipv4().parse(address), z.uuid().parse(allocationId));
     const grants = await this.loadGrants();
     if (grants.get(address)?.allocationId === allocationId) {
@@ -405,6 +420,10 @@ export class AwsStackProxy extends DurableObject<Env> {
     const ready = active ? this.readyLink(active.seq) : undefined;
     if (ready) this.send(ready, { type: 'revoke', address, allocationId });
     return 'pending';
+  }
+
+  private authorizeCall(method: string, capability: string | undefined): void {
+    assertDoCapability(this.env, 'AwsStackProxy', method, this.ctx.id.name, capability);
   }
 
   private async prove(

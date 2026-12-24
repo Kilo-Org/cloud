@@ -51,14 +51,19 @@ function postTopUp(organizationId: string): Promise<Response> {
   return POST(
     new NextRequest(`http://localhost/payments/topup?amount=20&organization-id=${organizationId}`, {
       method: 'POST',
+      headers: { 'sec-fetch-site': 'same-origin' },
     })
   );
 }
 
-function postPersonalTopUp(query = ''): Promise<Response> {
+function postPersonalTopUp(
+  query = '',
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+): Promise<Response> {
   return POST(
     new NextRequest(`https://app.example.test/payments/topup?amount=20${query}`, {
       method: 'POST',
+      headers,
     })
   );
 }
@@ -78,6 +83,18 @@ beforeEach(() => {
 
 afterEach(async () => {
   await cleanupDbForTest();
+});
+
+it('refuses a cross-site form before authenticating or starting a checkout', async () => {
+  const response = await postPersonalTopUp('', {
+    'sec-fetch-site': 'cross-site',
+    origin: 'https://evil.example',
+    host: 'app.example.test',
+  });
+
+  expect(response.status).toBe(403);
+  expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  expect(mockedCheckoutUrl).not.toHaveBeenCalled();
 });
 
 describe('POST /payments/topup for an organization', () => {

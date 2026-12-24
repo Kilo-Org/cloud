@@ -24,6 +24,7 @@ import { TRPCError } from '@trpc/server';
 
 import { createCallerFactory, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
+import { BoundedJsonTooLargeError, readBoundedFormData } from '@/lib/auth/bounded-json';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   DEFAULT_CODE_REVIEW_MODE,
@@ -38,6 +39,9 @@ import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start
 import { buildAllowedRepositoryFullNames } from '@/lib/code-reviews/core/selectable-repositories';
 
 const createCaller = createCallerFactory(rootRouter);
+
+/** The form carries a platform, a repository path and an organization id. */
+const MAX_CONVERSION_BODY_BYTES = 16 * 1024;
 
 const QuerySchema = z.object({
   platform: z.enum(['github', 'gitlab']),
@@ -135,10 +139,14 @@ export async function POST(request: NextRequest) {
     return relativeRedirect('/code-reviews?error=invalid_conversion_request', 303);
   }
 
-  let formData: FormData;
+  let formData: FormData | undefined;
   try {
-    formData = await request.formData();
-  } catch {
+    formData = await readBoundedFormData(request, MAX_CONVERSION_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return new NextResponse(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (formData === undefined) {
     return redirectToError(undefined, 'invalid_conversion_request', 303);
   }
 

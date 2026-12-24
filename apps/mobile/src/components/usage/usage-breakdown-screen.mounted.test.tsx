@@ -1,10 +1,15 @@
 /* eslint-disable max-lines -- screen states, sorting, grouping, export and organization scope contracts share one suite */
 import { type ComponentProps, createElement, type ReactNode, useState } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
-import { addUsageFilter, clearUsageFilters } from '@/components/usage/usage-filters';
+import {
+  addUsageFilter,
+  clearUsageFilters,
+  clearUsageUserFilters,
+} from '@/components/usage/usage-filters';
 import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -146,7 +151,9 @@ vi.mock('@/lib/share-remote-file', () => ({
 }));
 
 const exportState = vi.hoisted(() => ({
-  exportUsageTableCsv: vi.fn((_args: unknown): Promise<void> => Promise.resolve()),
+  exportUsageTableCsv: vi.fn((_args: unknown): Promise<'cancelled' | undefined> =>
+    Promise.resolve(undefined)
+  ),
 }));
 vi.mock('@/components/usage/usage-csv-export', () => ({
   exportUsageTableCsv: exportState.exportUsageTableCsv,
@@ -581,9 +588,9 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     let resolveExport: () => void = () => undefined;
     exportState.exportUsageTableCsv.mockImplementationOnce(
       () =>
-        new Promise<void>(resolve => {
+        new Promise<undefined>(resolve => {
           resolveExport = () => {
-            resolve();
+            resolve(undefined);
           };
         })
     );
@@ -617,6 +624,23 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     });
     await waitFor(() => toastState.success.mock.calls.length === 1);
     expect(toastState.success).toHaveBeenCalledWith(i18n.t('usage.breakdown.exportSuccess'));
+    ui.unmount();
+  });
+
+  it('settles without a toast when an account change cancels the export', async () => {
+    tableState.rows = ROWS;
+    exportState.exportUsageTableCsv.mockResolvedValueOnce('cancelled');
+    const ui = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial: INITIAL })
+    );
+    await act(async () => {
+      (exportButton(ui.renderer).onPress as () => void)();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(exportState.exportUsageTableCsv).toHaveBeenCalledTimes(1);
+    expect(toastState.success).not.toHaveBeenCalled();
+    expect(toastState.error).not.toHaveBeenCalled();
     ui.unmount();
   });
 
@@ -683,5 +707,131 @@ describe('UsageBreakdownScreen connected export and scope', () => {
       .map(node => node.props.testID as string);
     expect(ownerChips).toContain('usage-breakdown-group-user');
     owner.unmount();
+  });
+
+  it('clears prior organization user filters synchronously when switching org-wide scopes', async () => {
+    tableState.rows = ROWS;
+    const filters = addUsageFilter(
+      addUsageFilter(
+        addUsageFilter(clearUsageFilters(), 'user', 'include', 'user-1'),
+        'user',
+        'exclude',
+        'user-2'
+      ),
+      'model',
+      'include',
+      'acme/model'
+    );
+    const initial: UsageBreakdownParams = { range: '30d', dimension: 'model', filters };
+    const ui = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)).toEqual([
+      { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      '30d',
+      'model',
+      filters,
+    ]);
+    expect(orgWithMembersCalls.at(-1)).toBe('org-1');
+
+    const tableCallCount = tableState.calls.length;
+    const memberCallCount = orgWithMembersCalls.length;
+    orgState.organizationId = 'org-2';
+    orgState.org = { organizationId: 'org-2' };
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(OrganizationUsageBreakdownScreen, { initial })
+        )
+      );
+    });
+
+    const expectedFilters = clearUsageUserFilters(filters);
+    const transitionCalls = tableState.calls.slice(tableCallCount);
+    expect(transitionCalls.length).toBeGreaterThan(0);
+    for (const call of transitionCalls) {
+      expect(call).toEqual([
+        { kind: 'organization', organizationId: 'org-2', orgWide: true },
+        '30d',
+        'model',
+        expectedFilters,
+      ]);
+    }
+    const transitionMemberCalls = orgWithMembersCalls.slice(memberCallCount);
+    expect(transitionMemberCalls.length).toBeGreaterThan(0);
+    expect(transitionMemberCalls).not.toContain('org-2');
+    expect(transitionMemberCalls).not.toContain('org-1');
+    ui.unmount();
+  });
+
+  it('strips deep-linked user filters, clamps grouping, and skips member fetches for restricted scopes', async () => {
+    tableState.rows = ROWS;
+    const filters = addUsageFilter(
+      addUsageFilter(
+        addUsageFilter(clearUsageFilters(), 'user', 'include', 'user-1'),
+        'user',
+        'exclude',
+        'user-2'
+      ),
+      'model',
+      'include',
+      'acme/model'
+    );
+    const initial: UsageBreakdownParams = { range: '30d', dimension: 'user', filters };
+    const expectedFilters = clearUsageUserFilters(filters);
+
+    orgState.role = 'member';
+    const member = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)).toEqual([
+      { kind: 'organization', organizationId: 'org-1', orgWide: false },
+      '30d',
+      'none',
+      expectedFilters,
+    ]);
+    expect(orgWithMembersCalls.every(id => id === null)).toBe(true);
+    expect(orgWithMembersCalls.length).toBeGreaterThan(0);
+    member.unmount();
+
+    tableState.calls = [];
+    orgWithMembersCalls.length = 0;
+    const personal = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '30d', 'none', expectedFilters]);
+    expect(orgWithMembersCalls.every(id => id === null)).toBe(true);
+    expect(orgWithMembersCalls.length).toBeGreaterThan(0);
+    personal.unmount();
+  });
+});
+
+describe('UsageBreakdownView terminal errors', () => {
+  it('renders terminal errors without retry, overrides stale rows, disables export, and suppresses notices', async () => {
+    const ui = await renderWithProviders(
+      createElement(
+        UsageBreakdownView,
+        viewProps({
+          rows: ROWS,
+          error: { data: { code: 'BAD_REQUEST', message: 'invalid input' } },
+          isFetching: true,
+          historyPartial: true,
+          coverageStart: '2026-11-10T14:00:00.000Z',
+          truncated: true,
+        })
+      )
+    );
+    const error = ui.renderer.root.find(type('QueryError'));
+    expect(error.props.variant).toBe('not-found');
+    expect(error.props.onRetry).toBeUndefined();
+    expect(ui.renderer.root.findAll(type('FlashList'))).toHaveLength(0);
+    expect(ui.renderer.root.findAll(type('RowFrame'))).toHaveLength(0);
+    expect(exportButton(ui.renderer).disabled).toBe(true);
+    const text = ui.renderer.root.findAll(type('Text')).map(node => node.props.children);
+    expect(text).not.toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
+    expect(text).not.toContain(i18n.t('common.truncated'));
+    ui.unmount();
   });
 });

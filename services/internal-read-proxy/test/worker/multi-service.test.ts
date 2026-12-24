@@ -20,7 +20,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed, type HandlerDeps } from '../../src/index';
 import { sha256Hex, type TokenLedgerDO } from '../../src/token-ledger';
-import { fakeAuthDeps } from './fake-auth';
+import { fakeAuthDeps, withMintBindingFor } from './fake-auth';
 
 const config = readConfig(env);
 
@@ -37,7 +37,7 @@ async function post(
     deps?: HandlerDeps;
   } = {}
 ): Promise<{ status: number; body: unknown }> {
-  const authDeps = fakeAuthDeps({}, subject);
+  const authDeps = withMintBindingFor(fakeAuthDeps({}, subject), path, body);
   const ctx = createExecutionContext();
   const res = await handleRequest(
     new Request(`https://internal-read-proxy.test${path}`, {

@@ -11,6 +11,7 @@ import {
   isStreamError,
   isValidCloudAgentEvent,
   parseCustomerBillingFailure,
+  permissionAskedDataSchema,
   remoteCommandCatalogV1Schema,
   sessionEventPayloadSchema,
   sessionEventV2RowSchema,
@@ -24,6 +25,29 @@ import type {
   FetchedSessionData,
   QueuedMessageSnapshot,
 } from './types';
+
+describe('permissionAskedDataSchema', () => {
+  const request = { id: 'per_1', permission: 'bash', patterns: ['ls'], metadata: {}, always: [] };
+
+  it('accepts a request that carries a large script and diff', () => {
+    const large = {
+      ...request,
+      patterns: ['x'.repeat(200_000)],
+      metadata: { diff: 'x'.repeat(2_000_000) },
+    };
+    expect(permissionAskedDataSchema.safeParse(large).success).toBe(true);
+  });
+
+  it.each([
+    ['permission name', { permission: 'x'.repeat(1_025) }],
+    ['pattern count', { patterns: Array.from({ length: 1_025 }, () => 'x') }],
+    ['pattern length', { patterns: ['x'.repeat(256 * 1024 + 1)] }],
+    ['always count', { always: Array.from({ length: 1_025 }, () => 'x') }],
+    ['metadata size', { metadata: { diff: 'x'.repeat(4 * 1024 * 1024) } }],
+  ])('rejects a request over the %s limit', (_name, override) => {
+    expect(permissionAskedDataSchema.safeParse({ ...request, ...override }).success).toBe(false);
+  });
+});
 
 describe('cloudSessionMetadataSchema', () => {
   it('preserves safe environment, PR, spend, and origin metadata without exposing unprojected fields', () => {

@@ -86,15 +86,16 @@ export async function evaluateClassifiers({
   ]);
   const modelIds = [...catalog.value];
   const targets = await Promise.all(modelIds.map(resolveOpenRouterModelAlias));
-  const providerLookup = createBatchedProviderLookup([...new Set(targets)]);
+  const providerLookup = createBatchedProviderLookup(modelIds);
   const allowed: AllowedClassifiers = {};
   await Promise.all(
     modelIds.map(async (modelId, index) => {
       const model = targets[index];
       if (isLatestAliasId(model)) return;
       if (await isDeniedByProviderPrivacy(model, privacy)) return;
+      // Model access applies to the configured id, so an alias has its own setting.
       const decision = modelPolicy
-        ? await getEffectiveModelDecision(modelPolicy, model, providerLookup)
+        ? await getEffectiveModelDecision(modelPolicy, modelId, providerLookup)
         : UNRESTRICTED;
       if (!decision.allowed) return;
       if (!decision.eligibleProviderRoutes) {
@@ -176,5 +177,5 @@ export async function getOrganizationClassifierBlock(
   const { allowed, conclusive } = await evaluateClassifiers(input);
   if (!allowed || Object.hasOwn(allowed, classifierModel)) return null;
   if (!conclusive) throw new Error('Classifier catalog unavailable');
-  return { reason: 'model_access', model: await resolveOpenRouterModelAlias(classifierModel) };
+  return { reason: 'model_access', model: classifierModel };
 }

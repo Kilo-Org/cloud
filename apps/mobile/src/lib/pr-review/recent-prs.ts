@@ -6,7 +6,10 @@ import {
   type ProviderPrRef,
 } from '@kilocode/app-shared/provider-review';
 
-import { deleteAccountMetadata, writeAccountMetadata } from '@/lib/auth/account-metadata-write';
+import {
+  deleteAccountMetadataWithRetry,
+  writeAccountMetadata,
+} from '@/lib/auth/account-metadata-write';
 import {
   readStoredValueForUpdate,
   readStoredValueSafe,
@@ -237,5 +240,5 @@ export async function markRecentPrFailed(ref: RecentPrRef): Promise<void> {
 }
 
 export async function clearRecentPrs(): Promise<void> {
-  await deleteAccountMetadata(PR_REVIEW_RECENTS_KEY);
+  await deleteAccountMetadataWithRetry(PR_REVIEW_RECENTS_KEY);
 }

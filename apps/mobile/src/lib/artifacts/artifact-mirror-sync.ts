@@ -11,11 +11,14 @@ import {
   listSessionPage,
   materializeArtifact,
   type MaterializedArtifact,
+  MAX_ARTIFACT_BYTES,
   type MirrorMessagePage,
   type MirrorSessionRow,
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
+  isMirrorEntryName,
+  isSafeMirrorPathSegment,
   mirrorSessionDir,
   readArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror';
@@ -72,8 +75,15 @@ export const MAX_SESSIONS_PER_RUN = 3;
 /** Temporary failures one artifact gets before it is written off for this session revision. */
 export const MAX_ARTIFACT_ATTEMPTS = 3;
 
-/** Total materialized bytes the mirror keeps; oldest session files go first. */
+/**
+ * Total materialized bytes the mirror keeps; oldest session files go first. One
+ * run also downloads at most this much, so a page of stored history cannot fill
+ * the device before the eviction runs.
+ */
 export const MIRROR_BYTE_BUDGET = 250 * 1024 * 1024;
+
+/** Artifacts one run fetches at most; the rest of a page waits for the next run. */
+export const MAX_ARTIFACTS_PER_RUN = 200;
 
 // The persisted run state, validated at the KV boundary: the store is
 // encrypted but still untrusted storage after a restore, so a malformed row
@@ -187,8 +197,12 @@ const DEFAULT_DEPS: ArtifactMirrorSyncDeps = {
 };
 /* eslint-enable @typescript-eslint/promise-function-async */
 
+/** What one run may still fetch; every session it advances spends from it. */
+type RunBudget = { artifacts: number; bytes: number };
+
 /** What one run carries while it advances sessions. */
 type SyncRun = {
+  budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
   /** Identity of this run, used to name the staging bytes it alone owns. */
@@ -200,6 +214,7 @@ type SyncRun = {
 
 /** One session being advanced, plus the ids already proven materialized. */
 type SessionAdvance = {
+  budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
   generation: number;
@@ -299,19 +314,21 @@ async function runSyncOnce(
     // Reconcile only once the run is going ahead: the probe stats the mirror, and
     // a run the interval gate skips must not pay for that on the JS thread.
     const page = await listSessionPage({}, deps);
+    const rows = page.sessions.filter(row => isSafeMirrorPathSegment(row.id));
     const run: SyncRun = {
+      budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
       deps,
       epoch,
       generation,
       now,
-      states: nextSessionStates(page.sessions, reconcileWithDisk(stored, deps).sessions),
+      states: nextSessionStates(rows, reconcileWithDisk(stored, deps).sessions),
     };
-    const advanced = await advanceSessions(page.sessions, run);
+    const advanced = await advanceSessions(rows, run);
     if (advanced.discarded || !canPublish(epoch)) {
       return { status: 'discarded' };
     }
 
-    const snapshot = applyByteBudget(page.sessions, run.states);
+    const snapshot = applyByteBudget(rows, run.states);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
     // rewritten and re-announced every run.
@@ -359,7 +376,7 @@ async function runSyncOnce(
     }
     return {
       status: 'synced',
-      sessions: page.sessions.length,
+      sessions: rows.length,
       files: advanced.files,
       failed: advanced.failed,
     };
@@ -479,6 +496,7 @@ async function advanceSession(
     run.deps
   );
   const advance: SessionAdvance = {
+    budget: run.budget,
     deps: run.deps,
     epoch: run.epoch,
     generation: run.generation,
@@ -553,7 +571,10 @@ async function materializePage(
  * failure into one of three outcomes.
  *
  * - **Skipped**: already in the mirror, or recorded in `terminal` by an earlier
- *   run, so no network request and no staging file is made.
+ *   run, so no network request and no staging file is made. An id that cannot
+ *   name a file is skipped for good.
+ * - **Deferred**: the run's {@link RunBudget} may not hold another one. Nothing is
+ *   fetched, and the held cursor brings the artifact back next run.
  * - **Terminal**: the origin said the object is missing, or its size is over the
  *   cap. The cause is recorded so the page cursor may advance; without that the
  *   page would be re-read and the artifact re-probed on every run.
@@ -572,11 +593,22 @@ async function materializeOne(
   artifact: CrawledArtifact,
   advance: SessionAdvance
 ): Promise<ArtifactNote> {
+  if (!isSafeMirrorPathSegment(artifact.id)) {
+    return artifactNote({ failed: 1 });
+  }
   if (advance.known.has(artifact.id) || advance.state.terminal[artifact.id] !== undefined) {
     return artifactNote();
   }
+  if (!isMirrorEntryName(artifact.id)) {
+    return artifactNote({ failed: 1 });
+  }
   if (!canPublish(advance.epoch)) {
     return artifactNote({ discarded: true });
+  }
+  // The size is unknown until the transfer ends, so a run starts one only while
+  // the largest artifact still fits.
+  if (advance.budget.artifacts <= 0 || advance.budget.bytes < MAX_ARTIFACT_BYTES) {
+    return artifactNote({ retryable: true });
   }
   let staged: StagedTarget | null = null;
   try {
@@ -588,7 +620,11 @@ async function materializeOne(
     return artifactNote();
   }
 
+  advance.budget.artifacts -= 1;
   const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+  if (result.ok) {
+    advance.budget.bytes -= result.size;
+  }
   // The download is the run's longest await, and sign-out can land inside it:
   // teardown has already cleared the mirror by then, so the fence is read again
   // before the bytes that just arrived are promoted to the canonical path.
@@ -641,6 +677,9 @@ function mirrorStagedTarget(
   artifact: CrawledArtifact,
   advance: SessionAdvance
 ): StagedTarget | null {
+  if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
+    return null;
+  }
   const directory = advance.deps.mirrorSessionDir(sessionId);
   if (directory === null) {
     return null;
@@ -680,12 +719,14 @@ function promote(staging: File, canonical: File): boolean {
 function cloneSessions(sessions: Record<string, MirrorSyncSessionState>) {
   const copy: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(sessions)) {
-    copy[sessionId] = {
-      ...session,
-      files: [...session.files],
-      terminal: { ...session.terminal },
-      attempts: { ...session.attempts },
-    };
+    if (isSafeMirrorPathSegment(sessionId)) {
+      copy[sessionId] = {
+        ...session,
+        files: session.files.filter(file => isSafeMirrorPathSegment(file.id)),
+        terminal: { ...session.terminal },
+        attempts: { ...session.attempts },
+      };
+    }
   }
   return copy;
 }
@@ -821,7 +862,9 @@ function canPublish(epoch: number): boolean {
 function reconcileWithDisk(state: MirrorSyncState, deps: ArtifactMirrorSyncDeps): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(state.sessions)) {
-    sessions[sessionId] = reconcileSession(sessionId, session, deps);
+    if (isSafeMirrorPathSegment(sessionId)) {
+      sessions[sessionId] = reconcileSession(sessionId, session, deps);
+    }
   }
   return { lastRunAt: state.lastRunAt, sessions };
 }
@@ -840,14 +883,15 @@ function reconcileSession(
   session: MirrorSyncSessionState,
   deps: ArtifactMirrorSyncDeps
 ): MirrorSyncSessionState {
+  const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
   try {
     const directory = deps.mirrorSessionDir(sessionId);
     // No browsable container means nothing was ever materialized there, so the
     // state is kept as it is.
     const present =
       directory === null
-        ? session.files
-        : session.files.filter(file => new File(directory, file.id).exists);
+        ? safeFiles
+        : safeFiles.filter(file => new File(directory, file.id).exists);
     return present.length === session.files.length
       ? session
       : {
@@ -860,7 +904,17 @@ function reconcileSession(
           lastAdvancedAt: session.lastAdvancedAt,
         };
   } catch {
-    return session;
+    return safeFiles.length === session.files.length
+      ? session
+      : {
+          cursor: null,
+          done: false,
+          files: safeFiles,
+          terminal: permanentTerminalCauses(session.terminal),
+          attempts: {},
+          updatedAt: session.updatedAt,
+          lastAdvancedAt: session.lastAdvancedAt,
+        };
   }
 }
 

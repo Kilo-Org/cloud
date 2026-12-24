@@ -22,6 +22,8 @@ type TerminalRouteId = Extract<V1RouteId, `${string} /v1/sandboxes/:id/terminals
 const CREATE_BODY_BYTES = 16 * 1024;
 /** How often an attached terminal proves its credential against live revocation state. */
 const REVALIDATE_INTERVAL_MS = 60_000;
+/** Total budget for proving a live credential and workspace entitlement. */
+const REVALIDATION_TIMEOUT_MS = 10_000;
 
 function terminalIdOf(value: string | undefined): string {
   const parsed = sandboxTerminalIdSchema.safeParse(value);
@@ -95,9 +97,11 @@ export function relayAuthorized(
   client: WebSocket,
   upstream: WebSocket,
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
-  checkEntitlement?: () => Promise<void>
+  checkEntitlement?: (signal?: AbortSignal) => Promise<void>
 ): void {
-  let lastCheck = 0;
+  // Null until the first check so a fresh worker's small performance.now cannot skip
+  // revalidation; the cadence uses a monotonic clock so wall-clock steps cannot postpone checks.
+  let lastCheck: number | null = null;
   type GateResult = { action: 'allow' } | { action: 'close'; closeCode: number; reason: string };
   const expired: GateResult = {
     action: 'close',
@@ -107,6 +111,132 @@ export function relayAuthorized(
   const expiredAfter = (result: GateResult): GateResult =>
     result.action === 'allow' && Date.now() >= auth.previewCredential.exp * 1000 ? expired : result;
   let pending: Promise<GateResult> | null = null;
+  type LimitedResult<T> =
+    | { kind: 'value'; value: T }
+    | { kind: 'error'; error: unknown }
+    | { kind: 'timeout' }
+    | { kind: 'cancelled' };
+  const runGateCheck = (relaySignal: AbortSignal | undefined): Promise<GateResult> => {
+    const abort = new AbortController();
+    const onRelayAbort = () => abort.abort();
+    if (relaySignal?.aborted) abort.abort();
+    else relaySignal?.addEventListener('abort', onRelayAbort, { once: true });
+    // Races one check against its deadline or relay close, clearing the timer synchronously and
+    // keeping a rejection handler attached so a late failure never goes unhandled.
+    const limited = <T>(
+      startWork: (signal: AbortSignal) => Promise<T>,
+      timeoutMs: number
+    ): Promise<LimitedResult<T>> =>
+      new Promise(resolve => {
+        if (abort.signal.aborted) {
+          resolve({ kind: 'cancelled' });
+          return;
+        }
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (result: LimitedResult<T>) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          timer = undefined;
+          abort.signal.removeEventListener('abort', onAbort);
+          resolve(result);
+        };
+        const onAbort = () => finish({ kind: 'cancelled' });
+        abort.signal.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(() => {
+          finish({ kind: 'timeout' });
+          abort.abort();
+        }, timeoutMs);
+        let work: Promise<T>;
+        try {
+          work = startWork(abort.signal);
+        } catch (error) {
+          finish({ kind: 'error', error });
+          return;
+        }
+        work.then(
+          value => finish({ kind: 'value', value }),
+          error => finish({ kind: 'error', error })
+        );
+      });
+    const work = async (): Promise<GateResult> => {
+      // Measure the shared budget on a monotonic clock so wall-clock steps cannot stretch or
+      // exhaust it; credential expiry still compares against wall-clock time below.
+      const startedAt = performance.now();
+      const revalidation = await limited(
+        checkSignal => auth.revalidate(checkSignal),
+        REVALIDATION_TIMEOUT_MS
+      );
+      if (revalidation.kind === 'cancelled') return { action: 'allow' };
+      if (revalidation.kind !== 'value' || !revalidation.value) {
+        if (revalidation.kind === 'value' && revalidation.value === false) {
+          logControlDiagnostic(
+            'cloud_agent_sandbox_v1_stream_terminated',
+            { route: 'terminal', reason: 'credential_revoked' },
+            'warn'
+          );
+          return {
+            action: 'close',
+            closeCode: SANDBOX_TERMINAL_CLOSE.reauthenticate,
+            reason: 'Credential revoked',
+          };
+        }
+        logControlDiagnostic(
+          'cloud_agent_sandbox_v1_stream_terminated',
+          { route: 'terminal', reason: 'revalidation_unavailable' },
+          'warn'
+        );
+        return {
+          action: 'close',
+          closeCode: 1013,
+          reason: 'Authorization check unavailable',
+        };
+      }
+      if (checkEntitlement !== undefined) {
+        if (abort.signal.aborted) return { action: 'allow' };
+        const remaining = REVALIDATION_TIMEOUT_MS - Math.max(0, performance.now() - startedAt);
+        const entitlement: LimitedResult<void> =
+          remaining > 0
+            ? await limited(checkSignal => checkEntitlement(checkSignal), remaining)
+            : { kind: 'timeout' };
+        if (entitlement.kind === 'cancelled') return { action: 'allow' };
+        if (entitlement.kind !== 'value') {
+          if (
+            entitlement.kind === 'error' &&
+            entitlement.error instanceof V1Failure &&
+            entitlement.error.status === 403
+          ) {
+            logControlDiagnostic(
+              'cloud_agent_sandbox_v1_stream_terminated',
+              { route: 'terminal', reason: 'entitlement_revoked' },
+              'warn'
+            );
+            return {
+              action: 'close',
+              closeCode: 1008,
+              reason: 'Workspace compute entitlement revoked',
+            };
+          }
+          logControlDiagnostic(
+            'cloud_agent_sandbox_v1_stream_terminated',
+            { route: 'terminal', reason: 'entitlement_unavailable' },
+            'warn'
+          );
+          return {
+            action: 'close',
+            closeCode: 1013,
+            reason: 'Entitlement check unavailable',
+          };
+        }
+      }
+      lastCheck = performance.now();
+      return { action: 'allow' };
+    };
+    return work().finally(() => {
+      relaySignal?.removeEventListener('abort', onRelayAbort);
+    });
+  };
   relaySockets(client, upstream, {
     maxFrameBytes: {
       bytes: SANDBOX_TERMINAL_LIMITS.frameBytes,
@@ -119,70 +249,14 @@ export function relayAuthorized(
     },
     gate: {
       intervalMs: REVALIDATE_INTERVAL_MS,
-      async check() {
-        const now = Date.now();
-        if (now >= auth.previewCredential.exp * 1000) return expired;
-        if (now - lastCheck < REVALIDATE_INTERVAL_MS) return { action: 'allow' };
+      async check(signal) {
+        const now = performance.now();
+        if (Date.now() >= auth.previewCredential.exp * 1000) return expired;
+        if (lastCheck !== null && now - lastCheck < REVALIDATE_INTERVAL_MS) {
+          return { action: 'allow' };
+        }
         if (pending !== null) return expiredAfter(await pending);
-        const run = (async (): Promise<GateResult> => {
-          let valid: boolean;
-          try {
-            valid = await auth.revalidate();
-          } catch {
-            logControlDiagnostic(
-              'cloud_agent_sandbox_v1_stream_terminated',
-              { route: 'terminal', reason: 'revalidation_unavailable' },
-              'warn'
-            );
-            return {
-              action: 'close' as const,
-              closeCode: 1013,
-              reason: 'Authorization check unavailable',
-            };
-          }
-          if (valid) {
-            if (checkEntitlement !== undefined) {
-              try {
-                await checkEntitlement();
-              } catch (error) {
-                if (error instanceof V1Failure && error.status === 403) {
-                  logControlDiagnostic(
-                    'cloud_agent_sandbox_v1_stream_terminated',
-                    { route: 'terminal', reason: 'entitlement_revoked' },
-                    'warn'
-                  );
-                  return {
-                    action: 'close' as const,
-                    closeCode: 1008,
-                    reason: 'Workspace compute entitlement revoked',
-                  };
-                }
-                logControlDiagnostic(
-                  'cloud_agent_sandbox_v1_stream_terminated',
-                  { route: 'terminal', reason: 'entitlement_unavailable' },
-                  'warn'
-                );
-                return {
-                  action: 'close' as const,
-                  closeCode: 1013,
-                  reason: 'Entitlement check unavailable',
-                };
-              }
-            }
-            lastCheck = Date.now();
-            return { action: 'allow' as const };
-          }
-          logControlDiagnostic(
-            'cloud_agent_sandbox_v1_stream_terminated',
-            { route: 'terminal', reason: 'credential_revoked' },
-            'warn'
-          );
-          return {
-            action: 'close' as const,
-            closeCode: SANDBOX_TERMINAL_CLOSE.reauthenticate,
-            reason: 'Credential revoked',
-          };
-        })();
+        const run = runGateCheck(signal);
         pending = run;
         try {
           return expiredAfter(await run);

@@ -249,8 +249,8 @@ import type {
   SecurityFindingAnalysis,
   SecurityFindingNotificationKind as SecurityFindingNotificationKindType,
   SecurityFindingNotificationStatus as SecurityFindingNotificationStatusType,
-  NormalizedOpenRouterResponse,
   OpenRouterModel,
+  StoredModelsByProvider,
   StripeSubscriptionStatus,
   ContributorChampionTier,
 } from './schema-types';
@@ -7583,7 +7583,7 @@ export type ContributorChampionSyncState = typeof contributor_champion_sync_stat
 
 export const modelsByProvider = pgTable('models_by_provider', {
   id: serial().notNull().primaryKey(),
-  data: jsonb('data').$type<NormalizedOpenRouterResponse>().notNull(),
+  data: jsonb('data').$type<StoredModelsByProvider>().notNull(),
 });
 
 export const ai_gateway_config = pgTable(

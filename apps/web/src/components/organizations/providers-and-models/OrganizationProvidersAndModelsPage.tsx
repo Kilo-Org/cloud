@@ -309,8 +309,8 @@ function EnterpriseModelAccess({
         !matchesPolicyFilters(
           {
             // Without an enabled provider the row shows dashes, and there is no route to classify.
-            trains: hasByokRules ? (policy?.trains ?? true) : undefined,
-            retainsPrompts: hasByokRules ? (policy?.retainsPrompts ?? true) : undefined,
+            noTraining: hasByokRules ? (policy?.noTraining ?? false) : undefined,
+            zdr: hasByokRules ? (policy?.zdr ?? false) : undefined,
             inferenceRegions: hasByokRules ? (policy?.inferenceRegions ?? []) : undefined,
             requirements: policy && {
               ...policy,
@@ -453,8 +453,8 @@ function EnterpriseModelAccess({
       if (
         !matchesPolicyFilters(
           {
-            trains: row.trains,
-            retainsPrompts: row.retainsPrompts,
+            noTraining: row.noTraining,
+            zdr: row.zdr,
             inferenceRegions: undefined,
             requirements: hasByokRules
               ? {

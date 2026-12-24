@@ -15,7 +15,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { createSentryProjections } from '../../src/sentry/project';
+import { createSentryProjections, projectText } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -1386,6 +1386,19 @@ describe('Sentry internal read proxy', () => {
     expect(eventRelease).not.toContain('first');
     expect(eventRelease).not.toContain('second');
     expect(eventRelease).not.toContain('third');
+  });
+
+  it('keeps quote parity after a truncated double-escaped bare secret value', () => {
+    const deq = '\\'.repeat(3) + '"';
+    const message =
+      `api_key=${deq}bad" note=${deq}bad token:${deq} ` +
+      `session=${deq}opaque-session-value${deq}`;
+    const scrubbed = projectText(message);
+    expect(scrubbed).not.toContain('opaque-session-value');
+    expect(scrubbed).toContain(`[redacted-header]=[secret]" note=${deq}bad token:`);
+    const eventMessage = Event.parse({ eventID: EVENT_ID, message }).message ?? '';
+    expect(eventMessage).not.toContain('opaque-session-value');
+    expect(eventMessage).toBe(scrubbed);
   });
 
   it('does not let a bare key ending an innocent string leak a following credential field', () => {

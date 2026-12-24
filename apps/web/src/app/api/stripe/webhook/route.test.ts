@@ -57,6 +57,16 @@ describe('Stripe webhook responses', () => {
     jest.restoreAllMocks();
   });
 
+  test('refuses an oversized body with 413 and never processes it, however it is signed', async () => {
+    const oversized = JSON.stringify({ pad: 'x'.repeat(4 * 1024 * 1024) });
+
+    const response = await deliver(oversized);
+
+    expect(response.status).toBe(413);
+    expect(processStripePaymentEventHook).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
   test('refuses a request without a signature header', async () => {
     const response = await deliver(body, null);
     expect(response.status).toBe(400);

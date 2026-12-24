@@ -82,6 +82,11 @@ export const interactionCallbackJobSchema = z.object({
 
 export type InteractionCallbackJob = z.infer<typeof interactionCallbackJobSchema>;
 export type CallbackQueueJob = CallbackJob | InteractionCallbackJob;
+
+/** The queue name inside the provenance signature; the same for every deployment. */
+export const CALLBACK_PROVENANCE_QUEUE = 'callback';
+/** A queued job, with this Worker's signature over the rest of the body once a key is deployed. */
+export type CallbackQueueMessage = CallbackQueueJob & { provenance?: string };
 export type CallbackDeliveryIdentity = Pick<
   ExecutionCallbackPayload,
   'cloudAgentSessionId' | 'kiloSessionId' | 'messageId'

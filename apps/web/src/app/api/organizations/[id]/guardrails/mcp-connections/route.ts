@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import * as z from 'zod';
 import { OrganizationMcpConnectTargetSchema } from '@kilocode/db/schema-types';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { MAX_SEMVER_LENGTH } from '@/lib/organizations/guardrails/version-spec';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -18,6 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 export const MAX_MCP_CONNECTIONS_PER_REQUEST = 50;
+const MAX_REPORT_BODY_BYTES = 256 * 1024;
 
 const ConnectionSchema = z.object({
   target: OrganizationMcpConnectTargetSchema,
@@ -43,11 +46,18 @@ type ResponseBody = {
  * range: the server when the client reported a version, or the client when it did not in enforce
  * mode. `versionReason` distinguishes a version mismatch, an invalid client version, and an
  * invalid stored policy. `results` is in the order of `connections`.
+ *
+ * Clients report with a bearer. A session-cookie report must come from the app origin, so another
+ * site cannot write rows to the audit log as the visitor.
  */
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ): Promise<NextResponse<ResponseBody | { error: string }>> {
+  if (isForgeableCookieSubmission(request)) {
+    return NextResponse.json({ error: 'Cross-origin request refused' }, { status: 403 });
+  }
+
   const organizationId = (await params).id;
   const { success, data, nextResponse } = await getAuthorizedOrgContext(organizationId, undefined, {
     requestMethod: request.method,
@@ -70,8 +80,12 @@ export async function POST(
     async () => {
       let json: unknown;
       try {
-        json = await request.json();
-      } catch {
+        json = await readBoundedJson(request, MAX_REPORT_BODY_BYTES);
+      } catch (error) {
+        if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+        return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+      }
+      if (json === undefined) {
         return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
       }
       const body = BodySchema.safeParse(json);

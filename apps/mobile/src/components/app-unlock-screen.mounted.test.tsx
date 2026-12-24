@@ -27,6 +27,7 @@ import AppLayout from '@/app/(app)/_layout';
 import OrganizationLayout from '@/app/(app)/(tabs)/(3_profile)/organization/_layout';
 import SecurityAgentScopeLayout from '@/app/(app)/security-agent/[scope]/_layout';
 import PrReviewNumberLayout from '@/app/(app)/pr-review/[owner]/[repo]/[number]/_layout';
+import { isAppUnlocked } from '@/lib/app-lock-state';
 import { AppUnlockProvider } from '@/lib/app-unlock-context';
 vi.mock('@/components/ssh/session/ssh-session-runtime', () => ({
   SshSessionRuntime: 'SshSessionRuntime',
@@ -130,6 +131,7 @@ it.each([null, 'disabled'])('shows the scene without a prompt for %s', async raw
   storage.getItemAsync.mockResolvedValue(raw);
   await mount();
   expectHidden(root(), false);
+  expect(isAppUnlocked()).toBe(true);
   expect(text(root())).not.toContain('Unlock with biometrics');
   expect(announcements).not.toHaveBeenCalled();
   expect(native.authenticateAsync).not.toHaveBeenCalled();

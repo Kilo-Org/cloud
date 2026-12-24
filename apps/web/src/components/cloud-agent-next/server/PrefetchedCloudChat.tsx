@@ -13,6 +13,7 @@ import {
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import {
   buildCliSessionWithRuntimeState,
   loadAuthorizedCliSession,
@@ -52,6 +53,7 @@ export async function PrefetchedCloudChat({
   sessionId,
   organizationId,
   prefetchedSession,
+  resolvedAuth,
   children,
 }: {
   sessionId: string;
@@ -61,7 +63,14 @@ export async function PrefetchedCloudChat({
    * knows the session is missing; undefined when the page did not prefetch it.
    */
   prefetchedSession?: AuthorizedCliSessionLoader | null;
-  children: ReactNode;
+  /** Request auth already resolved by the page; ignored when a context requires UTS. */
+  resolvedAuth?: GetAuthResponse;
+  /**
+   * Optional subtree to hydrate. A page can also render this component as a
+   * sibling of the chat shell, where the shared query client receives the
+   * streamed state without remounting the shell.
+   */
+  children?: ReactNode;
 }) {
   const queryClient = new QueryClient();
   const controller = new AbortController();
@@ -70,7 +79,8 @@ export async function PrefetchedCloudChat({
     sessionId as KiloSessionId,
     organizationId,
     controller.signal,
-    prefetchedSession
+    prefetchedSession,
+    resolvedAuth
   ).catch((error: unknown) => {
     if (controller.signal.aborted || isAbortError(error)) return;
     if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
@@ -190,10 +200,13 @@ async function seedCachedTranscript(
   sessionId: KiloSessionId,
   organizationId: string | null,
   signal: AbortSignal,
-  prefetchedSession?: AuthorizedCliSessionLoader | null
+  prefetchedSession?: AuthorizedCliSessionLoader | null,
+  resolvedAuth?: GetAuthResponse
 ): Promise<void> {
   if (signal.aborted || prefetchedSession === null) return;
-  const context = await createTRPCContext();
+  const context = await createTRPCContext(
+    resolvedAuth === undefined ? undefined : { resolvedAuth }
+  );
   if (signal.aborted) return;
   const preloaded = prefetchedSession ? await prefetchedSession() : undefined;
   if (signal.aborted || preloaded === null) return;

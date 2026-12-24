@@ -551,6 +551,20 @@ function isRetryableCredentialUnavailable(error: unknown): boolean {
   return false;
 }
 
+/**
+ * One structured line with a fixed reason. A database error carries its SQL and
+ * bound parameters, including user and session ids, so it never reaches the log.
+ */
+function logDatabaseReadFailure(read: 'enrichment' | 'cloud_candidates', error: unknown): void {
+  console.warn(
+    JSON.stringify({
+      event: 'active_sessions_db_read_failed',
+      read,
+      reason: error instanceof ActiveSessionsBudgetError ? 'budget_exhausted' : 'read_failed',
+    })
+  );
+}
+
 function throwOrgContextFailure(error: unknown): never {
   // A phase that ran out of the answer's budget has not answered at all, so it
   // is retried rather than reported as a defect this control plane is unsure
@@ -1057,7 +1071,7 @@ export async function listActiveSessions({
     if (enrichment.ok) {
       enrichmentRows = enrichment.rows;
     } else {
-      console.warn('[active-sessions] enrichment db query failed:', enrichment.error);
+      logDatabaseReadFailure('enrichment', enrichment.error);
       // Attribution is unknowable without the join. An unfiltered caller (web,
       // `resolveSession`) keeps the existing best-effort unenriched passthrough —
       // a DB blip must not collapse its list. A filtered caller cannot be
@@ -1109,7 +1123,7 @@ export async function listActiveSessions({
   if (cloudRead) {
     const cloud = await cloudRead;
     if (!cloud.ok) {
-      console.warn('[active-sessions] cloud candidates db query failed:', cloud.error);
+      logDatabaseReadFailure('cloud_candidates', cloud.error);
       if (organizationId !== undefined) {
         throwOrgContextFailure(cloud.error);
       }

@@ -71,6 +71,7 @@ beforeEach(() => {
     .mockResolvedValue(
       new Map([
         [JEV, new Set(['typesafe'])],
+        [JEV_LATEST, new Set(['typesafe'])],
         [CLEF, new Set(['cloudflare', 'deepinfra'])],
       ])
     );
@@ -100,14 +101,20 @@ describe('getAllowedClassifiers', () => {
       { [JEV]: { model: JEV }, [JEV_LATEST]: { model: JEV }, [CLEF]: { model: CLEF } },
     ],
     [
-      'a denied model and its alias',
+      'a denied model but not its alias',
       { organizationModelDenyList: [JEV] },
-      { [CLEF]: { model: CLEF } },
+      { [JEV_LATEST]: { model: JEV }, [CLEF]: { model: CLEF } },
     ],
     [
-      'an allow list',
-      { organizationModelAllowList: new Set([JEV]) },
-      { [JEV]: { model: JEV }, [JEV_LATEST]: { model: JEV } },
+      'a denied alias but not its target',
+      { organizationModelDenyList: [JEV_LATEST] },
+      { [JEV]: { model: JEV }, [CLEF]: { model: CLEF } },
+    ],
+    ['an allow list', { organizationModelAllowList: new Set([JEV]) }, { [JEV]: { model: JEV } }],
+    [
+      'an allow list with only an alias',
+      { organizationModelAllowList: new Set([JEV_LATEST]) },
+      { [JEV_LATEST]: { model: JEV } },
     ],
     [
       'a provider ceiling',
@@ -241,11 +248,12 @@ describe('getOrganizationClassifierBlock', () => {
     await expect(blockWith(settings)).resolves.toEqual(expected);
   });
 
-  it('names the concrete model behind a blocked alias', async () => {
-    await expect(blockWith({ model_deny_list: [JEV] }, JEV_LATEST)).resolves.toEqual({
+  it('names a blocked alias, which has its own setting', async () => {
+    await expect(blockWith({ model_deny_list: [JEV_LATEST] }, JEV_LATEST)).resolves.toEqual({
       reason: 'model_access',
-      model: JEV,
+      model: JEV_LATEST,
     });
+    await expect(blockWith({ model_deny_list: [JEV] }, JEV_LATEST)).resolves.toBeNull();
   });
 
   it('fails instead of reporting a block when the evaluation fails', async () => {

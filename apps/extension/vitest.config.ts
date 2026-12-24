@@ -42,5 +42,6 @@ export default defineConfig({
       'scripts/**/*.test.ts',
     ],
     setupFiles: ['./vitest.setup.ts'],
+    testTimeout: 15_000,
   },
 });

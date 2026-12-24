@@ -531,12 +531,15 @@ function UsageBreakdownScreenContent({
   );
   const scopeKey = usageScopeKey(scope);
   const [filtersScopeKey, setFiltersScopeKey] = useState(scopeKey);
-  if (filtersScopeKey !== scopeKey) {
+  const scopeChanged = filtersScopeKey !== scopeKey;
+  if (scopeChanged) {
     setFiltersScopeKey(scopeKey);
     setFilters(current => clearUsageUserFilters(current));
   }
   const activeFilters =
-    scope.kind === 'organization' && scope.orgWide ? filters : clearUsageUserFilters(filters);
+    scope.kind === 'organization' && scope.orgWide && !scopeChanged
+      ? filters
+      : clearUsageUserFilters(filters);
   const removeFilter = (filter: ActiveUsageFilter) => {
     setFilters(current =>
       removeUsageFilter(current, filter.dimension, filter.direction, filter.value)
@@ -575,7 +578,7 @@ function UsageBreakdownScreenContent({
       return;
     }
     try {
-      await exportUsageTableCsv({
+      const outcome = await exportUsageTableCsv({
         rows,
         groupBy: effectiveDimension === 'none' ? [] : [effectiveDimension],
         granularity: 'day',
@@ -598,6 +601,9 @@ function UsageBreakdownScreenContent({
         return;
       }
       attempt.abandon();
+      if (outcome === 'cancelled') {
+        return;
+      }
       toast.success(t('usage.breakdown.exportSuccess'));
     } catch (error) {
       if (!attempt.owns()) {

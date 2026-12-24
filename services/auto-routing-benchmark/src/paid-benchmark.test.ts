@@ -2614,6 +2614,59 @@ describe('alias movement between quote and confirm', () => {
   });
 });
 
+describe('quote expiry at consumption', () => {
+  it('refuses a quote that expires while the catalog confirms its aliases', async () => {
+    catalog = {
+      data: [
+        ...CATALOG.data,
+        {
+          id: '~vendor/latest',
+          alias_target: 'vendor/alpha',
+          pricing: { prompt: 1e-6, completion: 2e-6 },
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+        },
+      ],
+    };
+    const context = {
+      ...CONTEXT,
+      entries: [{ kind: 'gateway' as const, model: '~vendor/latest' }],
+    };
+    const quoted = await parseBody(
+      await post({
+        action: 'quote',
+        ownerType: 'user',
+        ownerId: 'user-1',
+        routerId: ROUTER_ID,
+        poolVersion: 'pool-v1',
+        poolSlug: 'pool-one',
+        context,
+      }),
+      PaidBenchmarkQuoteSchema
+    );
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+
+    const later = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    const clock = vi.spyOn(Date, 'now');
+    vi.stubGlobal('fetch', async () => {
+      // The catalog answers only after the quote's lifetime.
+      clock.mockReturnValue(later);
+      return json(catalog);
+    });
+    try {
+      const result = await startResult(await post(startRequest(quoted.id, { context })));
+      expect(result.status).toBe('quote_expired');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_requests')).toBe(0);
+    expect(
+      countRows(
+        'SELECT COUNT(*) AS count FROM paid_benchmark_quotes WHERE started_request_id IS NOT NULL'
+      )
+    ).toBe(0);
+  });
+});
+
 describe('stage reuse eligibility', () => {
   it('does not treat a pre-invalidation or below-minimum draw as reusable at stage time', async () => {
     // A stored draw for this case exists but was taken before the pair was invalidated at

@@ -1485,11 +1485,11 @@ const DEPLOYMENT_EVENT_PAGE_SIZE = 2_000;
 const SECURITY_FINDING_PAGE_SIZE = 250;
 
 /**
- * `feedback_text` and `context_json` come from authenticated submissions with no maximum
- * length, so a single row can carry an arbitrary amount of data. Sized conservatively
- * rather than measured: the worst row is unbounded, not merely wide.
+ * Sized from the worst row, not the typical one. A submission is capped at 128 KB
+ * (`MAX_FEEDBACK_BYTES` in `apps/web/src/lib/feedback/submit.ts`), so ten rows stay inside the
+ * 2 MB page budget. Rows stored before that cap can be wider, which is why this is not raised.
  */
-const USER_FEEDBACK_PAGE_SIZE = 250;
+const USER_FEEDBACK_PAGE_SIZE = 10;
 
 /**
  * The one source that overrides the default UPWARD rather than down, because it is the

@@ -10,6 +10,7 @@ private let zoomStep: CGFloat = 1.15
 
 final class SshTerminalView: TerminalView {
   var onSelectionChanged: ((Bool) -> Void)?
+  var onPasteRequest: (() -> Void)?
   var acceptsFocus = true
 
   override var canBecomeFirstResponder: Bool {
@@ -19,6 +20,10 @@ final class SshTerminalView: TerminalView {
   override func selectionChanged(source: Terminal) {
     super.selectionChanged(source: source)
     onSelectionChanged?(selectionActive)
+  }
+
+  override func paste(_ sender: Any?) {
+    onPasteRequest?()
   }
 }
 
@@ -30,6 +35,7 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
   public let onTitleChange = EventDispatcher()
   public let onSelectionChange = EventDispatcher()
   public let onFontSizeChange = EventDispatcher()
+  public let onPasteRequest = EventDispatcher()
   public let onClosed = EventDispatcher()
 
   private var terminalView: SshTerminalView!
@@ -147,14 +153,18 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
   }
 
   func paste(text: String) {
-    terminalView.send(txt: text)
+    let encoded = TerminalPaste.encode(
+      text,
+      bracketed: terminalView.getTerminal().bracketedPasteMode
+    )
+    guard !encoded.isEmpty else {
+      return
+    }
+    terminalView.send(txt: encoded)
   }
 
   func pasteFromClipboard() {
-    guard let text = UIPasteboard.general.string, !text.isEmpty else {
-      return
-    }
-    terminalView.send(txt: text)
+    onPasteRequest()
   }
 
   func copySelection() {
@@ -375,6 +385,9 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
 
     view.onSelectionChanged = { [weak self] selecting in
       self?.onSelectionChange(["selecting": selecting])
+    }
+    view.onPasteRequest = { [weak self] in
+      self?.onPasteRequest()
     }
     view.terminalDelegate = self
   }

@@ -571,6 +571,27 @@ describe('versioned native conversation sources', () => {
     ]);
   });
 
+  it('stops tracking new items of a message past the part limit', () => {
+    const reader = createConversationSourceReader();
+    const start = (ordinal: number) =>
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${ordinal}`,
+            type: 'session.reasoning.started',
+            created: 1,
+            data: { sessionID: session.id, assistantMessageID: 'msg_flood', ordinal },
+          },
+        })
+      ).events;
+    for (let index = 0; index < 4096; index += 1) expect(start(index * 7)).toHaveLength(1);
+    expect(start(1)).toEqual([]);
+    // An item that is already tracked still updates.
+    expect(start(7)).toHaveLength(1);
+  });
+
   it('accepts .done as an alias for .ended terminal text and reasoning events', () => {
     const read = (startType: string, terminalType: string) => {
       const reader = createConversationSourceReader();

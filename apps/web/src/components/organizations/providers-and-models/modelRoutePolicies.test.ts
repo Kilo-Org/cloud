@@ -10,7 +10,7 @@ const provider = (
   slug,
   displayName: slug,
   byokOnly: options.byokOnly,
-  dataPolicy: { training: !protectedData, retainsPrompts: !protectedData },
+  dataPolicy: { noTraining: protectedData, zdr: protectedData },
   models: [
     {
       slug: 'vendor/model',
@@ -37,17 +37,17 @@ function policy(
 describe('buildModelRoutePolicies', () => {
   it('requires the protection from every enabled provider', () => {
     const providers = [provider('safe', true), provider('unsafe', false)];
-    expect(policy(providers)).toMatchObject({ trains: true, retainsPrompts: true });
+    expect(policy(providers)).toMatchObject({ noTraining: false, zdr: false });
     expect(policy(providers, undefined, ['safe'])).toMatchObject({
-      trains: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
       byokRequired: false,
     });
     expect(policy(providers, undefined, [])).toBeUndefined();
   });
 
   it('ignores BYOK-only providers and offerings', () => {
-    const expected = { trains: false, retainsPrompts: false, byokRequired: false };
+    const expected = { noTraining: true, zdr: true, byokRequired: false };
     expect(
       policy([provider('safe', true), provider('own-key', false, { byokOnly: true })])
     ).toMatchObject(expected);
@@ -58,8 +58,8 @@ describe('buildModelRoutePolicies', () => {
 
   it('reports no protection when only the organization key can serve the model', () => {
     expect(policy([provider('own-key', true, { byokOnly: true })])).toMatchObject({
-      trains: true,
-      retainsPrompts: true,
+      noTraining: false,
+      zdr: false,
       byokRequired: true,
     });
   });
@@ -69,7 +69,7 @@ describe('buildModelRoutePolicies', () => {
     const rules = kiloByokOnlyOfferings([
       { includes: ['vendor/'], excludes: [':free'], providers: ['free'] },
     ]);
-    expect(policy(providers, rules)).toMatchObject({ trains: true, retainsPrompts: true });
+    expect(policy(providers, rules)).toMatchObject({ noTraining: false, zdr: false });
   });
 
   it('finds a route without requirements only when one provider needs neither', () => {

@@ -96,8 +96,15 @@ describe('selectFixReviewComments', () => {
           authorType: 'Bot',
           authorId: 240665456,
         }),
-        comment({ id: 12, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
+        comment({
+          id: 12,
+          authorLogin: 'kiloconnect-lite[bot]',
+          authorType: 'Bot',
+          authorId: 257753004,
+        }),
         comment({ id: 13, authorLogin: 'some-app[bot]', authorType: 'Bot', authorId: 2 }),
+        // Another app that took over a Kilo login has a different immutable user id.
+        comment({ id: 14, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
       ],
       initiator: null,
       settledCommentIds: NO_SETTLED,

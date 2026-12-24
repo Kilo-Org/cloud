@@ -18,14 +18,21 @@ const mockUseQuery = jest.fn((options: unknown) => {
   return mockQueryState;
 });
 const mockQueryOptions = jest.fn((input: unknown) => ({
+  queryKey: ['user', 'getCreditSummary', input],
+  queryFn: jest.fn(),
+}));
+const mockCreditBlocksQueryOptions = jest.fn((input: unknown) => ({
   queryKey: ['user', 'getCreditBlocks', input],
   queryFn: jest.fn(),
 }));
 
 const mockTrpc = {
   user: {
-    getCreditBlocks: {
+    getCreditSummary: {
       queryOptions: mockQueryOptions,
+    },
+    getCreditBlocks: {
+      queryOptions: mockCreditBlocksQueryOptions,
     },
   },
 };
@@ -51,10 +58,11 @@ beforeEach(() => {
   mockQueryState.data = undefined;
   mockUseQuery.mockClear();
   mockQueryOptions.mockClear();
+  mockCreditBlocksQueryOptions.mockClear();
 });
 
 describe('ProfileCreditsCounter', () => {
-  it('subscribes to the shared personal credit-blocks query and renders its balance', async () => {
+  it('subscribes to the shared personal credit-summary query and renders its balance', async () => {
     ({ default: ProfileCreditsCounter } = await import('./ProfileCreditsCounter'));
     mockQueryState.data = { totalBalance_mUsd: 12_345_678 };
 
@@ -62,6 +70,7 @@ describe('ProfileCreditsCounter', () => {
 
     expect(mockQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockQueryOptions).toHaveBeenCalledWith({});
+    expect(mockCreditBlocksQueryOptions).not.toHaveBeenCalled();
     expect(mockUseQuery).toHaveBeenCalledTimes(1);
     expect(mockUseQuery.mock.calls[0]?.[0]).toBe(mockQueryOptions.mock.results[0]?.value);
     expect(markup).toContain('data-dollars="12.345678"');

@@ -58,9 +58,14 @@ export function SshHostKeyBlocked({
       <View className="gap-3 rounded-lg border border-danger-tile-border bg-danger-tile-bg p-3">
         <Fingerprint
           label={t('ssh.session.hostKeyTrusted')}
+          algorithm={hostKey.knownAlgorithm}
           value={hostKey.knownFingerprintSha256}
         />
-        <Fingerprint label={t('ssh.session.hostKeyOffered')} value={hostKey.fingerprintSha256} />
+        <Fingerprint
+          label={t('ssh.session.hostKeyOffered')}
+          algorithm={hostKey.algorithm}
+          value={hostKey.fingerprintSha256}
+        />
       </View>
 
       <View className="mt-auto gap-2">
@@ -75,10 +80,16 @@ export function SshHostKeyBlocked({
   );
 }
 
-function Fingerprint({ label, value }: Readonly<{ label: string; value: string }>) {
+function Fingerprint({
+  label,
+  algorithm,
+  value,
+}: Readonly<{ label: string; algorithm: string | null; value: string }>) {
   return (
     <View className="gap-1">
-      <Text className="text-xs text-muted-foreground">{label}</Text>
+      <Text className="text-xs text-muted-foreground">
+        {algorithm === null ? label : `${label} (${algorithm})`}
+      </Text>
       <Text variant="mono" className="text-xs text-foreground">
         {value}
       </Text>

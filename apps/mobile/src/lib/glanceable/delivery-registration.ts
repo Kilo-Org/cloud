@@ -181,9 +181,10 @@ async function registerAndroidToken(target: Registration): Promise<void> {
 
 /**
  * The account whose delivery records this teardown retires. The device's active
- * user id still names the leaving account while the teardown runs (it is
- * deleted later in the same sign-out); a keychain that cannot answer leaves the
- * identities alone rather than attributing them to the wrong account.
+ * user id names the leaving account only until the account boundary deletes it,
+ * so the read starts when the teardown is requested, never inside the token
+ * FIFO; a keychain that cannot answer leaves the identities alone rather than
+ * attributing them to the wrong account.
  */
 async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
   const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
@@ -237,6 +238,7 @@ const delivery: GlanceableDelivery = {
       return unregisterSessionActivityToken(activityToken);
     }
     const includeScope = lifetime !== 'activity';
+    const retiringAccountRead = includeScope ? readRetiringAccount() : null;
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {
       try {
@@ -280,7 +282,7 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? await readRetiringAccount() : null;
+      const retiringAccount = await retiringAccountRead;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
       const tokens = unionTokens(

@@ -620,7 +620,8 @@ describe('POST /api/internal/security-agent/notifications', () => {
   });
 
   it('dispatches lifecycle push only: no email and no notification-row read', async () => {
-    const findingId = crypto.randomUUID();
+    const { user, finding } = await insertPersonalNotification({});
+    const findingId = finding.id;
     const response = await POST(
       createRawRequest({
         event: 'remediation_pr_opened',
@@ -628,7 +629,7 @@ describe('POST /api/internal/security-agent/notifications', () => {
         scope: 'personal',
         remediationId: crypto.randomUUID(),
         prUrl: 'https://github.com/acme/api/pull/42',
-        recipientUserIds: ['user-a', 'user-b'],
+        recipientUserIds: [user.id],
       })
     );
 
@@ -646,19 +647,88 @@ describe('POST /api/internal/security-agent/notifications', () => {
       scope: 'personal',
       remediationId: expect.any(String),
       prUrl: 'https://github.com/acme/api/pull/42',
-      recipientUserIds: ['user-a', 'user-b'],
+      recipientUserIds: [user.id],
     });
+  });
+
+  it('pushes an organization finding only to its owners, under its own scope', async () => {
+    const { organization, recipient, notification } = await insertOrganizationNotification({
+      membershipRole: 'owner',
+    });
+    const member = await insertTestUser();
+    const outsider = await insertTestUser();
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: organization.id, kilo_user_id: member.id, role: 'member' });
+
+    const response = await POST(
+      createRawRequest({
+        event: 'analysis_completed',
+        findingId: notification.finding_id,
+        scope: 'personal',
+        recipientUserIds: [outsider.id, member.id, recipient.id],
+      })
+    );
+
+    await expect(response.json()).resolves.toEqual({ outcome: 'sent' });
+    await drainAfterCallbacks();
+    expect(mockDispatchSecurityLifecyclePush).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: organization.id, recipientUserIds: [recipient.id] })
+    );
+  });
+
+  it('pushes to nobody when no requested recipient may see the finding', async () => {
+    const { finding } = await insertPersonalNotification({});
+    const blocked = await insertPersonalNotification({ user: { blocked_reason: 'abuse' } });
+    const outsider = await insertTestUser();
+
+    for (const [findingId, recipientId] of [
+      [finding.id, outsider.id],
+      [blocked.finding.id, blocked.user.id],
+      [crypto.randomUUID(), outsider.id],
+    ]) {
+      const response = await POST(
+        createRawRequest({
+          event: 'analysis_completed',
+          findingId,
+          scope: 'personal',
+          recipientUserIds: [recipientId],
+        })
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        outcome: 'cancelled',
+        reason: 'recipient_not_authorized',
+      });
+    }
+    await drainAfterCallbacks();
+    expect(mockDispatchSecurityLifecyclePush).not.toHaveBeenCalled();
+  });
+
+  it('rejects a lifecycle pull request link that is not HTTPS', async () => {
+    const response = await POST(
+      createRawRequest({
+        event: 'remediation_pr_opened',
+        findingId: crypto.randomUUID(),
+        scope: 'personal',
+        prUrl: 'javascript:alert(1)',
+        recipientUserIds: ['user-a'],
+      })
+    );
+
+    expect(response.status).toBe(400);
   });
 
   it('keeps sent response when lifecycle push dispatch rejects', async () => {
     mockDispatchSecurityLifecyclePush.mockRejectedValueOnce(new Error('push worker down'));
-    const findingId = crypto.randomUUID();
+    const { user, finding } = await insertPersonalNotification({});
+    const findingId = finding.id;
     const response = await POST(
       createRawRequest({
         event: 'analysis_completed',
         findingId,
         scope: 'personal',
-        recipientUserIds: ['user-a'],
+        recipientUserIds: [user.id],
       })
     );
 
@@ -672,18 +742,19 @@ describe('POST /api/internal/security-agent/notifications', () => {
       scope: 'personal',
       remediationId: undefined,
       prUrl: undefined,
-      recipientUserIds: ['user-a'],
+      recipientUserIds: [user.id],
     });
   });
 
   it('dispatches lifecycle push for the minimal analysis event shape', async () => {
-    const findingId = crypto.randomUUID();
+    const { user, finding } = await insertPersonalNotification({});
+    const findingId = finding.id;
     const response = await POST(
       createRawRequest({
         event: 'analysis_failed',
         findingId,
         scope: 'personal',
-        recipientUserIds: ['user-a'],
+        recipientUserIds: [user.id],
       })
     );
 
@@ -696,7 +767,7 @@ describe('POST /api/internal/security-agent/notifications', () => {
       scope: 'personal',
       remediationId: undefined,
       prUrl: undefined,
-      recipientUserIds: ['user-a'],
+      recipientUserIds: [user.id],
     });
     expect(mockSendEmail).not.toHaveBeenCalled();
   });

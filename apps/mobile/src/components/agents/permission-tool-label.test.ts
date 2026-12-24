@@ -45,25 +45,32 @@ const KNOWN_SUBJECTS = [
   ['sandbox_escalation', 'host access'],
 ] as const;
 
+/** A raw id as the label prints it: in a left-to-right run of its own. */
+const isolated = (id: string) => `\u2066${id}\u2069`;
+
 describe('permissionToolLabel', () => {
   it.each(KNOWN_SUBJECTS)('names the %s permission for the allow sentence', async (id, label) => {
     await i18n.changeLanguage('en');
     expect(permissionToolLabel(id)).toBe(label);
   });
 
-  it('returns an unknown id isolated without control characters', () => {
-    expect(permissionToolLabel('some_future_tool')).toBe('\u2066some_future_tool\u2069');
+  it('isolates an unknown id instead of capitalizing it', () => {
+    expect(permissionToolLabel('some_future_tool')).toBe(isolated('some_future_tool'));
     // A config-only id the CLI never asks about stays a raw fallback.
-    expect(permissionToolLabel('markdown_source')).toBe('\u2066markdown_source\u2069');
+    expect(permissionToolLabel('markdown_source')).toBe(isolated('markdown_source'));
+  });
+
+  it('spells out the characters of an unknown id that draw nothing', () => {
+    expect(permissionToolLabel('read\u202E\nonly')).toBe(isolated(String.raw`read\u202e\nonly`));
   });
 
   it('returns an id that names an inherited member unchanged', () => {
     // A bare object-literal index would hit `Object.prototype` here and hand
     // `i18n.t` a function instead of the fallback.
-    expect(permissionToolLabel('constructor')).toBe('\u2066constructor\u2069');
-    expect(permissionToolLabel('toString')).toBe('\u2066toString\u2069');
-    expect(permissionToolLabel('hasOwnProperty')).toBe('\u2066hasOwnProperty\u2069');
-    expect(permissionToolLabel('__proto__')).toBe('\u2066__proto__\u2069');
+    expect(permissionToolLabel('constructor')).toBe(isolated('constructor'));
+    expect(permissionToolLabel('toString')).toBe(isolated('toString'));
+    expect(permissionToolLabel('hasOwnProperty')).toBe(isolated('hasOwnProperty'));
+    expect(permissionToolLabel('__proto__')).toBe(isolated('__proto__'));
   });
 
   it('strips a tool namespace prefix before the lookup', async () => {
@@ -71,13 +78,7 @@ describe('permissionToolLabel', () => {
     expect(permissionToolLabel('file_write')).toBe('write');
     expect(permissionToolLabel('bash_read')).toBe('read');
     // Nothing known behind the prefix: fall back to the original raw id.
-    expect(permissionToolLabel('file_frobnicate')).toBe('\u2066file_frobnicate\u2069');
-  });
-
-  it('escapes control and bidi characters in an unknown id', () => {
-    expect(permissionToolLabel('custom\u202Etool\u200B')).toBe(
-      '\u2066custom\\u202etool\\u200b\u2069'
-    );
+    expect(permissionToolLabel('file_frobnicate')).toBe(isolated('file_frobnicate'));
   });
 
   it('renders the Serbian names the permission sentence needs', async () => {

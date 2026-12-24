@@ -1144,6 +1144,12 @@ function isUnknownArray(value: unknown): value is unknown[] {
 
 // ---------- Capability-aware routing helpers ----------
 
+// Canonical input-modality vocabulary shared by the web pool-coverage helper,
+// request modality detection, and the worker's capability folding.
+export const INPUT_MODALITY_VOCABULARY = ['text', 'image', 'file', 'audio', 'video'] as const;
+
+export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
+
 export type MediaPartModality = 'image' | 'file';
 
 // Modalities the routing worker actively enforces against
@@ -1152,6 +1158,36 @@ export type MediaPartModality = 'image' | 'file';
 // to confirm candidate support. The web pool-coverage warning reads this same
 // list so it claims fallback behavior only for modalities the worker enforces.
 export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<MediaPartModality> = ['image', 'file'];
+
+// Provider/request vocabulary mapping to the canonical media modality. The
+// modality walk, routing token estimator, and worker capability folding all
+// read this one map so they cannot drift apart.
+export const INPUT_MODALITY_SYNONYMS: Readonly<Record<string, MediaPartModality | undefined>> = {
+  image: 'image',
+  image_url: 'image',
+  input_image: 'image',
+  file: 'file',
+  input_file: 'file',
+  document: 'file',
+};
+
+// Folds provider-supplied modality tokens into the canonical media set.
+// Unrecognized tokens and empty/absent rows yield no entries.
+export function foldInputModalities(
+  raw: ReadonlyArray<string> | null | undefined
+): Set<MediaPartModality> {
+  const out = new Set<MediaPartModality>();
+  if (!raw) return out;
+  for (const value of raw) {
+    if (Object.hasOwn(INPUT_MODALITY_SYNONYMS, value)) {
+      const folded = INPUT_MODALITY_SYNONYMS[value];
+      if (folded !== undefined) {
+        out.add(folded);
+      }
+    }
+  }
+  return out;
+}
 
 // Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted
@@ -1195,17 +1231,10 @@ const MODALITY_CHILDREN: Record<ModalityRole, ReadonlyArray<ModalityChildEntry>>
 };
 
 // Content-part `type` values that carry media rather than text, and the input
-// modality each one requires. The modality walk and the routing token
-// estimator both read this one map, so the estimate excludes exactly the types
-// the capability gate recognizes.
-const MEDIA_PART_MODALITY: Record<string, MediaPartModality | undefined> = {
-  image_url: 'image',
-  image: 'image',
-  input_image: 'image',
-  file: 'file',
-  input_file: 'file',
-  document: 'file',
-};
+// modality each one requires. Shared with capability folding via
+// INPUT_MODALITY_SYNONYMS so the estimate excludes exactly the types the
+// capability gate recognizes.
+const MEDIA_PART_MODALITY = INPUT_MODALITY_SYNONYMS;
 
 function collectPartModalities(part: Record<string, unknown>, out: Set<MediaPartModality>): void {
   // Typed content parts: OpenAI Responses `input_image` / `input_file`,

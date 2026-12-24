@@ -28,6 +28,7 @@ import { RemainingCharactersCounter } from '@/components/ui/remaining-characters
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
 import { canConnectProvider, classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import {
@@ -223,7 +224,9 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
             notificationHaptic(Haptics.NotificationFeedbackType.Success);
             // The hand-off swaps this form for the review in one commit, which
             // crashes Android Fabric: push, then retire the form.
-            stackSafeRouter.replace(`/(app)/code-reviewer/${scope}/reviews/${reviewId}` as Href);
+            stackSafeRouter.replace(
+              `/(app)/code-reviewer/${encodeRouteSegment(scope)}/reviews/${encodeRouteSegment(reviewId)}` as Href
+            );
           },
           onError: error => {
             // A client-deadline rejection is the stall, not a server reason:
@@ -346,7 +349,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
                 label={t('common.connectGithub')}
                 icon={GitHubIcon}
                 onPress={() => {
-                  pushOnce(`/(app)/code-reviewer/${scope}/github` as Href);
+                  pushOnce(`/(app)/code-reviewer/${encodeRouteSegment(scope)}/github` as Href);
                 }}
               />
             ) : undefined

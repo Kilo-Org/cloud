@@ -114,6 +114,9 @@ export function SshTerminalScreen({ sessionId, initialKeyBarEditor }: SshTermina
         }}
         onTitleChange={setShellTitle}
         onFontSizeChange={setFontSize}
+        onPasteRequest={() => {
+          void paste.pasteFromClipboard();
+        }}
         onClosed={error => {
           endShell(sessionId, error);
         }}

@@ -27,10 +27,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/model-settings', () => 
   getAiSdkProvider: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options', () => ({
-  getFallbackReasoningOptions: jest.fn(),
-}));
-
 jest.mock('./direct-byok-definitions', () => {
   const providers = [
     {
@@ -386,13 +382,22 @@ describe('getDirectByokModel', () => {
     }
   });
 
-  test('does not fall back to model-name variants when reasoning is unsupported', async () => {
-    const { getDirectByokModelsForUser } = await loadDirectByokModule();
+  test('offers only the variants the model list states', async () => {
+    const { directByokProviders, getDirectByokModelsForUser } = await loadDirectByokModule();
     const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
-    const { getFallbackReasoningOptions } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options');
     jest.mocked(getEnabledByokProviders).mockResolvedValueOnce(enabledKeys('chutes-byok'));
-    jest.mocked(getFallbackReasoningOptions).mockReturnValue([{ type: 'toggle' }]);
+    const provider: DirectByokProvider = directByokProviders[0];
+    const [supportedModel] = await provider.models();
+    jest.mocked(provider.models).mockResolvedValueOnce([
+      supportedModel,
+      {
+        id: 'claude-opus-5.5',
+        name: 'Claude Opus 5.5',
+        flags: ['reasoning'],
+        context_length: 4096,
+        max_completion_tokens: 1024,
+      },
+    ]);
 
     const models = await getDirectByokModelsForUser('user-id');
 
@@ -401,7 +406,6 @@ describe('getDirectByokModel', () => {
     });
     expect(models[1].opencode.variants).toBeUndefined();
     expect(models[1].opencode.reasoning_options).toBeUndefined();
-    expect(getFallbackReasoningOptions).not.toHaveBeenCalled();
   });
 
   test('lists models from enabled provider ids without reading stored key material', async () => {

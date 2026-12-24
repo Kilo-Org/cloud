@@ -1173,6 +1173,122 @@ describe('wildcard tool keys', () => {
     ).toEqual({ 'cron_*': { 'cron_delete *': 'deny' } });
   });
 
+  it('preserves ask rules in overlapping glob tool maps idempotently across repeated narrowing', () => {
+    const scenarios: Array<{
+      name: string;
+      session: PermissionMap;
+      verdicts: Array<[tool: string, command: string, expected: string]>;
+    }> = [
+      {
+        name: 'glob tool map overlapping a narrower tool denial',
+        session: {
+          'mcp_*': { '*': 'deny', 'read *': 'allow' },
+          mcp_a: 'deny',
+        },
+        verdicts: [
+          ['mcp_b', 'read file', 'ask'],
+          ['mcp_b', 'rm file', 'deny'],
+          ['mcp_a', 'read file', 'deny'],
+        ],
+      },
+      {
+        name: 'two mutually overlapping glob tool maps',
+        session: {
+          'mcp_a*': { '*': 'deny', 'read *': 'allow' },
+          'mcp_*_b': { '*': 'deny', 'write *': 'allow' },
+        },
+        verdicts: [
+          ['mcp_a_x', 'read file', 'ask'],
+          ['mcp_a_x', 'rm file', 'deny'],
+          ['mcp_q_b', 'write file', 'ask'],
+          ['mcp_q_b', 'rm file', 'deny'],
+        ],
+      },
+      {
+        name: 'restricted tool preceding a glob tool entry',
+        session: {
+          mcp_a: { 'read *': 'deny' },
+          'mcp_*': { 'write *': 'allow' },
+        },
+        verdicts: [
+          ['mcp_a', 'write file', 'ask'],
+          ['mcp_a', 'read file', 'deny'],
+          ['mcp_b', 'write file', 'ask'],
+        ],
+      },
+      {
+        name: 'partial wildcard map combined with overlapping glob tool entries',
+        session: {
+          mcp_a: { 'read *': 'deny' },
+          'mcp_*': { 'write *': 'allow' },
+          '*': { 'git *': 'deny', 'rm *': 'deny' },
+        },
+        verdicts: [
+          ['mcp_a', 'write file', 'ask'],
+          ['mcp_a', 'read file', 'deny'],
+          ['mcp_a', 'git status', 'deny'],
+          ['mcp_b', 'write file', 'ask'],
+        ],
+      },
+      {
+        name: 'all-ask downgraded exact-key map overlapping a session glob denial',
+        session: {
+          'mcp_*': { '*': 'deny', 'read *': 'allow' },
+          mcp_a: 'allow',
+        },
+        verdicts: [
+          ['mcp_a', 'read file', 'ask'],
+          ['mcp_b', 'rm file', 'deny'],
+        ],
+      },
+    ];
+
+    for (const { name, session, verdicts } of scenarios) {
+      const pass1 = narrowProfilePermission(session, 'ask') as PermissionMap;
+      const pass2 = narrowProfilePermission(session, pass1) as PermissionMap;
+      expect(pass2, name).toEqual(pass1);
+      for (const [tool, command, expected] of verdicts) {
+        expect(
+          resolveWithToolGlobs(session, pass2, tool, command),
+          `${name}: ${tool} ${command}`
+        ).toBe(expected);
+      }
+    }
+  });
+
+  it('fails closed when an agent reorders or omits overlapping glob tool denials', () => {
+    const session: PermissionMap = {
+      'mcp_*': { '*': 'deny', 'read *': 'allow' },
+      mcp_a: 'deny',
+    };
+    const reordered = narrowProfilePermission(session, {
+      '*': 'ask',
+      mcp_a: 'deny',
+      'mcp_*': 'ask',
+    }) as PermissionMap;
+    expect(resolveWithToolGlobs(session, reordered, 'mcp_a', 'read file')).toBe('deny');
+    expect(resolveWithToolGlobs(session, reordered, 'mcp_b', 'rm file')).toBe('deny');
+
+    const omitted = narrowProfilePermission(session, {
+      '*': { '*': 'ask' },
+      'mcp_*': { '*': 'deny', 'read *': 'ask' },
+    }) as PermissionMap;
+    expect(resolveWithToolGlobs(session, omitted, 'mcp_a', 'read file')).toBe('deny');
+    expect(resolveWithToolGlobs(session, omitted, 'mcp_b', 'rm file')).toBe('deny');
+  });
+
+  it('does not let a narrow session allow clear an earlier glob denial across the glob intersection', () => {
+    const session: PermissionMap = {
+      'mcp_a*': 'deny',
+      'mcp_*': { 'read *': 'allow' },
+      mcp_ab: 'allow',
+    };
+    const narrowed = (narrowProfilePermission(session, { 'mcp_*': 'ask' }) ?? {}) as PermissionMap;
+    expect(resolveWithToolGlobs(session, narrowed, 'mcp_ax', 'rm file')).toBe('deny');
+    expect(resolveWithToolGlobs(session, narrowed, 'mcp_ax', 'read file')).toBe('allow');
+    expect(resolveWithToolGlobs(session, narrowed, 'mcp_ab', 'rm file')).toBe('allow');
+  });
+
   it('keeps a wildcard pattern map when every overlapping session entry is a flat allow', () => {
     const session: PermissionMap = { bash: 'allow', edit: 'allow' };
     const agent = { '*': { '*': 'allow' as const, 'rm *': 'deny' as const } };

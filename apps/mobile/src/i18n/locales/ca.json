@@ -3092,7 +3092,12 @@
       "discardReviewTitle": "Vols descartar aquesta revisió?",
       "discardReviewMessage": "Es perdran els teus comentaris.",
       "readOnlyReason": "Aquesta sessió no té cap Cloud Agent, de manera que els comentaris de revisió estan desactivats.",
-      "noAgentModelReason": "Aquesta sessió no té cap agent ni model per rebre una revisió."
+      "noAgentModelReason": "Aquesta sessió no té cap agent ni model per rebre una revisió.",
+      "commentVerifying": "S'està comprovant aquest comentari amb el diff més recent…",
+      "commentUnapplied": "Aquest comentari ja no coincideix amb el diff més recent. Elimina'l o actualitza'l abans d'enviar.",
+      "commentUnverified": "No s'ha pogut comprovar aquest comentari amb el diff més recent.",
+      "commentsNotApplied": "Elimina o actualitza els comentaris que ja no coincideixen amb el diff més recent abans d'enviar.",
+      "commentsUnverified": "No s'han pogut comprovar tots els comentaris amb el diff més recent. Torna-ho a provar abans d'enviar."
     },
     "autoApprove": {
       "title": "Aprovació automàtica",

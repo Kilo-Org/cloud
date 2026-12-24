@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Hylätäänkö tämä katselmointi?",
       "discardReviewMessage": "Kommenttisi menetetään.",
       "readOnlyReason": "Tällä istunnolla ei ole Cloud Agentia, joten katselmointikommentit eivät ole käytössä.",
-      "noAgentModelReason": "Tällä istunnolla ei ole agenttia ja mallia, jotka voisivat vastaanottaa katselmoinnin."
+      "noAgentModelReason": "Tällä istunnolla ei ole agenttia ja mallia, jotka voisivat vastaanottaa katselmoinnin.",
+      "commentVerifying": "Tarkistetaan tätä kommenttia uusinta diffiä vasten…",
+      "commentUnapplied": "Tämä kommentti ei enää vastaa uusinta diffiä. Poista se tai päivitä se ennen lähettämistä.",
+      "commentUnverified": "Tämän kommentin tarkistus uusinta diffiä vasten epäonnistui.",
+      "commentsNotApplied": "Poista tai päivitä kommentit, jotka eivät enää vastaa uusinta diffiä, ennen lähettämistä.",
+      "commentsUnverified": "Kaikkien kommenttien tarkistus uusinta diffiä vasten epäonnistui. Yritä uudelleen ennen lähettämistä."
     },
     "autoApprove": {
       "title": "Automaattinen hyväksyntä",

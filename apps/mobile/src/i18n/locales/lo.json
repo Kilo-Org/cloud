@@ -2982,7 +2982,12 @@
       "discardReviewTitle": "ຍົກເລີກການກວດສອບນີ້ບໍ?",
       "discardReviewMessage": "ຄຳເຫັນຂອງທ່ານຈະສູນຫາຍ.",
       "readOnlyReason": "ເຊສຊັນນີ້ບໍ່ມີ Cloud Agent, ສະນັ້ນຈຶ່ງປິດຄຳເຫັນການກວດສອບ.",
-      "noAgentModelReason": "ເຊສຊັນນີ້ບໍ່ມີ agent ແລະ ໂມເດວເພື່ອຮັບການກວດສອບ."
+      "noAgentModelReason": "ເຊສຊັນນີ້ບໍ່ມີ agent ແລະ ໂມເດວເພື່ອຮັບການກວດສອບ.",
+      "commentVerifying": "ກຳລັງກວດສອບຄຳເຫັນນີ້ທຽບກັບ diff ຫຼ້າສຸດ…",
+      "commentUnapplied": "ຄຳເຫັນນີ້ບໍ່ກົງກັບ diff ຫຼ້າສຸດອີກແລ້ວ. ລຶບ ຫຼື ອັບເດດມັນກ່ອນສົ່ງ.",
+      "commentUnverified": "ບໍ່ສາມາດກວດສອບຄຳເຫັນນີ້ທຽບກັບ diff ຫຼ້າສຸດໄດ້.",
+      "commentsNotApplied": "ລຶບ ຫຼື ອັບເດດຄຳເຫັນທີ່ບໍ່ກົງກັບ diff ຫຼ້າສຸດອີກແລ້ວກ່ອນສົ່ງ.",
+      "commentsUnverified": "ບໍ່ສາມາດກວດສອບຄຳເຫັນທັງໝົດທຽບກັບ diff ຫຼ້າສຸດໄດ້. ລອງໃໝ່ກ່ອນສົ່ງ."
     },
     "autoApprove": {
       "title": "ການອະນຸມັດອັດຕະໂນມັດ",

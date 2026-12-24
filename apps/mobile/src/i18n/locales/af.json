@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Verwerp hierdie review?",
       "discardReviewMessage": "Jou kommentaar sal verlore gaan.",
       "readOnlyReason": "Hierdie sessie het geen Cloud Agent nie, so review-kommentaar is af.",
-      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie."
+      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie.",
+      "commentVerifying": "Besig om hierdie opmerking teen die nuutste diff te kontroleer…",
+      "commentUnapplied": "Hierdie opmerking stem nie meer met die nuutste diff ooreen nie. Verwyder dit of werk dit by voordat jy dit stuur.",
+      "commentUnverified": "Kon nie hierdie opmerking teen die nuutste diff kontroleer nie.",
+      "commentsNotApplied": "Verwyder of werk opmerkings by wat nie meer met die nuutste diff ooreenstem nie voordat jy dit stuur.",
+      "commentsUnverified": "Kon nie alle opmerkings teen die nuutste diff kontroleer nie. Probeer weer voordat jy dit stuur."
     },
     "autoApprove": {
       "title": "Outo-goedkeuring",

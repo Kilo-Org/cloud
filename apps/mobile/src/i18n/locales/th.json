@@ -2979,7 +2979,12 @@
       "discardReviewTitle": "ละทิ้งรีวิวนี้หรือไม่?",
       "discardReviewMessage": "ความคิดเห็นของคุณจะหายไป",
       "readOnlyReason": "เซสชันนี้ไม่มี Cloud Agent จึงปิดความคิดเห็นในการรีวิว",
-      "noAgentModelReason": "เซสชันนี้ไม่มี agent และโมเดลสำหรับรับรีวิว"
+      "noAgentModelReason": "เซสชันนี้ไม่มี agent และโมเดลสำหรับรับรีวิว",
+      "commentVerifying": "กำลังตรวจสอบคอมเมนต์นี้เทียบกับ diff ล่าสุด…",
+      "commentUnapplied": "คอมเมนต์นี้ไม่ตรงกับ diff ล่าสุดอีกต่อไป ลบหรืออัปเดตก่อนส่ง",
+      "commentUnverified": "ไม่สามารถตรวจสอบคอมเมนต์นี้เทียบกับ diff ล่าสุดได้",
+      "commentsNotApplied": "ลบหรืออัปเดตคอมเมนต์ที่ไม่ตรงกับ diff ล่าสุดก่อนส่ง",
+      "commentsUnverified": "ไม่สามารถตรวจสอบคอมเมนต์ทั้งหมดเทียบกับ diff ล่าสุดได้ ลองอีกครั้งก่อนส่ง"
     },
     "autoApprove": {
       "title": "อนุมัติอัตโนมัติ",

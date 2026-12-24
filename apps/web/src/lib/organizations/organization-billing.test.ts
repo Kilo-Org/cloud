@@ -20,6 +20,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
+import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import type Stripe from 'stripe';
 import { SYSTEM_AUTO_TOP_UP_USER_ID } from '@kilocode/web-shared/lib/autoTopUpConstants';
 
@@ -114,6 +115,110 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     );
 
     expect(result).toBe('cus_test_123');
+  });
+
+  test('uses the preloaded organization and payer family without refetching them', async () => {
+    const payerFamily: OrganizationPayerFamily = {
+      payerRootOrganizationId: '00000000-0000-0000-0000-000000000000',
+      payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+      payerRootFreeTrialEndAt: null,
+      payerRootSsoDomain: null,
+      payerMicrodollarsUsed: 42,
+      payerTotalMicrodollarsAcquired: 100,
+      payerTrustedOrganization: true,
+    };
+    const preloadedOrganization = {
+      ...testOrganization,
+      name: 'Preloaded Organization',
+      stripe_customer_id: null,
+    };
+    const createdParams: Array<{
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }> = [];
+    const mockCreateStripeCustomer = async (params: {
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }): Promise<Stripe.Customer> => {
+      createdParams.push(params);
+      return {
+        id: 'cus_preloaded_123',
+        object: 'customer',
+        created: Math.floor(Date.now() / 1000),
+        email: null,
+        livemode: false,
+        balance: 0,
+        default_source: null,
+        description: null,
+        invoice_settings: {
+          custom_fields: null,
+          default_payment_method: null,
+          footer: null,
+          rendering_options: null,
+        },
+        metadata: {},
+        shipping: null,
+      };
+    };
+
+    const result = await getOrCreateStripeCustomerIdForOrganization(
+      testOrganization.id,
+      mockCreateStripeCustomer,
+      { organization: preloadedOrganization, payerFamily }
+    );
+
+    expect(result).toBe('cus_preloaded_123');
+    expect(createdParams).toEqual([
+      {
+        name: 'Preloaded Organization',
+        metadata: {
+          organizationId: testOrganization.id,
+          rootOrganizationId: payerFamily.payerRootOrganizationId,
+        },
+      },
+    ]);
+  });
+
+  test('treats a preloaded null payer family as canonical for a sub-organization', async () => {
+    const parent = await createOrganization('Parent Organization', testUser.id);
+    const child = await createOrganization('Child Organization', testUser.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const preloadedOrganization = {
+      ...child,
+      name: 'Preloaded Child',
+      stripe_customer_id: null,
+    };
+    const createdParams: Array<{
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }> = [];
+    const mockCreateStripeCustomer = async (params: {
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }): Promise<Stripe.Customer> => {
+      createdParams.push(params);
+      return { id: 'cus_child_preloaded_123' } as Stripe.Customer;
+    };
+
+    const result = await getOrCreateStripeCustomerIdForOrganization(
+      child.id,
+      mockCreateStripeCustomer,
+      { organization: preloadedOrganization, payerFamily: null }
+    );
+
+    expect(result).toBe('cus_child_preloaded_123');
+    expect(createdParams).toEqual([
+      {
+        name: 'Preloaded Child',
+        metadata: {
+          organizationId: child.id,
+          rootOrganizationId: child.id,
+        },
+      },
+    ]);
   });
 
   test('should return existing organization if stripe_customer_id already exists', async () => {

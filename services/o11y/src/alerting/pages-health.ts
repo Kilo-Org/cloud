@@ -12,6 +12,7 @@ export type PagesHealthTarget = {
 };
 
 export const PAGES_HEALTH_TARGETS: readonly PagesHealthTarget[] = [
+  { name: 'pages', url: 'https://pages.kiloapps.io/health', severity: 'page' },
   { name: 'pages-dev', url: 'https://pages-dev.kiloapps.io/health', severity: 'ticket' },
 ];
 

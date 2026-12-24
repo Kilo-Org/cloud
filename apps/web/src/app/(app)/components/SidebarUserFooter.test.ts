@@ -7,7 +7,7 @@ let mockUseRealQuery = false;
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => options);
 const mockUiAccessQuery = jest.fn();
-const mockFactoryQuery = jest.fn();
+const mockKFactoryQuery = jest.fn();
 const mockPush = jest.fn();
 const mockSignOut = jest.fn();
 const mockToastError = jest.fn();
@@ -30,7 +30,7 @@ jest.mock('@/lib/trpc/utils', () => ({
     kiloPass: { getSidebarPromoEligibility: { queryOptions: mockQueryOptions } },
   }),
   useRawTRPCClient: () => ({
-    factory: { uiAccess: { query: mockFactoryQuery } },
+    kfactory: { uiAccess: { query: mockKFactoryQuery } },
     userExports: { uiAccess: { query: mockUiAccessQuery } },
   }),
 }));
@@ -68,7 +68,7 @@ jest.mock('@/components/ui/sidebar', () => {
     Sidebar: (props: Record<string, unknown> & { children: React.ReactNode }) =>
       React.createElement(
         'div',
-        { 'data-factory-leaked': String('factoryAvailable' in props) },
+        { 'data-kfactory-leaked': String('kfactoryAvailable' in props) },
         props.children
       ),
     SidebarContent: Content,
@@ -111,10 +111,10 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     jest.clearAllMocks();
   });
 
-  async function renderFooter(isLoading = false, currentUser = user, factoryAvailable = true) {
+  async function renderFooter(isLoading = false, currentUser = user, kfactoryAvailable = true) {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
     return renderToStaticMarkup(
-      React.createElement(SidebarUserFooter, { user: currentUser, isLoading, factoryAvailable })
+      React.createElement(SidebarUserFooter, { user: currentUser, isLoading, kfactoryAvailable })
     );
   }
 
@@ -183,7 +183,7 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     );
   });
 
-  it('disables the Factory query and hides Factory when unavailable even with a cached positive result', async () => {
+  it('disables the KFactory query and hides KFactory when unavailable even with a cached positive result', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
@@ -192,71 +192,71 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     const html = await renderFooter(false, user, false);
 
     expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
-    expect(html).not.toContain('>Factory</button>');
+    expect(html).not.toContain('>KFactory</button>');
     expect(html).toContain('Request data export');
     expect(html).toContain('Connected Accounts');
     expect(html).toContain('Sign out');
   });
 
-  it('personal sidebar forwards factoryAvailable=false to the footer without leaking it to the sidebar DOM props', async () => {
+  it('personal sidebar forwards kfactoryAvailable=false to the footer without leaking it to the sidebar DOM props', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
     });
     const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
     const html = renderToStaticMarkup(
-      React.createElement(PersonalAppSidebar, { factoryAvailable: false })
+      React.createElement(PersonalAppSidebar, { kfactoryAvailable: false })
     );
 
-    expect(html).toContain('data-factory-leaked="false"');
+    expect(html).toContain('data-kfactory-leaked="false"');
     expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
-    expect(html).not.toContain('>Factory</button>');
+    expect(html).not.toContain('>KFactory</button>');
     expect(html).toContain('Connected Accounts');
   });
 
-  it('personal sidebar forwards factoryAvailable=true to the footer without leaking it to the sidebar DOM props', async () => {
+  it('personal sidebar forwards kfactoryAvailable=true to the footer without leaking it to the sidebar DOM props', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
     });
     const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
     const html = renderToStaticMarkup(
-      React.createElement(PersonalAppSidebar, { factoryAvailable: true })
+      React.createElement(PersonalAppSidebar, { kfactoryAvailable: true })
     );
 
-    expect(html).toContain('data-factory-leaked="false"');
+    expect(html).toContain('data-kfactory-leaked="false"');
     expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(true);
-    expect(html).toContain('>Factory</button>');
+    expect(html).toContain('>KFactory</button>');
   });
 
-  it('shows Factory only for visibility matching the current account and keeps the ID out of the request', async () => {
+  it('shows KFactory only for visibility matching the current account and keeps the ID out of the request', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
       data: { enabled: true, email: user.google_user_email },
     });
 
-    expect(await renderFooter()).toContain('>Factory</button>');
+    expect(await renderFooter()).toContain('>KFactory</button>');
     const options = mockUseQuery.mock.lastCall?.[0];
     expect(options.enabled).toBe(true);
     expect(options.retry).toBe(false);
-    expect(options.queryKey).toEqual(['factory', 'uiAccess', user.id, user.google_user_email]);
+    expect(options.queryKey).toEqual(['kfactory', 'uiAccess', user.id, user.google_user_email]);
     expect(options.staleTime).toBe(30_000);
     expect(options.gcTime).toBe(60_000);
     expect(options.refetchOnMount).toBe(true);
     const signal = new AbortController().signal;
     await options.queryFn({ signal });
-    expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, { signal });
+    expect(mockKFactoryQuery).toHaveBeenCalledWith(undefined, { signal });
 
     const otherUser = { ...user, id: 'other-user', google_user_email: 'other@example.com' };
-    expect(await renderFooter(false, otherUser)).not.toContain('>Factory</button>');
+    expect(await renderFooter(false, otherUser)).not.toContain('>KFactory</button>');
     expect(mockUseQuery.mock.lastCall?.[0].queryKey).toEqual([
-      'factory',
+      'kfactory',
       'uiAccess',
       otherUser.id,
       otherUser.google_user_email,
     ]);
 
-    expect(await renderFooter(true)).not.toContain('>Factory</button>');
+    expect(await renderFooter(true)).not.toContain('>KFactory</button>');
     expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
   });
 
@@ -269,12 +269,12 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
       isPlaceholderData: true,
       data: { enabled: true, email: user.google_user_email },
     },
-  ])('hides Factory without affecting other account links for visibility %j', async visibility => {
+  ])('hides KFactory without affecting other account links for visibility %j', async visibility => {
     mockUseQuery.mockReturnValue(visibility);
 
     const html = await renderFooter();
 
-    expect(html).not.toContain('>Factory</button>');
+    expect(html).not.toContain('>KFactory</button>');
     expect(html).toContain('Connected Accounts');
   });
 });
@@ -596,7 +596,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
   beforeEach(() => {
     mockUseQuery.mockReset();
     mockUiAccessQuery.mockReset();
-    mockFactoryQuery.mockReset();
+    mockKFactoryQuery.mockReset();
     mockUseRealQuery = true;
   });
 
@@ -634,7 +634,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
     const client = new QueryClient();
     const root = createRoot(container);
-    const render = async (currentUser: typeof user | null = user, factoryAvailable = false) => {
+    const render = async (currentUser: typeof user | null = user, kfactoryAvailable = false) => {
       await act(async () => {
         root.render(
           React.createElement(
@@ -643,7 +643,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
             React.createElement(SidebarUserFooter, {
               user: currentUser,
               isLoading: false,
-              factoryAvailable,
+              kfactoryAvailable,
             })
           )
         );
@@ -769,20 +769,20 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     }
   });
 
-  it('batches and reuses factory.uiAccess across unmount/remount within staleTime', async () => {
+  it('batches and reuses kfactory.uiAccess across unmount/remount within staleTime', async () => {
     mockUiAccessQuery.mockResolvedValue({ enabled: false, email: user.google_user_email });
-    mockFactoryQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
+    mockKFactoryQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
     const harness = await mountHarness();
     try {
       await harness.render(user, true);
       await settle();
       expect(
         [...harness.container.querySelectorAll('button')].some(
-          button => button.textContent?.trim() === 'Factory'
+          button => button.textContent?.trim() === 'KFactory'
         )
       ).toBe(true);
-      expect(mockFactoryQuery).toHaveBeenCalledTimes(1);
-      expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, {
+      expect(mockKFactoryQuery).toHaveBeenCalledTimes(1);
+      expect(mockKFactoryQuery).toHaveBeenCalledWith(undefined, {
         signal: expect.any(AbortSignal),
       });
 
@@ -790,10 +790,10 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
       await harness.render(user, true);
       await settle();
 
-      expect(mockFactoryQuery).toHaveBeenCalledTimes(1);
+      expect(mockKFactoryQuery).toHaveBeenCalledTimes(1);
       expect(
         [...harness.container.querySelectorAll('button')].some(
-          button => button.textContent?.trim() === 'Factory'
+          button => button.textContent?.trim() === 'KFactory'
         )
       ).toBe(true);
     } finally {

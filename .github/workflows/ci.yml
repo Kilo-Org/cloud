@@ -21,7 +21,7 @@ permissions:
 # - RUNNER_LARGE_LABEL=blacksmith-8vcpu-ubuntu-2404
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -267,7 +267,7 @@ jobs:
             fi
           fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other", "other"] as $all |
+            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
               | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
@@ -717,6 +717,8 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           RUN_TYPECHECK: ${{ steps.plan.outputs.typecheck }}
           RUN_LINT: ${{ steps.plan.outputs.lint }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: |
           set -uo pipefail
           tc_pid=""
@@ -874,8 +876,8 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: 'off'
-          TSGO_CHECKERS: '8'
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -905,7 +907,7 @@ jobs:
   typecheck:
     needs: [changes, typecheck-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 5
     steps:
       - name: Check typecheck results
@@ -980,6 +982,7 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '6GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1009,7 +1012,7 @@ jobs:
   lint:
     needs: [changes, lint-groups, trpc-checks]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 5
     steps:
       - name: Check lint results
@@ -1031,7 +1034,7 @@ jobs:
     if: >-
       needs.changes.outputs.main_reused != 'true' &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1063,7 +1066,7 @@ jobs:
   drizzle-check:
     needs: changes
     if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1091,7 +1094,7 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 12 parallel shards.
+  # or shared-input changes, fans out across 24 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1101,17 +1104,20 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/12)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.changes.outputs.web_test_shards) }}
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 30
 
+    # Warm GCE Spot hosts pre-start ephemeral tmpfs Postgres, Redis, and SRH sidecars
+    # on kwf-job-net (`kwf-warm-postgres:5432`, `kwf-warm-redis-http:8079`); empty image
+    # strings skip launching duplicate GitHub service containers on warm hosts.
     services:
       postgres:
-        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
+        image: ${{ !((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
           # Ephemeral tmpfs database for tests: skip fsync/WAL writes and background vacuuming,
@@ -1126,7 +1132,7 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 # redis:7
+        image: ${{ !((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) && 'redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738' || '' }} # redis:7
         options: >-
           --tmpfs /data
           --health-cmd "redis-cli ping"
@@ -1134,7 +1140,7 @@ jobs:
           --health-timeout 5s
           --health-retries 25
       redis-http:
-        image: hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678 # hiett/serverless-redis-http:0.0.10
+        image: ${{ !((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) && 'hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678' || '' }} # hiett/serverless-redis-http:0.0.10
         env:
           SRH_MODE: env
           SRH_TOKEN: example_token
@@ -1153,9 +1159,9 @@ jobs:
       POSTGRES_CONNECT_TIMEOUT: 30000
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
-      # The large runner has 8 vCPUs; keep one vCPU free for Postgres, Redis and SRH so Jest
-      # workers do not starve their database while running 12 parallel shards (84 workers total).
-      JEST_MAX_WORKERS: 7
+      # Use 8 Jest workers per slot on 2-slot 16-vCPU warm Spot runners (16 workers/VM) and
+      # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
+      JEST_MAX_WORKERS: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && '8' || '7' }}
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
@@ -1195,14 +1201,14 @@ jobs:
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/12"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/24"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.
   test-scripts:
     needs: changes
     if: needs.changes.outputs.test_scripts == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
       NODE_ENV: test
@@ -1329,7 +1335,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#web:dependency-cycle-check'))
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1385,7 +1391,7 @@ jobs:
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 5
     steps:
       - name: Check test results
@@ -1410,7 +1416,7 @@ jobs:
       CI_SKIP_NEXT_TYPECHECK: '1'
       CI_SKIP_SENTRY: '1'
       CI_VERIFY_LFS_POINTER: '1'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1508,7 +1514,7 @@ jobs:
     env:
       CI_SKIP_NEXT_TYPECHECK: '1'
       CI_SKIP_SENTRY: '1'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1618,7 +1624,7 @@ jobs:
   build-ai-gateway-secure-proxy:
     needs: changes
     if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1661,18 +1667,18 @@ jobs:
         # its own part.
         part: ${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}
     name: cloud-agent-next (${{ matrix.part }})
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
 
     env:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
-    # Only the `other` part runs the Postgres tests. An empty image skips the
-    # service container.
+    # Only the `other` part runs the Postgres tests; on warm GCE Spot hosts the
+    # pre-started loopback tmpfs sidecar (`localhost:5432`) serves it directly.
     services:
       postgres:
-        image: ${{ matrix.part == 'other' && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ matrix.part == 'other' && !((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1791,16 +1797,19 @@ jobs:
         working-directory: services/cloud-agent-next/wrapper
         run: bun test ./src/control-plane/process.test.ts
 
-      # Every other wrapper test file in one part; process.test.ts alone runs
-      # as its own part above.
+      # Partition the remaining wrapper test files across 8 parallel shards;
+      # process.test.ts alone runs as its own part above.
       - name: Run the other wrapper tests
-        if: matrix.part == 'wrapper-other'
+        if: startsWith(matrix.part, 'wrapper-other-')
         working-directory: services/cloud-agent-next/wrapper
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          mapfile -t files < <(find src -name '*.test.ts' ! -name 'process.test.ts' | sort)
+          SHARD="${PART#wrapper-other-}"
+          mapfile -t files < <(find src -name '*.test.ts' ! -name 'process.test.ts' | sort | awk -v shard="$SHARD" '(NR - 1) % 8 == shard - 1')
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::no other wrapper tests found" >&2
+            echo "::error::no other wrapper tests found for shard $SHARD" >&2
             exit 1
           fi
           bun test "${files[@]}"
@@ -1812,7 +1821,7 @@ jobs:
   harness-sdk:
     needs: changes
     if: needs.changes.outputs.harness_sdk == 'true' || needs.changes.outputs.ttsc_plugin_missing == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2337,7 +2346,7 @@ jobs:
       contains(fromJSON(needs.changes.outputs.affected).packages, 'cloud-agent-next') ||
       contains(fromJSON(needs.changes.outputs.affected).packages, 'cloudflare-webhook-agent-ingest') ||
       contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'cloudflare-webhook-agent-ingest')
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -2374,7 +2383,7 @@ jobs:
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
-    runs-on: ${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     env:
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}

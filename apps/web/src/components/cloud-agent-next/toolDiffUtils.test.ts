@@ -1,6 +1,9 @@
 import {
+  clearFileToolMetadataCache,
   countLines,
+  FILE_TOOL_METADATA_CACHE_TTL_MS,
   getUnifiedPatch,
+  MAX_FILE_TOOL_METADATA_CACHE_ENTRIES,
   readApplyPatchFiles,
   readFileToolMetadata,
   readToolDiagnostics,
@@ -175,5 +178,165 @@ describe('tool diagnostics', () => {
     expect(readToolDiagnostics(null, '/workspace/src/a.ts')).toEqual([]);
     expect(readToolDiagnostics({ '/workspace/src/a.ts': {} }, '/workspace/src/a.ts')).toEqual([]);
     expect(readToolDiagnostics({}, undefined)).toEqual([]);
+  });
+
+  it('validates plain and null-prototype records without enumerating or copying diagnostics', () => {
+    clearFileToolMetadataCache();
+    let ownKeysCalls = 0;
+    const diagnosticsTarget = {
+      '/workspace/src/a.ts': [{ severity: 1, message: 'ok' }],
+    };
+    const diagnostics = new Proxy(diagnosticsTarget, {
+      ownKeys(target) {
+        ownKeysCalls++;
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const parsed = readFileToolMetadata({ diagnostics });
+    expect(ownKeysCalls).toBe(0);
+    expect(parsed.diagnostics).toBe(diagnostics);
+    expect(readToolDiagnostics(diagnostics, '/workspace/src/a.ts')).toEqual([
+      { severity: 1, message: 'ok' },
+    ]);
+    expect(ownKeysCalls).toBe(0);
+
+    const nullPrototype = Object.assign(Object.create(null) as Record<string, unknown>, {
+      '/workspace/src/a.ts': [{ severity: 1, message: 'null prototype' }],
+    });
+    expect(readFileToolMetadata({ diagnostics: nullPrototype }).diagnostics).toBe(nullPrototype);
+    expect(readToolDiagnostics(nullPrototype, '/workspace/src/a.ts')).toEqual([
+      { severity: 1, message: 'null prototype' },
+    ]);
+
+    for (const invalid of [null, [], 'invalid', new Date(), new Map()]) {
+      expect(readFileToolMetadata({ diagnostics: invalid }).diagnostics).toBeUndefined();
+      expect(readToolDiagnostics(invalid, '/workspace/src/a.ts')).toEqual([]);
+    }
+  });
+
+  it('uses prototype-safe diagnostic lookups and slash fallback lookups', () => {
+    const diagnostics = { 'C:/workspace/src/a.ts': [{ severity: 1, message: 'found' }] };
+    expect(readToolDiagnostics(diagnostics, 'C:\\workspace\\src\\a.ts')).toEqual([
+      { severity: 1, message: 'found' },
+    ]);
+    expect(readToolDiagnostics({}, 'toString')).toEqual([]);
+    expect(readToolDiagnostics({}, 'constructor')).toEqual([]);
+  });
+});
+
+describe('file tool metadata cache', () => {
+  function trackedMetadata() {
+    let reads = 0;
+    const metadata: Record<string, unknown> = {};
+    Object.defineProperty(metadata, 'filediff', {
+      enumerable: true,
+      get() {
+        reads++;
+        return { file: 'src/a.ts', additions: 1, deletions: 2 };
+      },
+    });
+    Object.defineProperty(metadata, 'diagnostics', {
+      enumerable: true,
+      get() {
+        reads++;
+        return { 'src/a.ts': [] };
+      },
+    });
+    return { metadata, reads: () => reads };
+  }
+
+  it('reuses parsed metadata on cache hits without re-reading properties', () => {
+    clearFileToolMetadataCache();
+    const { metadata, reads } = trackedMetadata();
+
+    const first = readFileToolMetadata(metadata);
+    const initialReads = reads();
+    expect(initialReads).toBeGreaterThan(0);
+
+    const second = readFileToolMetadata(metadata);
+    expect(second).toBe(first);
+    expect(reads()).toBe(initialReads);
+  });
+
+  it('evicts the least recently used entry when full', () => {
+    clearFileToolMetadataCache();
+    const stub = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const entries = Array.from({ length: MAX_FILE_TOOL_METADATA_CACHE_ENTRIES }, () =>
+        trackedMetadata()
+      );
+      for (const entry of entries) readFileToolMetadata(entry.metadata);
+
+      // Refresh the first entry so the second becomes the eviction target.
+      expect(readFileToolMetadata(entries[0].metadata)).toBe(
+        readFileToolMetadata(entries[0].metadata)
+      );
+      expect(entries[0].reads()).toBeGreaterThan(0);
+      const firstReads = entries[0].reads();
+
+      const extra = trackedMetadata();
+      readFileToolMetadata(extra.metadata);
+
+      expect(entries[0].reads()).toBe(firstReads);
+      const secondReads = entries[1].reads();
+      readFileToolMetadata(entries[1].metadata);
+      expect(entries[1].reads()).toBeGreaterThan(secondReads);
+    } finally {
+      stub.mockRestore();
+      clearFileToolMetadataCache();
+    }
+  });
+
+  it('prunes expired entries when reading or writing another entry', () => {
+    clearFileToolMetadataCache();
+    let now = 1_000;
+    const stub = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const deleteSpy = jest.spyOn(Map.prototype, 'delete');
+    try {
+      const first = trackedMetadata();
+      const second = trackedMetadata();
+      readFileToolMetadata(first.metadata);
+      readFileToolMetadata(second.metadata);
+
+      deleteSpy.mockClear();
+      now += FILE_TOOL_METADATA_CACHE_TTL_MS;
+      readFileToolMetadata(trackedMetadata().metadata);
+
+      expect(deleteSpy).toHaveBeenCalledWith(first.metadata);
+      expect(deleteSpy).toHaveBeenCalledWith(second.metadata);
+    } finally {
+      deleteSpy.mockRestore();
+      stub.mockRestore();
+      clearFileToolMetadataCache();
+    }
+  });
+
+  it('expires entries after the TTL and supports explicit invalidation', () => {
+    clearFileToolMetadataCache();
+    let now = 1_000;
+    const stub = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const { metadata, reads } = trackedMetadata();
+      readFileToolMetadata(metadata);
+      const initialReads = reads();
+      readFileToolMetadata(metadata);
+      expect(reads()).toBe(initialReads);
+
+      now += FILE_TOOL_METADATA_CACHE_TTL_MS;
+      readFileToolMetadata(metadata);
+      expect(reads()).toBeGreaterThan(initialReads);
+
+      const afterRefresh = reads();
+      readFileToolMetadata(metadata);
+      expect(reads()).toBe(afterRefresh);
+
+      clearFileToolMetadataCache();
+      readFileToolMetadata(metadata);
+      expect(reads()).toBeGreaterThan(afterRefresh);
+    } finally {
+      stub.mockRestore();
+      clearFileToolMetadataCache();
+    }
   });
 });

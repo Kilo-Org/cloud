@@ -30,6 +30,7 @@
       "enabled": false,
     },
   },
+  "logpush": true,
   "durable_objects": {
     "bindings": [
       { "name": "PAGES", "class_name": "Page" },

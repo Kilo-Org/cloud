@@ -67,6 +67,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (app)/(tabs)/(3_profile)/organization/providers-and-models.tsx	(app)/(tabs)/(3_profile)/organization/providers-and-models	route	ios	none	none	T2-G06 kiloapp:///(app)/(tabs)/(3_profile)/organization/providers-and-models	none	none	none	none	none
 (app)/(tabs)/(3_profile)/organization/request-logs.tsx	(app)/(tabs)/(3_profile)/organization/request-logs	route	android	T3-L03 force:loading kiloapp:///(app)/(tabs)/(3_profile)/organization/request-logs	none	T1-G06 kiloapp:///(app)/(tabs)/(3_profile)/organization/request-logs	none	none	B:T1-G06 (member)	none	none
 (app)/(tabs)/(3_profile)/organization/request-logs.tsx	(app)/(tabs)/(3_profile)/organization/request-logs	route	ios	T3-L03 force:loading kiloapp:///(app)/(tabs)/(3_profile)/organization/request-logs	none	T1-G06 kiloapp:///(app)/(tabs)/(3_profile)/organization/request-logs	none	none	B:T1-G06 (member)	none	none
+(app)/(tabs)/(3_profile)/organization/usage-breakdown.tsx	(app)/(tabs)/(3_profile)/organization/usage-breakdown	route	android	none	none	none	none	none	none	none	none
+(app)/(tabs)/(3_profile)/organization/usage-breakdown.tsx	(app)/(tabs)/(3_profile)/organization/usage-breakdown	route	ios	none	none	none	none	none	none	none	none
 (app)/(tabs)/(3_profile)/organization/usage.tsx	(app)/(tabs)/(3_profile)/organization/usage	route	android	none	none	T1-G06 kiloapp:///(app)/(tabs)/(3_profile)/organization/usage	none	none	none	none	none
 (app)/(tabs)/(3_profile)/organization/usage.tsx	(app)/(tabs)/(3_profile)/organization/usage	route	ios	none	none	T1-G06 kiloapp:///(app)/(tabs)/(3_profile)/organization/usage	none	none	none	none	none
 (app)/(tabs)/(3_profile)/passkeys.tsx	(app)/(tabs)/(3_profile)/passkeys	route	android	T3-L02 force:loading kiloapp:///(app)/(tabs)/(3_profile)/passkeys	none	T1-G03a kiloapp:///(app)/(tabs)/(3_profile)/passkeys	none	none	n/a	none	none
@@ -373,6 +375,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (app)/transcript-undelivered-fixture.tsx	(app)/transcript-undelivered-fixture	dev-fixture	ios	n/a	n/a	B:T2-G09c	T2-G09c kiloapp:///dev/transcript-undelivered-fixture	n/a	n/a	n/a	none
 (app)/transcription-model-picker.tsx	(app)/transcription-model-picker	route	android	n/a	n/a: fixed list	none	n/a	n/a	n/a	n/a	n/a
 (app)/transcription-model-picker.tsx	(app)/transcription-model-picker	route	ios	n/a	n/a: fixed list	none	n/a	n/a	n/a	n/a	n/a
+(app)/usage-breakdown.tsx	(app)/usage-breakdown	route	android	none	none	none	none	none	none	none	none
+(app)/usage-breakdown.tsx	(app)/usage-breakdown	route	ios	none	none	none	none	none	none	none	none
 (app)/usage.tsx	(app)/usage	route	android	T3-L05 force:loading kiloapp:///(app)/usage	S:app:usage-evidence ; B:T1-G04c	T1-G04c kiloapp:///(app)/usage ; S:app:usage-evidence	none	none	none	none	S:app:usage-evidence
 (app)/usage.tsx	(app)/usage	route	ios	T3-L05 force:loading kiloapp:///(app)/usage	S:app:usage-evidence ; B:T1-G04c	T1-G04c kiloapp:///(app)/usage ; S:app:usage-evidence	none	none	none	none	S:app:usage-evidence
 (app)/voice-language-picker.tsx	(app)/voice-language-picker	route	android	n/a	n/a: fixed list	T2-G18 kiloapp:///(app)/voice-language-picker	n/a	n/a	n/a	n/a	n/a
@@ -405,6 +409,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (auth)/settings-confirm-fixture.tsx	(auth)/settings-confirm-fixture	dev-fixture	ios	n/a	n/a	F:dev/settings-confirm-fixture	n/a	n/a	n/a	n/a	n/a
 (auth)/transcript-style-fixture.tsx	(auth)/transcript-style-fixture	dev-fixture	android	n/a	n/a	T2-auth01a kiloapp:///(auth)/transcript-style-fixture	n/a	n/a	n/a	n/a	B:T2-auth01a
 (auth)/transcript-style-fixture.tsx	(auth)/transcript-style-fixture	dev-fixture	ios	n/a	n/a	T2-auth01a kiloapp:///(auth)/transcript-style-fixture	n/a	n/a	n/a	n/a	B:T2-auth01a
+(auth)/usage-breakdown-fixture.tsx	(auth)/usage-breakdown-fixture	dev-fixture	android	F:dev/usage-breakdown-fixture/loading	F:dev/usage-breakdown-fixture/empty	F:dev/usage-breakdown-fixture/happy ; F:dev/usage-breakdown-fixture/org	F:dev/usage-breakdown-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none
+(auth)/usage-breakdown-fixture.tsx	(auth)/usage-breakdown-fixture	dev-fixture	ios	F:dev/usage-breakdown-fixture/loading	F:dev/usage-breakdown-fixture/empty	F:dev/usage-breakdown-fixture/happy ; F:dev/usage-breakdown-fixture/org	F:dev/usage-breakdown-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none
 (auth)/usage-filters-fixture.tsx	(auth)/usage-filters-fixture	dev-fixture	android	F:dev/usage-filters-fixture/sheet-loading	F:dev/usage-filters-fixture/sheet-empty	F:dev/usage-filters-fixture/filtered ; F:dev/usage-filters-fixture/sheet-happy	F:dev/usage-filters-fixture/sheet-error	n/a: no terminal branch	n/a: no permission read	n/a	none
 (auth)/usage-filters-fixture.tsx	(auth)/usage-filters-fixture	dev-fixture	ios	F:dev/usage-filters-fixture/sheet-loading	F:dev/usage-filters-fixture/sheet-empty	F:dev/usage-filters-fixture/filtered ; F:dev/usage-filters-fixture/sheet-happy	F:dev/usage-filters-fixture/sheet-error	n/a: no terminal branch	n/a: no permission read	n/a	none
 button-label-fixture.tsx	button-label-fixture	dev-fixture	android	n/a	n/a	T2-G01 kiloapp:///button-label-fixture	n/a	n/a	n/a	n/a	none

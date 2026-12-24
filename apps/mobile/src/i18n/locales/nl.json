@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Functie"
       }
+    },
+    "breakdown": {
+      "title": "Gedetailleerd overzicht",
+      "entrySubtitle": "Sorteerbare gebruikstabel met CSV-export",
+      "groupBy": "Groeperen op",
+      "groupByNone": "Geen groepering",
+      "tableTitle": "Gebruiksrijen",
+      "exportSuccess": "CSV geëxporteerd",
+      "exportFailed": "Kan CSV niet exporteren. Probeer het opnieuw.",
+      "exportUnavailable": "Delen is niet beschikbaar op dit apparaat.",
+      "exportA11y": "Gebruikstabel exporteren als CSV",
+      "sortBy": "Sorteren op {{column}}",
+      "sortAscending": "Sorteren op {{column}}, oplopend",
+      "sortDescending": "Sorteren op {{column}}, aflopend",
+      "columnDate": "Datum",
+      "columnHour": "Uur",
+      "columnWeek": "Week",
+      "columnMonth": "Maand",
+      "csvCost": "Kosten (USD)",
+      "rowSummary": "{{requests}} verzoeken · {{tokens}}",
+      "emptyTitle": "Geen gebruiksgegevens"
     }
   },
   "integrations": {

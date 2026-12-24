@@ -105,7 +105,7 @@ export async function handleWorkspaceSidebarGrant(
         source !== undefined
           ? store.drizzle(db => browserSessionConnectionById(db, source.id))
           : store.drizzle(db => sidebarSessionConnection(db, parent.grantId)),
-      (store, authority, sessionSso) =>
+      (store, authority, sessionSso, personal) =>
         sidebarGrant(
           store,
           deps.config.environment,
@@ -114,7 +114,8 @@ export async function handleWorkspaceSidebarGrant(
           authority,
           proofKid,
           proofIssuedAt,
-          sessionSso
+          sessionSso,
+          personal
         )
     );
     if (input.action === 'status')

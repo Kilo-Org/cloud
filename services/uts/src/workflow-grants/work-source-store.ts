@@ -12,6 +12,16 @@ import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, revocations, workflowGrants, workSources as sources } from '../db/schema';
+import {
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from '../grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { liveHandleAuthorityTarget, workSourceChain } from '../sso-authority/prefetch';
@@ -37,6 +47,7 @@ import {
   selectedOrgAuthorityIsCurrent,
   subjectAuthorityHeld,
 } from '../subjects/selected-sso';
+import { effectiveSsoBinding } from './effective-sso';
 import {
   admitWorkflowAuthorizer,
   insertWorkflowGrant,
@@ -125,13 +136,31 @@ function authorityAdmits(
     ssoConnectionId: string | null;
     ssoOrganizationId: string | null;
   },
-  authority: OrgAuthorityAnswer | null,
+  authority: SourceAuthority,
   rule: WorkGrantExchangeRule,
-  exchanging: boolean
+  exchanging: boolean,
+  grantId: string
 ): boolean {
-  if (current.orgId === null) return true;
-  if (!orgAuthorityIsMember(authority)) return false;
-  const role = orgAuthorityRole(authority);
+  const proof = {
+    connection: current.ssoConnectionId,
+    organization: current.ssoOrganizationId,
+  };
+  if (current.orgId === null) {
+    const personal =
+      authority.personal ??
+      ({
+        mode: noPersonalGrantSso.mode,
+        sessionSso: authority.sessionSso,
+        domainSso: undefined,
+      } satisfies PersonalGrantSso);
+    return personalGrantSsoAllows(personal, proof, {
+      flow: 'workflow_grant',
+      clientKind: 'first_party',
+      grantId,
+    });
+  }
+  if (!orgAuthorityIsMember(authority.answer)) return false;
+  const role = orgAuthorityRole(authority.answer);
   const requirement = utsScopeEntry(rule.targetScope)?.subjects;
   if (
     requirement?.kind === 'org_member' &&
@@ -146,10 +175,7 @@ function authorityAdmits(
     !(exchanging && current.principal === 'session')
   )
     return false;
-  return selectedOrgAuthorityIsCurrent(authority, {
-    connection: current.ssoConnectionId,
-    organization: current.ssoOrganizationId,
-  });
+  return selectedOrgAuthorityIsCurrent(authority.answer, proof);
 }
 
 async function liveSource(
@@ -176,8 +202,7 @@ async function liveSource(
       principal: sources.principal,
       parentGrantId: sources.parentGrantId,
       root: parentSource.target,
-      ssoConnectionId: sources.ssoConnectionId,
-      ssoOrganizationId: sources.ssoOrganizationId,
+      ...effectiveSsoBinding(grant),
     })
     .from(grant)
     .innerJoin(sources, eq(sources.grantId, grant.id))
@@ -235,7 +260,9 @@ async function liveSource(
     })
   )
     return null;
-  return authorityAdmits(current, authority.answer, rule, exchange !== undefined) ? current : null;
+  return authorityAdmits(current, authority, rule, exchange !== undefined, grantId)
+    ? current
+    : null;
 }
 
 export async function lockLiveWorkSourceRoot(
@@ -258,7 +285,11 @@ type LiveSource = {
   ssoOrganizationId: string | null;
 };
 
-type SourceAuthority = { answer: OrgAuthorityAnswer | null; sessionSso: OrgAuthority | null };
+type SourceAuthority = {
+  answer: OrgAuthorityAnswer | null;
+  sessionSso: OrgAuthority | null;
+  personal?: PersonalGrantSso;
+};
 type ChainEntry = SourceAuthority & { accountId: string; orgId: string | null };
 
 /**
@@ -268,11 +299,26 @@ type ChainEntry = SourceAuthority & { accountId: string; orgId: string | null };
 async function chainAuthorities(
   store: IdentityStore,
   ports: AuthorityPorts,
-  grantId: string
+  grantId: string,
+  personalMode: PersonalDomainSsoMode
 ): Promise<ChainEntry[]> {
   const chain = await store.drizzle(db => workSourceChain(db, grantId));
   return await Promise.all(
-    chain.map(async ({ accountId, orgId, ssoConnectionId }) => {
+    chain.map(async ({ accountId, orgId, ssoConnectionId, primaryEmail }) => {
+      if (orgId === null) {
+        const personal = await resolvePersonalGrantSso(
+          ports,
+          { accountId, orgId: null, ssoConnectionId, primaryEmail: primaryEmail ?? null },
+          personalMode
+        );
+        return {
+          accountId,
+          orgId: null,
+          answer: null,
+          sessionSso: personal.sessionSso ?? null,
+          personal,
+        };
+      }
       const [answer, sessionSso] = await Promise.all([
         resolveOrgAuthorityOrNull(ports, accountId, orgId),
         sessionSsoAuthority(ports.sso, ssoConnectionId),
@@ -304,28 +350,56 @@ async function exchangedMembership(
 export function workSources(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  options: { personalDomainSsoMode?: PersonalDomainSsoMode } = {}
 ): WorkSources {
+  const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
   return {
     async create(input) {
       return withIdentityStore(connectionString, context, async store => {
         const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
         const accountId = target?.accountId ?? null;
-        const [authority, sessionSso, botMembership] = await Promise.all([
-          accountId === null
-            ? Promise.resolve(null)
-            : resolveOrgAuthorityOrNull(ports, accountId, input.orgId),
-          target === null
-            ? Promise.resolve<OrgAuthority | null | undefined>(undefined)
-            : target.connection === null
-              ? Promise.resolve<OrgAuthority | null | undefined>(null)
-              : ssoAuthorityForConnection(ports.sso, target.connection),
-          accountId === null || input.principal !== 'webhook_bot' || input.orgId === null
-            ? Promise.resolve(null)
-            : orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId),
-        ]);
+        let authority: OrgAuthorityAnswer | null = null;
+        let sessionSso: OrgAuthority | null | undefined = undefined;
+        let personal: PersonalGrantSso = noPersonalGrantSso;
+        let botMembership: OrgMembership | null = null;
+        if (input.orgId === null) {
+          personal = await resolvePersonalGrantSso(
+            ports,
+            target === null
+              ? null
+              : {
+                  accountId: target.accountId,
+                  orgId: null,
+                  ssoConnectionId: target.connection,
+                  primaryEmail: target.primaryEmail ?? null,
+                },
+            personalMode
+          );
+          sessionSso = target === null ? undefined : personal.sessionSso;
+        } else {
+          [authority, sessionSso, botMembership] = await Promise.all([
+            accountId === null
+              ? Promise.resolve(null)
+              : resolveOrgAuthorityOrNull(ports, accountId, input.orgId),
+            target === null
+              ? Promise.resolve<OrgAuthority | null | undefined>(undefined)
+              : target.connection === null
+                ? Promise.resolve<OrgAuthority | null | undefined>(null)
+                : ssoAuthorityForConnection(ports.sso, target.connection),
+            accountId === null || input.principal !== 'webhook_bot'
+              ? Promise.resolve(null)
+              : orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId),
+          ]);
+        }
         return store.transaction(async tx => {
-          const admission = await admitWorkflowAuthorizer(tx, input, authority, sessionSso);
+          const admission = await admitWorkflowAuthorizer(
+            tx,
+            input,
+            authority,
+            sessionSso,
+            personal
+          );
           if (admission.outcome !== 'admitted') return admission;
           const { live } = admission;
           const { orgId, principal, source } = input;
@@ -392,7 +466,7 @@ export function workSources(
     },
     async findRoot(input) {
       return withIdentityStore(connectionString, context, async store => {
-        const [authority] = await chainAuthorities(store, ports, input.grantId);
+        const [authority] = await chainAuthorities(store, ports, input.grantId, personalMode);
         if (authority === undefined) return null;
         return store.transaction(async tx => {
           const root = await liveSource(tx, input, authority);
@@ -403,7 +477,7 @@ export function workSources(
     async derive(input) {
       const { environment, grantId, actor, rule, target } = input;
       return withIdentityStore(connectionString, context, async store => {
-        const [binding, parent] = await chainAuthorities(store, ports, grantId);
+        const [binding, parent] = await chainAuthorities(store, ports, grantId, personalMode);
         if (binding === undefined) return null;
         return store.transaction(async tx => {
           await lockSubject(tx, binding.accountId);
@@ -418,8 +492,7 @@ export function workSources(
               clientId: g.clientId,
               audience: sources.audience,
               principal: sources.principal,
-              ssoConnectionId: sources.ssoConnectionId,
-              ssoOrganizationId: sources.ssoOrganizationId,
+              ...effectiveSsoBinding(g),
             })
             .from(g)
             .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
@@ -449,8 +522,8 @@ export function workSources(
           const {
             rows: [child],
           } = await tx.execute<{ id: string }>(sql`
-          insert into ${workflowGrants} (account_id, purpose, org_id, requesting_workload, client_id, allowed_scopes, source_bound)
-          values (${root.accountId}, ${root.purpose}, ${root.orgId}, ${actor}, ${root.clientId}, array[${rule.targetScope}]::text[], true)
+          insert into ${workflowGrants} (account_id, purpose, org_id, requesting_workload, client_id, allowed_scopes, source_bound, sso_connection_id, sso_organization_id)
+          values (${root.accountId}, ${root.purpose}, ${root.orgId}, ${actor}, ${root.clientId}, array[${rule.targetScope}]::text[], true, ${root.ssoConnectionId}, ${root.ssoOrganizationId})
           returning id
         `);
           await tx.insert(sources).values({
@@ -488,7 +561,7 @@ export function workSources(
     async exchange(input) {
       const { environment, grantId, actor, rule, resolvedSubject, linkValidated } = input;
       return withIdentityStore(connectionString, context, async store => {
-        const [authority, ancestor] = await chainAuthorities(store, ports, grantId);
+        const [authority, ancestor] = await chainAuthorities(store, ports, grantId, personalMode);
         if (authority === undefined) return { outcome: 'invalid_grant' };
         // The subject's live membership is read before the transaction; a failed read refuses.
         const membership = await exchangedMembership(ports, authority.orgId, rule, resolvedSubject);

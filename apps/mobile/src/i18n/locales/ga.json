@@ -5274,6 +5274,27 @@
       "dimensions": {
         "feature": "Gné"
       }
+    },
+    "breakdown": {
+      "title": "Miondealú mionsonraithe",
+      "entrySubtitle": "Tábla úsáide is féidir a shórtáil le honnmhairiú CSV",
+      "groupBy": "Grúpaigh de réir",
+      "groupByNone": "Gan grúpáil",
+      "tableTitle": "Rónna úsáide",
+      "exportSuccess": "Onnmhairíodh CSV",
+      "exportFailed": "Níorbh fhéidir CSV a onnmhairiú. Bain triail eile as.",
+      "exportUnavailable": "Níl roinnt ar fáil ar an ngléas seo.",
+      "exportA11y": "Onnmhairigh tábla úsáide mar CSV",
+      "sortBy": "Sórtáil de réir {{column}}",
+      "sortAscending": "Sórtáil de réir {{column}}, in ord ardaitheach",
+      "sortDescending": "Sórtáil de réir {{column}}, in ord íslitheach",
+      "columnDate": "Dáta",
+      "columnHour": "Uair",
+      "columnWeek": "Seachtain",
+      "columnMonth": "Mí",
+      "csvCost": "Costas (USD)",
+      "rowSummary": "{{requests}} iarratas · {{tokens}}",
+      "emptyTitle": "Níl aon sonraí úsáide"
     }
   },
   "integrations": {

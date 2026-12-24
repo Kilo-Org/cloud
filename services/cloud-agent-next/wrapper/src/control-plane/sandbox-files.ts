@@ -598,9 +598,13 @@ export type TrustedDirectoryPin = {
 
 type TrustedDirectoryRole = 'ancestor' | 'home' | 'internal';
 
+export type TrustedOwner = { uid: number; gid: number };
+
 export type TrustedFileOptions = {
   lexicalParent?: string;
   createMode?: number;
+  allowedUid?: number;
+  owner?: TrustedOwner;
 };
 
 function trustedPathError(code: string, message: string): NodeJS.ErrnoException {
@@ -615,7 +619,17 @@ function currentEgid(): number {
   return typeof process.getegid === 'function' ? process.getegid() : 0;
 }
 
-function assertTrustedDirectoryStat(info: Stats, role: TrustedDirectoryRole, label: string): void {
+function canChownTo(owner: TrustedOwner): boolean {
+  const euid = currentEuid();
+  return euid === 0 || (owner.uid === euid && owner.gid === currentEgid());
+}
+
+function assertTrustedDirectoryStat(
+  info: Stats,
+  role: TrustedDirectoryRole,
+  label: string,
+  allowedUid?: number
+): void {
   if (!info.isDirectory()) {
     throw trustedPathError('ENOTDIR', `Refusing non-directory path ${label}`);
   }
@@ -625,7 +639,7 @@ function assertTrustedDirectoryStat(info: Stats, role: TrustedDirectoryRole, lab
     if (info.uid !== 0 && info.uid !== euid) {
       throw trustedPathError('EACCES', `Refusing foreign-owned path ${label}`);
     }
-  } else if (info.uid !== euid) {
+  } else if (info.uid !== euid && (allowedUid === undefined || info.uid !== allowedUid)) {
     throw trustedPathError('EACCES', `Refusing foreign-owned path ${label}`);
   }
   const sticky = (info.mode & 0o1000) !== 0;
@@ -855,7 +869,7 @@ function isDarwinRootOwnedSymlink(targetPath: string): boolean {
   }
 }
 
-function walkTrustedHome(home: string, create: boolean): TrustedDirectoryPin {
+function walkTrustedHome(home: string, create: boolean, allowedUid?: number): TrustedDirectoryPin {
   if (home.length === 0 || home.includes('\0')) {
     throw trustedPathError('EINVAL', 'Invalid home path');
   }
@@ -917,7 +931,8 @@ function walkTrustedHome(home: string, create: boolean): TrustedDirectoryPin {
         assertTrustedDirectoryStat(
           info,
           index === segments.length - 1 ? 'home' : 'ancestor',
-          partialPath
+          partialPath,
+          index === segments.length - 1 ? allowedUid : undefined
         );
       } catch (error) {
         closePinnedDescriptor(next);
@@ -935,13 +950,20 @@ function walkTrustedHome(home: string, create: boolean): TrustedDirectoryPin {
 }
 
 /** Pins HOME by walking from / with descriptor-relative no-follow opens. */
-export function pinTrustedHome(home: string): TrustedDirectoryPin {
-  return walkTrustedHome(home, true);
+export function pinTrustedHome(
+  home: string,
+  options: { allowedUid?: number } = {}
+): TrustedDirectoryPin {
+  return walkTrustedHome(home, true, options.allowedUid);
 }
 
 /** Re-walks HOME and rejects a path replacement or untrusted identity. */
-export function verifyTrustedHome(home: string, expected?: { dev: number; ino: number }): void {
-  const pin = walkTrustedHome(home, false);
+export function verifyTrustedHome(
+  home: string,
+  expected?: { dev: number; ino: number },
+  options: { allowedUid?: number } = {}
+): void {
+  const pin = walkTrustedHome(home, false, options.allowedUid);
   try {
     if (expected !== undefined && (pin.dev !== expected.dev || pin.ino !== expected.ino)) {
       throw trustedPathError('EACCES', `Refusing replaced home path ${pin.path}`);
@@ -955,7 +977,7 @@ export function verifyTrustedHome(home: string, expected?: { dev: number; ino: n
 export function openTrustedChildDirectory(
   parentFd: number,
   name: string,
-  options: { lexicalParent?: string } = {}
+  options: { lexicalParent?: string; allowedUid?: number } = {}
 ): number | null {
   assertSafeComponent(name);
   const libc = loadLibc();
@@ -974,7 +996,7 @@ export function openTrustedChildDirectory(
   }
   try {
     const info = fs.fstatSync(fd);
-    assertTrustedDirectoryStat(info, 'internal', name);
+    assertTrustedDirectoryStat(info, 'internal', name, options.allowedUid);
     return fd;
   } catch (error) {
     closePinnedDescriptor(fd);
@@ -986,7 +1008,7 @@ export function openTrustedChildDirectory(
 export function ensureTrustedChildDirectory(
   parentFd: number,
   name: string,
-  options: { lexicalParent?: string } = {}
+  options: { lexicalParent?: string; allowedUid?: number; owner?: TrustedOwner } = {}
 ): number {
   assertSafeComponent(name);
   const libc = loadLibc();
@@ -1017,7 +1039,10 @@ export function ensureTrustedChildDirectory(
   try {
     if (created) fs.fchmodSync(fd, 0o700);
     const info = fs.fstatSync(fd);
-    assertTrustedDirectoryStat(info, 'internal', name);
+    assertTrustedDirectoryStat(info, 'internal', name, options.allowedUid);
+    if (options.owner !== undefined && canChownTo(options.owner)) {
+      fs.fchownSync(fd, options.owner.uid, options.owner.gid);
+    }
     return fd;
   } catch (error) {
     closePinnedDescriptor(fd);
@@ -1087,7 +1112,10 @@ export function openTrustedFileAt(
     }
     const euid = currentEuid();
     const egid = currentEgid();
-    if (info.uid !== euid) {
+    if (
+      info.uid !== euid &&
+      (options.allowedUid === undefined || info.uid !== options.allowedUid)
+    ) {
       throw trustedPathError('EACCES', `Refusing foreign-owned file ${name}`);
     }
     if (
@@ -1099,6 +1127,9 @@ export function openTrustedFileAt(
     if (options.mode === 'write') {
       if (!created) fs.fchmodSync(fd, mode);
       fs.ftruncateSync(fd, 0);
+      if (options.owner !== undefined && canChownTo(options.owner)) {
+        fs.fchownSync(fd, options.owner.uid, options.owner.gid);
+      }
     }
     return fd;
   } catch (error) {
@@ -1195,6 +1226,130 @@ export function renameTrustedEntryAt(
   const libc = requireLibc();
   if (libc.renameat(oldParentFd, cstring(oldName), newParentFd, cstring(newName)) !== 0) {
     throw libcCallError(libc, `Refusing to rename ${oldName}`);
+  }
+}
+
+/** Assigns ownership of one entry relative to a pinned parent without following symlinks. */
+export function chownTrustedEntryAt(parentFd: number, name: string, owner: TrustedOwner): void {
+  assertSafeComponent(name);
+  if (!canChownTo(owner)) return;
+  const libc = requireLibc();
+  const flags = flagsForArch();
+  if (
+    libc.fchownat(parentFd, cstring(name), owner.uid, owner.gid, flags.AT_SYMLINK_NOFOLLOW) !== 0
+  ) {
+    throw libcCallError(libc, `Unable to assign ownership of ${name}`);
+  }
+}
+
+const MAX_TRUSTED_CHOWN_DEPTH = 64;
+
+function chownTrustedDirectoryContents(
+  libc: Libc,
+  flags: PlatformFlags,
+  dirFd: number,
+  owner: TrustedOwner,
+  depth: number
+): void {
+  if (depth > MAX_TRUSTED_CHOWN_DEPTH) {
+    throw trustedPathError('ELOOP', 'Refusing deeply nested directory tree');
+  }
+  fs.fchownSync(dirFd, owner.uid, owner.gid);
+  const entries = fs.readdirSync(pinnedDescriptorPath(dirFd), { withFileTypes: true });
+  for (const entry of entries) {
+    assertSafeComponent(entry.name);
+    if (entry.isSymbolicLink()) {
+      if (
+        libc.fchownat(
+          dirFd,
+          cstring(entry.name),
+          owner.uid,
+          owner.gid,
+          flags.AT_SYMLINK_NOFOLLOW
+        ) !== 0
+      ) {
+        throw libcCallError(libc, `Unable to assign symlink ownership of ${entry.name}`);
+      }
+      continue;
+    }
+    if (entry.isDirectory()) {
+      const childFd = libc.openat(
+        dirFd,
+        cstring(entry.name),
+        O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+        0
+      );
+      if (childFd < 0) {
+        throw libcCallError(libc, `Refusing untrusted directory ${entry.name}`);
+      }
+      try {
+        chownTrustedDirectoryContents(libc, flags, childFd, owner, depth + 1);
+      } finally {
+        closePinnedDescriptor(childFd);
+      }
+      continue;
+    }
+    if (
+      libc.fchownat(dirFd, cstring(entry.name), owner.uid, owner.gid, flags.AT_SYMLINK_NOFOLLOW) !==
+      0
+    ) {
+      throw libcCallError(libc, `Unable to assign ownership of ${entry.name}`);
+    }
+  }
+}
+
+/**
+ * Recursively assigns ownership of a trusted child directory tree relative to a
+ * pinned parent without following symlinks at any level.
+ */
+export function chownTrustedTreeAt(
+  parentFd: number,
+  name: string,
+  owner: TrustedOwner,
+  options: { lexicalParent?: string; allowedUid?: number } = {}
+): void {
+  const dirFd = openTrustedChildDirectory(parentFd, name, options);
+  if (dirFd === null) return;
+  try {
+    if (!canChownTo(owner)) return;
+    const libc = requireLibc();
+    chownTrustedDirectoryContents(libc, flagsForArch(), dirFd, owner, 0);
+  } finally {
+    closePinnedDescriptor(dirFd);
+  }
+}
+
+/**
+ * Creates a symlink relative to a pinned parent when absent, leaving any
+ * existing entry untouched. Never traverses symlinks.
+ */
+export function ensureTrustedSymlinkAt(
+  parentFd: number,
+  name: string,
+  target: string,
+  options: { lexicalParent?: string; owner?: TrustedOwner } = {}
+): void {
+  assertSafeComponent(name);
+  const libc = requireLibc();
+  const targetPath = trustedChildTargetPath(parentFd, name, options.lexicalParent);
+  const existing = inspectTrustedChild(parentFd, name, `Refusing untrusted symlink ${targetPath}`);
+  if (existing !== null) return;
+  if (libc.symlinkat(cstring(target), parentFd, cstring(name)) !== 0) {
+    throw libcCallError(libc, `Unable to create symlink ${targetPath}`);
+  }
+  if (options.owner !== undefined && canChownTo(options.owner)) {
+    const flags = flagsForArch();
+    if (
+      libc.fchownat(
+        parentFd,
+        cstring(name),
+        options.owner.uid,
+        options.owner.gid,
+        flags.AT_SYMLINK_NOFOLLOW
+      ) !== 0
+    ) {
+      throw libcCallError(libc, `Unable to assign symlink ownership of ${targetPath}`);
+    }
   }
 }
 

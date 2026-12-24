@@ -4,6 +4,9 @@ import {
   RETRY_HEADERS,
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
+  isIpAddress,
+  isPublicIp,
+  normalizeUpstreamHostname,
 } from './index';
 
 describe('forwarded upstream response headers', () => {
@@ -42,5 +45,19 @@ describe('SecureProxyRequestBodySchema', () => {
     ],
   ])('rejects %s', (_description, body) => {
     expect(SecureProxyRequestBodySchema.safeParse(body).success).toBe(false);
+  });
+});
+
+describe('shared upstream IP and hostname policy helpers', () => {
+  it('classifies public vs non-public IPv4 and IPv6 addresses', () => {
+    expect(isIpAddress('104.18.2.115')).toBe(true);
+    expect(isPublicIp('104.18.2.115')).toBe(true);
+    expect(isPublicIp('2606:4700::6812:273')).toBe(true);
+    expect(isPublicIp('127.0.0.1')).toBe(false);
+    expect(isPublicIp('169.254.169.254')).toBe(false);
+    expect(isPublicIp('100.64.0.1')).toBe(false);
+    expect(isPublicIp('::1')).toBe(false);
+    expect(isPublicIp('fd00:ec2::254')).toBe(false);
+    expect(normalizeUpstreamHostname('LLM.Example.COM.')).toBe('llm.example.com');
   });
 });

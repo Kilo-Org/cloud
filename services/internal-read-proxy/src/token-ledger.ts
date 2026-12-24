@@ -177,7 +177,7 @@ export type AuthenticateAdmitOutcome =
     }
   | { status: 'unauthorized' }
   | { status: 'revoked_coverage_gap' }
-  | { status: 'rate_limited'; retryAfterSeconds: number };
+  | { status: 'rate_limited'; retryAfterSeconds: number; windowResetAtMs?: number };
 
 /** Batched feed-sweep update for one service ledger. */
 export type FeedSweepCheckItem =
@@ -1191,7 +1191,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       // Persistent per-subject+service window: rotating to a fresh token must not reset the
       // sustained query quota (the window row lives in the token_id column by design).
       const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
-      if (rateLimit !== null) return rateLimit;
+      if (rateLimit !== null) {
+        return { status: 'rate_limited', retryAfterSeconds: rateLimit.retryAfterSeconds };
+      }
 
       this.#touchLastUsedAtSync(row, now);
       return {
@@ -1300,7 +1302,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         `workload:${input.workload}:${input.service}`,
         now
       );
-      if (rateLimit !== null) return rateLimit;
+      if (rateLimit !== null) {
+        return { status: 'rate_limited', retryAfterSeconds: rateLimit.retryAfterSeconds };
+      }
       const lease = this.#acquireLeaseSync(
         `workload-inflight:${input.workload}`,
         now,
@@ -1493,7 +1497,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   #consumeRateWindowSync(
     rateKey: string,
     now: number
-  ): { status: 'rate_limited'; retryAfterSeconds: number } | null {
+  ): { status: 'rate_limited'; retryAfterSeconds: number; windowResetAtMs: number } | null {
     const cutoff = now - MINUTE_MS;
     const updated = this.ctx.storage.sql
       .exec(
@@ -1520,9 +1524,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
         rateKey
       )
       .one();
+    const windowResetAtMs = windowStartMs + MINUTE_MS;
     return {
       status: 'rate_limited',
-      retryAfterSeconds: Math.max(1, Math.ceil((windowStartMs + MINUTE_MS - now) / 1000)),
+      retryAfterSeconds: Math.max(1, Math.ceil((windowResetAtMs - now) / 1000)),
+      windowResetAtMs,
     };
   }
 

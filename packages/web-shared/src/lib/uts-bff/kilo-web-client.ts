@@ -23,9 +23,11 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
+  type BrowserReadProxyMintTarget,
   type BrowserRecoveryClearTarget,
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_REVOKE_KID_PARAM,
   type BrowserRecoveryBinding,
@@ -152,6 +154,7 @@ export type AccountTokenTarget =
       confirmationCode?: string;
       revokeKid?: string;
       recoveryClear?: BrowserRecoveryClearTarget;
+      readProxyMint?: BrowserReadProxyMintTarget;
     }
   | {
       scope: string;
@@ -161,6 +164,7 @@ export type AccountTokenTarget =
       confirmationCode?: string;
       revokeKid?: string;
       recoveryClear?: BrowserRecoveryClearTarget;
+      readProxyMint?: BrowserReadProxyMintTarget;
     };
 
 export type KiloWebClient = {
@@ -536,6 +540,9 @@ export function createKiloWebClient(config: {
         ...(target.recoveryClear === undefined
           ? {}
           : { [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target.recoveryClear) }),
+        ...(target.readProxyMint === undefined
+          ? {}
+          : { [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target.readProxyMint) }),
       },
       BrowserMintResponseSchema,
       undefined,

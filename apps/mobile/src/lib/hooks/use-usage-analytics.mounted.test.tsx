@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the window, coverage and dimension-filter contracts share one mounted hook suite */
 import { createElement } from 'react';
-import { type QueryClient } from '@tanstack/react-query';
+import { onlineManager, type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,7 +8,11 @@ import {
   clearUsageFilters,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
-import { useUsageAnalytics, useUsageFilterSuggestions } from '@/lib/hooks/use-usage-analytics';
+import {
+  useUsageAnalytics,
+  useUsageFilterSuggestions,
+  useUsageTable,
+} from '@/lib/hooks/use-usage-analytics';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 
@@ -34,7 +38,7 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { summary: 0, timeseries: 0, models: 0, features: 0 },
+    requests: { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
@@ -45,7 +49,9 @@ const state = vi.hoisted(() => {
       timeseries: [] as Record<string, unknown>[],
       models: [] as BreakdownInput[],
       features: [] as BreakdownInput[],
+      table: [] as Record<string, unknown>[],
     },
+    tableRows: [] as unknown[],
   };
 });
 
@@ -74,9 +80,10 @@ vi.mock('@/lib/trpc', () => {
     }),
     timeseries: () => ({ timeseries: [] }),
     breakdown: () => ({ breakdown: [] }),
+    table: () => ({ rows: state.tableRows, effectiveGranularity: 'day' }),
   };
 
-  function procedure(name: 'summary' | 'timeseries', path: string) {
+  function procedure(name: 'summary' | 'timeseries' | 'table', path: string) {
     return {
       queryOptions: (input: Record<string, unknown>) => ({
         queryKey: ['usageAnalytics', path, input],
@@ -105,6 +112,7 @@ vi.mock('@/lib/trpc', () => {
             },
           }),
         },
+        getTable: procedure('table', 'getTable'),
         getBreakdown: {
           queryOptions: (input: BreakdownInput) => {
             const name = input.dimension === 'feature' ? 'features' : 'models';
@@ -137,6 +145,23 @@ const probeScope = vi.hoisted((): { current: ProbeScope } => ({
 
 function FilterProbe({ filters }: { filters: UsageFilters }) {
   useUsageAnalytics(probeScope.current, '7d', 'cost', filters);
+  return null;
+}
+
+function TableProbe({
+  scope,
+  range,
+  groupBy,
+  filters,
+  holder,
+}: {
+  scope: ProbeScope;
+  range: '7d' | '30d' | '90d';
+  groupBy: 'none' | 'model' | ['feature' | 'model'];
+  filters?: UsageFilters;
+  holder: { current: unknown };
+}) {
+  holder.current = useUsageTable(scope, range, groupBy, filters);
   return null;
 }
 
@@ -203,7 +228,8 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { summary: 0, timeseries: 0, models: 0, features: 0 };
+  state.requests = { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 };
+  onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
   state.coverage.inputs = [];
@@ -212,6 +238,8 @@ beforeEach(() => {
   state.inputs.timeseries = [];
   state.inputs.models = [];
   state.inputs.features = [];
+  state.inputs.table = [];
+  state.tableRows = [];
 });
 
 afterEach(() => {
@@ -316,6 +344,142 @@ describe('useUsageAnalytics active dimension filters', () => {
     await mountProbe();
     expect(state.inputs.summary[0]?.models).toBeUndefined();
     expect(state.inputs.summary[0]?.excludedFeatures).toBeUndefined();
+  });
+});
+
+describe('useUsageTable', () => {
+  it('queries the shared window, active filters and dimension grouping', async () => {
+    const filters = addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model');
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+        range: '7d',
+        groupBy: 'model',
+        filters,
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    expect(state.inputs.table).toHaveLength(1);
+    expect(state.inputs.table[0]).toMatchObject({
+      organizationId: 'org-1',
+      viewAs: 'org-wide',
+      granularity: 'day',
+      allowPartialHistory: true,
+      startDate: '2026-11-06T00:00:00.000Z',
+      endDate: '2026-11-12T15:30:00.000Z',
+      models: ['acme/model'],
+      groupBy: ['model'],
+      limit: 10_000,
+    });
+  });
+
+  it('sends an empty groupBy for none and accepts a one-dimension array', async () => {
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '30d',
+        groupBy: 'none',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.inputs.table[0]?.groupBy).toEqual([]);
+
+    const second = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '30d',
+        groupBy: ['feature'],
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount: second.unmount });
+    await settle();
+    expect(state.inputs.table.at(-1)?.groupBy).toEqual(['feature']);
+  });
+
+  it('settles while the device reports offline', async () => {
+    onlineManager.setOnline(false);
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.requests.table).toBe(1);
+  });
+
+  it('reports partial history from coverage for the table window', async () => {
+    state.coverage.value = {
+      startDate: '2026-11-10T14:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({
+      coverageStart: '2026-11-10T14:00:00.000Z',
+      historyPartial: true,
+    });
+  });
+
+  it('does not flag a table window fully covered by the built history', async () => {
+    state.coverage.value = {
+      startDate: '2026-10-01T00:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({
+      coverageStart: '2026-10-01T00:00:00.000Z',
+      historyPartial: false,
+    });
+  });
+
+  it('flags a table that reached the server row cap as possibly truncated', async () => {
+    state.tableRows = Array.from({ length: 10_000 }, (_, index) => ({ index }));
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '90d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({ truncated: true });
   });
 });
 

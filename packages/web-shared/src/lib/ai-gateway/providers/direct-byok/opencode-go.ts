@@ -68,6 +68,9 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://opencode.ai/',
+    headquarters: 'US',
+    // Checked 2026-12-23: https://opencode.ai/docs/go/ lists models that train (opt-in) and models whose
+    // upstream retains data for 30 days or more.
     training: true,
     retainsPrompts: true,
     termsOfServiceURL: 'https://opencode.ai/legal/terms-of-service',

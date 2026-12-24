@@ -42,7 +42,7 @@ type User = {
 type SidebarUserFooterProps = {
   user: User | null | undefined;
   isLoading: boolean;
-  factoryAvailable?: boolean;
+  kfactoryAvailable?: boolean;
 };
 
 // Get user initials for avatar fallback
@@ -57,7 +57,7 @@ function getUserInitials(name: string) {
 export default function SidebarUserFooter({
   user,
   isLoading,
-  factoryAvailable = false,
+  kfactoryAvailable = false,
 }: SidebarUserFooterProps) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useContext(QueryClientContext);
@@ -85,31 +85,31 @@ export default function SidebarUserFooter({
     exportUIAccess?.enabled === true &&
     exportUIAccess.email === user?.google_user_email;
 
-  const factoryAccess = useQuery({
-    queryKey: sidebarAccessQueryKey('factory', user),
+  const kfactoryAccess = useQuery({
+    queryKey: sidebarAccessQueryKey('kfactory', user),
     queryFn: async ({ signal }) => {
-      const result = await trpcClient.factory.uiAccess.query(undefined, { signal });
-      if (queryClient) pruneSidebarAccessCache(queryClient, 'factory');
+      const result = await trpcClient.kfactory.uiAccess.query(undefined, { signal });
+      if (queryClient) pruneSidebarAccessCache(queryClient, 'kfactory');
       return result;
     },
-    enabled: factoryAvailable && !isLoading && !!user,
+    enabled: kfactoryAvailable && !isLoading && !!user,
     ...SIDEBAR_ACCESS_QUERY_OPTIONS,
     retry: false,
   });
-  const showFactory =
-    factoryAvailable &&
+  const showKFactory =
+    kfactoryAvailable &&
     !isLoading &&
-    factoryAccess.isSuccess &&
-    !factoryAccess.isPlaceholderData &&
-    factoryAccess.data.enabled &&
-    factoryAccess.data.email === user?.google_user_email;
+    kfactoryAccess.isSuccess &&
+    !kfactoryAccess.isPlaceholderData &&
+    kfactoryAccess.data.enabled &&
+    kfactoryAccess.data.email === user?.google_user_email;
 
   return (
     <SidebarUserFooterView
       user={user}
       isLoading={isLoading}
       dataExportEnabled={showDataExport}
-      factoryEnabled={showFactory}
+      kfactoryEnabled={showKFactory}
     />
   );
 }
@@ -118,8 +118,8 @@ export function SidebarUserFooterView({
   user,
   isLoading,
   dataExportEnabled = false,
-  factoryEnabled = false,
-}: SidebarUserFooterProps & { dataExportEnabled?: boolean; factoryEnabled?: boolean }) {
+  kfactoryEnabled = false,
+}: SidebarUserFooterProps & { dataExportEnabled?: boolean; kfactoryEnabled?: boolean }) {
   const router = useRouter();
   const queryClient = useContext(QueryClientContext);
   const signOutBrowser = useBrowserSignOut();
@@ -185,10 +185,10 @@ export function SidebarUserFooterView({
               <Monitor className="h-4 w-4" />
               My sessions
             </DropdownMenuItem>
-            {factoryEnabled && (
-              <DropdownMenuItem onClick={() => router.push('/factory')}>
+            {kfactoryEnabled && (
+              <DropdownMenuItem onClick={() => router.push('/kfactory')}>
                 <Factory className="h-4 w-4" />
-                Factory
+                KFactory
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onClick={() => router.push('/data-exports')}>

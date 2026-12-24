@@ -12,7 +12,7 @@ export const SIDEBAR_ACCESS_QUERY_OPTIONS = {
   refetchOnMount: true,
 } as const;
 
-export type SidebarAccessPrefix = 'userExports' | 'factory';
+export type SidebarAccessPrefix = 'userExports' | 'kfactory';
 
 export type SidebarAccessUser =
   | { id?: string | null; google_user_email?: string | null }
@@ -34,7 +34,7 @@ export function invalidateSidebarAccessQueries(
 ): void {
   if (!queryClient) return;
   const refetch = options?.refetchType === undefined ? {} : { refetchType: options.refetchType };
-  for (const prefix of ['userExports', 'factory'] as const) {
+  for (const prefix of ['userExports', 'kfactory'] as const) {
     const queryKey = sidebarAccessRootKey(prefix);
     // Cancel first: an in-flight check that started before the auth transition must not settle
     // afterwards and clear the invalidation with the previous account's access.

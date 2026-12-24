@@ -16,9 +16,11 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import {
+  bulkRetryAttentionTasks,
   markTaskManuallyVerified,
   persistHandlerOutcome,
   persistRejectedPreflight,
+  retryAttentionTask,
   retryBlockedPreflight,
 } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
@@ -368,6 +370,198 @@ async function enqueueRunningStep(stepKey: UserDeletionStepKey) {
     );
   return { requestId: result.requestId, claimToken };
 }
+
+describe('retryAttentionTask and bulkRetryAttentionTasks', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+  });
+
+  it('retryAttentionTask resets verify_attempt_count while keeping provider checkpoint fields', async () => {
+    const { admin, requestId } = await enqueueStuckStep({
+      stepKey: UserDeletionStepKey.Posthog,
+      status: UserDeletionStepStatus.NeedsAttention,
+    });
+    const checkpointAt = '2026-12-22T12:00:00.000Z';
+    await db
+      .update(user_deletion_steps)
+      .set({
+        last_error_code: 'posthog_verify_timeout',
+        window_attempt_count: 3,
+        progress_json: {
+          provider_ref: 'submitted',
+          encrypted_resource_ids: 'enc-ids',
+          checkpoint_at: checkpointAt,
+          verify_attempt_count: 3,
+        },
+      })
+      .where(
+        and(
+          eq(user_deletion_steps.request_id, requestId),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+        )
+      );
+
+    const retried = await retryAttentionTask({
+      requestId,
+      stepKey: UserDeletionStepKey.Posthog,
+      actorKiloUserId: admin.id,
+      reason: 'Retry after deploy',
+    });
+
+    expect(retried).toBe(true);
+    const step = await loadStep(requestId, UserDeletionStepKey.Posthog);
+    expect(step?.status).toBe(UserDeletionStepStatus.Pending);
+    expect(step?.last_error_code).toBeNull();
+    expect(step?.window_attempt_count).toBe(0);
+    expect(step?.progress_json).toEqual({
+      provider_ref: 'submitted',
+      encrypted_resource_ids: 'enc-ids',
+      checkpoint_at: checkpointAt,
+    });
+  });
+
+  it('bulkRetryAttentionTasks retries only matching active step and errorCode, honors limit, and records audit/activity', async () => {
+    const first = await enqueueStuckStep({
+      stepKey: UserDeletionStepKey.Posthog,
+      status: UserDeletionStepStatus.NeedsAttention,
+    });
+    const second = await enqueueStuckStep({
+      stepKey: UserDeletionStepKey.Posthog,
+      status: UserDeletionStepStatus.NeedsAttention,
+    });
+    const differentError = await enqueueStuckStep({
+      stepKey: UserDeletionStepKey.Posthog,
+      status: UserDeletionStepStatus.NeedsAttention,
+    });
+    const differentStep = await enqueueStuckStep({
+      stepKey: UserDeletionStepKey.Substack,
+      status: UserDeletionStepStatus.NeedsAttention,
+    });
+    const completed = await enqueueStuckStep({
+      stepKey: UserDeletionStepKey.Posthog,
+      status: UserDeletionStepStatus.NeedsAttention,
+    });
+
+    for (const requestId of [first.requestId, second.requestId, completed.requestId]) {
+      await db
+        .update(user_deletion_steps)
+        .set({
+          last_error_code: 'posthog_verify_timeout',
+          progress_json: {
+            provider_ref: 'submitted',
+            encrypted_resource_ids: 'enc-ids',
+            checkpoint_at: '2026-12-22T12:00:00.000Z',
+            verify_attempt_count: 3,
+          },
+        })
+        .where(
+          and(
+            eq(user_deletion_steps.request_id, requestId),
+            eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+          )
+        );
+    }
+    await db
+      .update(user_deletion_steps)
+      .set({ last_error_code: 'posthog_shared_identity' })
+      .where(
+        and(
+          eq(user_deletion_steps.request_id, differentError.requestId),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+        )
+      );
+    await db
+      .update(user_deletion_steps)
+      .set({ last_error_code: 'posthog_verify_timeout' })
+      .where(
+        and(
+          eq(user_deletion_steps.request_id, differentStep.requestId),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.Substack)
+        )
+      );
+    await db
+      .update(user_deletion_requests)
+      .set({
+        status: UserDeletionRequestStatus.Completed,
+        target_email: null,
+        completed_at: new Date().toISOString(),
+      })
+      .where(eq(user_deletion_requests.id, completed.requestId));
+
+    const batch1 = await bulkRetryAttentionTasks({
+      stepKey: UserDeletionStepKey.Posthog,
+      errorCode: 'posthog_verify_timeout',
+      actorKiloUserId: first.admin.id,
+      reason: 'Drain posthog timeout backlog',
+      limit: 1,
+    });
+    expect(batch1.retriedCount).toBe(1);
+    expect(batch1.remainingCount).toBe(1);
+    expect(batch1.requestIds).toHaveLength(1);
+
+    const batch2 = await bulkRetryAttentionTasks({
+      stepKey: UserDeletionStepKey.Posthog,
+      errorCode: 'posthog_verify_timeout',
+      actorKiloUserId: first.admin.id,
+      reason: 'Drain posthog timeout backlog',
+      limit: 10,
+    });
+    expect(batch2.retriedCount).toBe(1);
+    expect(batch2.remainingCount).toBe(0);
+    expect([...batch1.requestIds, ...batch2.requestIds].sort()).toEqual(
+      [first.requestId, second.requestId].sort()
+    );
+
+    for (const requestId of [first.requestId, second.requestId]) {
+      const step = await loadStep(requestId, UserDeletionStepKey.Posthog);
+      expect(step?.status).toBe(UserDeletionStepStatus.Pending);
+      expect(step?.last_error_code).toBeNull();
+      expect(step?.progress_json).toEqual({
+        provider_ref: 'submitted',
+        encrypted_resource_ids: 'enc-ids',
+        checkpoint_at: '2026-12-22T12:00:00.000Z',
+      });
+      const audits = await db
+        .select()
+        .from(user_deletion_audit_events)
+        .where(
+          and(
+            eq(user_deletion_audit_events.request_id, requestId),
+            eq(user_deletion_audit_events.event_type, UserDeletionAuditEventType.ManualRetry)
+          )
+        );
+      expect(audits).toHaveLength(1);
+      const activities = await db
+        .select()
+        .from(user_deletion_activity)
+        .where(
+          and(
+            eq(user_deletion_activity.request_id, requestId),
+            eq(user_deletion_activity.event_type, 'manual_retry')
+          )
+        );
+      expect(activities).toHaveLength(1);
+    }
+
+    expect((await loadStep(differentError.requestId, UserDeletionStepKey.Posthog))?.status).toBe(
+      UserDeletionStepStatus.NeedsAttention
+    );
+    expect((await loadStep(differentStep.requestId, UserDeletionStepKey.Substack))?.status).toBe(
+      UserDeletionStepStatus.NeedsAttention
+    );
+    expect((await loadStep(completed.requestId, UserDeletionStepKey.Posthog))?.status).toBe(
+      UserDeletionStepStatus.NeedsAttention
+    );
+
+    const empty = await bulkRetryAttentionTasks({
+      stepKey: UserDeletionStepKey.Posthog,
+      errorCode: 'posthog_verify_timeout',
+      actorKiloUserId: first.admin.id,
+      reason: 'Nothing left',
+    });
+    expect(empty).toEqual({ retriedCount: 0, remainingCount: 0, requestIds: [] });
+  });
+});
 
 async function enqueueStuckStep(params: {
   stepKey: UserDeletionStepKey;

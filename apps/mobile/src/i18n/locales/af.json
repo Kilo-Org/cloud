@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funksie"
       }
+    },
+    "breakdown": {
+      "title": "Gedetailleerde uiteensetting",
+      "entrySubtitle": "Sorteerbare gebruikstabel met CSV-uitvoer",
+      "groupBy": "Groepeer volgens",
+      "groupByNone": "Geen groepering nie",
+      "tableTitle": "Gebruikrye",
+      "exportSuccess": "CSV uitgevoer",
+      "exportFailed": "Kon nie CSV uitvoer nie. Probeer weer.",
+      "exportUnavailable": "Deling is nie op hierdie toestel beskikbaar nie.",
+      "exportA11y": "Voer gebruikstabel as CSV uit",
+      "sortBy": "Sorteer volgens {{column}}",
+      "sortAscending": "Sorteer volgens {{column}}, stygend",
+      "sortDescending": "Sorteer volgens {{column}}, dalend",
+      "columnDate": "Datum",
+      "columnHour": "Uur",
+      "columnWeek": "Week",
+      "columnMonth": "Maand",
+      "csvCost": "Koste (USD)",
+      "rowSummary": "{{requests}} versoeke · {{tokens}}",
+      "emptyTitle": "Geen gebruiksdata nie"
     }
   },
   "integrations": {

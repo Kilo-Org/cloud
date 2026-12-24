@@ -16,6 +16,7 @@ import {
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
 import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -102,7 +103,9 @@ async function exchangeForDeviceSession(
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
+  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody, {
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
   if (!admission.ok) return admission.response;
   const { verification } = admission;
 

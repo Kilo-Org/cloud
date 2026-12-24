@@ -4908,6 +4908,27 @@
       "dimensions": {
         "feature": "Fitur"
       }
+    },
+    "breakdown": {
+      "title": "Rincian terperinci",
+      "entrySubtitle": "Tabel penggunaan yang dapat diurutkan dengan ekspor CSV",
+      "groupBy": "Kelompokkan berdasarkan",
+      "groupByNone": "Tanpa pengelompokan",
+      "tableTitle": "Baris penggunaan",
+      "exportSuccess": "CSV diekspor",
+      "exportFailed": "Tidak dapat mengekspor CSV. Coba lagi.",
+      "exportUnavailable": "Berbagi tidak tersedia di perangkat ini.",
+      "exportA11y": "Ekspor tabel penggunaan sebagai CSV",
+      "sortBy": "Urutkan berdasarkan {{column}}",
+      "sortAscending": "Urutkan berdasarkan {{column}}, menaik",
+      "sortDescending": "Urutkan berdasarkan {{column}}, menurun",
+      "columnDate": "Tanggal",
+      "columnHour": "Jam",
+      "columnWeek": "Minggu",
+      "columnMonth": "Bulan",
+      "csvCost": "Biaya (USD)",
+      "rowSummary": "{{requests}} permintaan · {{tokens}}",
+      "emptyTitle": "Tidak ada data penggunaan"
     }
   },
   "integrations": {

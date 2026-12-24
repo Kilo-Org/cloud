@@ -442,8 +442,8 @@ function validate(workflow) {
   );
   assert.equal(
     detect['runs-on'],
-    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}",
-    `${detectJobName}: fast detection runs on the 2-vCPU runner`
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}",
+    `${detectJobName}: fast detection runs on warm Spot runners for merge_group/main and 2-vCPU Blacksmith for PRs`
   );
   assert.equal(detect.outputs.catalog, '${{ steps.catalog_changes.outputs.catalog }}');
   assert.equal(

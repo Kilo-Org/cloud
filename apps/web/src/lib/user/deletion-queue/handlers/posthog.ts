@@ -446,7 +446,11 @@ async function verifyPersonsGone(
   const lost = await assertCurrentClaim(context);
   if (lost) return lost;
   await recordPosthogActivity(requestId, 'posthog_verify_unconfirmed');
-  return { kind: 'needs_attention', errorCode: 'posthog_verify_timeout' };
+  // PostHog runs ClickHouse event deletions in a weekly batch job (up to 1-2 weeks
+  // before `delete_verified_at` is set), while `bulk_delete` 202 has already accepted
+  // and queued the deletion. Do not move the step to `needs_attention` here or account
+  // anonymization and customer notifications stall for weeks.
+  return { kind: 'succeeded', progress };
 }
 
 export const handlePosthog: DeletionHandler = async ({ request, step, context }) => {

@@ -10,7 +10,10 @@ import {
   type ChargeDecideResponse,
   type CreditFlow,
 } from '@kilocode/web-shared/lib/bouncer/client';
-import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 /**
@@ -66,6 +69,8 @@ export type ChargeCheckoutGateParams = {
   ja4?: string | null;
   /** An id for bouncer's audit log; defaults to a fresh id for this attempt. */
   requestId?: string;
+  /** The payer family when the caller already resolved it; `null` means none was found. */
+  payerFamily?: OrganizationPayerFamily | null | undefined;
 };
 
 /**
@@ -77,7 +82,9 @@ export async function decideCheckoutCharge(
   params: ChargeCheckoutGateParams
 ): Promise<ChargeDecideResponse | null> {
   const family = params.organizationId
-    ? await findOrganizationPayerFamily(db, params.organizationId)
+    ? params.payerFamily !== undefined
+      ? params.payerFamily
+      : await findOrganizationPayerFamily(db, params.organizationId)
     : null;
   return chargeStanding({
     stage: 'checkout',

@@ -214,7 +214,7 @@ describe('PostHogProvider', () => {
     '/users/accept-invite/token',
     '/device-auth/codes',
     '/passkey-approval',
-    '/factory-workflow-approval/run',
+    '/kfactory-workflow-approval/run',
   ])('does not initialize PostHog on restricted route %s', pathname => {
     const entry = mountProvider(pathname);
 

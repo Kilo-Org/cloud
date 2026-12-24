@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Գործառույթ"
       }
+    },
+    "breakdown": {
+      "title": "Մանրամասն բաշխում",
+      "entrySubtitle": "Դասավորելի օգտագործման աղյուսակ՝ CSV արտահանմամբ",
+      "groupBy": "Խմբավորել ըստ",
+      "groupByNone": "Առանց խմբավորման",
+      "tableTitle": "Օգտագործման տողեր",
+      "exportSuccess": "CSV-ն արտահանվեց",
+      "exportFailed": "Չհաջողվեց արտահանել CSV։ Փորձեք կրկին։",
+      "exportUnavailable": "Կիսվելը հասանելի չէ այս սարքում։",
+      "exportA11y": "Արտահանել օգտագործման աղյուսակը որպես CSV",
+      "sortBy": "Դասավորել ըստ {{column}}",
+      "sortAscending": "Դասավորել ըստ {{column}}՝ աճման կարգով",
+      "sortDescending": "Դասավորել ըստ {{column}}՝ նվազման կարգով",
+      "columnDate": "Ամսաթիվ",
+      "columnHour": "Ժամ",
+      "columnWeek": "Շաբաթ",
+      "columnMonth": "Ամիս",
+      "csvCost": "Արժեք (USD)",
+      "rowSummary": "{{requests}} հարցում · {{tokens}}",
+      "emptyTitle": "Օգտագործման տվյալներ չկան"
     }
   },
   "integrations": {

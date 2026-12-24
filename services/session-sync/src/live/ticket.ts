@@ -462,6 +462,10 @@ export async function authorizeSocketTicket(
   if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
     return invalid();
   }
+  const denied =
+    (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
+    (options.authorize ? await options.authorize(ticket) : undefined);
+  if (denied) return denied;
   return { ticket, request };
 }
 

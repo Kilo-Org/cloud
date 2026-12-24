@@ -3,7 +3,7 @@ import {
   canCurrentUserExportApiRequestLogs,
   canCurrentUserUseInternalReadProxy,
   canCurrentUserViewSessions,
-  userCanAccessFactory,
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -50,12 +50,12 @@ describe('admin permissions', () => {
     expect(userCanUseInternalReadProxy(defineTestUser(permissions))).toBe(expected);
   });
 
-  it('requires both base admin and explicit Factory access, even for Superadmins', () => {
-    expect(userCanAccessFactory({ is_admin: false, can_access_factory: true })).toBe(false);
-    expect(userCanAccessFactory(defineTestUser({ is_admin: true, is_super_admin: true }))).toBe(
+  it('requires both base admin and explicit KFactory access, even for Superadmins', () => {
+    expect(userCanAccessKFactory({ is_admin: false, can_access_factory: true })).toBe(false);
+    expect(userCanAccessKFactory(defineTestUser({ is_admin: true, is_super_admin: true }))).toBe(
       false
     );
-    expect(userCanAccessFactory({ is_admin: true, can_access_factory: true })).toBe(true);
+    expect(userCanAccessKFactory({ is_admin: true, can_access_factory: true })).toBe(true);
   });
 
   it('enforces every subordinate permission database invariant', async () => {

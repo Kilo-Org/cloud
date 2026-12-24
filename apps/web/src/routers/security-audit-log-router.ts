@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { security_audit_log } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -48,101 +49,108 @@ const ExportInputSchema = z.object({
   action: z.array(SecurityAuditLogActionSchema).optional(),
 });
 
+const personalSecurityAuditLogProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const securityAuditLogRouter = createTRPCRouter({
-  list: baseProcedure.input(ListSecurityAuditLogsInputSchema).query(async ({ input, ctx }) => {
-    const {
-      before,
-      after,
-      action,
-      actorEmail,
-      resourceType,
-      resourceId,
-      fuzzySearch,
-      startTime,
-      endTime,
-    } = input;
+  list: personalSecurityAuditLogProcedure
+    .input(ListSecurityAuditLogsInputSchema)
+    .query(async ({ input, ctx }) => {
+      const {
+        before,
+        after,
+        action,
+        actorEmail,
+        resourceType,
+        resourceId,
+        fuzzySearch,
+        startTime,
+        endTime,
+      } = input;
 
-    const whereConditions = [eq(security_audit_log.owned_by_user_id, ctx.user.id)];
+      const whereConditions = [eq(security_audit_log.owned_by_user_id, ctx.user.id)];
 
-    if (action && action.length > 0) {
-      if (action.length === 1) {
-        whereConditions.push(eq(security_audit_log.action, action[0]));
-      } else {
-        whereConditions.push(inArray(security_audit_log.action, action));
+      if (action && action.length > 0) {
+        if (action.length === 1) {
+          whereConditions.push(eq(security_audit_log.action, action[0]));
+        } else {
+          whereConditions.push(inArray(security_audit_log.action, action));
+        }
       }
-    }
-    if (actorEmail) whereConditions.push(eq(security_audit_log.actor_email, actorEmail));
-    if (resourceType) whereConditions.push(eq(security_audit_log.resource_type, resourceType));
-    if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
-    if (fuzzySearch) {
-      const escapedSearch = fuzzySearch.replace(/[%_\\]/g, '\\$&');
-      whereConditions.push(
-        ilike(sql`COALESCE(${security_audit_log.metadata}::text, '')`, `%${escapedSearch}%`)
-      );
-    }
-    if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
-    if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
+      if (actorEmail) whereConditions.push(eq(security_audit_log.actor_email, actorEmail));
+      if (resourceType) whereConditions.push(eq(security_audit_log.resource_type, resourceType));
+      if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
+      if (fuzzySearch) {
+        const escapedSearch = fuzzySearch.replace(/[%_\\]/g, '\\$&');
+        whereConditions.push(
+          ilike(sql`COALESCE(${security_audit_log.metadata}::text, '')`, `%${escapedSearch}%`)
+        );
+      }
+      if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
+      if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
 
-    if (before) whereConditions.push(lt(security_audit_log.created_at, before));
-    if (after) whereConditions.push(gt(security_audit_log.created_at, after));
+      if (before) whereConditions.push(lt(security_audit_log.created_at, before));
+      if (after) whereConditions.push(gt(security_audit_log.created_at, after));
 
-    const orderBy = after
-      ? asc(security_audit_log.created_at)
-      : desc(security_audit_log.created_at);
+      const orderBy = after
+        ? asc(security_audit_log.created_at)
+        : desc(security_audit_log.created_at);
 
-    const logs = await db
-      .select({
-        id: security_audit_log.id,
-        action: security_audit_log.action,
-        actor_id: security_audit_log.actor_id,
-        actor_email: security_audit_log.actor_email,
-        actor_name: security_audit_log.actor_name,
-        resource_type: security_audit_log.resource_type,
-        resource_id: security_audit_log.resource_id,
-        before_state: security_audit_log.before_state,
-        after_state: security_audit_log.after_state,
-        metadata: security_audit_log.metadata,
-        created_at: security_audit_log.created_at,
-      })
-      .from(security_audit_log)
-      .where(and(...whereConditions))
-      .orderBy(orderBy)
-      .limit(PAGE_SIZE + 1);
+      const logs = await db
+        .select({
+          id: security_audit_log.id,
+          action: security_audit_log.action,
+          actor_id: security_audit_log.actor_id,
+          actor_email: security_audit_log.actor_email,
+          actor_name: security_audit_log.actor_name,
+          resource_type: security_audit_log.resource_type,
+          resource_id: security_audit_log.resource_id,
+          before_state: security_audit_log.before_state,
+          after_state: security_audit_log.after_state,
+          metadata: security_audit_log.metadata,
+          created_at: security_audit_log.created_at,
+        })
+        .from(security_audit_log)
+        .where(and(...whereConditions))
+        .orderBy(orderBy)
+        .limit(PAGE_SIZE + 1);
 
-    const hasMore = logs.length > PAGE_SIZE;
-    const resultLogs = hasMore ? logs.slice(0, PAGE_SIZE) : logs;
+      const hasMore = logs.length > PAGE_SIZE;
+      const resultLogs = hasMore ? logs.slice(0, PAGE_SIZE) : logs;
 
-    if (after) {
-      resultLogs.reverse();
-    }
+      if (after) {
+        resultLogs.reverse();
+      }
 
-    // An account's own log shows staff actors masked, staff included.
-    const maskedLogs = maskKiloAdminActors(resultLogs, false);
+      // An account's own log shows staff actors masked, staff included.
+      const maskedLogs = maskKiloAdminActors(resultLogs, false);
 
-    const hasNext = hasMore;
-    const hasPrevious = !!after || (!!before && logs.length > 0);
+      const hasNext = hasMore;
+      const hasPrevious = !!after || (!!before && logs.length > 0);
 
-    const oldestTimestamp =
-      maskedLogs.length > 0
-        ? new Date(maskedLogs[maskedLogs.length - 1].created_at).toISOString()
-        : null;
-    const newestTimestamp =
-      maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
+      const oldestTimestamp =
+        maskedLogs.length > 0
+          ? new Date(maskedLogs[maskedLogs.length - 1].created_at).toISOString()
+          : null;
+      const newestTimestamp =
+        maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
 
-    return {
-      logs: maskedLogs,
-      hasNext,
-      hasPrevious,
-      oldestTimestamp,
-      newestTimestamp,
-    };
-  }),
+      return {
+        logs: maskedLogs,
+        hasNext,
+        hasPrevious,
+        oldestTimestamp,
+        newestTimestamp,
+      };
+    }),
 
-  getActionTypes: baseProcedure.query(async () => {
+  getActionTypes: personalSecurityAuditLogProcedure.query(async () => {
     return Object.values(SecurityAuditLogAction);
   }),
 
-  getSummary: baseProcedure.query(async ({ ctx }) => {
+  getSummary: personalSecurityAuditLogProcedure.query(async ({ ctx }) => {
     const [summary] = await db
       .select({
         totalEvents: count(security_audit_log.id),
@@ -159,84 +167,86 @@ export const securityAuditLogRouter = createTRPCRouter({
     };
   }),
 
-  export: baseProcedure.input(ExportInputSchema).mutation(async ({ input, ctx }) => {
-    const { format, startTime, endTime, action } = input;
+  export: personalSecurityAuditLogProcedure
+    .input(ExportInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { format, startTime, endTime, action } = input;
 
-    const whereConditions = [eq(security_audit_log.owned_by_user_id, ctx.user.id)];
-    if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
-    if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
-    if (action && action.length > 0) {
-      if (action.length === 1) {
-        whereConditions.push(eq(security_audit_log.action, action[0]));
-      } else {
-        whereConditions.push(inArray(security_audit_log.action, action));
+      const whereConditions = [eq(security_audit_log.owned_by_user_id, ctx.user.id)];
+      if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
+      if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
+      if (action && action.length > 0) {
+        if (action.length === 1) {
+          whereConditions.push(eq(security_audit_log.action, action[0]));
+        } else {
+          whereConditions.push(inArray(security_audit_log.action, action));
+        }
       }
-    }
 
-    const logs = await db
-      .select({
-        id: security_audit_log.id,
-        action: security_audit_log.action,
-        actor_id: security_audit_log.actor_id,
-        actor_email: security_audit_log.actor_email,
-        actor_name: security_audit_log.actor_name,
-        resource_type: security_audit_log.resource_type,
-        resource_id: security_audit_log.resource_id,
-        before_state: security_audit_log.before_state,
-        after_state: security_audit_log.after_state,
-        metadata: security_audit_log.metadata,
-        created_at: security_audit_log.created_at,
-      })
-      .from(security_audit_log)
-      .where(and(...whereConditions))
-      .orderBy(desc(security_audit_log.created_at))
-      .limit(MAX_EXPORT_ROWS);
+      const logs = await db
+        .select({
+          id: security_audit_log.id,
+          action: security_audit_log.action,
+          actor_id: security_audit_log.actor_id,
+          actor_email: security_audit_log.actor_email,
+          actor_name: security_audit_log.actor_name,
+          resource_type: security_audit_log.resource_type,
+          resource_id: security_audit_log.resource_id,
+          before_state: security_audit_log.before_state,
+          after_state: security_audit_log.after_state,
+          metadata: security_audit_log.metadata,
+          created_at: security_audit_log.created_at,
+        })
+        .from(security_audit_log)
+        .where(and(...whereConditions))
+        .orderBy(desc(security_audit_log.created_at))
+        .limit(MAX_EXPORT_ROWS);
 
-    // Log the export action itself
-    logSecurityAudit({
-      owner: { userId: ctx.user.id },
-      actor_id: ctx.user.id,
-      actor_email: ctx.user.google_user_email,
-      actor_name: ctx.user.google_user_name,
-      action: SecurityAuditLogAction.AuditLogExported,
-      resource_type: 'audit_log',
-      resource_id: ctx.user.id,
-      metadata: { format, rowCount: logs.length, startTime, endTime },
-    });
+      // Log the export action itself
+      logSecurityAudit({
+        owner: { userId: ctx.user.id },
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        action: SecurityAuditLogAction.AuditLogExported,
+        resource_type: 'audit_log',
+        resource_id: ctx.user.id,
+        metadata: { format, rowCount: logs.length, startTime, endTime },
+      });
 
-    const maskedLogs = maskKiloAdminActors(logs, false);
+      const maskedLogs = maskKiloAdminActors(logs, false);
 
-    if (format === 'csv') {
-      const header =
-        'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata';
-      const rows = maskedLogs.map(log =>
-        [
-          log.id,
-          log.created_at,
-          log.action,
-          log.actor_id ?? '',
-          log.actor_email ?? '',
-          log.actor_name ?? '',
-          log.resource_type,
-          log.resource_id,
-          log.before_state ? JSON.stringify(log.before_state) : '',
-          log.after_state ? JSON.stringify(log.after_state) : '',
-          log.metadata ? JSON.stringify(log.metadata) : '',
-        ]
-          .map(field => `"${String(field).replace(/"/g, '""')}"`)
-          .join(',')
-      );
+      if (format === 'csv') {
+        const header =
+          'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata';
+        const rows = maskedLogs.map(log =>
+          [
+            log.id,
+            log.created_at,
+            log.action,
+            log.actor_id ?? '',
+            log.actor_email ?? '',
+            log.actor_name ?? '',
+            log.resource_type,
+            log.resource_id,
+            log.before_state ? JSON.stringify(log.before_state) : '',
+            log.after_state ? JSON.stringify(log.after_state) : '',
+            log.metadata ? JSON.stringify(log.metadata) : '',
+          ]
+            .map(field => `"${String(field).replace(/"/g, '""')}"`)
+            .join(',')
+        );
+        return {
+          format: 'csv' as const,
+          data: [header, ...rows].join('\n'),
+          rowCount: maskedLogs.length,
+        };
+      }
+
       return {
-        format: 'csv' as const,
-        data: [header, ...rows].join('\n'),
+        format: 'json' as const,
+        data: JSON.stringify(maskedLogs, null, 2),
         rowCount: maskedLogs.length,
       };
-    }
-
-    return {
-      format: 'json' as const,
-      data: JSON.stringify(maskedLogs, null, 2),
-      rowCount: maskedLogs.length,
-    };
-  }),
+    }),
 });

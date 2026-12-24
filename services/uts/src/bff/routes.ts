@@ -3,8 +3,11 @@ import {
   BFF_ORG_RESOURCE_SCOPES,
   BrowserInheritedMembershipSchema,
   type BrowserInheritedMembership,
+  BrowserReadProxyMintTargetSchema,
+  type BrowserReadProxyMintTarget,
   BrowserRecoveryClearTargetSchema,
   type BrowserRecoveryClearTarget,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type TicketResponse,
@@ -12,6 +15,7 @@ import {
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_REVOKE_KID_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
@@ -149,6 +153,17 @@ const RecoveryClearTargetSchema = z
     }
   })
   .pipe(BrowserRecoveryClearTargetSchema);
+const ReadProxyMintTargetSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid read proxy mint target' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserReadProxyMintTargetSchema);
 
 /**
  * The answer to a statement that refused the call. A prepared hold that masks an active account
@@ -313,10 +328,7 @@ async function mintSessionToken(
   }
   let recoveryClear: BrowserRecoveryClearTarget | undefined;
   const recoveryClearParam = params.one(UTS_BROWSER_RECOVERY_CLEAR_PARAM);
-  if (recoveryClearParam.status !== 'absent') {
-    if (scope.data !== UTS_RECOVERY_CLEAR_SCOPE) {
-      return oauthError('invalid_request', 400, 'recovery_clear names no other scope');
-    }
+  if (scope.data === UTS_RECOVERY_CLEAR_SCOPE) {
     if (recoveryClearParam.status !== 'present' || typeof recoveryClearParam.value !== 'string') {
       return oauthError(
         'invalid_request',
@@ -333,6 +345,31 @@ async function mintSessionToken(
       );
     }
     recoveryClear = parsedTarget.data;
+  } else if (recoveryClearParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'recovery_clear names no other scope');
+  }
+  let readProxyMint: BrowserReadProxyMintTarget | undefined;
+  const readProxyMintParam = params.one(UTS_BROWSER_READ_PROXY_MINT_PARAM);
+  if (readProxyMintParam.status !== 'absent') {
+    if (scope.data !== INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE) {
+      return oauthError('invalid_request', 400, 'read_proxy_mint names no other scope');
+    }
+    if (readProxyMintParam.status !== 'present' || typeof readProxyMintParam.value !== 'string') {
+      return oauthError(
+        'invalid_request',
+        400,
+        'read_proxy_mint must name one service, ttl_days and params_hash'
+      );
+    }
+    const parsedTarget = ReadProxyMintTargetSchema.safeParse(readProxyMintParam.value);
+    if (!parsedTarget.success) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'read_proxy_mint must name one service, ttl_days and params_hash'
+      );
+    }
+    readProxyMint = parsedTarget.data;
   }
   const mintInput: MintInput = {
     ...input,
@@ -343,6 +380,7 @@ async function mintSessionToken(
     ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
     ...(revokeKid === undefined ? {} : { revokeKid }),
     ...(recoveryClear === undefined ? {} : { recoveryClear }),
+    ...(readProxyMint === undefined ? {} : { readProxyMint }),
     ...(entry.subjects.kind === 'staff'
       ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
       : {}),

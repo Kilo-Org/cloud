@@ -54,8 +54,9 @@ export async function applyEvent(ctx: AppCallContext, event: Event): Promise<Att
     //
     // Not `unavailable`: an exception here is this Worker failing to build a
     // request, which says nothing about whether the app can answer, and
-    // `unavailable` never parks — one unreadable payload would hold the
-    // stream indefinitely.
+    // `conflict` also bounds the directory's aggregate conflict window rather
+    // than retrying every malformed event of that directory across the full
+    // unavailable attempt cap.
     //
     // Not `terminal` either: a throw is not proof the event is unapplicable.
     // The SDK passes optional fields through without defaulting them, so the

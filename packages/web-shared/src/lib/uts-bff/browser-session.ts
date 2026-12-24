@@ -2,6 +2,7 @@ import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   BROWSER_SESSION_COALESCABLE_SCOPES,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
@@ -301,6 +302,7 @@ function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
     target.confirmationCode !== undefined ||
     target.revokeKid !== undefined ||
     target.recoveryClear !== undefined ||
+    target.readProxyMint !== undefined ||
     target.org !== undefined ||
     !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
@@ -387,6 +389,7 @@ export async function mintFromRequestSession(
     target.cloudSession,
     target.revokeKid,
     target.recoveryClear,
+    target.readProxyMint,
     target.inheritedMembership,
     input.requireSessionDeadline === true,
     session.generation,
@@ -488,17 +491,28 @@ async function mintSessionToken(
   ) {
     rejectedClaim = 'decision_binding';
   } else if (
-    input.target.recoveryClear !== undefined &&
-    input.target.scope !== UTS_RECOVERY_CLEAR_SCOPE
-  ) {
-    rejectedClaim = 'decision_binding';
-  } else if (
-    input.target.scope === UTS_RECOVERY_CLEAR_SCOPE &&
-    claims.decision_binding !== undefined &&
-    (input.target.recoveryClear === undefined ||
+    (input.target.scope === UTS_RECOVERY_CLEAR_SCOPE || input.target.recoveryClear !== undefined) &&
+    (input.target.scope !== UTS_RECOVERY_CLEAR_SCOPE ||
+      input.target.recoveryClear === undefined ||
+      claims.decision_binding === undefined ||
       claims.decision_binding.action !== 'recovery_clear' ||
       claims.decision_binding.subject !== input.target.recoveryClear.subject ||
       claims.decision_binding.operation_id !== input.target.recoveryClear.operation_id)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.readProxyMint !== undefined &&
+    input.target.scope !== INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE &&
+    claims.decision_binding !== undefined &&
+    (input.target.readProxyMint === undefined ||
+      claims.decision_binding.action !== 'read_proxy_mint' ||
+      claims.decision_binding.service !== input.target.readProxyMint.service ||
+      claims.decision_binding.ttl_days !== input.target.readProxyMint.ttl_days ||
+      claims.decision_binding.params_hash !== input.target.readProxyMint.params_hash)
   ) {
     rejectedClaim = 'decision_binding';
   } else if (claims.sid !== input.webSessionId) rejectedClaim = 'sid';

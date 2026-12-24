@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "सुविधा"
       }
+    },
+    "breakdown": {
+      "title": "विस्तृत विवरण",
+      "entrySubtitle": "CSV निर्यातसहित क्रमबद्ध गर्न मिल्ने प्रयोग तालिका",
+      "groupBy": "समूहबद्ध गर्नुहोस्",
+      "groupByNone": "समूहबद्ध छैन",
+      "tableTitle": "प्रयोग पङ्क्तिहरू",
+      "exportSuccess": "CSV निर्यात गरियो",
+      "exportFailed": "CSV निर्यात गर्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+      "exportUnavailable": "यो उपकरणमा साझेदारी उपलब्ध छैन।",
+      "exportA11y": "प्रयोग तालिका CSV मा निर्यात गर्नुहोस्",
+      "sortBy": "{{column}} अनुसार क्रमबद्ध गर्नुहोस्",
+      "sortAscending": "{{column}} अनुसार आरोही क्रममा क्रमबद्ध गर्नुहोस्",
+      "sortDescending": "{{column}} अनुसार अवरोही क्रममा क्रमबद्ध गर्नुहोस्",
+      "columnDate": "मिति",
+      "columnHour": "घण्टा",
+      "columnWeek": "हप्ता",
+      "columnMonth": "महिना",
+      "csvCost": "लागत (USD)",
+      "rowSummary": "{{requests}} अनुरोध · {{tokens}}",
+      "emptyTitle": "कुनै प्रयोग डेटा छैन"
     }
   },
   "integrations": {

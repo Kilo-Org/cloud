@@ -15,7 +15,7 @@ import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import {
   BitbucketCachedRepositoryListResultSchema,
-  CachedBitbucketRepositoryListSchema,
+  parseCachedBitbucketRepositories,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
 function ownerCondition(owner: Owner) {
@@ -52,22 +52,7 @@ function readCachedRepositories(
   syncedAt: string | null,
   workspace: BitbucketWorkspace
 ) {
-  if (value === null || syncedAt === null) return emptyRepositoryCache();
-  const repositories = CachedBitbucketRepositoryListSchema.safeParse(value);
-  if (!repositories.success) return emptyRepositoryCache();
-
-  return {
-    status: 'available' as const,
-    repositories: repositories.data.map(repository => ({
-      id: repository.id,
-      workspaceUuid: workspace.uuid,
-      name: repository.name,
-      fullName: repository.full_name,
-      private: repository.private,
-      defaultBranch: repository.default_branch,
-    })),
-    syncedAt: new Date(syncedAt).toISOString(),
-  };
+  return parseCachedBitbucketRepositories(value, syncedAt, workspace) ?? emptyRepositoryCache();
 }
 
 function projectWorkspace(workspace: BitbucketWorkspace) {

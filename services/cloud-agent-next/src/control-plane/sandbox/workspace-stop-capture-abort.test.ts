@@ -219,6 +219,7 @@ async function fixture(options: { snapshotCaptureMs?: number; factoryGrantId?: s
     provider,
     snapshots,
     workspace: { idleTimeoutMs: () => 600_000 },
+    processes: { settleProcesses: vi.fn() },
   };
 
   let queue: Promise<unknown> = Promise.resolve();

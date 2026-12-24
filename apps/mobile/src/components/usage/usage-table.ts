@@ -1,0 +1,312 @@
+import { type Href } from 'expo-router';
+import { z } from 'zod';
+
+import { type UsageScope, type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
+import { type UsageRange } from '@/lib/hooks/usage-window';
+import { collator } from '@/lib/intl-cache';
+
+import {
+  clearUsageFilters,
+  toUsageAnalyticsFilterInput,
+  type UsageDimension,
+  type UsageFilters,
+} from './usage-filters';
+import { humanizeDimension } from './usage-format';
+
+/** Where the personal and organization detailed breakdown screens live. */
+const PERSONAL_USAGE_BREAKDOWN_PATH = '/(app)/usage-breakdown';
+export const ORGANIZATION_USAGE_BREAKDOWN_PATH =
+  '/(app)/(tabs)/(3_profile)/organization/usage-breakdown';
+
+export type UsageBreakdownDimension = UsageDimension | 'none';
+
+export type UsageBreakdownParams = Readonly<{
+  range: UsageRange;
+  dimension: UsageBreakdownDimension;
+  filters: UsageFilters;
+}>;
+
+export type UsageTableSortKey =
+  | 'datetime'
+  | 'dimension'
+  | 'cost'
+  | 'requests'
+  | 'inputTokens'
+  | 'outputTokens';
+
+type UsageTableSortDirection = 'asc' | 'desc';
+
+export type UsageTableSort = Readonly<{
+  key: UsageTableSortKey;
+  direction: UsageTableSortDirection;
+}>;
+
+export const DEFAULT_USAGE_TABLE_SORT: UsageTableSort = {
+  key: 'datetime',
+  direction: 'desc',
+};
+
+/** The server's row cap for one table read; reaching it means the result may be truncated. */
+export const USAGE_TABLE_ROW_LIMIT = 10_000;
+
+const USAGE_DIMENSIONS: readonly UsageDimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'provider',
+  'project',
+];
+
+const USAGE_RANGES: readonly UsageRange[] = ['7d', '30d', '90d'];
+
+const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
+
+function firstQueryValue(value: string | string[] | undefined): string | undefined {
+  const first = Array.isArray(value) ? value[0] : value;
+  return first === undefined || first === '' ? undefined : first;
+}
+
+function parseRange(value: string | undefined): UsageRange {
+  return USAGE_RANGES.find(candidate => candidate === value) ?? '30d';
+}
+
+function parseDimension(value: string | undefined): UsageBreakdownDimension {
+  if (value === 'none') {
+    return 'none';
+  }
+  return USAGE_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
+}
+
+function filtersFromRecord(record: Record<string, string[]>): UsageFilters {
+  return {
+    features: record.features ?? [],
+    excludedFeatures: record.excludedFeatures ?? [],
+    models: record.models ?? [],
+    excludedModels: record.excludedModels ?? [],
+    modes: record.modes ?? [],
+    excludedModes: record.excludedModes ?? [],
+    userIds: record.userIds ?? [],
+    excludedUserIds: record.excludedUserIds ?? [],
+    providers: record.providers ?? [],
+    excludedProviders: record.excludedProviders ?? [],
+    projects: record.projects ?? [],
+    excludedProjects: record.excludedProjects ?? [],
+  };
+}
+
+function parseFiltersJson(candidate: string): UsageFilters | null {
+  try {
+    const result = EncodedUsageFiltersSchema.safeParse(JSON.parse(candidate));
+    return result.success ? filtersFromRecord(result.data) : clearUsageFilters();
+  } catch {
+    return null;
+  }
+}
+
+function parseFilters(value: string | undefined): UsageFilters {
+  if (value === undefined) {
+    return clearUsageFilters();
+  }
+  const direct = parseFiltersJson(value);
+  if (direct !== null) {
+    return direct;
+  }
+  try {
+    return parseFiltersJson(decodeURIComponent(value)) ?? clearUsageFilters();
+  } catch {
+    return clearUsageFilters();
+  }
+}
+
+/** The query string that carries the usage screen's range and filters to the table. */
+export function serializeUsageBreakdownQuery(params: UsageBreakdownParams): string {
+  const parts = [
+    `range=${encodeURIComponent(params.range)}`,
+    `dimension=${encodeURIComponent(params.dimension)}`,
+  ];
+  const filterInput = toUsageAnalyticsFilterInput(params.filters);
+  if (Object.keys(filterInput).length > 0) {
+    parts.push(`filters=${encodeURIComponent(JSON.stringify(filterInput))}`);
+  }
+  return parts.join('&');
+}
+
+type UsageBreakdownQueryInput = Readonly<{
+  range?: string | string[];
+  dimension?: string | string[];
+  filters?: string | string[];
+}>;
+
+/** Reads the breakdown route's query parameters, falling back to the defaults. */
+export function parseUsageBreakdownQuery(input: UsageBreakdownQueryInput): UsageBreakdownParams {
+  return {
+    range: parseRange(firstQueryValue(input.range)),
+    dimension: parseDimension(firstQueryValue(input.dimension)),
+    filters: parseFilters(firstQueryValue(input.filters)),
+  };
+}
+
+/** The route href for one scope's detailed breakdown screen. */
+export function buildUsageBreakdownHref(scope: UsageScope, params: UsageBreakdownParams): Href {
+  const path =
+    scope.kind === 'personal' ? PERSONAL_USAGE_BREAKDOWN_PATH : ORGANIZATION_USAGE_BREAKDOWN_PATH;
+  const query = serializeUsageBreakdownQuery(params);
+  const org =
+    scope.kind === 'organization' ? `&org=${encodeURIComponent(scope.organizationId)}` : '';
+  return `${path}?${query}${org}` as Href;
+}
+
+/** Clears a dimension sort once grouping switches to none. */
+export function normalizeUsageTableSort(
+  sort: UsageTableSort,
+  dimension: UsageBreakdownDimension
+): UsageTableSort {
+  if (dimension === 'none' && sort.key === 'dimension') {
+    return DEFAULT_USAGE_TABLE_SORT;
+  }
+  return sort;
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
+}
+
+function dimensionValue(row: UsageTableRow, dimension: UsageDimension): string {
+  return row.dimensions[dimension] ?? '';
+}
+
+type FormatDimensionValueOptions = Readonly<{
+  locale: string;
+  userLabels?: ReadonlyMap<string, string>;
+}>;
+
+const DEFAULT_FORMAT_OPTIONS: FormatDimensionValueOptions = { locale: 'en' };
+
+function dimensionLabel(
+  row: UsageTableRow,
+  dimension: UsageDimension,
+  options: FormatDimensionValueOptions
+): string {
+  return formatUsageTableDimensionValue(dimension, dimensionValue(row, dimension), options);
+}
+
+type SortEntry = Readonly<{
+  row: UsageTableRow;
+  label: string | null;
+}>;
+
+type ComparePrimaryContext = Readonly<{
+  key: UsageTableSortKey;
+  labelCollator: Intl.Collator | null;
+}>;
+
+function comparePrimary(
+  left: SortEntry,
+  right: SortEntry,
+  { key, labelCollator }: ComparePrimaryContext
+): number {
+  switch (key) {
+    case 'datetime': {
+      return compareText(left.row.datetime, right.row.datetime);
+    }
+    case 'dimension': {
+      if (labelCollator === null) {
+        return 0;
+      }
+      return labelCollator.compare(left.label ?? '', right.label ?? '');
+    }
+    case 'cost': {
+      return left.row.costMicrodollars - right.row.costMicrodollars;
+    }
+    case 'requests': {
+      return left.row.requestCount - right.row.requestCount;
+    }
+    case 'inputTokens': {
+      return left.row.inputTokens - right.row.inputTokens;
+    }
+    case 'outputTokens': {
+      return left.row.outputTokens - right.row.outputTokens;
+    }
+    default: {
+      return 0;
+    }
+  }
+}
+
+function dimensionSignature(row: UsageTableRow): string {
+  return Object.keys(row.dimensions)
+    .sort()
+    .map(key => `${key}:${row.dimensions[key] ?? ''}`)
+    .join('|');
+}
+
+function compareTieBreak(left: UsageTableRow, right: UsageTableRow): number {
+  return (
+    compareText(left.datetime, right.datetime) ||
+    left.costMicrodollars - right.costMicrodollars ||
+    left.requestCount - right.requestCount ||
+    left.inputTokens - right.inputTokens ||
+    left.outputTokens - right.outputTokens ||
+    compareText(dimensionSignature(left), dimensionSignature(right))
+  );
+}
+
+/**
+ * Returns a new array sorted by the selected column. Ties keep a fixed
+ * chronological, cost and dimension order so every platform renders the same
+ * rows for the same answer.
+ */
+// eslint-disable-next-line max-params -- the sort, grouping dimension and label formatting are independent inputs
+export function sortUsageTableRows(
+  rows: readonly UsageTableRow[],
+  sort: UsageTableSort,
+  dimension: UsageBreakdownDimension,
+  formatOptions: FormatDimensionValueOptions = DEFAULT_FORMAT_OPTIONS
+): UsageTableRow[] {
+  const active = normalizeUsageTableSort(sort, dimension);
+  const direction = active.direction === 'asc' ? 1 : -1;
+  const dimensionColumn = active.key === 'dimension' && dimension !== 'none' ? dimension : null;
+  const labelCollator =
+    dimensionColumn === null ? null : collator(formatOptions.locale, { sensitivity: 'base' });
+  const entries: SortEntry[] = rows.map(row => ({
+    row,
+    label: dimensionColumn === null ? null : dimensionLabel(row, dimensionColumn, formatOptions),
+  }));
+  return entries
+    .sort((left, right) => {
+      const primary = comparePrimary(left, right, {
+        key: active.key,
+        labelCollator,
+      });
+      if (primary !== 0) {
+        return primary * direction;
+      }
+      return compareTieBreak(left.row, right.row);
+    })
+    .map(entry => entry.row);
+}
+
+/** The localized cell text for one row dimension value. */
+export function formatUsageTableDimensionValue(
+  dimension: UsageDimension,
+  value: string,
+  { locale, userLabels }: FormatDimensionValueOptions
+): string {
+  if (value === '') {
+    return '';
+  }
+  if (dimension === 'feature' || dimension === 'mode') {
+    return humanizeDimension(value, locale);
+  }
+  if (dimension === 'user') {
+    return userLabels?.get(value) ?? value;
+  }
+  return value;
+}

@@ -32,6 +32,11 @@ import {
   byteaParameter,
   type BrowserSessionProjection,
 } from './session-queries';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
 /** The current handle's sign-in facts of a stored browser session, built once for the isolate. */
@@ -181,7 +186,8 @@ export async function exchangeWebCode(
   tx: UtsDb,
   input: WebCodeInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<WebCodeResult> {
   const codeHash = byteaParameter(input.codeHash);
   const handleHash = byteaParameter(input.handleHash);
@@ -349,14 +355,29 @@ export async function exchangeWebCode(
     return { outcome: 'invalid_grant' };
   }
   // The session's original WorkOS connection must still be live, whatever the code's
-  // organization policy: a disabled or rotated connection ends admissions from it.
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: session.ssoConnectionId,
-      organization: session.ssoOrganizationId,
-    })
-  )
+  // organization policy: a disabled or rotated connection ends admissions from it. For a
+  // personal web code (`orgId === null`), also check primary-email domain SSO honoring mode.
+  const proof = {
+    connection: session.ssoConnectionId,
+    organization: session.ssoOrganizationId,
+  };
+  if (code.orgId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    if (
+      !personalGrantSsoAllows(effectivePersonal, proof, {
+        flow: 'web_authorization_code',
+        clientKind: 'first_party',
+        grantId: session.id,
+      })
+    ) {
+      return { outcome: 'invalid_grant' };
+    }
+  } else if (!originalConnectionLive(sessionSso, proof)) {
     return { outcome: 'invalid_grant' };
+  }
   if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority))) {
     return { outcome: 'invalid_scope' };
   }

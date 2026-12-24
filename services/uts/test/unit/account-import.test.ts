@@ -758,7 +758,7 @@ describe('account import consolidated pre-write queries', () => {
         verified_identities: [
           {
             provider: 'email',
-            provider_subject: 'email-subject',
+            provider_subject: EMAIL,
             verified_email: EMAIL,
             workos_connection_id: null,
             linked_at: '2026-01-01T00:00:00Z',
@@ -766,6 +766,38 @@ describe('account import consolidated pre-write queries', () => {
         ],
       }),
       { outcome: 'refused', error: 'credential_recovery_required' },
+    ],
+    [
+      'imported email identity whose provider_subject does not match primary_email',
+      {},
+      request({
+        verified_identities: [
+          {
+            provider: 'email',
+            provider_subject: 'victim@example.test',
+            verified_email: EMAIL,
+            workos_connection_id: null,
+            linked_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+      { outcome: 'refused', error: 'unverified_primary_email' },
+    ],
+    [
+      'imported email identity whose verified_email does not match primary_email',
+      {},
+      request({
+        verified_identities: [
+          {
+            provider: 'email',
+            provider_subject: EMAIL,
+            verified_email: 'other@example.test',
+            workos_connection_id: null,
+            linked_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+      { outcome: 'refused', error: 'unverified_primary_email' },
     ],
     [
       'own pending move without replacement credentials',

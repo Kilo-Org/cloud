@@ -10,9 +10,11 @@ import {
   ClearCredentialRecoveryAnswerSchema,
   DeviceListSchema,
   DeviceRevokeSchema,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   RevokeKidAnswerSchema,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -23,6 +25,7 @@ import {
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   UTS_WORKFLOW_GRANTS_PATH,
+  audienceOfScope,
   resourceOriginOf,
   type UtsScopeEntry,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -2285,12 +2288,17 @@ describe('the credential-recovery clear scope, which only the per-session mint i
   });
 
   it('is still minted by the browser-session token call for its staff session', async () => {
+    const recoveryClear = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
     const sessions = fakeSessions({
       mint: async () => ({
         outcome: 'issued',
         ...minted([UTS_RECOVERY_CLEAR_SCOPE]),
         sessionId: SESSION_ID,
         sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: { action: 'recovery_clear', ...recoveryClear },
       }),
     });
     const response = await call(
@@ -2299,6 +2307,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
         session_handle: randomCredential(),
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         resource: ISSUER,
+        [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(recoveryClear),
       }),
       webDeps(sessions)
     );
@@ -2306,6 +2315,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
     expect(sessions.calls[0].input).toMatchObject({
       scope: UTS_RECOVERY_CLEAR_SCOPE,
       stepUp: false,
+      recoveryClear,
       staff: { accountIds: expect.any(Set) },
     });
   });
@@ -2819,13 +2829,11 @@ describe('recovery-clear staff mint', () => {
     }
   });
 
-  it('keeps dual-accepting an unbound uts:recovery.clear mint when recovery_clear is omitted', async () => {
+  it('rejects missing recovery_clear on uts:recovery.clear with invalid_request', async () => {
     const { response, calls } = await mintRecoveryClear({});
-    expect(response.status).toBe(200);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.input).not.toHaveProperty('recoveryClear');
-    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
-    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
   });
 
   it.each([
@@ -2885,6 +2893,139 @@ describe('recovery-clear staff mint', () => {
         subject: targetSubject,
         operation_id: operationId,
       }),
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('read-proxy staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const target = {
+    service: 'r2' as const,
+    ttl_days: 7 as const,
+    params_hash: 'a'.repeat(64),
+  };
+
+  async function mintReadProxy(
+    fields: Record<string, string | string[]>,
+    scope: string = INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE
+  ) {
+    const resource = resourceOriginOf(config.environment, audienceOfScope(scope));
+    if (!resource) throw new Error(`test environment needs a resource for ${scope}`);
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth', 'passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE &&
+        input.readProxyMint !== undefined
+          ? {
+              decisionBinding: {
+                action: 'read_proxy_mint' as const,
+                service: input.readProxyMint.service,
+                ttl_days: input.readProxyMint.ttl_days,
+                params_hash: input.readProxyMint.params_hash,
+              },
+            }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a parameter-bound read_proxy_mint decision_binding JWT when read_proxy_mint is provided', async () => {
+    const { response, calls } = await mintReadProxy({
+      [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      readProxyMint: target,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      aud: 'internal-read-proxy',
+      decision_binding: {
+        action: 'read_proxy_mint',
+        ...target,
+      },
+    });
+  });
+
+  it('keeps dual-accepting an unbound internal-read-proxy:staff.manage mint when read_proxy_mint is omitted', async () => {
+    const { response, calls } = await mintReadProxy({});
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty('readProxyMint');
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+  });
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['unknown service', JSON.stringify({ ...target, service: 'unknown' })],
+    ['invalid ttl_days', JSON.stringify({ ...target, ttl_days: 14 })],
+    ['uppercase params_hash', JSON.stringify({ ...target, params_hash: 'A'.repeat(64) })],
+    ['short params_hash', JSON.stringify({ ...target, params_hash: 'a'.repeat(63) })],
+    ['extra property', JSON.stringify({ ...target, extra: true })],
+    [
+      'repeated read_proxy_mint',
+      [JSON.stringify(target), JSON.stringify({ ...target, service: 'db' })],
+    ],
+  ] as const)(
+    'rejects invalid read_proxy_mint (%s) with invalid_request',
+    async (_label, value) => {
+      const { response, calls } = await mintReadProxy({
+        [UTS_BROWSER_READ_PROXY_MINT_PARAM]: typeof value === 'string' ? value : [...value],
+      });
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it.each([
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
+    'rejects read_proxy_mint on non-read-proxy scope %s with invalid_request',
+    async (scope, extraParams) => {
+      const { response, calls } = await mintReadProxy(
+        { ...extraParams, [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target) },
+        scope
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'read_proxy_mint names no other scope',
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on internal-read-proxy:staff.manage', async () => {
+    const { response, calls } = await mintReadProxy({
+      [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target),
+      decision_binding: JSON.stringify({ action: 'read_proxy_mint', ...target }),
     });
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_request');

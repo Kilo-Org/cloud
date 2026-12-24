@@ -471,6 +471,7 @@ describe('workspace lease stops', () => {
       stop,
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
       provider: { adapter: () => adapter, leaseMs: () => 60_000 },
+      processes: { settleProcesses: vi.fn() },
     };
     const platform = {
       sandboxId: 'sbx-test',
@@ -907,7 +908,10 @@ describe('workspace lease stops', () => {
         credentials: { nextRenewalAt: () => null, readyRetryAt: () => null },
         artifacts: { earliestOrphanAt: () => null },
         workspaceScm: { renewalAt: () => null },
-        processes: { nextWorkspaceProcessSignalAt: () => null },
+        processes: {
+          nextWorkspaceProcessSignalAt: () => null,
+          settleProcesses: vi.fn(),
+        },
         routes: { context: () => ({}) },
       };
       const platform = {

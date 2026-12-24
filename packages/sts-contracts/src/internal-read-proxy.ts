@@ -13,6 +13,8 @@ import {
   internalReadProxyR2GrantSpecsJsonBytes,
   requireInternalReadProxyR2BucketBinding,
   requireInternalReadProxyR2TokenBinding,
+  type InternalReadProxyR2Bucket,
+  type InternalReadProxyR2Grant,
 } from './internal-read-proxy-r2-buckets';
 
 /**
@@ -184,6 +186,83 @@ export const InternalReadProxyMintRequestSchema = z
   })
   .superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
+
+/** Lowercase-hex SHA-256 digest of the canonical read-proxy mint scope parameters. */
+export const InternalReadProxyMintParamsHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** Browser-mint target binding one `internal-read-proxy:staff.manage` mint to exact parameters. */
+export const InternalReadProxyMintBindingTargetSchema = z.strictObject({
+  service: InternalReadProxyKnownServiceSchema,
+  ttl_days: InternalReadProxyTtlDaysSchema,
+  params_hash: InternalReadProxyMintParamsHashSchema,
+});
+export type InternalReadProxyMintBindingTarget = z.infer<
+  typeof InternalReadProxyMintBindingTargetSchema
+>;
+
+/** Signed `decision_binding` claim for an `internal-read-proxy:staff.manage` mint token. */
+export const InternalReadProxyMintDecisionBindingSchema = z.strictObject({
+  action: z.literal('read_proxy_mint'),
+  service: InternalReadProxyKnownServiceSchema,
+  ttl_days: InternalReadProxyTtlDaysSchema,
+  params_hash: InternalReadProxyMintParamsHashSchema,
+});
+export type InternalReadProxyMintDecisionBinding = z.infer<
+  typeof InternalReadProxyMintDecisionBindingSchema
+>;
+
+export type InternalReadProxyMintBindingInput = {
+  service: InternalReadProxyKnownService;
+  ttlDays?: InternalReadProxyTtlDays | undefined;
+  allowedBuckets?: readonly InternalReadProxyR2Bucket[] | undefined;
+  allowedGrants?: readonly InternalReadProxyR2Grant[] | undefined;
+};
+
+const MINT_BINDING_ENCODER = new TextEncoder();
+
+/**
+ * Canonical SHA-256 lowercase-hex digest of the privilege-bearing parameters of one
+ * internal-read-proxy mint request (`service`, `ttlDays`, `allowedBuckets`, `allowedGrants`).
+ * Both Web (when requesting a bound staff token from UTS) and `internal-read-proxy` (when
+ * verifying the token against the parsed mint body) compute this digest so the JWT claim stays
+ * O(1) even for max-size R2 grant sets while binding every bucket and prefix exactly.
+ */
+export async function hashInternalReadProxyMintParams(
+  input: InternalReadProxyMintBindingInput
+): Promise<string> {
+  const canonical = JSON.stringify({
+    v: 1,
+    service: input.service,
+    ttlDays: input.ttlDays ?? INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
+    allowedBuckets:
+      input.allowedBuckets === undefined ? null : [...new Set(input.allowedBuckets)].sort(),
+    allowedGrants:
+      input.allowedGrants === undefined
+        ? null
+        : input.allowedGrants
+            .map(grant => ({
+              bucket: grant.bucket,
+              prefixes: [...new Set(grant.prefixes)].sort(),
+            }))
+            .sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0)),
+  });
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', MINT_BINDING_ENCODER.encode(canonical))
+  );
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Builds the exact `read_proxy_mint` binding target sent to UTS when minting a staff token. */
+export async function internalReadProxyMintBindingTarget(
+  input: InternalReadProxyMintBindingInput
+): Promise<InternalReadProxyMintBindingTarget> {
+  const ttl_days = input.ttlDays ?? INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
+  return {
+    service: input.service,
+    ttl_days,
+    params_hash: await hashInternalReadProxyMintParams({ ...input, ttlDays: ttl_days }),
+  };
+}
 
 /** Omitting `service` lists the caller's tokens across every known service. */
 export const INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY = 200;

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funkció"
       }
+    },
+    "breakdown": {
+      "title": "Részletes bontás",
+      "entrySubtitle": "Rendezhető használati táblázat CSV-exporttal",
+      "groupBy": "Csoportosítás",
+      "groupByNone": "Nincs csoportosítás",
+      "tableTitle": "Használati sorok",
+      "exportSuccess": "CSV exportálva",
+      "exportFailed": "Nem sikerült exportálni a CSV-t. Próbáld újra.",
+      "exportUnavailable": "A megosztás nem érhető el ezen az eszközön.",
+      "exportA11y": "Használati táblázat exportálása CSV-ként",
+      "sortBy": "Rendezés: {{column}}",
+      "sortAscending": "Rendezés: {{column}}, növekvő",
+      "sortDescending": "Rendezés: {{column}}, csökkenő",
+      "columnDate": "Dátum",
+      "columnHour": "Óra",
+      "columnWeek": "Hét",
+      "columnMonth": "Hónap",
+      "csvCost": "Költség (USD)",
+      "rowSummary": "{{requests}} kérés · {{tokens}}",
+      "emptyTitle": "Nincs használati adat"
     }
   },
   "integrations": {

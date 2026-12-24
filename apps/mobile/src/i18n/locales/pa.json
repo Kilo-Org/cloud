@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ਵਿਸ਼ੇਸ਼ਤਾ"
       }
+    },
+    "breakdown": {
+      "title": "ਵਿਸਤ੍ਰਿਤ ਵੇਰਵਾ",
+      "entrySubtitle": "CSV ਐਕਸਪੋਰਟ ਵਾਲੀ ਤਰਤੀਬ ਦੇਣ ਯੋਗ ਵਰਤੋਂ ਸਾਰਣੀ",
+      "groupBy": "ਇਸ ਅਨੁਸਾਰ ਸਮੂਹ ਕਰੋ",
+      "groupByNone": "ਕੋਈ ਸਮੂਹ ਨਹੀਂ",
+      "tableTitle": "ਵਰਤੋਂ ਕਤਾਰਾਂ",
+      "exportSuccess": "CSV ਐਕਸਪੋਰਟ ਹੋ ਗਿਆ",
+      "exportFailed": "CSV ਐਕਸਪੋਰਟ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+      "exportUnavailable": "ਇਸ ਡਿਵਾਈਸ 'ਤੇ ਸਾਂਝਾ ਕਰਨਾ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "exportA11y": "ਵਰਤੋਂ ਸਾਰਣੀ ਨੂੰ CSV ਵਜੋਂ ਐਕਸਪੋਰਟ ਕਰੋ",
+      "sortBy": "{{column}} ਅਨੁਸਾਰ ਤਰਤੀਬ ਦਿਓ",
+      "sortAscending": "{{column}} ਅਨੁਸਾਰ ਵਧਦੇ ਕ੍ਰਮ ਵਿੱਚ ਤਰਤੀਬ ਦਿਓ",
+      "sortDescending": "{{column}} ਅਨੁਸਾਰ ਘਟਦੇ ਕ੍ਰਮ ਵਿੱਚ ਤਰਤੀਬ ਦਿਓ",
+      "columnDate": "ਤਾਰੀਖ",
+      "columnHour": "ਘੰਟਾ",
+      "columnWeek": "ਹਫ਼ਤਾ",
+      "columnMonth": "ਮਹੀਨਾ",
+      "csvCost": "ਖਰਚਾ (USD)",
+      "rowSummary": "{{requests}} ਬੇਨਤੀਆਂ · {{tokens}}",
+      "emptyTitle": "ਕੋਈ ਵਰਤੋਂ ਡਾਟਾ ਨਹੀਂ"
     }
   },
   "integrations": {

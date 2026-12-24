@@ -114,10 +114,11 @@ export function recordFailure(
   }
 
   const carried = existing !== null && existing.eventId === event.id ? existing : null;
+  const sameClass = carried !== null && carried.lastClass === outcome.class;
   const row = {
     event_id: event.id,
     event_type: event.event,
-    attempts: (carried?.attempts ?? 0) + 1,
+    attempts: (sameClass ? carried.attempts : 0) + 1,
     last_class: outcome.class,
     last_status: outcome.status,
     last_error: outcome.reason ?? '',

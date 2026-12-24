@@ -488,6 +488,7 @@ describe('getSummary measures', () => {
       generationTimeCount: 3,
       totalTokens: 1665,
       distinctUsers: 1,
+      distinctBots: 0,
       errorRate: 1 / 9,
       avgLatencyMs: 100,
       avgGenerationTimeMs: 1000,
@@ -1088,7 +1089,20 @@ describe('scopes', () => {
     await orgUsage(productBot, orgA, 512);
 
     const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
-    await expect(summaryRequests(scope)).resolves.toBe(2 + 8 + 256 + 512);
+    await expect(callerFor().getSummary({ ...baseInput, ...scope })).resolves.toMatchObject({
+      requestCount: 2 + 8 + 256 + 512,
+      distinctUsers: 4,
+      distinctBots: 2,
+    });
+    await expect(
+      callerFor().getSummary({ ...baseInput, ...scope, accountType: 'people' })
+    ).resolves.toMatchObject({ distinctUsers: 2, distinctBots: 0 });
+    await expect(
+      callerFor().getScopeOrganizations({ organizationId: orgA.id })
+    ).resolves.toMatchObject({ hasBots: true });
+    await expect(
+      callerFor().getScopeOrganizations({ organizationId: orgB.id })
+    ).resolves.toMatchObject({ hasBots: false });
     await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(2 + 8);
     await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(256 + 512);
     await expect(breakdownOf('user', { ...scope, accountType: 'bots' })).resolves.toEqual({
@@ -1098,6 +1112,42 @@ describe('scopes', () => {
     await expect(
       summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'people' })
     ).resolves.toBe(2 + 4 + 8);
+  });
+
+  test('hasBots covers child organizations only for a caller who may read them', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: orgA.id })
+      .where(eq(organizations.id, orgB.id));
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgB.id, kilo_user_id: bot.id, role: 'member' });
+
+    const input = { organizationId: orgA.id };
+    await expect(callerFor().getScopeOrganizations(input)).resolves.toMatchObject({
+      hasBots: true,
+    });
+    await expect(
+      createCaller({ user, signedOrganizationId: orgA.id }).getScopeOrganizations(input)
+    ).resolves.toMatchObject({ hasBots: false });
+  });
+
+  test('a bot reading its own usage is not counted in distinctBots', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: bot.id, role: 'member' });
+    await orgUsage(bot, orgA, 256);
+
+    await expect(
+      callerFor(bot).getSummary({
+        ...baseInput,
+        organizationId: orgA.id,
+        viewAs: 'self',
+        accountType: 'bots',
+      })
+    ).resolves.toMatchObject({ requestCount: 256, distinctUsers: 1, distinctBots: 0 });
   });
 
   test('account type counts removed bots and service accounts as bots', async () => {

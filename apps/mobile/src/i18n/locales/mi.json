@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Āhuatanga"
       }
+    },
+    "breakdown": {
+      "title": "Wehenga taipitopito",
+      "entrySubtitle": "Ripanga whakamahinga ka taea te whakaraupapa, me te kaweake CSV",
+      "groupBy": "Whakarōpū mā",
+      "groupByNone": "Kāore he whakarōpūtanga",
+      "tableTitle": "Ngā rārangi whakamahinga",
+      "exportSuccess": "Kua kaweake te CSV",
+      "exportFailed": "Kāore i taea te kaweake CSV. Whakamātauria anō.",
+      "exportUnavailable": "Kāore e wātea ana te tiritiri i tēnei pūrere.",
+      "exportA11y": "Kaweake i te ripanga whakamahinga hei CSV",
+      "sortBy": "Whakaraupapa mā {{column}}",
+      "sortAscending": "Whakaraupapa mā {{column}}, piki",
+      "sortDescending": "Whakaraupapa mā {{column}}, heke",
+      "columnDate": "Rā",
+      "columnHour": "Hāora",
+      "columnWeek": "Wiki",
+      "columnMonth": "Marama",
+      "csvCost": "Utu (USD)",
+      "rowSummary": "{{requests}} tono · {{tokens}}",
+      "emptyTitle": "Kāore he raraunga whakamahinga"
     }
   },
   "integrations": {

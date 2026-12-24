@@ -29,8 +29,8 @@ import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { Fragment, type ReactNode } from 'react';
-import { ProviderCountry, sortedCountries } from './ProviderCountry';
+import type { ReactNode } from 'react';
+import { ProviderCountry } from './ProviderCountry';
 import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 
@@ -118,20 +118,6 @@ export function ProviderDetailsDialog({
                   Headquarters:{' '}
                   <span className="text-foreground">
                     <ProviderCountry code={infoProvider.headquarters} />
-                  </span>
-                </div>
-              ) : null}
-
-              {infoProvider.datacenters && infoProvider.datacenters.length > 0 ? (
-                <div className="text-muted-foreground text-xs">
-                  Datacenters:{' '}
-                  <span className="text-foreground">
-                    {sortedCountries(infoProvider.datacenters).map((code, index) => (
-                      <Fragment key={code}>
-                        {index > 0 && ', '}
-                        <ProviderCountry code={code} />
-                      </Fragment>
-                    ))}
                   </span>
                 </div>
               ) : null}

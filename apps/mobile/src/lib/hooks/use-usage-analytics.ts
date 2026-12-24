@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
@@ -6,6 +7,7 @@ import {
   type UsageDimension,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
+import { USAGE_TABLE_ROW_LIMIT } from '@/components/usage/usage-table';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
@@ -18,6 +20,10 @@ import {
   usageRangeWindow,
   type UsageWindow,
 } from './usage-window';
+
+/** The table rows the detailed breakdown reads for one scope and window. */
+export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
+export type UsageTableRow = UsageTable['rows'][number];
 
 /** The three metrics the screen charts; the summary covers the rest. */
 export type UsageMetric = 'cost' | 'requests' | 'tokens';
@@ -34,6 +40,19 @@ export type UsageScope =
   | { kind: 'personal' }
   | { kind: 'organization'; organizationId: string; orgWide: boolean };
 
+function usageTableGrouping(
+  groupBy: UsageDimension | 'none' | readonly UsageDimension[]
+): UsageDimension | null {
+  if (Array.isArray(groupBy)) {
+    return groupBy[0] ?? null;
+  }
+  if (groupBy === 'none') {
+    return null;
+  }
+  // SAFETY: the array and none branches above leave only one UsageDimension.
+  return groupBy as UsageDimension;
+}
+
 function scopeFilters(scope: UsageScope, window: UsageWindow) {
   // The screen flags missing history itself (`historyPartial`).
   const base = { ...window, granularity: 'day' as const, allowPartialHistory: true };
@@ -45,6 +64,17 @@ function scopeFilters(scope: UsageScope, window: UsageWindow) {
     organizationId: scope.organizationId,
     viewAs: scope.orgWide ? ('org-wide' as const) : ('self' as const),
   };
+}
+
+function coverageHistoryPartial(
+  window: UsageWindow,
+  coverage: { startDate: string | null; historyIncomplete: boolean } | undefined
+): boolean {
+  return (
+    coverage !== undefined &&
+    coverage.historyIncomplete &&
+    (coverage.startDate === null || window.startDate < coverage.startDate)
+  );
 }
 
 /**
@@ -175,10 +205,7 @@ export function useUsageAnalytics(
   const coverageStart = coverage.data?.startDate ?? null;
   const coveredWindow =
     coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
-  const historyPartial =
-    coverage.data !== undefined &&
-    coverage.data.historyIncomplete &&
-    (coverageStart === null || window.startDate < coverageStart);
+  const historyPartial = coverageHistoryPartial(window, coverage.data);
 
   return {
     summary: summary.data,
@@ -199,6 +226,64 @@ export function useUsageAnalytics(
       for (const query of queries) {
         void query.refetch();
       }
+    },
+  };
+}
+
+/**
+ * The detailed breakdown table for one scope and window. Personal reads the
+ * caller's own usage; an organization scope sends its organization and the
+ * role's viewAs, and the active dimension filters ride the same request.
+ */
+// eslint-disable-next-line max-params -- the scope, range, grouping and optional active filters are independent query inputs
+export function useUsageTable(
+  scope: UsageScope,
+  range: UsageRange,
+  groupBy: UsageDimension | 'none' | readonly UsageDimension[],
+  activeFilters?: UsageFilters
+) {
+  const trpc = useTRPC();
+  const now = useUsageNow();
+  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
+  const filterInput = useMemo(
+    () => (activeFilters === undefined ? {} : toUsageAnalyticsFilterInput(activeFilters)),
+    [activeFilters]
+  );
+  const filters = useMemo(
+    () => ({ ...scopeFilters(scope, window), ...filterInput }),
+    [scope, window, filterInput]
+  );
+  const dimension = usageTableGrouping(groupBy);
+  const grouping = useMemo(() => (dimension === null ? [] : [dimension]), [dimension]);
+  const query = useQuery({
+    ...trpc.usageAnalytics.getTable.queryOptions({
+      ...filters,
+      groupBy: grouping,
+      limit: USAGE_TABLE_ROW_LIMIT,
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+  });
+  const coverage = useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
+    ),
+    ...SETTLE_WHILE_OFFLINE,
+    staleTime: COVERAGE_STALE_MS,
+  });
+  const coverageStart = coverage.data?.startDate ?? null;
+  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  const rows = query.data?.rows;
+  return {
+    data: query.data,
+    rows,
+    error: query.error,
+    isFetching: query.isFetching || coverage.isFetching,
+    coverageStart,
+    historyPartial,
+    truncated: rows !== undefined && rows.length >= USAGE_TABLE_ROW_LIMIT,
+    refetch: () => {
+      void query.refetch();
+      void coverage.refetch();
     },
   };
 }

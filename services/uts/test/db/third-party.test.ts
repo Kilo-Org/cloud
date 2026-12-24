@@ -1804,18 +1804,35 @@ describe('consent', () => {
     );
     expect(stored.rows).toEqual([{ requires_review: true }]);
 
-    // A plain consent the user gives for the same set stays reusable as before.
-    const otherClient = await client();
-    const plain = await thirdParty.grantConsent({ ...input, clientId: otherClient });
-    if (plain.outcome !== 'granted') throw new Error(`expected granted, got ${plain.outcome}`);
+    // A stale session cannot silently reuse the requires_review row for a plain approval on the same client.
+    const staleSession = await browserSession(accountId, 20);
+    expect(await thirdParty.grantConsent({ ...input, sessionTokenHash: staleSession })).toEqual({
+      outcome: 'gate_required',
+    });
+
+    // A fresh plain approval on the same client/scope inserts a reusable consent alongside the
+    // requires_review row without tripping third_party_consents_active_key.
+    const sameClientPlain = await thirdParty.grantConsent(input);
+    if (sameClientPlain.outcome !== 'granted')
+      throw new Error(`expected granted, got ${sameClientPlain.outcome}`);
+    expect(sameClientPlain.consentId).not.toBe(detailed.consentId);
+    expect(await find()).toBe(sameClientPlain.consentId);
+
+    // A subsequent requiresReview approval on the same client still requires Tier B and inserts a
+    // distinct append-only row while keeping the standing plain consent reusable.
     expect(
-      await thirdParty.findConsent({
-        accountId,
-        clientId: otherClient,
-        orgId: null,
-        scopes: [SCOPE],
+      await thirdParty.grantConsent({
+        ...input,
+        sessionTokenHash: staleSession,
+        requiresReview: true,
       })
-    ).toBe(plain.consentId);
+    ).toEqual({ outcome: 'gate_required' });
+    const detailedAgain = await thirdParty.grantConsent({ ...input, requiresReview: true });
+    if (detailedAgain.outcome !== 'granted')
+      throw new Error(`expected granted, got ${detailedAgain.outcome}`);
+    expect(detailedAgain.consentId).not.toBe(sameClientPlain.consentId);
+    expect(detailedAgain.consentId).not.toBe(detailed.consentId);
+    expect(await find()).toBe(sameClientPlain.consentId);
   });
 
   it('accepts only a canonical resource set and keeps one active consent per set', async () => {

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Функция"
       }
+    },
+    "breakdown": {
+      "title": "Подробна разбивка",
+      "entrySubtitle": "Таблица на потреблението със сортиране и CSV експорт",
+      "groupBy": "Групиране по",
+      "groupByNone": "Без групиране",
+      "tableTitle": "Редове на потреблението",
+      "exportSuccess": "CSV файлът е експортиран",
+      "exportFailed": "CSV файлът не можа да се експортира. Опитайте отново.",
+      "exportUnavailable": "Споделянето не е налично на това устройство.",
+      "exportA11y": "Експортиране на таблицата на потреблението като CSV",
+      "sortBy": "Сортиране по {{column}}",
+      "sortAscending": "Сортиране по {{column}}, възходящо",
+      "sortDescending": "Сортиране по {{column}}, низходящо",
+      "columnDate": "Дата",
+      "columnHour": "Час",
+      "columnWeek": "Седмица",
+      "columnMonth": "Месец",
+      "csvCost": "Разход (USD)",
+      "rowSummary": "{{requests}} заявки · {{tokens}}",
+      "emptyTitle": "Няма данни за потреблението"
     }
   },
   "integrations": {

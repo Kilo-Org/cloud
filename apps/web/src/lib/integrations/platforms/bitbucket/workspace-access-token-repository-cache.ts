@@ -11,6 +11,8 @@ import {
   getMissingBitbucketWorkspaceAccessTokenScopes,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
+  hasUniqueBitbucketRepositoryIdentities,
+  toCachedBitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
   organization_memberships,
@@ -206,19 +208,6 @@ async function loadIntegration(
 }
 
 type LoadedIntegration = NonNullable<Awaited<ReturnType<typeof loadIntegration>>>;
-
-function repositoriesHaveUniqueIdentity(
-  repositories: Array<{ id: string; fullName: string }>
-): boolean {
-  const ids = new Set<string>();
-  const fullNames = new Set<string>();
-  for (const repository of repositories) {
-    if (ids.has(repository.id) || fullNames.has(repository.fullName)) return false;
-    ids.add(repository.id);
-    fullNames.add(repository.fullName);
-  }
-  return true;
-}
 
 async function loadCachedParsedRepositories(
   row: LoadedIntegration,
@@ -783,18 +772,12 @@ async function refreshRepositories({
         repository.workspaceUuid !== workspaceIdentity.uuid ||
         !belongsToWorkspace(repository.fullName, workspaceIdentity.slug)
     ) ||
-    !repositoriesHaveUniqueIdentity(providerResult.repositories)
+    !hasUniqueBitbucketRepositoryIdentities(providerResult.repositories)
   ) {
     return { status: 'invalid_request' };
   }
 
-  const repositories = providerResult.repositories.map(repository => ({
-    id: repository.id,
-    name: repository.name,
-    full_name: repository.fullName,
-    private: repository.private,
-    default_branch: repository.defaultBranch,
-  }));
+  const repositories = providerResult.repositories.map(toCachedBitbucketRepository);
   const previousSyncedAtMs = integration.row.repositoriesSyncedAt
     ? new Date(integration.row.repositoriesSyncedAt).getTime()
     : 0;

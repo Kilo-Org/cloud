@@ -292,6 +292,10 @@ const createFakeCdp = (): FakeCdp => {
           return { result: { value: JSON.stringify({ hidden: [], values: [] }) } };
         }
 
+        if (expression.includes('activeElement')) {
+          return { result: { value: JSON.stringify(probe) } };
+        }
+
         // The script tools' page probe: this page holds no protected field.
         if (expression.includes('present')) {
           return { result: { value: JSON.stringify({ present: false }) } };
@@ -11981,5 +11985,52 @@ describe('a download the dialog answer starts', () => {
     // Nothing was refused, and the call did not sit on the 2 s a download gets: only the start grace passed.
     expect(downloads.cancelled).toStrictEqual([]);
     expect(performance.now() - startedAt).toBeLessThan(1500);
+  });
+
+  it('binds debugger interaction to preflight target and blocks if the node becomes sensitive before dispatch', async () => {
+    const { cdp, runtime } = await createHarness();
+    let queryCalls = 0;
+    let classifyCalls = 0;
+
+    cdp.setHandlers({
+      'DOM.querySelectorAll': () => {
+        queryCalls += 1;
+
+        return { nodeIds: [queryCalls === 1 ? 5 : 99] };
+      },
+      'Runtime.callFunctionOn': params => {
+        const declaration = params?.['functionDeclaration'];
+
+        if (typeof declaration === 'string' && declaration.includes("status: 'ready'")) {
+          return { result: { value: { status: 'ready' } } };
+        }
+
+        classifyCalls += 1;
+
+        // First call (preflight) sees a plain input; second call (pre-dispatch re-check) sees it mutated to password.
+        return {
+          result: {
+            value: JSON.stringify(
+              classifyCalls === 1
+                ? { fields: [], paymentFormSubmit: false }
+                : { fields: [{ kind: 'password' }], paymentFormSubmit: false }
+            ),
+          },
+        };
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#field', text: 'hunter2' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_type',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'result', result: { ok: false } });
+    // Target was resolved once during preflight and never re-queried for dispatch.
+    expect(queryCalls).toBe(1);
+    expect(cdp.commands()).not.toContain('Input.insertText');
   });
 });

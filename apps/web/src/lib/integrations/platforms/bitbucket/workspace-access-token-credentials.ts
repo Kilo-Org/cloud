@@ -19,6 +19,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   buildBitbucketWorkspaceAccessTokenAad,
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
+  toCachedBitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { platform_access_token_credentials, platform_integrations } from '@kilocode/db/schema';
 import {
@@ -241,13 +242,7 @@ async function encryptAccessToken(input: {
 }
 
 function cacheRepositories(repositories: BitbucketWorkspaceAccessTokenRepository[]) {
-  return repositories.map(repository => ({
-    id: repository.id,
-    name: repository.name,
-    full_name: repository.fullName,
-    private: repository.private,
-    default_branch: repository.defaultBranch,
-  }));
+  return repositories.map(toCachedBitbucketRepository);
 }
 
 function auditMessage(input: {

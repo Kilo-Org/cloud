@@ -5368,6 +5368,27 @@
       "dimensions": {
         "feature": "الميزة"
       }
+    },
+    "breakdown": {
+      "title": "التفصيل المفصل",
+      "entrySubtitle": "جدول استخدام قابل للفرز مع تصدير CSV",
+      "groupBy": "التجميع حسب",
+      "groupByNone": "بدون تجميع",
+      "tableTitle": "صفوف الاستخدام",
+      "exportSuccess": "تم تصدير CSV",
+      "exportFailed": "تعذر تصدير CSV. حاول مرة أخرى.",
+      "exportUnavailable": "المشاركة غير متاحة على هذا الجهاز.",
+      "exportA11y": "تصدير جدول الاستخدام بصيغة CSV",
+      "sortBy": "الفرز حسب {{column}}",
+      "sortAscending": "الفرز حسب {{column}}، تصاعدي",
+      "sortDescending": "الفرز حسب {{column}}، تنازلي",
+      "columnDate": "التاريخ",
+      "columnHour": "الساعة",
+      "columnWeek": "الأسبوع",
+      "columnMonth": "الشهر",
+      "csvCost": "التكلفة (USD)",
+      "rowSummary": "{{requests}} طلب · {{tokens}}",
+      "emptyTitle": "لا توجد بيانات استخدام"
     }
   },
   "integrations": {

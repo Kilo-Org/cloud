@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ഫീച്ചർ"
       }
+    },
+    "breakdown": {
+      "title": "വിശദമായ വിഭജനം",
+      "entrySubtitle": "CSV എക്സ്പോർട്ട് സഹിതം അടുക്കാവുന്ന ഉപയോഗ പട്ടിക",
+      "groupBy": "ഗ്രൂപ്പ് ചെയ്യുക",
+      "groupByNone": "ഗ്രൂപ്പിംഗ് ഇല്ല",
+      "tableTitle": "ഉപയോഗ വരികൾ",
+      "exportSuccess": "CSV എക്സ്പോർട്ട് ചെയ്തു",
+      "exportFailed": "CSV എക്സ്പോർട്ട് ചെയ്യാനായില്ല. വീണ്ടും ശ്രമിക്കുക.",
+      "exportUnavailable": "ഈ ഉപകരണത്തിൽ പങ്കിടൽ ലഭ്യമല്ല.",
+      "exportA11y": "ഉപയോഗ പട്ടിക CSV ആയി എക്സ്പോർട്ട് ചെയ്യുക",
+      "sortBy": "{{column}} അനുസരിച്ച് അടുക്കുക",
+      "sortAscending": "{{column}} അനുസരിച്ച്, ആരോഹണക്രമത്തിൽ അടുക്കുക",
+      "sortDescending": "{{column}} അനുസരിച്ച്, അവരോഹണക്രമത്തിൽ അടുക്കുക",
+      "columnDate": "തീയതി",
+      "columnHour": "മണിക്കൂർ",
+      "columnWeek": "ആഴ്ച",
+      "columnMonth": "മാസം",
+      "csvCost": "ചെലവ് (USD)",
+      "rowSummary": "{{requests}} അഭ്യർത്ഥനകൾ · {{tokens}}",
+      "emptyTitle": "ഉപയോഗ ഡാറ്റയില്ല"
     }
   },
   "integrations": {

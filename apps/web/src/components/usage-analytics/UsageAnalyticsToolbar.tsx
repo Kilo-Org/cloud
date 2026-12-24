@@ -67,6 +67,7 @@ export function UsageAnalyticsToolbar({
   showUsageControls,
   coverage,
   granularity,
+  showAccountFilter,
   accountFilter,
   onAccountFilterChange,
   costSource,
@@ -157,7 +158,7 @@ export function UsageAnalyticsToolbar({
 
         {showUsageControls && (
           <>
-            {isOrgWideView && (
+            {showAccountFilter && (
               <ToolbarField id="usage-toolbar-accounts" label="Accounts">
                 <Select
                   value={accountFilter}

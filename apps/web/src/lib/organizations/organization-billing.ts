@@ -8,7 +8,10 @@ import {
   getOrganizationMembers,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createStripeCustomer, getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
-import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import { resolveStripeReceiptUrl, type StripeConfig } from '@kilocode/web-shared/lib/credits';
@@ -39,9 +42,11 @@ export type OrganizationPaymentTrustMetadata = {
 };
 
 export async function getOrganizationPaymentTrustMetadata(
-  organizationId: Organization['id']
+  organizationId: Organization['id'],
+  payerFamily?: OrganizationPayerFamily | null | undefined
 ): Promise<OrganizationPaymentTrustMetadata> {
-  const family = await findOrganizationPayerFamily(db, organizationId);
+  const family =
+    payerFamily !== undefined ? payerFamily : await findOrganizationPayerFamily(db, organizationId);
   return { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId };
 }
 
@@ -79,9 +84,13 @@ export async function getOrCreateStripeCustomerIdForOrganization(
   mockCreateStripeCustomer?: (params: {
     name: string;
     metadata: { organizationId: string; rootOrganizationId?: string };
-  }) => Promise<Stripe.Customer>
+  }) => Promise<Stripe.Customer>,
+  options?: {
+    organization?: Organization | undefined;
+    payerFamily?: OrganizationPayerFamily | null | undefined;
+  }
 ): Promise<string> {
-  const org = await getOrganizationById(organizationId);
+  const org = options?.organization ?? (await getOrganizationById(organizationId));
   if (!org) {
     throw new Error('Organization not found');
   }
@@ -92,7 +101,10 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     return org.stripe_customer_id;
   }
 
-  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(
+    organizationId,
+    options?.payerFamily
+  );
 
   // Serialize customer creation per organization using an advisory lock
   // to prevent concurrent requests from creating duplicate Stripe customers.

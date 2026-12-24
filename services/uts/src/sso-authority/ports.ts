@@ -69,6 +69,7 @@ export type OrgAuthority =
       workosConnectionId: string | null;
       verifiedDomains: readonly string[];
       enforcement: SsoEnforcement;
+      organizationAuthorityVersion?: number;
     }
   | { kind: 'absent' }
   | { kind: 'misconfigured'; reason: UtsSsoMisconfiguredReason }
@@ -141,6 +142,9 @@ export function orgAuthorityOf(response: UtsSsoResolveResponse): OrgAuthority {
         workosConnectionId: response.workosConnectionId,
         verifiedDomains: response.verifiedDomains,
         enforcement: response.enforcement,
+        ...(response.organization_authority_version === undefined
+          ? {}
+          : { organizationAuthorityVersion: response.organization_authority_version }),
       };
     case 'not_found':
       return { kind: 'absent' };

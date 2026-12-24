@@ -13,9 +13,6 @@ import type { SsfDeps, SubjectLookup } from './receiver';
 /** The isolate's refusal windows of `POST /ssf/events`: plain data, never a Promise. */
 const refusals = new Map<string, Window>();
 
-/** At most this many accounts answer one subject; a verified address names one live account. */
-const MAX_ACCOUNTS_PER_SUBJECT = 8;
-
 /**
  * The accounts a transmitter's subject names, only ever through a sign-in method the transmitter
  * itself vouched for: one of its provider and, for a `workos` transmitter, of its own WorkOS
@@ -40,7 +37,7 @@ export function lookupSsfAccounts(connectionString: string, context: WaitUntil) 
             .selectDistinct({ id: m.accountId })
             .from(m)
             .where(and(provider, connection, eq(m.providerSubject, lookup.value)))
-            .limit(MAX_ACCOUNTS_PER_SUBJECT);
+            .orderBy(m.accountId);
           return rows.map(row => row.id);
         }
         // uts.email enforces VALUE = lower(VALUE), so an equality predicate on the stored column
@@ -51,7 +48,7 @@ export function lookupSsfAccounts(connectionString: string, context: WaitUntil) 
             .selectDistinct({ id: m.accountId })
             .from(m)
             .where(and(provider, isNotNull(m.verifiedEmail), eq(m.verifiedEmail, address)))
-            .limit(MAX_ACCOUNTS_PER_SUBJECT);
+            .orderBy(m.accountId);
           return rows.map(row => row.id);
         }
         // coalesce(verified_email, primary_email) spans two tables and cannot use either index, so
@@ -76,9 +73,8 @@ export function lookupSsfAccounts(connectionString: string, context: WaitUntil) 
                   isNull(m.verifiedEmail)
                 )
               )
-          )
-          .limit(MAX_ACCOUNTS_PER_SUBJECT);
-        return rows.map(row => row.id);
+          );
+        return rows.map(row => row.id).sort((left, right) => left.localeCompare(right));
       })
     );
 }

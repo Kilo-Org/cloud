@@ -1580,6 +1580,40 @@ exports[`the live-unbuilt fallback plan summary, organization-wide 1`] = `
   },
   {
     "params": [
+      [
+        "<organization>",
+      ],
+      [
+        "<organization>",
+      ],
+      [
+        "<organization>",
+      ],
+      [
+        "bot-code-review-<organization>",
+        "bot-security-scan-<organization>",
+        "bot-slack-<organization>",
+        "bot-discord-<organization>",
+        "bot-webhook-<organization>",
+      ],
+    ],
+    "sql": "
+    SELECT user_numeric_id AS numeric_id
+    FROM kilocode_users
+    WHERE is_bot
+      AND id IN (
+        SELECT kilo_user_id FROM organization_memberships WHERE organization_id = ANY($1::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_membership_removals WHERE organization_id = ANY($2::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_service_accounts WHERE organization_id = ANY($3::uuid[])
+        UNION
+        SELECT unnest($4::text[])
+      )
+  ",
+  },
+  {
+    "params": [
       "2026-12-14T00:00:00.000Z",
       "2026-12-15T00:00:00.000Z",
       "2026-12-14",
@@ -5793,6 +5827,40 @@ exports[`the mixed plan summary, organization-wide 1`] = `
   },
   {
     "params": [
+      [
+        "<organization>",
+      ],
+      [
+        "<organization>",
+      ],
+      [
+        "<organization>",
+      ],
+      [
+        "bot-code-review-<organization>",
+        "bot-security-scan-<organization>",
+        "bot-slack-<organization>",
+        "bot-discord-<organization>",
+        "bot-webhook-<organization>",
+      ],
+    ],
+    "sql": "
+    SELECT user_numeric_id AS numeric_id
+    FROM kilocode_users
+    WHERE is_bot
+      AND id IN (
+        SELECT kilo_user_id FROM organization_memberships WHERE organization_id = ANY($1::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_membership_removals WHERE organization_id = ANY($2::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_service_accounts WHERE organization_id = ANY($3::uuid[])
+        UNION
+        SELECT unnest($4::text[])
+      )
+  ",
+  },
+  {
+    "params": [
       "2026-12-14T00:00:00.000Z",
       "2026-12-15T00:00:00.000Z",
       "2026-12-14",
@@ -8833,6 +8901,40 @@ exports[`the rollup plan summary, organization-wide 1`] = `
   },
   {
     "params": [
+      [
+        "<organization>",
+      ],
+      [
+        "<organization>",
+      ],
+      [
+        "<organization>",
+      ],
+      [
+        "bot-code-review-<organization>",
+        "bot-security-scan-<organization>",
+        "bot-slack-<organization>",
+        "bot-discord-<organization>",
+        "bot-webhook-<organization>",
+      ],
+    ],
+    "sql": "
+    SELECT user_numeric_id AS numeric_id
+    FROM kilocode_users
+    WHERE is_bot
+      AND id IN (
+        SELECT kilo_user_id FROM organization_memberships WHERE organization_id = ANY($1::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_membership_removals WHERE organization_id = ANY($2::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_service_accounts WHERE organization_id = ANY($3::uuid[])
+        UNION
+        SELECT unnest($4::text[])
+      )
+  ",
+  },
+  {
+    "params": [
       "2026-11-09T00:00:00.000Z",
       "2026-11-12T00:00:00.000Z",
       "2026-11-09",
@@ -10793,6 +10895,40 @@ exports[`the sales demo plan summary, organization-wide 1`] = `
       FROM organizations
       WHERE id = ANY($2::uuid[])
     ",
+  },
+  {
+    "params": [
+      [
+        "<sales-demo-organization>",
+      ],
+      [
+        "<sales-demo-organization>",
+      ],
+      [
+        "<sales-demo-organization>",
+      ],
+      [
+        "bot-code-review-<sales-demo-organization>",
+        "bot-security-scan-<sales-demo-organization>",
+        "bot-slack-<sales-demo-organization>",
+        "bot-discord-<sales-demo-organization>",
+        "bot-webhook-<sales-demo-organization>",
+      ],
+    ],
+    "sql": "
+    SELECT user_numeric_id AS numeric_id
+    FROM kilocode_users
+    WHERE is_bot
+      AND id IN (
+        SELECT kilo_user_id FROM organization_memberships WHERE organization_id = ANY($1::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_membership_removals WHERE organization_id = ANY($2::uuid[])
+        UNION
+        SELECT kilo_user_id FROM organization_service_accounts WHERE organization_id = ANY($3::uuid[])
+        UNION
+        SELECT unnest($4::text[])
+      )
+  ",
   },
   {
     "params": [

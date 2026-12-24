@@ -4,12 +4,14 @@ import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
   auditEvents,
+  authorityHolds,
   browserSessions,
   emailCodes,
   passkeyCredentials,
   revocations,
   signInMethods,
   signInPendingSignups,
+  subjectOperations,
 } from '../db/schema';
 import { auditInsertRow } from '../audit/write';
 import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
@@ -126,6 +128,31 @@ export type SsoDecision = {
    */
   domainAuthority?: OrgAuthority;
 };
+
+/**
+ * Pure DB-side authority fence derived from a prefetched `SsoDecision`, evaluated inside the
+ * post-lock `openBrowserSession` statement with zero outbound HTTP: refuses retryably if a
+ * prepared hold exists for the subject or if a newer organization authority operation committed
+ * past the prefetched `organizationAuthorityVersion` (e.g. an `optional -> required` SSO flip).
+ */
+export type SignInSsoFence = {
+  orgId?: string;
+  organizationAuthorityVersion?: number;
+};
+
+export function signInSsoFenceOf(sso: SsoDecision): SignInSsoFence {
+  if (
+    !sso.required &&
+    sso.domainAuthority?.kind === 'ok' &&
+    sso.domainAuthority.organizationAuthorityVersion !== undefined
+  ) {
+    return {
+      orgId: sso.domainAuthority.appOrganizationId,
+      organizationAuthorityVersion: sso.domainAuthority.organizationAuthorityVersion,
+    };
+  }
+  return {};
+}
 
 /**
  * The explicit sign-in admission for an imported account, read from Web before the transaction:
@@ -274,7 +301,7 @@ export async function accountSignInDenied(
   }
 }
 
-export type BrowserSessionOptions = { touchMethodId?: string };
+export type BrowserSessionOptions = { touchMethodId?: string; ssoFence?: SignInSsoFence };
 
 export async function openBrowserSession(
   tx: UtsDb,
@@ -329,12 +356,21 @@ export async function openBrowserSession(
     country,
     city,
   });
-  // Every caller holds `lockAccount`, so this insert sees a revocation that committed while the
-  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
-  // session's `auth_time`, so the session would be born revoked: no row is inserted, every
-  // chained data-modifying CTE is gated on `inserted_session` and writes nothing, and the caller
-  // retries in a fresh transaction. Checking the account directly avoids a self-anti-join and a
-  // second round trip under the lock.
+  const orgFence =
+    options.ssoFence?.orgId !== undefined &&
+    options.ssoFence.organizationAuthorityVersion !== undefined
+      ? sql`
+        and not exists (
+          select 1 from ${subjectOperations} as so
+          where so.${col(subjectOperations.target)} = ${options.ssoFence.orgId}
+            and so.${col(subjectOperations.sourceVersion)} > ${String(options.ssoFence.organizationAuthorityVersion)}::bigint
+        )`
+      : sql``;
+  // Every caller holds `lockAccount`, so this separate statement takes a fresh READ COMMITTED
+  // snapshot strictly after the lock and sees any revocation, prepared authority hold, or newer
+  // organization authority operation (`optional -> required` SSO flip) that committed while the
+  // sign-in waited — with zero outbound HTTP inside the transaction. If any predicate excludes
+  // the row, every chained CTE writes nothing and the caller retries in a fresh transaction.
   const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
     with inserted_session as (
       insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
@@ -354,6 +390,11 @@ export async function openBrowserSession(
             and r.${col(revocations.subjectId)} = a.${col(accounts.id)}
             and r.${col(revocations.revokedBefore)} >= now()
         )
+        and not exists (
+          select 1 from ${authorityHolds} as h
+          where h.${col(authorityHolds.subject)} = a.${col(accounts.id)}
+            and h.${col(authorityHolds.state)} = 'prepared'
+        )${orgFence}
       returning ${b.id}, ${b.authTime}
     )${touchedMethod},
     ${history},
@@ -499,10 +540,9 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  // The policy decision was read before the lock. The account's mailbox is the gate, so its
-  // current domain proves the decision still applies; a change (or an account the read did not
-  // find) is a retry, never an admission on the stale answer. A WorkOS sign-in checks it too, so a
-  // `required: false` read before a concurrent mailbox move never skips the check below.
+  // The policy decision was read before the lock. Verify the account and domain still match here;
+  // `openBrowserSession` below fences `uts.authority_holds` and any newer organization authority
+  // version (`subject_operations`) purely in SQL on a fresh post-lock snapshot (zero in-tx HTTP).
   if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
     throw authorityUnavailable();
   if (identity.provider === 'workos' && sso.required) {
@@ -525,6 +565,7 @@ export async function signInWithMethod(
   }
   const accountCreated = false;
   const methodLinked = false;
+  const ssoFence = signInSsoFenceOf(sso);
   const session = await openBrowserSession(
     tx,
     input,
@@ -536,7 +577,10 @@ export async function signInWithMethod(
       methodLinked,
       ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
     },
-    known.touchLastUsedAt ? { touchMethodId: known.id } : {}
+    {
+      ...(known.touchLastUsedAt ? { touchMethodId: known.id } : {}),
+      ssoFence,
+    }
   );
 
   return {

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ଫିଚର୍"
       }
+    },
+    "breakdown": {
+      "title": "ବିସ୍ତୃତ ବିଭାଜନ",
+      "entrySubtitle": "CSV ରପ୍ତାନି ସହିତ ସର୍ଟ କରାଯାଇପାରୁଥିବା ବ୍ୟବହାର ଟେବୁଲ୍",
+      "groupBy": "ଦ୍ୱାରା ଗ୍ରୁପ୍ କରନ୍ତୁ",
+      "groupByNone": "କୌଣସି ଗ୍ରୁପିଂ ନାହିଁ",
+      "tableTitle": "ବ୍ୟବହାର ଧାଡ଼ି",
+      "exportSuccess": "CSV ରପ୍ତାନି ହୋଇଛି",
+      "exportFailed": "CSV ରପ୍ତାନି କରାଯାଇପାରିଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "exportUnavailable": "ଏହି ଡିଭାଇସ୍‌ରେ ସେୟାରିଂ ଉପଲବ୍ଧ ନାହିଁ।",
+      "exportA11y": "ବ୍ୟବହାର ଟେବୁଲ୍ CSV ଭାବରେ ରପ୍ତାନି କରନ୍ତୁ",
+      "sortBy": "{{column}} ଅନୁସାରେ ସର୍ଟ କରନ୍ତୁ",
+      "sortAscending": "{{column}} ଅନୁସାରେ ସର୍ଟ କରନ୍ତୁ, ଆରୋହୀ",
+      "sortDescending": "{{column}} ଅନୁସାରେ ସର୍ଟ କରନ୍ତୁ, ଅବରୋହୀ",
+      "columnDate": "ତାରିଖ",
+      "columnHour": "ଘଣ୍ଟା",
+      "columnWeek": "ସପ୍ତାହ",
+      "columnMonth": "ମାସ",
+      "csvCost": "ଖର୍ଚ୍ଚ (USD)",
+      "rowSummary": "{{requests}} ଅନୁରୋଧ · {{tokens}}",
+      "emptyTitle": "କୌଣସି ବ୍ୟବହାର ତଥ୍ୟ ନାହିଁ"
     }
   },
   "integrations": {

@@ -173,6 +173,7 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
   }
   let ask: WaitingAsk | null = null;
   let failed = false;
+  let locked = false;
   // Only an ask the answer ended leaves a stale tray row to skip. A retryable
   // failure (and an unexpected throw) keeps the ask waiting, and the republish
   // has to re-select it so the next tap answers the same session.
@@ -203,6 +204,11 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
     } else if (result.kind === 'retryable') {
       // Keep the record: the notification keeps Approve for another tap.
       failed = true;
+    } else if (result.kind === 'locked') {
+      // Biometric App Lock is enabled: nothing was answered. The record keeps
+      // its Approve, and the draw below clears the in-flight pill without a
+      // failure line or a republish polled as answered.
+      locked = true;
     }
   } catch {
     // Keep the recorded ask and its Approve; only the failure line is needed.
@@ -211,6 +217,17 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
   // Settled either way: the next draw shows the answer, the failure, or Approve again.
   setGlanceableActionApproving(false);
   if (ask === null) {
+    return;
+  }
+  if (locked) {
+    try {
+      await renderStoredSnapshotWithNotice({
+        userId: ask.userId,
+        organizationId: ask.organizationId,
+      });
+    } catch {
+      // The next publish corrects the surface; the ask keeps its Approve.
+    }
     return;
   }
   if (askEnded) {

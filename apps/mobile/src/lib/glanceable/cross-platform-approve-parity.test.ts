@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one parity table covering both platform entry points end to end */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as SessionCardScope from '@/glanceable-ios/session-card-scope';
 import { i18n } from '@/i18n';
 import { type SupportedLanguage } from '@/i18n/languages';
 import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
@@ -102,6 +103,10 @@ vi.mock('@/glanceable-ios/session-card-press', () => ({
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: vi.fn().mockResolvedValue(null),
 }));
+vi.mock('@/glanceable-ios/session-card-scope', async importOriginal => {
+  const actual = await importOriginal<typeof SessionCardScope>();
+  return { ...actual, readSessionCardScopes: vi.fn().mockResolvedValue(new Map()) };
+});
 
 vi.mock('@/glanceable-android/android-sink', () => ({
   androidSink: { publish: vi.fn(), endImmediate: vi.fn(), startOrUpdate: vi.fn() },
@@ -240,6 +245,19 @@ describe('activity Approve parity across platforms', () => {
       await harness.press();
 
       expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(harness.notice).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(PLATFORMS)(
+    'clears the in-flight indicator silently when Biometric App Lock holds $platform',
+    async harness => {
+      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+      await harness.press();
+
+      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
       expect(harness.notice).not.toHaveBeenCalled();
     }
   );

@@ -7,11 +7,12 @@ import { i18n } from '@/i18n';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glanceable/approve-ask';
+import { getLiveActivityEnabled } from '@/lib/glanceable/live-activity-switch';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
 import {
@@ -26,6 +27,7 @@ import {
   type SessionActivity,
   sessionCardPressKey,
 } from './session-card-press';
+import { isSessionCardScopeCurrent, readSessionCardScopes } from './session-card-scope';
 
 /**
  * What a button press on the Live Activity does.
@@ -135,6 +137,9 @@ async function showApproving(): Promise<void> {
  * successful answer clears it and its ids are what the republish below needs.
  */
 async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
+  if (!getLiveActivityEnabled()) {
+    return { kind: 'none' };
+  }
   // A press can launch this process in the background with no mounted app root,
   // so nothing else has applied the stored language yet — the same wait the
   // Android headless task performs before it translates. Every line this press
@@ -161,6 +166,12 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       toast.error(i18n.t(APPROVE_FAILED_KEY));
       failureShown = true;
       await showApproveFailed();
+      return result;
+    }
+    if (result.kind === 'locked') {
+      // Biometric App Lock is enabled: nothing was answered. The finally block
+      // clears the in-flight pill and redraws the card with Approve still in
+      // place; there is no failure line and no republish to poll as answered.
       return result;
     }
     if (result.kind === 'gone') {
@@ -206,9 +217,23 @@ async function answerSessionCard(
   approvalKey: string
 ): Promise<GlanceableApproveResult> {
   try {
-    const organizationId = organizationIdFromStoredSelection(
-      await readStoredValue(ORGANIZATION_STORAGE_KEY)
-    );
+    const [storedOrganization, storedUserId] = await Promise.all([
+      readStoredValue(ORGANIZATION_STORAGE_KEY),
+      readStoredValue(ACTIVE_USER_ID_KEY),
+    ]);
+    const organizationId = organizationIdFromStoredSelection(storedOrganization);
+    const userId = storedUserId;
+    const scopes = await readSessionCardScopes();
+    if (scopes === null) {
+      return { kind: 'retryable' };
+    }
+    if (
+      userId === null ||
+      userId.length === 0 ||
+      !isSessionCardScopeCurrent(scopes.get(kiloSessionId), { userId, organizationId })
+    ) {
+      return { kind: 'none' };
+    }
     return await runGlanceableApprove({
       now: () => Date.now(),
       target: { kiloSessionId, organizationId, approvalKey },
@@ -226,6 +251,9 @@ async function answerSessionCard(
  * answered or gone, or shows the failure line and keeps Approve for a retry.
  */
 async function approveFromSessionCard(activity: SessionActivity): Promise<GlanceableApproveResult> {
+  if (!getLiveActivityEnabled()) {
+    return { kind: 'none' };
+  }
   await applyStoredLanguage();
   const props = activity.getProps();
   const sessionId = props?.sessionId ?? '';
@@ -251,7 +279,7 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
     return result;
   }
   attempt.abandon();
-  await renderSessionCardPress(activity, key, result.kind !== 'none');
+  await renderSessionCardPress(activity, key, result.kind === 'approved' || result.kind === 'gone');
   return result;
 }
 
@@ -265,6 +293,9 @@ export async function handleGlanceableInteraction(
   const sessionCard = aggregate ? null : findSessionCard(event.source);
   if (!aggregate && sessionCard === null) {
     return { kind: 'ignored' };
+  }
+  if (!getLiveActivityEnabled()) {
+    return { kind: 'none' };
   }
   try {
     if (event.target === GLANCEABLE_APPROVE_TARGET) {

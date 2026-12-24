@@ -184,6 +184,18 @@ describe('handleApproveTask', () => {
     expect(mocks.dismissNeedsInputNotification).toHaveBeenCalledWith('ses_1');
   });
 
+  it('clears the in-flight indicator silently and keeps the ask when the answer is locked', async () => {
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+    await handleApproveTask();
+
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the ask, shows the failure line and republishes on a retryable failure', async () => {
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
 

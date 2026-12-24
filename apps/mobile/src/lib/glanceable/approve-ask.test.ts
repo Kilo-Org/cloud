@@ -3,6 +3,8 @@
 import { type CloudAgentEvent, type ConnectionConfig } from '@kilocode/cloud-agent-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
+
 // Keep this suite on the pure vitest project: mock every RN / Expo / SDK
 // side-effect import that `approve-ask.ts` pulls transitively before loading the
 // module under test. The record store and the publisher factory are sibling
@@ -11,6 +13,8 @@ const answerPermissionMutate = vi.fn();
 const orgAnswerPermissionMutate = vi.fn();
 const getSessionQuery = vi.fn();
 const listActiveSessionsQuery = vi.fn();
+const readStoredValue = vi.fn();
+const reportSecureStoreFailure = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     activeSessions: { list: { query: listActiveSessionsQuery } },
@@ -51,6 +55,8 @@ const buildActiveSessionsTrayInput = vi.fn((organizationId: string | null) => ({
   organizationId,
 }));
 vi.mock('@/lib/active-sessions-live', () => ({ buildActiveSessionsTrayInput }));
+vi.mock('@/lib/auth/secure-store-value', () => ({ readStoredValue }));
+vi.mock('@/lib/telemetry/secure-store-events', () => ({ reportSecureStoreFailure }));
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
 const getWaitingAsk = vi.fn(() => null);
@@ -543,9 +549,57 @@ describe('runGlanceableApprove', () => {
     vi.clearAllMocks();
     // The ack store is module-level: drop one case's answers before the next.
     __resetSessionAttentionForTests();
+    // Biometric App Lock is off unless a case turns it on.
+    readStoredValue.mockResolvedValue('disabled');
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: 'agent_1' });
     fetchCloudAgentStreamTicket.mockImplementation(resolveTicket);
     createConnection.mockImplementation(fakeStream([connectedFrame(['perm_1'])]).open);
+  });
+
+  it('is locked without answering when Biometric App Lock is enabled for an aggregate ask', async () => {
+    readStoredValue.mockResolvedValue('enabled');
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'locked' });
+
+    expect(readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(fetchCloudAgentStreamTicket).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('is locked without answering when Biometric App Lock is enabled for a session card', async () => {
+    readStoredValue.mockResolvedValue('enabled');
+    orgAnswerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(
+      runGlanceableApprove({
+        target: { kiloSessionId: 'ses_1', organizationId: 'org_1', approvalKey: 'key' },
+      })
+    ).resolves.toEqual({ kind: 'locked' });
+
+    expect(readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('fails closed as retryable when the Biometric App Lock preference cannot be read', async () => {
+    const error = new Error('keychain locked');
+    readStoredValue.mockRejectedValue(error);
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+
+    expect(reportSecureStoreFailure).toHaveBeenCalledWith('read', error);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
   });
 
   it('is none when no ask is recorded', async () => {

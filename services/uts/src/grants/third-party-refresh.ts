@@ -1,10 +1,11 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { auditClientId, writeAuditEvent } from '../audit/write';
+import { auditClientId, auditEventJson, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  auditEvents,
   browserSessions,
   refreshGrants,
   thirdPartyClients,
@@ -287,16 +288,29 @@ export async function refreshThirdParty(
   ) {
     if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
     authorityForBoundRow(grant.orgId, authority);
+    // The locked read already joined the family and consent rows, so only a live family whose
+    // consent still names it needs the approving browser session checked under a share lock.
     if (
-      !(await selectedOrgMcpGrantIsCurrent(
-        tx,
-        authority,
-        grant.accountId,
-        grant.id,
-        input.clientId,
-        grant.orgId,
-        { versionFenceChecked: true }
-      ))
+      !grant.live ||
+      grant.orgId === null ||
+      !grant.consentMatchesFamily ||
+      grant.browserSessionId === null
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+    const browserProof = await selectedOrgSsoFromBrowser(
+      tx,
+      authority,
+      grant.browserSessionId,
+      grant.accountId,
+      grant.authTimeMillis,
+      grant.orgId
+    );
+    if (
+      browserProof === null ||
+      browserProof.connection !== grant.connection ||
+      browserProof.organization !== grant.organization ||
+      browserProof.activation !== grant.consentActivation
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
@@ -333,44 +347,65 @@ export async function refreshThirdParty(
   if (grant.rotationRetryAfter !== null)
     return { outcome: 'slow_down', retryAfterSeconds: grant.rotationRetryAfter };
 
-  await tx.insert(thirdPartyRotatedTokens).values({
-    tokenKey: sql`encode(substring(${input.tokenHash}::bytea FROM 1 FOR 16), 'hex')::uuid`,
-    familyId: grant.id,
-    familyExpiresAt: grant.expiresAt,
-  });
-  const [rotated] = await tx
-    .update(thirdPartyRefreshTokens)
-    .set({
-      tokenHash: sql`${input.newTokenHash}`,
-      issuedAt: sql`now()`,
-      idleExpiresAt: sql`least(now() + ${THIRD_PARTY_REFRESH_IDLE_INTERVAL}, ${grant.expiresAt}::timestamptz)`,
-    })
-    .where(eq(thirdPartyRefreshTokens.familyId, grant.id))
-    .returning({ expiresAt: thirdPartyRefreshTokens.idleExpiresAt });
-
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
-  await writeAuditEvent(tx, {
-    environment: input.environment,
-    type: 'ai.kilo.uts.token.issued',
-    classUid: 6003,
-    activityId: 1,
-    outcome: 'success',
-    accountId: grant.accountId,
-    attributes: {
-      grantType: 'refresh_token',
-      clientId: await auditClientId(grant.clientId),
-      clientKind: 'third_party',
-      grantId: grant.id,
-      rotation: 'rotated',
-      previousRefreshRef: refreshRef,
-      refreshRef: base64url(input.newTokenHash.subarray(0, 6)),
-      tokenRefs: tokenIds,
-      scopes: chosen.scopes,
-      audiences: chosen.audiences,
-      tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
-      org: grant.orgId,
+  const eventId = crypto.randomUUID();
+  const eventJson = auditEventJson(
+    eventId,
+    {
+      environment: input.environment,
+      type: 'ai.kilo.uts.token.issued',
+      classUid: 6003,
+      activityId: 1,
+      outcome: 'success',
+      accountId: grant.accountId,
+      attributes: {
+        grantType: 'refresh_token',
+        clientId: await auditClientId(grant.clientId),
+        clientKind: 'third_party',
+        grantId: grant.id,
+        rotation: 'rotated',
+        previousRefreshRef: refreshRef,
+        refreshRef: base64url(input.newTokenHash.subarray(0, 6)),
+        tokenRefs: tokenIds,
+        scopes: chosen.scopes,
+        audiences: chosen.audiences,
+        tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
+        org: grant.orgId,
+      },
     },
-  });
+    new Date().toISOString()
+  );
+  const {
+    rows: [rotated],
+  } = await tx.execute<{ expiresAt: string }>(sql`
+    WITH tombstone AS (
+      INSERT INTO ${thirdPartyRotatedTokens} (token_key, family_id, family_expires_at)
+      VALUES (
+        encode(substring(${input.tokenHash}::bytea FROM 1 FOR 16), 'hex')::uuid,
+        ${grant.id}::uuid,
+        ${grant.expiresAt}::timestamptz
+      )
+      RETURNING token_key, family_id, family_expires_at
+    ),
+    rotated AS (
+      UPDATE ${thirdPartyRefreshTokens} AS token
+      SET token_hash = ${input.newTokenHash},
+        issued_at = now(),
+        idle_expires_at = least(
+          now() + ${THIRD_PARTY_REFRESH_IDLE_INTERVAL},
+          ${grant.expiresAt}::timestamptz
+        )
+      FROM tombstone
+      WHERE token.family_id = tombstone.family_id
+      RETURNING token.idle_expires_at
+    ),
+    audit AS (
+      INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
+      VALUES (${eventId}, ${'ai.kilo.uts.token.issued'}, ${grant.accountId}, ${eventJson}::jsonb)
+      RETURNING event_id
+    )
+    SELECT rotated.idle_expires_at::text AS "expiresAt" FROM rotated
+  `);
   return {
     outcome: 'issued',
     subjectId: grant.serviceAccountId ?? grant.accountId,

@@ -384,4 +384,93 @@ describe('SignerKeys entrypoint reads', () => {
       await resetSigner(9);
     }
   });
+
+  it('reloads both held key kinds with baseline marks across a restart, and keeps signers when stored feed keys are invalid', async () => {
+    // An aborted object breaks the stub that reached it, so every call takes a fresh stub.
+    const shard = () => getKeySetShardStub(env, config, 0);
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const started = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const restart = () =>
+      runInDurableObject(shard(), (_instance, state) => state.abort('test restart')).catch(
+        () => undefined
+      );
+    const waitStarted = (since: number) =>
+      vi.waitFor(() =>
+        expect(
+          started.mock.calls
+            .slice(since)
+            .some(call => String(call[0]).includes('"event":"uts.key_set_shard.started"'))
+        ).toBe(true)
+      );
+    const writesOf = (calls: ReadonlyArray<readonly unknown[]>) =>
+      calls.flatMap(call =>
+        typeof call[0] === 'string'
+          ? [call[0]]
+          : Object.keys((call[0] ?? {}) as Record<string, unknown>)
+      );
+    try {
+      await runInDurableObject(shard(), (_instance, state) => state.storage.deleteAll());
+      await restart();
+      const firstLogs = started.mock.calls.length;
+      await runInDurableObject(shard(), async (instance, state) => {
+        const read = await instance.signerKeys({ oidcAlgs: true });
+        if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+        await vi.waitFor(async () => {
+          expect(await state.storage.get('held-keys:0')).toBeDefined();
+          expect(await state.storage.get('held-feed-keys')).toBeDefined();
+        });
+      });
+      await waitStarted(firstLogs);
+      // Both persisted kinds reload with a baseline at t0, so the same read rewrites neither.
+      await restart();
+      const secondLogs = started.mock.calls.length;
+      const secondWrites = await runInDurableObject(shard(), async (instance, state) => {
+        const put = vi.spyOn(state.storage, 'put');
+        try {
+          const read = await instance.signerKeys({ oidcAlgs: true });
+          if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+          return writesOf(put.mock.calls);
+        } finally {
+          put.mockRestore();
+        }
+      });
+      await waitStarted(secondLogs);
+      expect(secondWrites).toEqual([]);
+      // An invalid feed blob starts feeds empty without discarding the valid signer baseline.
+      await runInDurableObject(shard(), (_instance, state) =>
+        state.storage.put('held-feed-keys', { invalid: true })
+      );
+      error.mockClear();
+      await restart();
+      const thirdLogs = started.mock.calls.length;
+      const thirdWrites = await runInDurableObject(shard(), async (instance, state) => {
+        const put = vi.spyOn(state.storage, 'put');
+        try {
+          const read = await instance.signerKeys({ oidcAlgs: true });
+          if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+          await vi.waitFor(async () => {
+            expect(await state.storage.get('held-feed-keys')).not.toEqual({ invalid: true });
+          });
+          return writesOf(put.mock.calls);
+        } finally {
+          put.mockRestore();
+        }
+      });
+      await waitStarted(thirdLogs);
+      expect(thirdWrites).toContain('held-feed-keys');
+      expect(thirdWrites).not.toContain('held-keys:0');
+      expect(error.mock.calls.map(call => JSON.parse(String(call[0])).event)).toContain(
+        'uts.key_set_shard.stored_feed_keys_invalid'
+      );
+    } finally {
+      clock.mockRestore();
+      error.mockRestore();
+      started.mockRestore();
+      await runInDurableObject(shard(), (_instance, state) => state.storage.deleteAll()).catch(
+        () => undefined
+      );
+    }
+  });
 });

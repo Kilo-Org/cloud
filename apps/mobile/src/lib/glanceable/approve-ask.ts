@@ -1,4 +1,8 @@
-import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
+/* eslint-disable max-lines -- cohesive cross-platform glanceable approval lifecycle (lock gate, answer, and snapshot republish) */
+import {
+  buildOpaqueScopeKey,
+  type GlanceableSessionRow,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
@@ -18,6 +22,7 @@ import {
   readPendingPermissionIds,
   resolvePendingPermissionId,
 } from './pending-permission';
+import { getLocalScopeKey } from './persist';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -132,8 +137,8 @@ const UNAUTHORIZED_TICKET_STATUS = 401;
 
 /** True when the failure is a stale credential, whichever transport reported it. */
 function isUnauthorizedApproveError(error: unknown): boolean {
-  if (error instanceof StreamTicketHttpError && error.status === UNAUTHORIZED_TICKET_STATUS) {
-    return true;
+  if (error instanceof StreamTicketHttpError) {
+    return error.status === UNAUTHORIZED_TICKET_STATUS;
   }
   return readTrpcErrorField(error, 'code') === UNAUTHORIZED_CODE;
 }
@@ -147,15 +152,13 @@ function isUnauthorizedApproveError(error: unknown): boolean {
 const SSO_REQUIRED_TICKET_ERROR = 'sso_required';
 
 function classifyApproveFailure(error: unknown): GlanceableApproveResult {
-  if (
-    error instanceof StreamTicketHttpError &&
-    error.status === 403 &&
-    error.message === SSO_REQUIRED_TICKET_ERROR
-  ) {
-    return { kind: 'retryable' };
-  }
-  if (error instanceof StreamTicketHttpError && GONE_TICKET_STATUSES.has(error.status)) {
-    return { kind: 'gone' };
+  if (error instanceof StreamTicketHttpError) {
+    if (error.status === 403 && error.message === SSO_REQUIRED_TICKET_ERROR) {
+      return { kind: 'retryable' };
+    }
+    if (GONE_TICKET_STATUSES.has(error.status)) {
+      return { kind: 'gone' };
+    }
   }
   const code = readTrpcErrorField(error, 'code');
   if (code !== undefined && GONE_TRPC_CODES.has(code)) {
@@ -163,26 +166,6 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
   }
   // A transport, timeout, or 5xx failure is worth another tap.
   return { kind: 'retryable' };
-}
-
-/**
- * A tap that arrives unauthenticated, and what that means for the ask.
- *
- * The background contexts have no app root and no foreground refresh timer, so
- * this is the path that first sees a rotated access token; a refresh is the
- * only way to repair it, and a repaired pair makes the next tap answer.
- *
- * It never ends the ask. An unauthenticated request proves nothing about the
- * permission: the session is still waiting, and only the control plane's own
- * terminal answers (a refused stream ticket, or NOT_FOUND, PRECONDITION_FAILED,
- * NOT_APPROVABLE) can show it was answered elsewhere. Dropping the record here
- * hid a still-waiting permission from the shade and offered no way to answer
- * it, so the tap stays retryable and the notification keeps Approve with the
- * retry line.
- */
-function classifyUnauthorized(): Promise<GlanceableApproveResult> {
-  // The grant renews its own token on the next request; a 401 here stays retryable.
-  return Promise.resolve({ kind: 'retryable' });
 }
 
 /**
@@ -352,7 +335,13 @@ async function answerPendingPermission(
     return { kind: 'approved' };
   } catch (error) {
     if (isUnauthorizedApproveError(error)) {
-      return classifyUnauthorized();
+      // An unauthenticated tap proves nothing about the permission: the session
+      // is still waiting, and only the control plane's terminal answers (a
+      // refused stream ticket, or NOT_FOUND, PRECONDITION_FAILED,
+      // NOT_APPROVABLE) can show it was answered elsewhere. The grant renews
+      // its own token on the next request, so stay retryable rather than
+      // dropping the record and hiding a still-waiting permission.
+      return { kind: 'retryable' };
     }
     return classifyApproveFailure(error);
   }
@@ -463,6 +452,15 @@ export async function refreshGlanceableSnapshot(
     deadlineMs = GLANCEABLE_REFRESH_DEADLINE_MS,
   } = deps ?? {};
   const ctx = { userId: input.userId, organizationId: input.organizationId };
+  // The answer above took a round trip, and the scope can end meanwhile: a
+  // terminal blank or another scope's frame then owns the surfaces. A publisher
+  // built now would capture that blank's epoch and draw over it, so an ask of a
+  // scope this process no longer publishes redraws nothing. A blank after this
+  // check gates the publisher itself.
+  const localScopeKey = getLocalScopeKey();
+  if (localScopeKey !== null && localScopeKey !== buildOpaqueScopeKey(ctx)) {
+    return;
+  }
   const publisher: GlanceableSnapshotPublisher = deps?.createPublisher
     ? deps.createPublisher()
     : createGlanceablePublisher({

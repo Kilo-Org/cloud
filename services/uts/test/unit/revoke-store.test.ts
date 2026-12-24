@@ -826,7 +826,7 @@ describe('SSF subject operations', () => {
     set?: Record<string, unknown>;
   };
 
-  function applyTx() {
+  function applyTx(options: { account?: boolean; botKeys?: Row[]; pats?: Row[] } = {}) {
     const queries: Query[] = [];
 
     const execute = async (query: SQL) => {
@@ -888,6 +888,8 @@ describe('SSF subject operations', () => {
             value = [{ id: 'family-1', accountId: SUBJECT, amr: ['pwd'] }];
           else if (name === 'session_ingest_runtime_parents' && returning)
             value = [{ id: 'parent-1' }];
+          else if (name === 'org_bot_keys' && returning) value = options.botKeys ?? [];
+          else if (name === 'personal_access_tokens' && returning) value = options.pats ?? [];
           return Promise.resolve(value).then(onFulfilled, onRejected);
         },
       };
@@ -927,7 +929,7 @@ describe('SSF subject operations', () => {
         ) {
           queries.push({ kind: 'select', table: from, sql: '', params: [] });
           let rows: Row[] = [];
-          if (from === 'accounts')
+          if (from === 'accounts' && options.account !== false)
             rows = [{ status: 'active', version: '0', importVersion: null, wait: 0 }];
           else if (!joined && from === 'third_party_grant_families') rows = [{ id: 'family-1' }];
           return Promise.resolve(rows).then(onFulfilled, onRejected);
@@ -1152,6 +1154,193 @@ describe('SSF subject operations', () => {
           authorizationCodes: 1,
         },
       },
+    });
+  });
+
+  describe('revoke-api-credentials for managed service accounts', () => {
+    const SERVICE_ACCOUNT = 'bot-sa-00000000-0000-4000-8000-000000000001';
+
+    function revokeCredentialsInput(overrides: Partial<OperationInput> = {}): OperationInput {
+      return operationInput({
+        workload: 'web',
+        operation: 'revoke-api-credentials',
+        reason: 'staff_api_reset',
+        actor: 'system:web',
+        subject: SERVICE_ACCOUNT,
+        ...overrides,
+      });
+    }
+
+    it('revokes bound bot keys without an accounts row and records the feed receipt', async () => {
+      const { tx: fakeTx, queries } = applyTx({
+        account: false,
+        botKeys: [{ id: 'key-1', org: 'org-1' }],
+      });
+      storeMocks.recordOperation.mockClear();
+      storeMocks.feedEntriesOfTransaction.mockResolvedValue([]);
+
+      const operation = revokeCredentialsInput();
+      await expect(applySubjectOperation(fakeTx, operation)).resolves.toEqual({
+        outcome: 'applied',
+        feedEntries: [],
+      });
+
+      const keysUpdate = queries.find(
+        query => query.kind === 'update' && query.table === 'org_bot_keys'
+      );
+      expect(keysUpdate?.set).toMatchObject({
+        status: 'revoked',
+        revokedBy: SERVICE_ACCOUNT,
+      });
+      expect(keysUpdate?.params).toEqual(expect.arrayContaining([SERVICE_ACCOUNT, 'revoked']));
+
+      const botKeyAudit = queries.find(
+        query => query.kind === 'execute' && query.params.includes('ai.kilo.uts.bot_key.revoked')
+      );
+      expect(botKeyAudit).toBeDefined();
+      expect(botKeyAudit?.params).toContain(SERVICE_ACCOUNT);
+      expect(auditEnvelope(botKeyAudit)).toMatchObject({
+        type: 'ai.kilo.uts.bot_key.revoked',
+        data: {
+          classUid: 6003,
+          activityId: 4,
+          actor: { kind: 'system', id: 'uts' },
+          attributes: { botKeyId: 'key-1', org: 'org-1', reason: 'staff_api_reset' },
+        },
+      });
+
+      const feed = queries.find(
+        query =>
+          query.kind === 'execute' &&
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+          /'bot_key'/i.test(query.sql)
+      );
+      expect(feed).toBeDefined();
+      expect(feed?.sql).toMatch(/now\(\) \+ interval '15 minutes'/i);
+      expect(feed?.params).toContain('key-1');
+
+      const apiAudit = queries.find(
+        query =>
+          query.kind === 'execute' && query.params.includes('ai.kilo.uts.api_credentials.revoked')
+      );
+      expect(apiAudit).toBeDefined();
+      expect(auditEnvelope(apiAudit)).toMatchObject({
+        type: 'ai.kilo.uts.api_credentials.revoked',
+        data: {
+          attributes: {
+            reason: 'staff_api_reset',
+            revokedBotKeys: 1,
+          },
+        },
+      });
+
+      expect(
+        queries.some(
+          query =>
+            query.kind === 'execute' &&
+            /insert\s+into\s+"uts"\."subject_tombstones"/i.test(query.sql)
+        )
+      ).toBe(false);
+      expect(storeMocks.recordOperation).toHaveBeenCalledWith(
+        fakeTx,
+        operation.operationId,
+        'revoke_api_credentials',
+        SERVICE_ACCOUNT,
+        operation.sourceVersion,
+        []
+      );
+    });
+
+    it('returns already_applied without audits or feed entries when no bot key is active', async () => {
+      const { tx: fakeTx, queries } = applyTx({ account: false, botKeys: [] });
+      storeMocks.recordOperation.mockClear();
+
+      await expect(applySubjectOperation(fakeTx, revokeCredentialsInput())).resolves.toEqual({
+        outcome: 'already_applied',
+        feedEntries: [],
+      });
+
+      expect(
+        queries.some(
+          query =>
+            query.params.includes('ai.kilo.uts.bot_key.revoked') ||
+            query.params.includes('ai.kilo.uts.api_credentials.revoked')
+        )
+      ).toBe(false);
+      expect(
+        queries.some(
+          query =>
+            query.kind === 'execute' &&
+            /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+            /'bot_key'/i.test(query.sql)
+        )
+      ).toBe(false);
+      expect(storeMocks.recordOperation).toHaveBeenCalledWith(
+        fakeTx,
+        '00000000-0000-8000-8000-000000000001',
+        'revoke_api_credentials',
+        SERVICE_ACCOUNT,
+        0,
+        []
+      );
+    });
+
+    it('revokes both PATs and bound bot keys when the service account has an accounts row', async () => {
+      const { tx: fakeTx, queries } = applyTx({
+        botKeys: [{ id: 'key-1', org: 'org-1' }],
+        pats: [{ id: 'pat-1', hash: new Uint8Array(32).fill(1) }],
+      });
+
+      const result = await applySubjectOperation(fakeTx, revokeCredentialsInput());
+      expect(result).toMatchObject({ outcome: 'applied' });
+
+      expect(
+        queries.some(query => query.kind === 'update' && query.table === 'personal_access_tokens')
+      ).toBe(true);
+      expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
+        true
+      );
+
+      const botKeyFeed = queries.find(
+        query =>
+          query.kind === 'execute' &&
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+          /'bot_key'/i.test(query.sql)
+      );
+      expect(botKeyFeed?.params).toContain('key-1');
+      const patFeed = queries.find(
+        query =>
+          query.kind === 'execute' &&
+          /insert\s+into\s+"uts"\."revocations"/i.test(query.sql) &&
+          /'pat'/i.test(query.sql)
+      );
+      expect(JSON.stringify(patFeed?.params)).toContain('pat-1');
+      expect(
+        queries.some(
+          query => query.kind === 'execute' && query.params.includes('ai.kilo.uts.bot_key.revoked')
+        )
+      ).toBe(true);
+      const apiAudit = queries.find(
+        query =>
+          query.kind === 'execute' && query.params.includes('ai.kilo.uts.api_credentials.revoked')
+      );
+      expect(auditEnvelope(apiAudit)).toMatchObject({
+        type: 'ai.kilo.uts.api_credentials.revoked',
+        data: { attributes: { pats: 1, revokedBotKeys: 1 } },
+      });
+    });
+
+    it('keeps non-service-account revoke-api-credentials absent when there is no accounts row', async () => {
+      const { tx: fakeTx, queries } = applyTx({ account: false });
+
+      const result = await applySubjectOperation(
+        fakeTx,
+        revokeCredentialsInput({ subject: 'human-1' })
+      );
+      expect(result).toMatchObject({ outcome: 'no_subject' });
+      expect(queries.some(query => query.kind === 'update' && query.table === 'org_bot_keys')).toBe(
+        false
+      );
     });
   });
 });

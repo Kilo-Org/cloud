@@ -743,6 +743,20 @@ describe('toolPartHasDetails', () => {
     );
   });
 
+  it.each(['read', 'bash', 'mcp', 'unknown-tool'])(
+    'projects a %s part that arrived without an input or an output',
+    tool => {
+      const missing = JSON.parse('{"input":null,"output":null}') as {
+        input: Record<string, unknown>;
+        output: string;
+      };
+      const part = makeToolPart(tool, { ...completed(), ...missing });
+
+      expect(getToolDisplay(part).title).not.toBe('');
+      expect(toolPartHasDetails(part)).toBe(false);
+    }
+  );
+
   it('returns true when a completed part has an image attachment', () => {
     const part = makeToolPart('read', {
       status: 'completed',

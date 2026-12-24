@@ -2438,7 +2438,12 @@
       "discardReviewTitle": "이 리뷰를 삭제할까요?",
       "discardReviewMessage": "작성한 댓글이 사라집니다.",
       "readOnlyReason": "이 세션에는 Cloud Agent가 없어 리뷰 댓글을 달 수 없습니다.",
-      "noAgentModelReason": "이 세션에는 리뷰를 받을 agent와 모델이 없습니다."
+      "noAgentModelReason": "이 세션에는 리뷰를 받을 agent와 모델이 없습니다.",
+      "commentVerifying": "이 코멘트를 최신 diff와 대조하는 중…",
+      "commentUnapplied": "이 코멘트는 더 이상 최신 diff와 일치하지 않습니다. 보내기 전에 삭제하거나 업데이트하세요.",
+      "commentUnverified": "이 코멘트를 최신 diff와 대조하지 못했습니다.",
+      "commentsNotApplied": "보내기 전에 최신 diff와 더 이상 일치하지 않는 코멘트를 삭제하거나 업데이트하세요.",
+      "commentsUnverified": "모든 코멘트를 최신 diff와 대조하지 못했습니다. 보내기 전에 다시 시도하세요."
     },
     "autoApprove": {
       "title": "자동 승인",

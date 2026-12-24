@@ -142,4 +142,184 @@ describe('organization Kilo Pass billing history', () => {
     expect(listInvoices).not.toHaveBeenCalled();
     expect(result).toEqual({ invoices: [], hasMore: false, cursor: null });
   });
+
+  it('scopes listing by subscription id and preserves raw invoice cursors', async () => {
+    const listInvoices = jest
+      .fn<
+        (params: Stripe.InvoiceListParams) => Promise<{ data: Stripe.Invoice[]; has_more: boolean }>
+      >()
+      .mockResolvedValueOnce({
+        data: Array.from({ length: 25 }, (_, index) => invoice(`in_${index}`, 'si_pass')),
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ data: [invoice('in_25', 'si_pass')], has_more: false });
+
+    const first = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass']),
+      subscriptionIds: ['sub_1'],
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenCalledWith({
+      customer: 'cus_1',
+      subscription: 'sub_1',
+      limit: 100,
+    });
+    expect(first.invoices).toHaveLength(25);
+    expect(first).toMatchObject({ hasMore: true, cursor: 'in_24' });
+
+    const second = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass']),
+      subscriptionIds: ['sub_1'],
+      cursor: first.cursor ?? undefined,
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenNthCalledWith(2, {
+      customer: 'cus_1',
+      subscription: 'sub_1',
+      limit: 100,
+      starting_after: 'in_24',
+    });
+    expect(second.invoices.map(entry => entry.id)).toEqual(['in_25']);
+    expect(second).toEqual({
+      invoices: expect.any(Array),
+      hasMore: false,
+      cursor: null,
+    });
+  });
+
+  it('paginates multiple subscriptions in sequence without skipping or repeating invoices', async () => {
+    const listInvoices = jest
+      .fn<
+        (params: Stripe.InvoiceListParams) => Promise<{ data: Stripe.Invoice[]; has_more: boolean }>
+      >()
+      .mockResolvedValueOnce({ data: [invoice('in_b1', 'si_pass_b')], has_more: false })
+      .mockResolvedValueOnce({ data: [invoice('in_a1', 'si_seats')], has_more: true })
+      .mockResolvedValueOnce({ data: [invoice('in_a2', 'si_pass_a')], has_more: false });
+
+    const result = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass_a', 'si_pass_b']),
+      subscriptionIds: ['sub_b', 'sub_a'],
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenCalledTimes(3);
+    expect(listInvoices).toHaveBeenNthCalledWith(1, {
+      customer: 'cus_1',
+      subscription: 'sub_b',
+      limit: 100,
+    });
+    expect(listInvoices).toHaveBeenNthCalledWith(2, {
+      customer: 'cus_1',
+      subscription: 'sub_a',
+      limit: 100,
+    });
+    expect(listInvoices).toHaveBeenNthCalledWith(3, {
+      customer: 'cus_1',
+      subscription: 'sub_a',
+      limit: 100,
+      starting_after: 'in_a1',
+    });
+    expect(result.invoices.map(entry => entry.id)).toEqual(['in_b1', 'in_a2']);
+    expect(result).toMatchObject({ hasMore: false, cursor: null });
+  });
+
+  it('caps multi-subscription pagination and carries an opaque cursor across the boundary', async () => {
+    const listInvoices =
+      jest.fn<
+        (params: Stripe.InvoiceListParams) => Promise<{ data: Stripe.Invoice[]; has_more: boolean }>
+      >();
+    for (let page = 0; page < 5; page += 1) {
+      listInvoices.mockResolvedValueOnce({
+        data: [invoice(`in_a${page}`, 'si_seats')],
+        has_more: true,
+      });
+    }
+    listInvoices
+      .mockResolvedValueOnce({ data: [invoice('in_a5', 'si_pass_a')], has_more: false })
+      .mockResolvedValueOnce({ data: [invoice('in_b1', 'si_pass_b')], has_more: false });
+
+    const first = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass_a', 'si_pass_b']),
+      subscriptionIds: ['sub_a', 'sub_b'],
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenCalledTimes(5);
+    expect(first.invoices).toEqual([]);
+    expect(first.hasMore).toBe(true);
+    expect(first.cursor).toEqual(expect.any(String));
+    expect(first.cursor).not.toBe('in_a4');
+
+    const second = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass_a', 'si_pass_b']),
+      subscriptionIds: ['sub_a', 'sub_b'],
+      cursor: first.cursor ?? undefined,
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenNthCalledWith(6, {
+      customer: 'cus_1',
+      subscription: 'sub_a',
+      limit: 100,
+      starting_after: 'in_a4',
+    });
+    expect(listInvoices).toHaveBeenNthCalledWith(7, {
+      customer: 'cus_1',
+      subscription: 'sub_b',
+      limit: 100,
+    });
+    expect(second.invoices.map(entry => entry.id)).toEqual(['in_a5', 'in_b1']);
+    expect(second).toMatchObject({ hasMore: false, cursor: null });
+  });
+
+  it('does not rescan a completed subscription when resuming from an opaque cursor', async () => {
+    const listInvoices =
+      jest.fn<
+        (params: Stripe.InvoiceListParams) => Promise<{ data: Stripe.Invoice[]; has_more: boolean }>
+      >();
+    for (let page = 0; page < 4; page += 1) {
+      listInvoices.mockResolvedValueOnce({
+        data: [invoice(`in_a${page}`, 'si_seats')],
+        has_more: true,
+      });
+    }
+    listInvoices
+      .mockResolvedValueOnce({ data: [invoice('in_a4', 'si_pass_a')], has_more: false })
+      .mockResolvedValueOnce({ data: [invoice('in_b1', 'si_pass_b')], has_more: false });
+
+    const first = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass_a', 'si_pass_b']),
+      subscriptionIds: ['sub_a', 'sub_b'],
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenCalledTimes(5);
+    expect(first.invoices.map(entry => entry.id)).toEqual(['in_a4']);
+    expect(first).toMatchObject({ hasMore: true, cursor: expect.any(String) });
+
+    const second = await listKiloPassOrganizationInvoices({
+      customerId: 'cus_1',
+      itemIds: new Set(['si_pass_a', 'si_pass_b']),
+      subscriptionIds: ['sub_a', 'sub_b'],
+      cursor: first.cursor ?? undefined,
+      listInvoices,
+    });
+
+    expect(listInvoices).toHaveBeenCalledTimes(6);
+    expect(listInvoices).toHaveBeenNthCalledWith(6, {
+      customer: 'cus_1',
+      subscription: 'sub_b',
+      limit: 100,
+    });
+    expect(second.invoices.map(entry => entry.id)).toEqual(['in_b1']);
+    expect(second).toMatchObject({ hasMore: false, cursor: null });
+  });
 });

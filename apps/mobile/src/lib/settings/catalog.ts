@@ -5,6 +5,7 @@ import {
 } from '@kilocode/notifications';
 import { Effect } from 'effect';
 
+import { i18n } from '@/i18n';
 import {
   getCondenseToolCalls,
   setCondenseToolCalls,
@@ -62,7 +63,7 @@ import {
   readNotificationPreferences,
   stringSetting,
 } from './bindings';
-import { guardedChangeSummary } from './confirm';
+import { confirmSettingChange, guardedChangeSummary } from './confirm';
 import { languageEntry } from './language-catalog';
 import { notificationToggleEntries } from './notification-catalog';
 import { type AppSettingEntry } from './types';
@@ -73,7 +74,8 @@ import { type AppSettingEntry } from './types';
  * second copy, so a manual change and an agent change are the same change.
  *
  * Some settings ask the person before one direction of the change: hiding the
- * balances and turning off the alert channels named in `guardedChangeSummary`.
+ * balances, turning off the alert channels named in `guardedChangeSummary`, and
+ * showing full notification previews.
  * The guarded direction shows the confirm dialog and writes nothing on Cancel;
  * the other direction writes at once.
  *
@@ -207,7 +209,7 @@ export const ENTRIES: readonly AppSettingEntry[] = [
           );
         }
         const preview = parsed.data;
-        return Effect.tryPromise({
+        const write = Effect.tryPromise({
           try: async () => {
             await trpcClient.user.setNotificationPreferences.mutate({
               notificationPreviews: preview,
@@ -217,6 +219,21 @@ export const ENTRIES: readonly AppSettingEntry[] = [
           },
           catch: error => failure(`Could not change notifications.previews: ${String(error)}`),
         });
+        if (preview !== 'full') {
+          return write;
+        }
+        // Full previews put message text on the lock screen, so an agent's tool
+        // call asks first. Hiding the content never does.
+        const summary = `${i18n.t('notifications.showFullPreviews')} (notifications.previews = ${preview})`;
+        return Effect.flatMap(confirmSettingChange(summary), confirmed =>
+          confirmed
+            ? write
+            : Effect.fail(
+                failure(
+                  'The person did not confirm the change to notifications.previews. Nothing was changed.'
+                )
+              )
+        );
       },
     }),
   },

@@ -72,28 +72,24 @@ export async function serviceAccountDelegationAdmitted(
   return serviceAccountUnblocked(tx, subject);
 }
 
+export type RevokedServiceAccountBotKey = { id: string; org: string };
+
 export type RevokedServiceAccountCredentials = {
-  revokedKeys: { id: string; org: string }[];
+  revokedKeys: RevokedServiceAccountBotKey[];
   revokedPolicies: { id: string; org: string }[];
   familyFeedIds: string[];
   endedFamilies: { id: string; accountId: string; amr: string[] }[];
   consentIds: string[];
 };
 
-/** Revokes SA credentials under its exclusive subject lock, even without an accounts row. */
-export async function revokeServiceAccountCredentials(
+export async function revokeServiceAccountBotKeys(
   tx: UtsDb,
   subject: string,
-  environment: string,
-  reason: NonNullable<typeof thirdPartyGrantFamilies.$inferSelect.revokeReason>,
   orgId?: string
-): Promise<RevokedServiceAccountCredentials> {
+): Promise<RevokedServiceAccountBotKey[]> {
   const keys = orgBotKeys;
-  const policies = oidcTrustPolicies;
-  const consents = thirdPartyConsents;
-  const families = thirdPartyGrantFamilies;
   const now = sql`now()`;
-  const revokedKeys = await tx
+  return tx
     .update(keys)
     .set({ status: 'revoked', revokedAt: now, revokedBy: subject })
     .where(
@@ -104,6 +100,55 @@ export async function revokeServiceAccountCredentials(
       )
     )
     .returning({ id: keys.id, org: keys.orgId });
+}
+
+export async function writeServiceAccountBotKeyRevocations(
+  tx: UtsDb,
+  subject: string,
+  revokedKeys: RevokedServiceAccountBotKey[],
+  reason: string,
+  environment: string,
+  { publishFeed = true }: { publishFeed?: boolean } = {}
+) {
+  if (revokedKeys.length === 0) return;
+  const now = sql`now()`;
+  await writeAuditEvents(
+    tx,
+    revokedKeys.map(({ id, org }) => ({
+      environment,
+      classUid: 6003,
+      activityId: 4,
+      outcome: 'success' as const,
+      accountId: subject,
+      actor: { kind: 'system' as const, id: 'uts' },
+      type: 'ai.kilo.uts.bot_key.revoked',
+      attributes: { botKeyId: id, org, reason },
+    }))
+  );
+  if (!publishFeed) return;
+  const rows = revokedKeys.map(
+    ({ id }) => sql`('bot_key'::uts.revocation_kind, ${id}, ${now} + interval '15 minutes')`
+  );
+  await tx.execute(sql`
+    insert into ${revocations} (kind, subject_id, feed_expires_at)
+    values ${sql.join(rows, sql`, `)}
+    on conflict (kind, subject_id) do nothing
+  `);
+}
+
+/** Revokes SA credentials under its exclusive subject lock, even without an accounts row. */
+export async function revokeServiceAccountCredentials(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  reason: NonNullable<typeof thirdPartyGrantFamilies.$inferSelect.revokeReason>,
+  orgId?: string
+): Promise<RevokedServiceAccountCredentials> {
+  const policies = oidcTrustPolicies;
+  const consents = thirdPartyConsents;
+  const families = thirdPartyGrantFamilies;
+  const now = sql`now()`;
+  const revokedKeys = await revokeServiceAccountBotKeys(tx, subject, orgId);
   const revokedPolicies = await tx
     .update(policies)
     .set({ status: 'revoked', revokedAt: now, revokedBy: subject })
@@ -160,18 +205,17 @@ export async function revokeServiceAccountCredentials(
     accountId: subject,
     actor: { kind: 'system' as const, id: 'uts' },
   };
-  await writeAuditEvents(tx, [
-    ...revokedKeys.map(({ id, org }) => ({
-      ...common,
-      type: 'ai.kilo.uts.bot_key.revoked',
-      attributes: { botKeyId: id, org, reason },
-    })),
-    ...revokedPolicies.map(({ id, org }) => ({
+  await writeServiceAccountBotKeyRevocations(tx, subject, revokedKeys, reason, environment, {
+    publishFeed: false,
+  });
+  await writeAuditEvents(
+    tx,
+    revokedPolicies.map(({ id, org }) => ({
       ...common,
       type: 'ai.kilo.uts.oidc_policy.revoked',
       attributes: { policyId: id, org, reason },
-    })),
-  ]);
+    }))
+  );
   return { revokedKeys, revokedPolicies, familyFeedIds, endedFamilies, consentIds };
 }
 

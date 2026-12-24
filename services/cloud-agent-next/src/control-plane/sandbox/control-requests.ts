@@ -63,6 +63,7 @@ export function createPendingRequests(timeoutMs: () => number) {
       resolve: (result: ControlPlaneControlResult) => void;
       timer: ReturnType<typeof setTimeout>;
       onWrapperReply?: () => void;
+      disconnectFailure?: ControlPlaneControlResult;
     }
   >();
   const uploads = new Map<string, WebSocket>();
@@ -86,14 +87,15 @@ export function createPendingRequests(timeoutMs: () => number) {
       socket: WebSocket,
       timeoutMs: number,
       timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true),
-      onWrapperReply?: () => void
+      onWrapperReply?: () => void,
+      disconnectFailure?: ControlPlaneControlResult
     ): Promise<ControlPlaneControlResult> {
       return new Promise<ControlPlaneControlResult>(resolve => {
         const timer = setTimeout(() => {
           requests.delete(requestId);
           resolve(timeoutFailure);
         }, timeoutMs);
-        requests.set(requestId, { socket, resolve, timer, onWrapperReply });
+        requests.set(requestId, { socket, resolve, timer, onWrapperReply, disconnectFailure });
       });
     },
     settle,
@@ -102,9 +104,11 @@ export function createPendingRequests(timeoutMs: () => number) {
      * leave callers waiting the full request timeout.
      */
     disconnect(socket: WebSocket): void {
-      const result = controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true);
+      const defaultResult = controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true);
       for (const [requestId, pending] of requests) {
-        if (pending.socket === socket) settle(requestId, result);
+        if (pending.socket === socket) {
+          settle(requestId, pending.disconnectFailure ?? defaultResult);
+        }
       }
     },
     /** Settles a request with the wrapper's reply, if it came on the request's own socket. */
@@ -241,7 +245,8 @@ export async function beginControlRequest(
   timeoutMs: number = owners.pending.timeoutMs(),
   timeoutFailure?: ControlPlaneControlResult,
   validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
-  onWrapperReply?: () => void
+  onWrapperReply?: () => void,
+  disconnectFailure?: ControlPlaneControlResult
 ): Promise<ControlRequestHandoff> {
   const state = await owners.allocation.read();
   const socket = owners.wrapper.bound(state);
@@ -283,7 +288,8 @@ export async function beginControlRequest(
     socket,
     timeoutMs,
     timeoutFailure,
-    onWrapperReply
+    onWrapperReply,
+    disconnectFailure
   );
   if (!owners.wrapper.send(socket, frame)) {
     owners.pending.settle(
@@ -382,7 +388,8 @@ export async function requestWorktreeGit(
       session: parsed.session,
       payload: parsed.payload,
     };
-    // A lost reply after a lease push leaves the outcome unknown, so a timeout must not invite a retry.
+    // A lost reply after a lease push leaves the outcome unknown, so neither a timeout nor a
+    // disconnect of the in-flight request may invite a retry.
     return beginControlRequest(
       db,
       owners,
@@ -391,6 +398,13 @@ export async function requestWorktreeGit(
       controlRequestFailure(
         'operation_outcome_unknown',
         'The sandbox did not answer the branch operation in time; it may have completed',
+        false
+      ),
+      undefined,
+      undefined,
+      controlRequestFailure(
+        'operation_outcome_unknown',
+        'The sandbox disconnected while the branch operation was in flight; it may have completed',
         false
       )
     );

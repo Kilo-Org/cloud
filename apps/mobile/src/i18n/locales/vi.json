@@ -2470,7 +2470,12 @@
       "discardReviewTitle": "Hủy bỏ đánh giá này?",
       "discardReviewMessage": "Các bình luận của bạn sẽ bị mất.",
       "readOnlyReason": "Phiên này không có Cloud Agent nên đã tắt bình luận đánh giá.",
-      "noAgentModelReason": "Phiên này không có agent và mô hình để nhận đánh giá."
+      "noAgentModelReason": "Phiên này không có agent và mô hình để nhận đánh giá.",
+      "commentVerifying": "Đang đối chiếu bình luận này với diff mới nhất…",
+      "commentUnapplied": "Bình luận này không còn khớp với diff mới nhất. Hãy xóa hoặc cập nhật bình luận trước khi gửi.",
+      "commentUnverified": "Không thể đối chiếu bình luận này với diff mới nhất.",
+      "commentsNotApplied": "Hãy xóa hoặc cập nhật những bình luận không còn khớp với diff mới nhất trước khi gửi.",
+      "commentsUnverified": "Không thể đối chiếu tất cả bình luận với diff mới nhất. Hãy thử lại trước khi gửi."
     },
     "autoApprove": {
       "title": "Tự động phê duyệt",

@@ -10,6 +10,7 @@ import {
   readVercelModelIdOverrides,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { AUTO_SMALL_FREE_MODEL_UPSTREAM_ID } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 
 const overrides = [
   { openrouter_model_id: 'meta/muse-wonder', vercel_model_id: 'meta/muse-wonder-1.0' },
@@ -117,7 +118,7 @@ describe('mapModelIdToVercel', () => {
 
   it('maps the auto small free model to the paid model', async () => {
     await expect(mapModelIdToVercel(AUTO_SMALL_TARGET_MODELS.free)).resolves.toBe(
-      AUTO_SMALL_TARGET_MODELS.paid
+      AUTO_SMALL_FREE_MODEL_UPSTREAM_ID
     );
   });
 });

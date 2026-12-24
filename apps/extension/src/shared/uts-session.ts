@@ -12,7 +12,7 @@ import {
 import type { AccessToken, UtsAuthFailure } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_UTS_SCOPES } from './uts-scopes';
-import { readSession, utsSessionStore, writeSession } from './uts-session-store';
+import { readSession, sessionChanges, utsSessionStore, writeSession } from './uts-session-store';
 import type { StoredUtsSession } from './uts-session-store';
 
 /*
@@ -66,7 +66,20 @@ interface ScopeMint {
   readonly scope: ExtensionUtsScope;
   readonly waiters: Set<BatchWaiter>;
 }
+
+const VERIFIED_SESSION_TTL_MS = 30_000;
+const VERIFIED_SESSION_MAX_ENTRIES = 4;
+
+interface VerifiedSession {
+  readonly account: UtsAccount;
+  readonly keys: CryptoKeyPair;
+  readonly refreshToken: string;
+  readonly verifiedAt: number;
+}
+
 const accessTokens = new Map<string, CachedToken>();
+const verifiedSessions = new Map<string, VerifiedSession>();
+const verifiedSessionSubscriptions = new Set<string>();
 const cacheEpochs = new Map<string, number>();
 const grantCacheEpochs = new Map<string, number>();
 const activeGrantChecks = new Map<string, number>();
@@ -82,9 +95,98 @@ function cacheEpoch(environment: UtsTarget['environment'], expected: UtsAccount)
   return `${environmentEpoch}:${expectedEpoch}`;
 }
 
+function subscribeSessionChanges(environment: UtsTarget['environment']): void {
+  if (verifiedSessionSubscriptions.has(environment)) {
+    return;
+  }
+  verifiedSessionSubscriptions.add(environment);
+  sessionChanges(environment).addEventListener('message', () => {
+    clearAccessTokens(environment);
+  });
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a service worker has no document to observe visibility.
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      clearVerifiedSession(environment);
+    });
+  }
+}
+
+function clearVerifiedSession(environment: UtsTarget['environment'], expected?: UtsAccount): void {
+  const cached = verifiedSessions.get(environment);
+  if (cached === undefined) {
+    return;
+  }
+  if (
+    expected !== undefined &&
+    (cached.account.grantId !== expected.grantId || cached.account.subject !== expected.subject)
+  ) {
+    return;
+  }
+  verifiedSessions.delete(environment);
+}
+
+function cacheVerifiedSession(
+  environment: UtsTarget['environment'],
+  record: Extract<StoredUtsSession, { kind: 'active' }>
+): void {
+  if (record.keys === undefined) {
+    clearVerifiedSession(environment);
+    return;
+  }
+  subscribeSessionChanges(environment);
+  verifiedSessions.delete(environment);
+  verifiedSessions.set(environment, {
+    account: { grantId: record.account.grantId, subject: record.account.subject },
+    keys: record.keys,
+    refreshToken: record.refreshToken,
+    verifiedAt: Date.now(),
+  });
+  while (verifiedSessions.size > VERIFIED_SESSION_MAX_ENTRIES) {
+    const oldest = verifiedSessions.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    verifiedSessions.delete(oldest);
+  }
+}
+
+function liveVerifiedSession(
+  environment: UtsTarget['environment'],
+  expected: UtsAccount
+): VerifiedSession | undefined {
+  const cached = verifiedSessions.get(environment);
+  if (cached === undefined) {
+    return undefined;
+  }
+  if (Date.now() - cached.verifiedAt >= VERIFIED_SESSION_TTL_MS) {
+    verifiedSessions.delete(environment);
+    return undefined;
+  }
+  if (cached.account.grantId !== expected.grantId || cached.account.subject !== expected.subject) {
+    return undefined;
+  }
+  return cached;
+}
+
+function rememberStoredSession(
+  environment: UtsTarget['environment'],
+  record: StoredUtsSession | undefined,
+  environmentEpochUnchanged: boolean
+): void {
+  if (!environmentEpochUnchanged) {
+    return;
+  }
+  if (record !== undefined && record.kind === 'active') {
+    cacheVerifiedSession(environment, record);
+  } else {
+    clearVerifiedSession(environment);
+  }
+}
+
 function clearAccessTokens(environment: UtsTarget['environment']): void {
   const prefix = `${environment}\n`;
   cacheEpochs.set(environment, (cacheEpochs.get(environment) ?? 0) + 1);
+  verifiedSessions.delete(environment);
   for (const key of grantCacheEpochs.keys()) {
     if (key.startsWith(prefix)) {
       grantCacheEpochs.delete(key);
@@ -139,6 +241,7 @@ function holdGrantEpoch(epochKey: string): () => void {
 function clearGrantAccessTokens(environment: UtsTarget['environment'], expected: UtsAccount): void {
   const key = grantCacheEpochKey(environment, expected);
   grantCacheEpochs.set(key, (grantCacheEpochs.get(key) ?? 0) + 1);
+  clearVerifiedSession(environment, expected);
   for (const [tokenKey, cached] of accessTokens) {
     if (
       tokenKey.startsWith(`${environment}\n`) &&
@@ -167,17 +270,25 @@ type StoredSessionRead =
  * is captured in the same locked read so a later clear cannot race the snapshot.
  */
 async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
+  const { environment } = target;
+  const environmentEpoch = cacheEpochs.get(environment) ?? 0;
   try {
-    const record = await readSession(target.environment);
+    const record = await readSession(environment);
+    rememberStoredSession(
+      environment,
+      record,
+      (cacheEpochs.get(environment) ?? 0) === environmentEpoch
+    );
     if (record !== undefined && record.kind === 'active') {
-      const epoch = cacheEpoch(target.environment, record.account);
+      const epoch = cacheEpoch(environment, record.account);
       // Register the epoch holder before the locked read returns so a clear cannot prune the
       // Incremented epoch before this snapshot is compared or committed.
-      const release = holdGrantEpoch(grantCacheEpochKey(target.environment, record.account));
+      const release = holdGrantEpoch(grantCacheEpochKey(environment, record.account));
       return { epoch, ok: true, record, release };
     }
     return { epoch: '', ok: true, record };
   } catch {
+    clearVerifiedSession(environment);
     return { ok: false };
   }
 }
@@ -400,6 +511,7 @@ export async function signInUts(
       }
       // Invalidate any in-flight mint that started before this grant won, then warm its cache.
       clearAccessTokens(target.environment);
+      cacheVerifiedSession(target.environment, { account, keys, kind: 'active', refreshToken });
       for (const [scope, token] of minted.tokens) {
         accessTokens.set(cacheKey(target, scope), {
           ...token,
@@ -542,18 +654,33 @@ interface BatchPlan {
   readonly target: UtsTarget;
 }
 
-async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
-  const { expected, target } = batch;
-  batch.claimed = true;
-  if (pendingBatches.get(batch.key) === batch) {
-    pendingBatches.delete(batch.key);
+async function readClaimSession(target: UtsTarget): Promise<StoredUtsSession | undefined> {
+  const { environment } = target;
+  const environmentEpoch = cacheEpochs.get(environment) ?? 0;
+  try {
+    const record = await readSession(environment);
+    rememberStoredSession(
+      environment,
+      record,
+      (cacheEpochs.get(environment) ?? 0) === environmentEpoch
+    );
+    return record;
+  } catch (error) {
+    clearVerifiedSession(environment);
+    throw error;
   }
-  const current = await readSession(target.environment);
-  const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
+}
+
+async function readClaimCredentials(
+  target: UtsTarget,
+  batch: PendingBatch
+): Promise<Pick<VerifiedSession, 'keys' | 'refreshToken'> | undefined> {
+  const { expected } = batch;
+  const current = await readClaimSession(target);
   if (
     current === undefined ||
     current.kind !== 'active' ||
-    keys === undefined ||
+    current.keys === undefined ||
     current.account.grantId !== expected.grantId ||
     current.account.subject !== expected.subject
   ) {
@@ -564,10 +691,22 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
     }
     return undefined;
   }
-  /*
-   * The stored record is read before the cache answers: another document can end the grant, so
-   * a cached bearer is only returned while the grant it belongs to is still the active one.
-   */
+  const { keys, refreshToken } = current;
+  return { keys, refreshToken };
+}
+
+async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
+  const { expected, target } = batch;
+  batch.claimed = true;
+  if (pendingBatches.get(batch.key) === batch) {
+    pendingBatches.delete(batch.key);
+  }
+  const verified = liveVerifiedSession(target.environment, expected);
+  const credentials = verified ?? (await readClaimCredentials(target, batch));
+  if (credentials === undefined) {
+    return undefined;
+  }
+  const { keys, refreshToken } = credentials;
   const epoch = cacheEpoch(target.environment, expected);
   const epochKey = grantCacheEpochKey(target.environment, expected);
   const missing: ScopeMint[] = [];
@@ -599,7 +738,7 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
     expected,
     keys,
     missing,
-    refreshToken: current.refreshToken,
+    refreshToken,
     target,
   };
 }
@@ -759,6 +898,12 @@ export function utsAccessToken(
   if (signal.aborted) {
     // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the AbortSignal's exact abort reason.
     return Promise.reject(signal.reason);
+  }
+  if (liveVerifiedSession(target.environment, expected) !== undefined) {
+    const cached = liveAccessToken(target, expected, scope);
+    if (cached !== undefined) {
+      return Promise.resolve(cached);
+    }
   }
   return new Promise<string>((resolve, reject) => {
     const key = batchKey(target, expected);

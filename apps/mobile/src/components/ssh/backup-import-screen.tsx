@@ -4,6 +4,7 @@ import { View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
+import { SshBackupAdditions } from '@/components/ssh/backup-additions';
 import { SshBackupLoading } from '@/components/ssh/backup-loading';
 import {
   SshBackupConflicts,
@@ -113,6 +114,7 @@ export function SshBackupImportScreen({ dev }: { dev?: string }) {
         ) : (
           <View className="gap-5">
             <SshBackupOutcome plan={shownPlan} />
+            <SshBackupAdditions plan={shownPlan} />
             {state.nothingNew ? (
               <Text className="text-sm text-muted-foreground">{t('ssh.backup.nothingNew')}</Text>
             ) : null}

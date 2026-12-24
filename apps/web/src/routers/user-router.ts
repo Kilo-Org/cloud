@@ -1088,6 +1088,21 @@ function refuseDelegatedPushAccess(ctx: {
     });
   }
 }
+
+/** Personal account data and actions: a credential bound to an organization is refused. */
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
+const DELIVERY_TOKEN_MAX_LENGTH = 1024;
+const DELIVERY_SESSION_ID_MAX_LENGTH = 200;
+/** Newest registrations kept per account; the oldest rows past the cap are removed. */
+const MAX_PUSH_TOKENS_PER_USER = 50;
+const MAX_ACTIVITY_TOKENS_PER_USER = 200;
+
+const deliveryTokenField = z.string().min(1).max(DELIVERY_TOKEN_MAX_LENGTH);
+
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -1106,7 +1121,7 @@ export const userRouter = createTRPCRouter({
    * every screen reads on boot and would otherwise carry fields only one form
    * needs.
    */
-  getProfileLinks: baseProcedure
+  getProfileLinks: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ linkedinUrl: z.string().nullable(), githubUrl: z.string().nullable() }))
     .query(async ({ ctx }) => {
@@ -1127,7 +1142,7 @@ export const userRouter = createTRPCRouter({
   // this reads the primary DB rather than a replica that may lag the first
   // request. The lookup is an indexed `LIMIT 1` on
   // `idx_kilo_user_id_created_at2`, so a cold-boot call is cheap.
-  hasGatewayUsage: baseProcedure
+  hasGatewayUsage: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ hasUsage: z.boolean() }))
     .query(async ({ ctx }) => {
@@ -1138,7 +1153,7 @@ export const userRouter = createTRPCRouter({
       return { hasUsage: row !== undefined };
     }),
 
-  getAuthProviders: baseProcedure
+  getAuthProviders: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
       const providers = await getUserAuthProviders(ctx.user.id);
@@ -1156,7 +1171,7 @@ export const userRouter = createTRPCRouter({
 
   // ─── Passkeys ───────────────────────────────────────────────────────
 
-  getPasskeys: baseProcedure
+  getPasskeys: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
       const passkeys = await listPasskeysForUser(ctx.user.id);
@@ -1188,7 +1203,7 @@ export const userRouter = createTRPCRouter({
       });
     }),
 
-  renamePasskey: baseProcedure
+  renamePasskey: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
@@ -1232,7 +1247,7 @@ export const userRouter = createTRPCRouter({
       )
     ),
 
-  deletePasskey: baseProcedure
+  deletePasskey: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
@@ -1413,11 +1428,14 @@ export const userRouter = createTRPCRouter({
                 message: 'Only an organization owner or admin can connect shared services.',
               });
             }
-          } else if (input.chatGptScope === 'shared_services') {
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: 'A shared-services connection needs an organization.',
-            });
+          } else {
+            assertSignedOrganizationScope(ctx, undefined);
+            if (input.chatGptScope === 'shared_services') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'A shared-services connection needs an organization.',
+              });
+            }
           }
 
           const { binding } = await signInMethodChangeBinding(ctx, 'link', input.provider);
@@ -1498,7 +1516,7 @@ export const userRouter = createTRPCRouter({
       )
     ),
 
-  unlinkAuthProvider: baseProcedure
+  unlinkAuthProvider: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(UnlinkAuthProviderInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1557,7 +1575,7 @@ export const userRouter = createTRPCRouter({
 
   // Emails a one-time code that authorizes one link or unlink from this
   // browser session. The code goes to the account's primary email address.
-  requestSignInMethodChangeCode: baseProcedure
+  requestSignInMethodChangeCode: personalProcedure
     .input(RequestSignInMethodChangeCodeInputSchema)
     .mutation(async ({ ctx, input }) => {
       if (input.change === 'link' && !isAccountLinkingProvider(input.provider)) {
@@ -1606,8 +1624,7 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
-  resetAPIKey: baseProcedure.mutation(async ({ ctx }) => {
-    assertSignedOrganizationScope(ctx, undefined);
+  resetAPIKey: personalProcedure.mutation(async ({ ctx }) => {
     const attempt: AuthAuditAttempt = {
       action: 'auth.api_key.reset',
       userId: ctx.user.id,
@@ -1662,13 +1679,10 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  signOutBrowserSessions: baseProcedure
+  signOutBrowserSessions: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ attemptId: z.uuid().optional() }).optional())
     .mutation(async ({ ctx, input }) => {
-      // Signing out every browser is an account-wide action: an organization-scoped credential
-      // must never revoke the user's personal or cross-organization browser sessions.
-      assertSignedOrganizationScope(ctx, undefined);
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
@@ -1726,11 +1740,10 @@ export const userRouter = createTRPCRouter({
 
   // ─── Device Sessions ────────────────────────────────────────────────
 
-  listDeviceSessions: baseProcedure
+  listDeviceSessions: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .input(z.object({ expectedUserId: ExpectedDeviceSessionAccountSchema }).optional())
     .query(async ({ ctx, input }) => {
-      assertSignedOrganizationScope(ctx, undefined);
       assertDeviceSessionAccount(ctx, input?.expectedUserId);
       const rows = await db
         .select({
@@ -1782,7 +1795,7 @@ export const userRouter = createTRPCRouter({
       return sessions;
     }),
 
-  revokeDeviceSessionById: baseProcedure
+  revokeDeviceSessionById: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
@@ -1791,7 +1804,6 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      assertSignedOrganizationScope(ctx, undefined);
       assertDeviceSessionAccount(ctx, input.expectedUserId);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
@@ -1809,6 +1821,7 @@ export const userRouter = createTRPCRouter({
       return successResult({ revoked: revoked !== null });
     }),
 
+  // Ends only the caller's own session, so every credential may sign itself out.
   revokeCurrentDeviceSession: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .mutation(async ({ ctx }) => {
@@ -1820,7 +1833,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  getCreditBlocks: baseProcedure
+  getCreditBlocks: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditBlocksInputSchema)
     .output(GetCreditBlocksOutputSchema)
@@ -1876,7 +1889,7 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
-  getCreditSummary: baseProcedure
+  getCreditSummary: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditSummaryInputSchema)
     .output(GetCreditSummaryOutputSchema)
@@ -1895,7 +1908,7 @@ export const userRouter = createTRPCRouter({
   // The positive free rows a purchase history cannot list: its predicate
   // requires `is_free = false`, so a balance funded by a welcome grant or a
   // referral bonus has a row here instead.
-  getCreditGrantHistory: baseProcedure
+  getCreditGrantHistory: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({}))
     .output(CreditGrantHistoryOutputSchema)
@@ -1941,6 +1954,7 @@ export const userRouter = createTRPCRouter({
     .input(CreditPurchaseHistoryInputSchema)
     .output(CreditPurchaseHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, [
           'owner',
@@ -1991,6 +2005,7 @@ export const userRouter = createTRPCRouter({
     .input(CreditPurchaseTransactionInputSchema)
     .output(CreditPurchaseConfirmationOutputSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, [
           'owner',
@@ -2030,6 +2045,7 @@ export const userRouter = createTRPCRouter({
     .input(CreditPurchaseTransactionInputSchema)
     .output(CreditPurchaseReceiptOutputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, [
           'owner',
@@ -2060,7 +2076,7 @@ export const userRouter = createTRPCRouter({
    * cursor-paginated Stripe invoice page the web `/invoices` page reads, scoped
    * to the caller's own customer instead of an organization's.
    */
-  invoicesPage: baseProcedure
+  invoicesPage: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(PersonalInvoicesPageInputSchema)
     .query(async ({ ctx, input }) => {
@@ -2078,7 +2094,7 @@ export const userRouter = createTRPCRouter({
       );
     }),
 
-  getBalance: baseProcedure
+  getBalance: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx }) => {
@@ -2091,6 +2107,7 @@ export const userRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -2098,7 +2115,7 @@ export const userRouter = createTRPCRouter({
       return { balance, isDepleted: balance <= 0 };
     }),
 
-  toggleAutoTopUp: baseProcedure
+  toggleAutoTopUp: personalProcedure
     .input(
       z.object({
         currentEnabled: z.boolean(),
@@ -2197,7 +2214,7 @@ export const userRouter = createTRPCRouter({
       }
     }),
 
-  changeAutoTopUpPaymentMethod: baseProcedure
+  changeAutoTopUpPaymentMethod: personalProcedure
     .input(z.object({ amountCents: z.number().optional() }).optional())
     .mutation(async ({ ctx, input }) => {
       const amountCents = input?.amountCents ?? 5000;
@@ -2233,7 +2250,7 @@ export const userRouter = createTRPCRouter({
       return { redirectUrl };
     }),
 
-  getAutoTopUpPaymentMethod: baseProcedure.query(async ({ ctx }) => {
+  getAutoTopUpPaymentMethod: personalProcedure.query(async ({ ctx }) => {
     const config = await db.query.auto_top_up_configs.findFirst({
       columns: { stripe_payment_method_id: true, amount_cents: true },
       where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
@@ -2248,7 +2265,7 @@ export const userRouter = createTRPCRouter({
     };
   }),
 
-  updateAutoTopUpAmount: baseProcedure
+  updateAutoTopUpAmount: personalProcedure
     .input(z.object({ amountCents: AutoTopUpAmountCentsSchema }))
     .mutation(async ({ ctx, input }) => {
       await db
@@ -2258,7 +2275,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  removeAutoTopUpPaymentMethod: baseProcedure.mutation(async ({ ctx }) => {
+  removeAutoTopUpPaymentMethod: personalProcedure.mutation(async ({ ctx }) => {
     const config = await db.query.auto_top_up_configs.findFirst({
       columns: { stripe_payment_method_id: true },
       where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
@@ -2276,7 +2293,7 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  markWelcomeFormCompleted: baseProcedure.mutation(async ({ ctx }) => {
+  markWelcomeFormCompleted: personalProcedure.mutation(async ({ ctx }) => {
     await db
       .update(kilocode_users)
       .set({ completed_welcome_form: true })
@@ -2284,7 +2301,7 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  submitCustomerSource: baseProcedure
+  submitCustomerSource: personalProcedure
     .input(z.object({ source: z.string().trim().min(1).max(1000) }))
     .mutation(async ({ ctx, input }) => {
       await db
@@ -2294,7 +2311,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  skipCustomerSource: baseProcedure.mutation(async ({ ctx }) => {
+  skipCustomerSource: personalProcedure.mutation(async ({ ctx }) => {
     await db
       .update(kilocode_users)
       .set({ customer_source: '' })
@@ -2302,7 +2319,7 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  updateProfile: baseProcedure
+  updateProfile: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
@@ -2357,7 +2374,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  uploadAvatar: baseProcedure
+  uploadAvatar: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
@@ -2430,7 +2447,7 @@ export const userRouter = createTRPCRouter({
       return successResult({ image_url: imageUrl });
     }),
 
-  removeAvatar: baseProcedure
+  removeAvatar: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .mutation(async ({ ctx }) => {
       await db.transaction(async tx => {
@@ -2461,7 +2478,7 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  getDiscordGuildStatus: baseProcedure.query(async ({ ctx }) => {
+  getDiscordGuildStatus: personalProcedure.query(async ({ ctx }) => {
     const discordProvider = await db.query.user_auth_provider.findFirst({
       where: and(
         eq(user_auth_provider.kilo_user_id, ctx.user.id),
@@ -2484,7 +2501,7 @@ export const userRouter = createTRPCRouter({
     });
   }),
 
-  verifyDiscordGuildMembership: baseProcedure.mutation(async ({ ctx }) => {
+  verifyDiscordGuildMembership: personalProcedure.mutation(async ({ ctx }) => {
     const discordProvider = await db.query.user_auth_provider.findFirst({
       where: and(
         eq(user_auth_provider.kilo_user_id, ctx.user.id),
@@ -2520,7 +2537,7 @@ export const userRouter = createTRPCRouter({
     return successResult({ is_member: isMember });
   }),
 
-  requestAccountDeletionChallenge: baseProcedure
+  requestAccountDeletionChallenge: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .output(z.object({ challengeId: z.uuid(), devCode: z.string().optional() }))
     .mutation(async ({ ctx }) => {
@@ -2581,7 +2598,7 @@ export const userRouter = createTRPCRouter({
       });
     }),
 
-  requestAccountDeletion: baseProcedure
+  requestAccountDeletion: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ challengeId: z.uuid(), code: z.string().min(1) }).optional())
     .mutation(async ({ ctx, input }) => {
@@ -2688,11 +2705,11 @@ export const userRouter = createTRPCRouter({
 
   // ─── Push Notification Tokens ──────────────────────────────────────
 
-  registerPushToken: baseProcedure
+  registerPushToken: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
-        token: z.string().min(1),
+        token: deliveryTokenField,
         platform: z.enum(['ios', 'android']),
         appVersion: z.string().max(64).optional(),
         // Old clients omit `locale`; null means English. Remove the optional
@@ -2731,7 +2748,7 @@ export const userRouter = createTRPCRouter({
                   ),
                 'Push token'
               );
-        return tx
+        const written = await tx
           .insert(user_push_tokens)
           .values({
             user_id: ctx.user.id,
@@ -2769,6 +2786,23 @@ export const userRouter = createTRPCRouter({
             id: user_push_tokens.id,
             updatedAt: pushRegistrationVersionSql,
           });
+        // A row another registration holds is skipped, so two registrations never wait on each
+        // other here; the next registration removes it.
+        await tx
+          .delete(user_push_tokens)
+          .where(
+            inArray(
+              user_push_tokens.id,
+              tx
+                .select({ id: user_push_tokens.id })
+                .from(user_push_tokens)
+                .where(eq(user_push_tokens.user_id, ctx.user.id))
+                .orderBy(desc(user_push_tokens.updated_at), desc(user_push_tokens.id))
+                .offset(MAX_PUSH_TOKENS_PER_USER)
+                .for('update', { skipLocked: true })
+            )
+          );
+        return written;
       });
 
       const [registration] = registered;
@@ -2782,11 +2816,11 @@ export const userRouter = createTRPCRouter({
       return { success: true, registration };
     }),
 
-  unregisterPushToken: baseProcedure
+  unregisterPushToken: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
-        z.object({ token: z.string().min(1) }),
+        z.object({ token: deliveryTokenField }),
         z.object({ registration: registrationVersion }),
       ])
     )
@@ -2846,7 +2880,7 @@ export const userRouter = createTRPCRouter({
     .input(
       z
         .object({
-          token: z.string().min(1),
+          token: deliveryTokenField,
           kind: z.enum([
             'ios_push_to_start',
             'ios_activity',
@@ -2855,9 +2889,9 @@ export const userRouter = createTRPCRouter({
             'android_session_ongoing',
           ]),
           platform: z.enum(['ios', 'android']),
-          organizationId: z.string().min(1).nullable(),
+          organizationId: z.string().min(1).max(64).nullable(),
           /** The followed session; required for a session kind, rejected for every other kind. */
-          sessionId: z.string().min(1).optional(),
+          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
         })
         .refine(input => isSessionTokenKind(input.kind) === (input.sessionId !== undefined), {
           message: 'sessionId is required for a session card and rejected for every other kind',
@@ -2866,6 +2900,7 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       refuseDelegatedPushAccess(ctx);
+      assertSignedOrganizationScope(ctx, input.organizationId ?? undefined);
       const iosActivity = isIosActivityTokenKind(input.kind);
       if (iosActivity && !isApnsDeviceToken(input.token)) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid APNs device token' });
@@ -3026,6 +3061,24 @@ export const userRouter = createTRPCRouter({
             message: 'Activity token is registered to another account.',
           });
         }
+        // Widget rows are left out: their retired rows carry the ownership order.
+        await tx.delete(user_activity_tokens).where(
+          inArray(
+            user_activity_tokens.id,
+            tx
+              .select({ id: user_activity_tokens.id })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  ne(user_activity_tokens.kind, 'ios_widget')
+                )
+              )
+              .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+              .offset(MAX_ACTIVITY_TOKENS_PER_USER)
+              .for('update', { skipLocked: true })
+          )
+        );
 
         return { retiredTokens: supersededTokens, registration: written };
       });
@@ -3053,20 +3106,22 @@ export const userRouter = createTRPCRouter({
       return { success: true, registration };
     }),
 
-  unregisterActivityToken: baseProcedure
+  unregisterActivityToken: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
         z.object({
-          token: z.string().min(1),
+          token: deliveryTokenField,
           /**
            * Delete only this session's row. An Android device shares one token
            * across its followed sessions, so an unfollow names the session.
            * Without it, every row of the token goes: the device left the scope.
            */
-          sessionId: z.string().min(1).optional(),
+          sessionId: z.string().min(1).max(DELIVERY_SESSION_ID_MAX_LENGTH).optional(),
         }),
-        z.object({ registrations: z.array(registrationVersion).min(1) }),
+        z.object({
+          registrations: z.array(registrationVersion).min(1).max(MAX_ACTIVITY_TOKENS_PER_USER),
+        }),
       ])
     )
     .mutation(async ({ ctx, input }) => {
@@ -3135,7 +3190,7 @@ export const userRouter = createTRPCRouter({
       return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
-  getMyPushTokens: baseProcedure
+  getMyPushTokens: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .query(async ({ ctx }) => {
       refuseDelegatedPushAccess(ctx);
@@ -3157,12 +3212,12 @@ export const userRouter = createTRPCRouter({
         .where(eq(user_push_tokens.user_id, ctx.user.id));
     }),
 
-  lookupDeliveryRegistrations: baseProcedure
+  lookupDeliveryRegistrations: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
-        expoToken: z.string().min(1).optional(),
-        activityTokens: z.array(z.string().min(1)).max(100).optional(),
+        expoToken: deliveryTokenField.optional(),
+        activityTokens: z.array(deliveryTokenField).max(100).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -3205,7 +3260,7 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification Preferences ──────────────────────────────────────
 
-  getNotificationPreferences: baseProcedure
+  getNotificationPreferences: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .query(async ({ ctx }) => {
       const [row] = await db
@@ -3245,7 +3300,7 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification History ──────────────────────────────────────────
 
-  getNotificationHistory: baseProcedure
+  getNotificationHistory: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .input(
       z.object({
@@ -3270,7 +3325,7 @@ export const userRouter = createTRPCRouter({
       })
     ),
 
-  setNotificationPreferences: baseProcedure
+  setNotificationPreferences: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(NotificationPreferenceUpdateSchema)
     .mutation(async ({ ctx, input }) => {

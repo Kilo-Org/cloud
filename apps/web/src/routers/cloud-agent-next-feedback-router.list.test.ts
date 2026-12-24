@@ -1,4 +1,5 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_feedback } from '@kilocode/db/schema';
@@ -54,6 +55,30 @@ describe('cloudAgentNextFeedback.list', () => {
     const result = await caller.cloudAgentNextFeedback.list();
 
     expect(result.map(row => row.feedback_text)).toEqual(['newer submission', 'older submission']);
+  });
+
+  it('shows a bound credential only the feedback of its own tenant', async () => {
+    const organization = await createTestOrganization('Feedback tenant', regularUser.id, 0);
+    await db.insert(cloud_agent_feedback).values([
+      { kilo_user_id: regularUser.id, feedback_text: 'personal' },
+      {
+        kilo_user_id: regularUser.id,
+        feedback_text: 'organization',
+        organization_id: organization.id,
+      },
+    ]);
+    const read = async (scope: Parameters<typeof createUtsBearerCallerForUser>[1]) =>
+      (
+        await (
+          await createUtsBearerCallerForUser(regularUser.id, scope)
+        ).cloudAgentNextFeedback.list()
+      )
+        .map(row => row.feedback_text)
+        .sort();
+
+    expect(await read({ signedOrganizationId: organization.id })).toEqual(['organization']);
+    expect(await read({ utsPersonalScopeOnly: true })).toEqual(['personal']);
+    expect(await read({})).toEqual(['organization', 'personal']);
   });
 
   it('defaults to the five newest submissions', async () => {

@@ -797,6 +797,27 @@ describe('write rejection boundary', () => {
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the draft text a storage error quotes out of the report', async () => {
+    const driverError = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    const queryError = Object.assign(
+      new Error('Failed query: insert into kv\nparams: draft:u1,k,"private words"', {
+        cause: driverError,
+      }),
+      { name: 'DrizzleQueryError', params: ['draft:u1', 'k', '"private words"'] }
+    );
+    // A busy database is not a storage-environment failure, so it is reported.
+    kvMock.setItem.mockRejectedValueOnce(queryError);
+    saveDraft('u1', 'k', 'private words');
+    await flushDraft('u1', 'k');
+
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    const reported = vi.mocked(Sentry.captureException).mock.calls[0]?.[0] as Error;
+    expect(reported.message).toBe('DrizzleQueryError (SQLITE_BUSY)');
+    expect(reported.cause).toBeUndefined();
+    expect(reported.stack).not.toContain('private words');
+    expect(Object.keys(reported)).not.toContain('params');
+  });
+
   it('flushDraft reports and resolves when eviction fails', async () => {
     kvMock.listEntries.mockRejectedValueOnce(new Error('list down'));
     saveDraft('u1', 'k', 'v');

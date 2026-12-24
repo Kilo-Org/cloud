@@ -5,6 +5,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
   MAX_WORKFLOW_SCRIPT_LENGTH,
+  storedAgentWorkflowsSchema,
   storedWorkflowMetadataIndexSchema,
 } from './agent-workflows';
 import type {
@@ -600,6 +601,50 @@ describe('workflow metadata index and cache', () => {
 
     const metadata = await loadAgentWorkflowMetadata(storage);
     expect(metadata.map(item => item.id)).toStrictEqual([first.id, second.id]);
+  });
+
+  it('does not revalidate the stored list when recovering a failed batched write', async () => {
+    const storage = createBatchedStorage();
+    await baseCreate(storage, { name: 'First' });
+    storage.setItems = items => {
+      const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
+      if (canonical !== undefined) {
+        storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, canonical.value);
+      }
+      return Promise.reject(new Error('partial batch failure'));
+    };
+    const safeParse = vi.spyOn(storedAgentWorkflowsSchema, 'safeParse');
+    try {
+      await baseCreate(storage, { name: 'Second' });
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
+
+  it('recovers a partial batch when stored canonical data only differs by stripped fields and empty params', async () => {
+    const storage = createBatchedStorage();
+    await baseCreate(storage, { name: 'First' });
+    storage.setItems = items => {
+      const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
+      if (canonical !== undefined) {
+        const stored = storedAgentWorkflowsSchema.parse(canonical.value).map(workflow => {
+          if (typeof workflow !== 'object' || workflow === null) {
+            return workflow;
+          }
+          return Object.assign(structuredClone(workflow), {
+            params: [],
+            unknownField: 'ignored',
+          });
+        });
+        storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, stored);
+      }
+      return Promise.reject(new Error('partial batch failure'));
+    };
+
+    const second = await baseCreate(storage, { name: 'Second' });
+    const loaded = await loadAgentWorkflows(storage);
+    expect(loaded.map(workflow => workflow.id)).toStrictEqual([expect.any(String), second.id]);
   });
 
   it('propagates a batched write failure when canonical already matches the saved list', async () => {

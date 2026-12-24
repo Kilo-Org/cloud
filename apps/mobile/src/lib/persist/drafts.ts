@@ -8,6 +8,7 @@ import { forgetShapeMismatch, reportShapeMismatch } from '@/lib/persist/draft-re
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
+import { reportableError } from '@/lib/telemetry/reportable-error';
 
 /**
  * Durable high-intent drafts over the encrypted SQLCipher KV store (DEC-01).
@@ -270,7 +271,9 @@ function reportDraftFailure(
     });
     return;
   }
-  Sentry.captureException(error, {
+  // A storage error quotes the statement and its bound parameters, and one of
+  // those parameters is the draft.
+  Sentry.captureException(reportableError(error), {
     level: 'warning',
     tags: { 'error.subsystem': 'drafts', 'error.operation': operation },
     ...(fingerprint ? { fingerprint: [fingerprint] } : {}),

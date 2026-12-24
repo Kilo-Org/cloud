@@ -114,6 +114,10 @@ const CACHE_CAP = 500;
 export const BATCH_WINDOW_MS = 40;
 /** One request carries at most this many distinct texts. */
 const MAX_BATCH_TEXTS = 20;
+/** Longest single summary text the translator will queue; longer rows stay in the source language. */
+export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
+/** Total source characters one request may carry; overflow texts wait for the next batch. */
+const MAX_BATCH_CHARS = 4000;
 /** At most this many requests are in flight; the rest wait in the queue. */
 const MAX_IN_FLIGHT_BATCHES = 2;
 /**
@@ -303,6 +307,11 @@ function removeSurfaceInterest(key: string): void {
   } else {
     surfaceInterest.set(key, count - 1);
   }
+}
+
+/** True when a key has spent its retry budget and must not be dispatched again. */
+function isExhausted(key: string): boolean {
+  return (failureCounts.get(key) ?? 0) >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES;
 }
 
 /**
@@ -600,7 +609,10 @@ function takeBatch(): FlushBatch | null {
   const eligible: QueueItem[] = [];
   const owned: QueueItem[] = [];
   for (const item of current) {
-    if (isFreshCacheEntry(item.key, item.text, now)) {
+    if (isExhausted(item.key)) {
+      // A key whose failure budget is spent stays parked until its surface
+      // releases it; a stale queued copy must not dispatch or linger in memory.
+    } else if (isFreshCacheEntry(item.key, item.text, now)) {
       retryable.delete(item.key);
     } else if (inFlight.has(item.key)) {
       // A retry re-queued this row while the attempt it races is still
@@ -632,16 +644,21 @@ function takeBatch(): FlushBatch | null {
   const items: QueueItem[] = [];
   const remaining: QueueItem[] = [...owned];
   const seenTexts = new Set<string>();
+  let batchChars = 0;
 
   for (const item of eligible) {
     const isForeign = item.language !== language || item.model.id !== modelId;
-    const isOverflow = !seenTexts.has(item.text) && texts.length >= MAX_BATCH_TEXTS;
+    const isNewText = !seenTexts.has(item.text);
+    const isOverflow =
+      isNewText &&
+      (texts.length >= MAX_BATCH_TEXTS || batchChars + item.text.length > MAX_BATCH_CHARS);
     if (isForeign || isOverflow) {
       remaining.push(item);
     } else {
-      if (!seenTexts.has(item.text)) {
+      if (isNewText) {
         seenTexts.add(item.text);
         texts.push(item.text);
+        batchChars += item.text.length;
       }
       items.push(item);
     }
@@ -800,7 +817,7 @@ export function ensureTranslation(input: {
   model: { id: string; name: string };
 }): void {
   const { itemId, text, language, model } = input;
-  if (text.trim() === '') {
+  if (text.trim() === '' || text.length > TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
     return;
   }
   // Start the disk read now, before the batch window closes, so a hydrated
@@ -817,6 +834,12 @@ export function ensureTranslation(input: {
   // in-flight and queued guards return.
   forgetSupersededEntries(language, model.id, itemId, key);
   if (isFreshCacheEntry(key, text, Date.now())) {
+    return;
+  }
+  // Exhausted keys stay parked until the surface releases the summary,
+  // the configuration changes, or account memory is cleared: a mounted row
+  // re-asking on its own retry tick must not spend more gateway requests.
+  if (isExhausted(key)) {
     return;
   }
   const item: QueueItem = {
@@ -919,7 +942,7 @@ export function retryUnresolvedTranslations(): void {
     return;
   }
   for (const item of retryable.values()) {
-    if (!queued.has(item.key)) {
+    if (!isExhausted(item.key) && !queued.has(item.key)) {
       queue.push(item);
       queued.add(item.key);
     }

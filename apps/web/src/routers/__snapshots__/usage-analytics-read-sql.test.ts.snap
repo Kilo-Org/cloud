@@ -3456,6 +3456,7 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
       [
         92000001,
       ],
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -3570,7 +3571,7 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
     
     GROUP BY 1
     ORDER BY 1
-    
+    LIMIT $22
   ",
   },
   {
@@ -3585,6 +3586,7 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
       [
         92000001,
       ],
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -3615,7 +3617,7 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
     
     GROUP BY 1
     ORDER BY 1
-    
+    LIMIT $7
   ",
   },
 ]
@@ -3901,6 +3903,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       "^(typesafe\\/jev-|liquid\\/d1\\.|perplexity\\/guardian-\\d+-decider|google\\/gemini-decision-|recursive\\/flint-v|z-ai\\/glm-|moonshotai\\/kimi-k|openai\\/gpt-|baidu\\/ernie-|dots-studio\\/dots-|google\\/gemma-|inclusionai\\/ling-|liquid\\/lfm-|meta\\/muse-|nvidia\\/nemotron-|particle-ai\\/particle-)(.*)-20\\d{2}(?:\\d{4}|-\\d{2}-\\d{2})$",
       "\\1\\2",
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -4033,7 +4036,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $153
   ",
   },
   {
@@ -4210,6 +4213,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       "^(typesafe\\/jev-|liquid\\/d1\\.|perplexity\\/guardian-\\d+-decider|google\\/gemini-decision-|recursive\\/flint-v|z-ai\\/glm-|moonshotai\\/kimi-k|openai\\/gpt-|baidu\\/ernie-|dots-studio\\/dots-|google\\/gemma-|inclusionai\\/ling-|liquid\\/lfm-|meta\\/muse-|nvidia\\/nemotron-|particle-ai\\/particle-)(.*)-20\\d{2}(?:\\d{4}|-\\d{2}-\\d{2})$",
       "\\1\\2",
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -4258,7 +4262,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $138
   ",
   },
 ]
@@ -4411,6 +4415,7 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
         "unknown",
       ],
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -4525,7 +4530,7 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
     LEFT JOIN usage_provider l_provider_id ON l_provider_id.usage_provider_id = agg.d_provider_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $25
   ",
   },
   {
@@ -4547,6 +4552,7 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
         "unknown",
       ],
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -4577,7 +4583,7 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
     LEFT JOIN usage_provider l_provider_id ON l_provider_id.usage_provider_id = agg.d_provider_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $10
   ",
   },
 ]
@@ -7345,6 +7351,7 @@ exports[`the mixed plan timeseries by day 1`] = `
       [
         92000001,
       ],
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -7459,7 +7466,7 @@ exports[`the mixed plan timeseries by day 1`] = `
     
     GROUP BY 1
     ORDER BY 1
-    
+    LIMIT $22
   ",
   },
 ]
@@ -7745,6 +7752,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       "^(typesafe\\/jev-|liquid\\/d1\\.|perplexity\\/guardian-\\d+-decider|google\\/gemini-decision-|recursive\\/flint-v|z-ai\\/glm-|moonshotai\\/kimi-k|openai\\/gpt-|baidu\\/ernie-|dots-studio\\/dots-|google\\/gemma-|inclusionai\\/ling-|liquid\\/lfm-|meta\\/muse-|nvidia\\/nemotron-|particle-ai\\/particle-)(.*)-20\\d{2}(?:\\d{4}|-\\d{2}-\\d{2})$",
       "\\1\\2",
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -7877,7 +7885,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $153
   ",
   },
 ]
@@ -8030,6 +8038,7 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
         "unknown",
       ],
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -8144,7 +8153,7 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
     LEFT JOIN usage_provider l_provider_id ON l_provider_id.usage_provider_id = agg.d_provider_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $25
   ",
   },
 ]
@@ -9737,6 +9746,7 @@ exports[`the rollup plan timeseries by day 1`] = `
       [
         92000001,
       ],
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -9770,7 +9780,7 @@ exports[`the rollup plan timeseries by day 1`] = `
     
     GROUP BY 1
     ORDER BY 1
-    
+    LIMIT $10
   ",
   },
 ]
@@ -9941,6 +9951,7 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
       "^(typesafe\\/jev-|liquid\\/d1\\.|perplexity\\/guardian-\\d+-decider|google\\/gemini-decision-|recursive\\/flint-v|z-ai\\/glm-|moonshotai\\/kimi-k|openai\\/gpt-|baidu\\/ernie-|dots-studio\\/dots-|google\\/gemma-|inclusionai\\/ling-|liquid\\/lfm-|meta\\/muse-|nvidia\\/nemotron-|particle-ai\\/particle-)(.*)-20\\d{2}(?:\\d{4}|-\\d{2}-\\d{2})$",
       "\\1\\2",
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -9980,7 +9991,7 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $90
   ",
   },
 ]
@@ -10090,6 +10101,7 @@ exports[`the rollup plan timeseries by week, split by provider, market cost 1`] 
         "unknown",
       ],
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -10123,7 +10135,7 @@ exports[`the rollup plan timeseries by week, split by provider, market cost 1`] 
     LEFT JOIN usage_provider l_provider_id ON l_provider_id.usage_provider_id = agg.d_provider_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $14
   ",
   },
 ]
@@ -11901,6 +11913,7 @@ exports[`the sales demo plan timeseries by day 1`] = `
       [
         92000002,
       ],
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -12010,7 +12023,7 @@ exports[`the sales demo plan timeseries by day 1`] = `
     
     GROUP BY 1
     ORDER BY 1
-    
+    LIMIT $17
   ",
   },
 ]
@@ -12203,6 +12216,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       "^(typesafe\\/jev-|liquid\\/d1\\.|perplexity\\/guardian-\\d+-decider|google\\/gemini-decision-|recursive\\/flint-v|z-ai\\/glm-|moonshotai\\/kimi-k|openai\\/gpt-|baidu\\/ernie-|dots-studio\\/dots-|google\\/gemma-|inclusionai\\/ling-|liquid\\/lfm-|meta\\/muse-|nvidia\\/nemotron-|particle-ai\\/particle-)(.*)-20\\d{2}(?:\\d{4}|-\\d{2}-\\d{2})$",
       "\\1\\2",
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -12324,7 +12338,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
      
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $103
   ",
   },
 ]
@@ -12418,6 +12432,7 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
         "unknown",
       ],
       "unknown",
+      50001,
     ],
     "sql": "
     WITH agg AS (
@@ -12527,7 +12542,7 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
     
     GROUP BY 1, 2
     ORDER BY 1, 2
-    
+    LIMIT $19
   ",
   },
 ]

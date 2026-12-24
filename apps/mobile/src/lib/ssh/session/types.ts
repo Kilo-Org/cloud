@@ -45,6 +45,12 @@ export type SshPromptsAwaiting = {
   readonly name: string;
   readonly instructions: string;
   readonly prompts: readonly SshPrompt[];
+  /**
+   * The client-verified `user@host:port` of the hop that is connecting. Absent
+   * on rounds from before the target was tracked; the sheet then falls back to
+   * the session's own target.
+   */
+  readonly hostTarget?: string | null;
 };
 
 export type SshSessionPhase =

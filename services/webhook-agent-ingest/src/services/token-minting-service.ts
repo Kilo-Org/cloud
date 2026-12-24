@@ -5,9 +5,9 @@ import { WEBHOOK_BOT_TYPE } from '@kilocode/uts-contracts';
 import {
   getWorkerDb,
   findUserForToken,
+  findCreatorExecutionAuthorization,
   organizationExists,
   ensureBotUserForOrg,
-  isDirectOrgMember,
   type WorkerDb,
 } from '../db/queries.js';
 import { logger } from '../util/logger.js';
@@ -74,12 +74,17 @@ export class TokenMintingService {
           'Creator execution requires an organization trigger'
         );
       }
-      if (!(await organizationExists(db, params.orgId))) {
+      const authorization = await findCreatorExecutionAuthorization(
+        db,
+        params.orgId,
+        params.executionUserId
+      );
+      if (!authorization) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution organization not found or deleted'
         );
       }
-      const user = await findUserForToken(db, params.executionUserId);
+      const user = authorization.user;
       if (!user) {
         throw new CreatorExecutionAuthorizationError('Creator execution user not found');
       }
@@ -88,7 +93,7 @@ export class TokenMintingService {
           'Creator execution user is blocked or deleted'
         );
       }
-      if (!(await isDirectOrgMember(db, params.orgId, user.id))) {
+      if (!authorization.isDirectMember) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution user is no longer a direct organization member'
         );

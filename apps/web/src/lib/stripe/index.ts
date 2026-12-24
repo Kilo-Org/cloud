@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/stripe-invoice-payments';
 import { captureException } from '@sentry/nextjs';
 import { db, auto_deleted_at, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withSeatUpdateLock } from '@/lib/stripe/seat-update-lock';
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
   credit_transactions,
@@ -3169,10 +3170,10 @@ export async function handleUpdateSeatCount(
     }
   }
 
-  // Serialize concurrent seat quantity updates for the same subscription.
-  // The advisory lock covers only the Stripe subscription update. Fee preview,
-  // assessment writes, invoiceItems.create, finalize, and pay stay outside it
-  // so the lock does not hold a pooled connection across extra Stripe IO.
+  // Serialize concurrent seat quantity updates for the same subscription with an
+  // in-process FIFO queue, a Redis lock, and a dedicated-pool Postgres advisory
+  // lock. Fee preview, assessment writes, invoiceItems.create, finalize, and pay
+  // stay outside it so the primary pool never serves lock connections.
   const pendingFeeItemId = await stagePreparedOrganizationKiloPassServiceFeeItem({
     prepared,
     stripe: feeDeps.stripe,
@@ -3180,8 +3181,7 @@ export async function handleUpdateSeatCount(
   let updatedSubscription: Stripe.Subscription;
   let invoiceObj: Stripe.Invoice | null;
   try {
-    const locked = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${subscriptionStripeId}))`);
+    const locked = await withSeatUpdateLock(subscriptionStripeId, async () => {
       if (scheduleToRelease) await releaseCancellationSchedule(scheduleToRelease);
       const updated = await client.subscriptions.update(
         subscriptionStripeId,

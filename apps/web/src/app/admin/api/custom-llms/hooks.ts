@@ -8,6 +8,11 @@ export function useCustomLlms() {
   return useQuery(trpc.admin.customLlm.list.queryOptions());
 }
 
+export function useProviderSlugs() {
+  const trpc = useTRPC();
+  return useQuery(trpc.admin.customLlm.listProviderSlugs.queryOptions());
+}
+
 export function useUpsertCustomLlm() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();

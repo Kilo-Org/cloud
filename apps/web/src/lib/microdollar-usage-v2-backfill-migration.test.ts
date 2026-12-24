@@ -347,7 +347,8 @@ describe('0557 usage v2 backfill migration', () => {
         const { rows: exclusiveLocks } = await tx.execute<{ mode: string }>(sql`
           SELECT mode
           FROM pg_locks
-          WHERE relation = 'public.microdollar_usage_v2'::regclass
+          WHERE pid = pg_backend_pid()
+            AND relation = 'public.microdollar_usage_v2'::regclass
             AND mode = 'AccessExclusiveLock'
         `);
         expect(exclusiveLocks).toEqual([]);

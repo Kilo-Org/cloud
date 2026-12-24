@@ -59,6 +59,7 @@ type AppUnlockContextValue = UnlockState & {
   clearSettingOutcome: () => void;
 };
 const AppUnlockContext = createContext<AppUnlockContextValue | undefined>(undefined);
+type BackgroundInterval = { generation: number; startedAt: number; monotonicAt: number };
 
 async function authenticateDevice(promptMessage: string): Promise<Outcome> {
   try {
@@ -138,7 +139,7 @@ export function AppUnlockProvider({
   const mounted = useRef(false);
   const prompt = useRef(promptMessage);
   const appState = useRef(AppState.currentState);
-  const background = useRef<{ generation: number; startedAt: number } | null>(null);
+  const background = useRef<BackgroundInterval | null>(null);
   const intervalGeneration = useRef(0);
   const coveredInterval = useRef(0);
   const attemptedInterval = useRef(0);
@@ -296,8 +297,10 @@ export function AppUnlockProvider({
     const onChange = (next: typeof AppState.currentState) => {
       appState.current = next;
       if (next === 'background' && !background.current) {
-        intervalGeneration.current += 1;
-        background.current = { generation: intervalGeneration.current, startedAt: Date.now() };
+        const startedAt = Date.now();
+        const monotonicAt = performance.now();
+        const generation = (intervalGeneration.current += 1);
+        background.current = { generation, startedAt, monotonicAt };
       }
       if (next !== 'active') {
         return;
@@ -311,11 +314,11 @@ export function AppUnlockProvider({
         }
         return;
       }
-      const elapsed = interval ? Date.now() - interval.startedAt : null;
+      const stale = (elapsed: number) => !(elapsed >= 0 && elapsed < BACKGROUND_LOCK_MS);
       const requiresLock =
-        elapsed !== null &&
-        interval?.generation !== coveredInterval.current &&
-        (elapsed < 0 || elapsed >= BACKGROUND_LOCK_MS);
+        interval !== null &&
+        interval.generation !== coveredInterval.current &&
+        (stale(Date.now() - interval.startedAt) || stale(performance.now() - interval.monotonicAt));
       if (requiresLock) {
         publish({ status: 'locked' });
       }

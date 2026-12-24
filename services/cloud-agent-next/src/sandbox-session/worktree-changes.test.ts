@@ -305,6 +305,129 @@ describe('scoped worktree snapshot persistence', () => {
   });
 });
 
+function controlledFixture() {
+  const values = new Map<string, unknown>();
+  let calls = 0;
+  const failingCaptures = new Set<number>();
+  let markFirstCaptureStarted!: () => void;
+  const firstCaptureStarted = new Promise<void>(resolve => {
+    markFirstCaptureStarted = resolve;
+  });
+  let releaseFirstCapture!: () => void;
+  const firstCaptureReleased = new Promise<void>(resolve => {
+    releaseFirstCapture = resolve;
+  });
+  const manager = createWorktreeChanges({
+    storage: {
+      kv: {
+        get: key => values.get(key),
+        put: (key, value) => {
+          values.set(key, value);
+        },
+        delete: key => values.delete(key),
+        list: ({ prefix }) => [...values].filter(([key]) => key.startsWith(prefix)),
+      },
+      transactionSync: callback => callback(),
+    },
+    readContext: async () => context,
+    requestCapture: async (_context, { revision }) => {
+      const call = ++calls;
+      if (call === 1) {
+        markFirstCaptureStarted();
+        await firstCaptureReleased;
+      }
+      if (failingCaptures.has(call)) {
+        return { ok: false, code: 'failed', message: 'injected capture failure', retryable: true };
+      }
+      const files = [file('uncommitted')];
+      return {
+        ok: true,
+        result: {
+          summary: { revision, comparison, files, truncated: false },
+          files: files.map(summary => record(summary, revision, `revision ${revision}`)),
+        },
+      };
+    },
+    waitUntil: () => {},
+  });
+  return {
+    manager,
+    waitForFirstCapture: () => firstCaptureStarted,
+    releaseFirstCapture: () => releaseFirstCapture(),
+    calls: () => calls,
+    failCapture: (call: number) => {
+      failingCaptures.add(call);
+    },
+  };
+}
+
+describe('concurrent worktree change capture scheduling', () => {
+  it('runs a trailing capture when a refresh arrives during a failing in-flight capture', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls, failCapture } =
+      controlledFixture();
+    failCapture(1);
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const second = manager.refresh();
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(calls()).toBe(2);
+    expect(firstResult.status).toBe('refreshed');
+    expect(secondResult.status).toBe('refreshed');
+    expect(secondResult.snapshot?.revision).toBe(2);
+  });
+
+  it('resolves a concurrent refresh with the fresh generation after preparation advances mid-flight', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const preparation = manager.beginPreparation();
+    manager.finishPreparation(preparation);
+    const second = manager.refresh();
+    releaseFirstCapture();
+
+    const result = await second;
+    const firstResult = await first;
+    expect(calls()).toBe(2);
+    expect(result.status).toBe('refreshed');
+    expect(result.snapshot?.revision).toBe(2);
+    expect(firstResult.status).toBe('refreshed');
+    expect(firstResult.snapshot?.revision).toBe(2);
+  });
+
+  it('coalesces a burst of refresh and scheduled triggers into one trailing capture', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const burst = [manager.refresh(), manager.refresh(), manager.refresh(), manager.refresh()];
+    manager.onEvent(context, 'kilo_test', 'session.worktree.changed', {});
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    releaseFirstCapture();
+
+    const results = await Promise.all([first, ...burst]);
+    expect(calls()).toBe(2);
+    for (const result of results) {
+      expect(result.status).toBe('refreshed');
+      expect(result.snapshot?.revision).toBe(2);
+    }
+  });
+
+  it('clears stale pending triggers when invalidated', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const second = manager.refresh();
+    manager.beginPreparation();
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(calls()).toBe(1);
+    expect(firstResult.status).toBe('failed');
+    expect(secondResult.status).toBe('failed');
+  });
+});
+
 describe('worktree change event triggers', () => {
   it('classifies each trigger kind in one canonical place', () => {
     expect(classifyWorktreeChangesEvent('session.worktree.changed')).toBe('worktree-change');

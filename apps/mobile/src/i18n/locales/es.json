@@ -2504,7 +2504,12 @@
       "discardReviewTitle": "¿Descartar esta revisión?",
       "discardReviewMessage": "Se perderán tus comentarios.",
       "readOnlyReason": "Esta sesión no tiene Cloud Agent, así que los comentarios de revisión están desactivados.",
-      "noAgentModelReason": "Esta sesión no tiene un agente y un modelo que reciban la revisión."
+      "noAgentModelReason": "Esta sesión no tiene un agente y un modelo que reciban la revisión.",
+      "commentVerifying": "Comprobando este comentario con el último diff…",
+      "commentUnapplied": "Este comentario ya no coincide con el último diff. Elimínalo o actualízalo antes de enviar.",
+      "commentUnverified": "No se pudo comprobar este comentario con el último diff.",
+      "commentsNotApplied": "Elimina o actualiza los comentarios que ya no coinciden con el último diff antes de enviar.",
+      "commentsUnverified": "No se pudieron comprobar todos los comentarios con el último diff. Inténtalo de nuevo antes de enviar."
     },
     "autoApprove": {
       "title": "Aprobación automática",

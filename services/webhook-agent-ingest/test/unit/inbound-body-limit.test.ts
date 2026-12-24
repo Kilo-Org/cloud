@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { inbound } from '../../src/routes/inbound';
 import { MAX_PAYLOAD_SIZE } from '../../src/util/constants';
@@ -41,7 +41,7 @@ function streamedBody(
 }
 
 function capturedRequest(stream: ReadableStream<Uint8Array>, headers: Record<string, string> = {}) {
-  return new Request('http://localhost/inbound/user/user-1/trigger-1', {
+  return new Request('https://example.test/inbound/user/user-1/trigger-1', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: stream,
@@ -52,11 +52,12 @@ function capturedRequest(stream: ReadableStream<Uint8Array>, headers: Record<str
 function createInboundApp() {
   const captured: Array<{ body: string }> = [];
   const allow = { limit: async () => ({ success: true }) };
+  const idFromName = vi.fn((name: string) => name);
   const env = {
     INBOUND_SENDER_RATE_LIMITER: allow,
     INBOUND_TRIGGER_RATE_LIMITER: allow,
     TRIGGER_DO: {
-      idFromName: (name: string) => name,
+      idFromName,
       get: () => ({
         getAuthConfig: async () => null,
         captureRequest: async (request: { body: string }) => {
@@ -68,12 +69,12 @@ function createInboundApp() {
   } as unknown as Env;
   const app = new Hono<HonoContext>();
   app.route('/inbound', inbound);
-  return { app, env, captured };
+  return { app, env, captured, idFromName };
 }
 
 describe('inbound webhook body limit', () => {
   it('rejects an oversized stream once the byte bound is crossed', async () => {
-    const { app, env, captured } = createInboundApp();
+    const { app, env, captured, idFromName } = createInboundApp();
     const { stream, read } = streamedBody(8 * 1024 * 1024);
 
     const response = await app.fetch(capturedRequest(stream), env);
@@ -86,6 +87,7 @@ describe('inbound webhook body limit', () => {
     expect(read.pulled).toBeLessThanOrEqual(MAX_PAYLOAD_SIZE + CHUNK_BYTES);
     expect(read.cancelled).toBe(true);
     expect(captured).toHaveLength(0);
+    expect(idFromName).not.toHaveBeenCalled();
   });
 
   it('accepts a stream of exactly the limit and passes its text through', async () => {
@@ -105,7 +107,7 @@ describe('inbound webhook body limit', () => {
     const bytes = new TextEncoder().encode(text);
 
     const response = await app.fetch(
-      new Request('http://localhost/inbound/user/user-1/trigger-1', {
+      new Request('https://example.test/inbound/user/user-1/trigger-1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bytes,
@@ -122,7 +124,7 @@ describe('inbound webhook body limit', () => {
     const { app, env, captured } = createInboundApp();
 
     const response = await app.fetch(
-      new Request('http://localhost/inbound/user/user-1/trigger-1', { method: 'GET' }),
+      new Request('https://example.test/inbound/user/user-1/trigger-1', { method: 'GET' }),
       env
     );
 

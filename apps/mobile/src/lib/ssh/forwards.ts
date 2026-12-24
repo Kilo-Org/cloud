@@ -118,23 +118,25 @@ export function getForward(db: SshDatabase, id: string): SshForward | null {
   });
 }
 
-/** The forwards stored for one host, in the order the editor lists them. */
+type ForwardRoute = Pick<
+  SshForward,
+  'bindHost' | 'bindPort' | 'destinationHost' | 'destinationPort'
+>;
+
+/** The mapping a forward stands for: where it listens and what it reaches. */
+export function forwardRoute(forward: ForwardRoute): string {
+  return `${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`;
+}
+
 /**
  * What a row calls this forward: its own name, or the mapping it stands for
  * when it has none.
  */
-export function forwardLabel(
-  forward: Pick<
-    SshForward,
-    'label' | 'bindHost' | 'bindPort' | 'destinationHost' | 'destinationPort'
-  >
-): string {
-  return (
-    forward.label ??
-    `${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`
-  );
+export function forwardLabel(forward: ForwardRoute & Pick<SshForward, 'label'>): string {
+  return forward.label ?? forwardRoute(forward);
 }
 
+/** The forwards stored for one host, in the order the editor lists them. */
 export function listForwardsForHost(db: SshDatabase, hostId: string): SshForward[] {
   return readRows({
     db,

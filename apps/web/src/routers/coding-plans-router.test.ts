@@ -2413,6 +2413,32 @@ describe('coding plans router', () => {
     }
   );
 
+  it('answers an unexpected failure without its internal text', async () => {
+    const user = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+    const internal = 'connect ECONNREFUSED db-internal.example:5432';
+    const transaction = jest.spyOn(db, 'transaction').mockRejectedValueOnce(new Error(internal));
+    await expect(
+      caller.codingPlans.requestAvailabilityNotification({ planId: BYTEPLUS_PRO_PLAN_ID })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'We could not complete this Coding Plan request. Please try again.',
+    });
+
+    transaction.mockRestore();
+
+    const update = jest.spyOn(db, 'update').mockImplementationOnce(() => {
+      throw new Error(internal);
+    });
+    await expect(
+      caller.codingPlans.cancel({ subscriptionId: crypto.randomUUID() })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'We could not complete this Coding Plan request. Please try again.',
+    });
+    update.mockRestore();
+  });
+
   it('allows personal-scope-only UTS tokens on personal procedures', async () => {
     const user = await insertTestUser();
     const caller = await createScopeCallerForUser(user.id, { utsPersonalScopeOnly: true });

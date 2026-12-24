@@ -3,6 +3,7 @@ import { type SSH_AUTH_METHODS } from '@/lib/persist/schema';
 import { type SshDatabase } from './database';
 import { createForward } from './forwards';
 import { createHost, getHost, type SshHost, updateHost } from './hosts';
+import { jumpChainsEnd, MAX_IMPORT_ROWS } from './import-limits';
 import {
   forwardsOf,
   isRepeatableDirective,
@@ -49,6 +50,18 @@ export type SshConfigPlan = Readonly<{
 
 const WILDCARD_PATTERN = /[*?[]/;
 
+/** The longest config text the importer reads, in characters. */
+export const MAX_SSH_CONFIG_CHARACTERS = 256 * 1024;
+/** The directives a config may spread over its hosts. */
+const MAX_HOST_DIRECTIVES = 20_000;
+
+/** A config past the limits of an import. */
+export class SshConfigTooLargeError extends Error {
+  override readonly name = 'SshConfigTooLargeError';
+}
+
+type MergedHost = { alias: string; entries: SshConfigEntry[]; keys: Set<string> };
+
 function firstValue(entries: readonly SshConfigEntry[], key: string): string | null {
   return entries.find(entry => entry.key === key)?.value ?? null;
 }
@@ -62,12 +75,10 @@ function portOf(text: string): number | null {
  * Adds the block's directives to one alias, keeping every repeatable line and
  * the first value of every other directive.
  */
-function mergeEntriesInto(
-  target: { alias: string; entries: SshConfigEntry[] },
-  entries: readonly SshConfigEntry[]
-): void {
+function mergeEntriesInto(target: MergedHost, entries: readonly SshConfigEntry[]): void {
   for (const entry of entries) {
-    if (isRepeatableDirective(entry.key) || firstValue(target.entries, entry.key) === null) {
+    if (isRepeatableDirective(entry.key) || !target.keys.has(entry.key)) {
+      target.keys.add(entry.key);
       target.entries.push(entry);
     }
   }
@@ -79,18 +90,22 @@ function mergeEntriesInto(
  * own blocks by the first value each directive has, so the first one wins;
  * directives a block may repeat keep every line.
  */
-function mergeHostBlocks(
-  blocks: readonly SshConfigBlock[]
-): Map<string, { alias: string; entries: SshConfigEntry[] }> {
-  const merged = new Map<string, { alias: string; entries: SshConfigEntry[] }>();
+function mergeHostBlocks(blocks: readonly SshConfigBlock[]): Map<string, MergedHost> {
+  const merged = new Map<string, MergedHost>();
+  let directives = 0;
   for (const block of blocks) {
     const patterns = block.kind === 'host' ? block.patterns : [];
     for (const pattern of patterns) {
       if (!WILDCARD_PATTERN.test(pattern)) {
         const key = pattern.toLowerCase();
-        const target = merged.get(key) ?? { alias: pattern, entries: [] };
+        const target = merged.get(key) ?? { alias: pattern, entries: [], keys: new Set() };
         merged.set(key, target);
+        const before = target.entries.length;
         mergeEntriesInto(target, block.entries);
+        directives += target.entries.length - before;
+        if (merged.size > MAX_IMPORT_ROWS || directives > MAX_HOST_DIRECTIVES) {
+          throw new SshConfigTooLargeError();
+        }
       }
     }
   }
@@ -185,14 +200,43 @@ function withResolvedJumps(drafts: readonly SshConfigHostDraft[]): SshConfigHost
 }
 
 /**
+ * Whether every draft's route ends inside the depth a stored host may have. A
+ * route can leave the config for a host already stored, so that host's own jumps
+ * count too.
+ */
+function draftRoutesEnd(
+  drafts: readonly SshConfigHostDraft[],
+  existing: readonly SshHost[]
+): boolean {
+  const drafted = new Set(drafts.map(draft => draft.alias.toLowerCase()));
+  const jumps = new Map(existing.map(host => [host.id, host.jumpHostId]));
+  const starts: string[] = [];
+  for (const draft of drafts) {
+    const target = draft.jumpTarget?.toLowerCase();
+    const start = `draft:${draft.alias.toLowerCase()}`;
+    starts.push(start);
+    jumps.set(
+      start,
+      target !== undefined && drafted.has(target) ? `draft:${target}` : draft.jumpHostId
+    );
+  }
+  return jumpChainsEnd(jumps, starts);
+}
+
+/**
  * The hosts a config file describes, in file order, with everything the
  * preview needs to explain what it will and will not import.
  *
  * A `Host` line naming several patterns stores each pattern that is not a
  * wildcard; a wildcard names a rule for many hosts rather than one host to
  * keep. Directives before the first `Host` line are defaults for every host.
+ *
+ * Throws {@link SshConfigTooLargeError} for a config past the import's limits.
  */
 export function planSshConfigImport(text: string, existing: readonly SshHost[]): SshConfigPlan {
+  if (text.length > MAX_SSH_CONFIG_CHARACTERS) {
+    throw new SshConfigTooLargeError();
+  }
   const blocks = parseSshConfig(text);
   const globals = blocks.flatMap(block => (block.kind === 'global' ? block.entries : []));
   const merged = mergeHostBlocks(blocks);
@@ -243,12 +287,21 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
     }
   }
 
+  if (drafts.reduce((count, draft) => count + draft.forwards.length, 0) > MAX_IMPORT_ROWS) {
+    throw new SshConfigTooLargeError();
+  }
+
+  const hosts = withResolvedJumps(drafts);
+  if (!draftRoutesEnd(hosts, existing)) {
+    throw new SshConfigTooLargeError();
+  }
+
   let startSortOrder = 0;
   for (const host of existing) {
     startSortOrder = Math.max(startSortOrder, host.sortOrder + 1);
   }
 
-  return { hosts: withResolvedJumps(drafts), skipped, startSortOrder };
+  return { hosts, skipped, startSortOrder };
 }
 
 export type SshConfigImportResult = Readonly<{ hosts: SshHost[]; forwardCount: number }>;

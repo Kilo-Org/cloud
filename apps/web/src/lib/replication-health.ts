@@ -1,5 +1,5 @@
 import { createDrizzleClient, type DrizzleClient, type pg } from '@kilocode/db/client';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -186,17 +186,19 @@ export function classifyReplicaRow(
   return 'ok';
 }
 
-type PrimaryWalSample = { sampled_at: string; flush_position_bytes: string };
+type PrimaryWalSample = {
+  sampled_at: string;
+  flush_position_bytes: string;
+  server_version_num: number;
+};
 
 /** Optional cron telemetry. A failed sample must not suppress replica probes or change health. */
-export async function samplePrimaryWal(
-  phase: 'before' | 'after'
-): Promise<PrimaryWalSample | null> {
+async function readPrimarySample<T extends Record<string, unknown>>(
+  phase: 'before' | 'after' | 'counters',
+  query: SQL
+) {
   try {
-    const { rows } = await db.execute<PrimaryWalSample>(sql`
-      SELECT statement_timestamp()::text AS sampled_at,
-        pg_wal_lsn_diff(pg_current_wal_flush_lsn(), '0/0')::text AS flush_position_bytes
-    `);
+    const { rows } = await db.execute<T>(query);
     return rows[0] ?? null;
   } catch (error) {
     console.warn(
@@ -208,6 +210,61 @@ export async function samplePrimaryWal(
     );
     return null;
   }
+}
+
+export function samplePrimaryWal(phase: 'before' | 'after'): Promise<PrimaryWalSample | null> {
+  return readPrimarySample<PrimaryWalSample>(
+    phase,
+    sql`
+      SELECT statement_timestamp()::text AS sampled_at,
+        current_setting('server_version_num')::integer AS server_version_num,
+        pg_wal_lsn_diff(pg_current_wal_flush_lsn(), '0/0')::text AS flush_position_bytes
+    `
+  );
+}
+
+type PrimaryWalCounters = {
+  sampled_at: string;
+  wal_records: string;
+  wal_fpi: string;
+  wal_bytes: string;
+  wal_stats_reset: string | null;
+  checkpoints_timed: string;
+  checkpoints_requested: string;
+  checkpoint_buffers_written: string;
+  checkpoint_stats_reset: string | null;
+};
+
+/**
+ * Read cumulative statistics once per cron run. Compare adjacent samples only within the
+ * same reset epoch for each view. wal_fpi counts images, not their compressed byte size.
+ * Keep this query separate so unavailable stats never invalidate the primary LSN samples.
+ */
+export function samplePrimaryWalCounters(
+  serverVersion: number
+): Promise<PrimaryWalCounters | null> {
+  // PostgreSQL 17 moved checkpoint counters out of pg_stat_bgwriter. Select the relation
+  // before parsing the SQL: a CASE expression still resolves both views on older servers.
+  const checkpoints =
+    serverVersion >= 170000
+      ? sql`SELECT num_timed, num_requested, buffers_written, stats_reset
+            FROM pg_catalog.pg_stat_checkpointer`
+      : sql`SELECT checkpoints_timed AS num_timed, checkpoints_req AS num_requested,
+              buffers_checkpoint AS buffers_written, stats_reset
+            FROM pg_catalog.pg_stat_bgwriter`;
+  return readPrimarySample<PrimaryWalCounters>(
+    'counters',
+    sql`
+      SELECT statement_timestamp()::text AS sampled_at,
+        w.wal_records::text, w.wal_fpi::text, w.wal_bytes::text,
+        w.stats_reset::text AS wal_stats_reset,
+        c.num_timed::text AS checkpoints_timed,
+        c.num_requested::text AS checkpoints_requested,
+        c.buffers_written::text AS checkpoint_buffers_written,
+        c.stats_reset::text AS checkpoint_stats_reset
+      FROM pg_catalog.pg_stat_wal w CROSS JOIN (${checkpoints}) c
+    `
+  );
 }
 
 /**

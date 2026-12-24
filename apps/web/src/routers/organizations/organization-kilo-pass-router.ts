@@ -313,27 +313,36 @@ export const organizationKiloPassRouter = createTRPCRouter({
       const agreements = await db
         .select({
           itemId: kilo_pass_org_agreements.provider_seat_add_on_item_id,
+          subscriptionId: kilo_pass_org_agreements.provider_subscription_id,
         })
         .from(kilo_pass_org_agreements)
         .where(eq(kilo_pass_org_agreements.parent_organization_id, input.organizationId))
         .orderBy(desc(kilo_pass_org_agreements.created_at));
+      const billedAgreements = agreements.filter(
+        agreement =>
+          typeof agreement.itemId === 'string' && !agreement.itemId.startsWith('pending:')
+      );
       const itemIds = new Set(
-        agreements
+        billedAgreements
           .map(agreement => agreement.itemId)
-          .filter(
-            (itemId): itemId is string =>
-              typeof itemId === 'string' && !itemId.startsWith('pending:')
-          )
+          .filter((itemId): itemId is string => typeof itemId === 'string')
       );
       if (!itemIds.size) {
         return { entries: [], hasMore: false, cursor: null };
       }
+      const subscriptionIds = billedAgreements.every(
+        agreement =>
+          typeof agreement.subscriptionId === 'string' && agreement.subscriptionId.length > 0
+      )
+        ? billedAgreements.map(agreement => agreement.subscriptionId as string)
+        : undefined;
 
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
       const stripe = await getStripeClient();
       const history = await listKiloPassOrganizationInvoices({
         customerId,
         itemIds,
+        subscriptionIds,
         cursor: input.cursor,
         listInvoices: params => stripe.invoices.list(params),
       });

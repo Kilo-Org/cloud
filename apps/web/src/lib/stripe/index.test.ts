@@ -139,7 +139,7 @@ import {
   stripe_service_fee_assessments,
   bouncer_credit_event_outbox,
 } from '@kilocode/db/schema';
-import { db, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool, seatUpdateLockPool, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { softDeleteUser } from '@/lib/user';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
@@ -7018,18 +7018,13 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     expect(calls).toEqual(['preview', 'attach', 'update', 'attach', 'finalize', 'pay']);
   });
 
-  test('does not preview, look up tax/exemption, or write assessments after the advisory lock', async () => {
+  test('runs Stripe seat update outside any Postgres transaction with no primary-pool connection held', async () => {
     const store = memoryStore();
     const calls: string[] = [];
-    const originalTransaction = db.transaction.bind(db);
-    jest.spyOn(db, 'transaction').mockImplementation(((...args: unknown[]) => {
-      calls.push('transaction-start');
-      const result = originalTransaction(...(args as Parameters<typeof db.transaction>));
-      return Promise.resolve(result).then(value => {
-        calls.push('transaction-end');
-        return value;
-      });
-    }) as typeof db.transaction);
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    let transactionCallsDuringUpdate = -1;
+    let activePrimaryConnectionsDuringUpdate = -1;
+    let activeSeatUpdateLockConnectionsDuringUpdate = -1;
     const originalInsert = store.insert.bind(store);
     jest.spyOn(store, 'insert').mockImplementation(async record => {
       calls.push('assessment-insert');
@@ -7053,6 +7048,10 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     });
     jest.spyOn(client.subscriptions, 'update').mockImplementation(async () => {
       calls.push('update');
+      transactionCallsDuringUpdate = transactionSpy.mock.calls.length;
+      activePrimaryConnectionsDuringUpdate = pool.totalCount - pool.idleCount;
+      activeSeatUpdateLockConnectionsDuringUpdate =
+        seatUpdateLockPool.totalCount - seatUpdateLockPool.idleCount;
       return {
         ...orgSubscription(),
         latest_invoice: draftInvoice(),
@@ -7080,21 +7079,17 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
       sendAlert: async () => undefined,
     });
 
-    const transactionStart = calls.indexOf('transaction-start');
-    const transactionEnd = calls.indexOf('transaction-end');
-    expect(transactionStart).toBeGreaterThan(-1);
-    expect(transactionEnd).toBeGreaterThan(transactionStart);
-    expect(calls.indexOf('preview')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('tax')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('exemption')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('assessment-insert')).toBeLessThan(transactionStart);
-    expect(calls.indexOf('attach')).toBeLessThan(transactionStart);
-    expect(calls.lastIndexOf('attach')).toBeGreaterThan(transactionEnd);
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('preview');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('tax');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('exemption');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('assessment-insert');
-    expect(calls.slice(transactionStart, transactionEnd + 1)).not.toContain('attach');
+    expect(transactionCallsDuringUpdate).toBe(0);
+    expect(activePrimaryConnectionsDuringUpdate).toBe(0);
+    expect(activeSeatUpdateLockConnectionsDuringUpdate).toBe(1);
+    const updateIndex = calls.indexOf('update');
+    expect(updateIndex).toBeGreaterThan(-1);
+    expect(calls.indexOf('preview')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('tax')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('exemption')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('assessment-insert')).toBeLessThan(updateIndex);
+    expect(calls.indexOf('attach')).toBeLessThan(updateIndex);
+    expect(calls.lastIndexOf('attach')).toBeGreaterThan(updateIndex);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   choose,
   type FieldProps,
   fields,
+  leaveField,
   mount,
   onSave,
   pressSave,
@@ -244,6 +245,37 @@ describe('the remote MCP server form token field', () => {
 
     expect(saved[0]?.url).toBe('https://remote.example/mcp');
     expect(saved[0]?.auth).toEqual({ type: 'bearer', token: 'secret' });
+  });
+
+  it('does not carry a token typed while adding a server to another endpoint', async () => {
+    await mount({ onSave });
+
+    await typeInto(0, 'Remote');
+    await typeInto(1, 'https://remote.example/mcp');
+    await choose('bearer');
+    await typeInto(2, 'secret');
+    await typeInto(1, 'https://two.example/mcp');
+
+    expectTokenCleared();
+    await pressSave();
+    expect(saved).toEqual([]);
+  });
+
+  it('binds a token typed before the URL to the endpoint the finished URL names', async () => {
+    await mount({ onSave });
+
+    await typeInto(0, 'Remote');
+    await choose('bearer');
+    await typeInto(2, 'secret');
+    // Each keystroke already names an endpoint; none of them clears the token.
+    await typeInto(1, 'https://r');
+    await typeInto(1, 'https://remote.example/mcp');
+    await leaveField(1);
+    expect(saveButton().disabled).toBe(false);
+
+    await typeInto(1, 'https://two.example/mcp');
+
+    expectTokenCleared();
   });
 
   it('reports only the name and token edits the saved draft keeps', async () => {

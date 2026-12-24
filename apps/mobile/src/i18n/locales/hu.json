@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Elveted ezt az áttekintést?",
       "discardReviewMessage": "A megjegyzéseid elvesznek.",
       "readOnlyReason": "Ehhez a munkamenethez nem tartozik Cloud Agent, ezért az áttekintési megjegyzések ki vannak kapcsolva.",
-      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést."
+      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést.",
+      "commentVerifying": "A megjegyzés ellenőrzése a legfrissebb változtatásokkal összevetve…",
+      "commentUnapplied": "Ez a megjegyzés már nem egyezik a legfrissebb változtatásokkal. Távolítsd el vagy frissítsd küldés előtt.",
+      "commentUnverified": "Nem sikerült ellenőrizni ezt a megjegyzést a legfrissebb változtatásokkal összevetve.",
+      "commentsNotApplied": "Küldés előtt távolítsd el vagy frissítsd a legfrissebb változtatásokkal már nem egyező megjegyzéseket.",
+      "commentsUnverified": "Nem sikerült minden megjegyzést ellenőrizni a legfrissebb változtatásokkal összevetve. Próbáld újra küldés előtt."
     },
     "autoApprove": {
       "title": "Automatikus jóváhagyás",

@@ -54,6 +54,7 @@ const config: Config = {
     '<rootDir>',
     '<rootDir>/../../packages/web-shared',
     '<rootDir>/../ai-gateway',
+    '<rootDir>/../../packages/db/src',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
     '<rootDir>/../../dev/seed/lib',
   ],
@@ -61,7 +62,9 @@ const config: Config = {
     '**/src/**/*.test.ts',
     '**/src/**/*.test.tsx',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
-    '<rootDir>/../../packages/db/src/**/*.test.ts',
+    // The workspace-tests job runs the other packages/db suites without a database.
+    '!**/packages/db/src/**',
+    '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
     '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
   ],

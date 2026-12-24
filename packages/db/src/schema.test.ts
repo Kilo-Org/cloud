@@ -505,9 +505,37 @@ describe('microdollar_usage_v2', () => {
       }
     }
     expect(actual).toEqual(expected);
-    expect([...actual].filter(([, type]) => ['text', 'jsonb', 'ARRAY'].includes(type))).toEqual([
-      ['client_request_id', 'text'],
+    // Every request pays for this row. See "Adding columns or indexes" in AGENTS.md
+    // before extending either list.
+    const narrowTypes = new Set(['bigint', 'integer', 'smallint', 'real', 'boolean']);
+    expect(Object.fromEntries([...actual].filter(([, type]) => !narrowTypes.has(type)))).toEqual({
+      id: 'uuid',
+      created_at: 'timestamp with time zone',
+      client_request_id: 'text',
+    });
+  });
+
+  it('has no unlisted indexes', async () => {
+    const parent = await schemaTestDb.db.execute<{ definition: string }>(sql`
+      SELECT pg_get_indexdef(indexrelid) AS definition FROM pg_index
+      WHERE indrelid = 'public.microdollar_usage_v2'::regclass
+    `);
+    expect(parent.rows.map(row => row.definition).sort()).toEqual([
+      'CREATE INDEX "IDX_microdollar_usage_v2_created_at" ON ONLY public.microdollar_usage_v2 USING brin (created_at)',
+      'CREATE INDEX "IDX_microdollar_usage_v2_org_numeric_created_at" ON ONLY public.microdollar_usage_v2 USING btree (organization_numeric_id, created_at) WHERE (organization_numeric_id IS NOT NULL)',
+      'CREATE INDEX "IDX_microdollar_usage_v2_session" ON ONLY public.microdollar_usage_v2 USING btree (session_numeric_id) WHERE (session_numeric_id IS NOT NULL)',
+      'CREATE INDEX "IDX_microdollar_usage_v2_user_created_at" ON ONLY public.microdollar_usage_v2 USING btree (user_numeric_id, created_at) WHERE (user_numeric_id IS NOT NULL)',
+      'CREATE UNIQUE INDEX microdollar_usage_v2_id_created_at_pk ON ONLY public.microdollar_usage_v2 USING btree (id, created_at)',
     ]);
+
+    const unattached = await schemaTestDb.db.execute<{ definition: string }>(sql`
+      SELECT pg_get_indexdef(pg_index.indexrelid) AS definition
+      FROM pg_inherits partition
+      JOIN pg_index ON pg_index.indrelid = partition.inhrelid
+      WHERE partition.inhparent = 'public.microdollar_usage_v2'::regclass
+        AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhrelid = pg_index.indexrelid)
+    `);
+    expect(unattached.rows).toEqual([]);
   });
 
   it('routes UTC month boundaries and configures vacuum on each leaf', async () => {

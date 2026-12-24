@@ -5,6 +5,7 @@ import * as z from 'zod';
 
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   STORE_PURCHASE_OWNED_BY_ANOTHER_ACCOUNT_MESSAGE,
   STORE_PURCHASE_PENDING_MESSAGE,
@@ -31,6 +32,7 @@ import {
   verifyAppleCreditPurchase,
   verifyGooglePlayCreditPurchase,
 } from '@/lib/credits/store-verifier';
+import { enforceProcedureRateLimit } from './procedure-rate-limit';
 
 /**
  * One-off credit packs bought with the store's own purchase sheet.
@@ -61,13 +63,31 @@ const CompleteStoreCreditPurchaseOutputSchema = z.object({
 });
 
 const CompleteAppStorePurchaseInputSchema = z.object({
-  signedTransactionJws: z.string().min(1),
+  signedTransactionJws: z
+    .string()
+    .min(1)
+    .max(64 * 1024),
 });
 
 const CompletePlayPurchaseInputSchema = z.object({
-  productId: z.string().min(1),
-  purchaseToken: z.string().min(1),
+  productId: z.string().min(1).max(255),
+  purchaseToken: z.string().min(1).max(4096),
 });
+
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
+/** Bounds store verification calls. The refusal is retryable, so a paid purchase is never lost. */
+function enforcePurchaseCompletionLimit(userId: string): Promise<void> {
+  return enforceProcedureRateLimit({
+    operation: 'store-credit-completion',
+    subject: userId,
+    limit: 30,
+    windowSeconds: 10 * 60,
+  });
+}
 
 /**
  * A store transaction that belongs to another account is terminal — retrying
@@ -155,7 +175,7 @@ function mapCreditCompletionError(
 }
 
 export const creditsRouter = createTRPCRouter({
-  getMobileStoreProducts: baseProcedure
+  getMobileStoreProducts: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ supportsCreditExpiry: z.boolean().optional() }).optional())
     .output(GetMobileStoreProductsOutputSchema)
@@ -172,11 +192,12 @@ export const creditsRouter = createTRPCRouter({
       ),
     })),
 
-  completeAppStorePurchase: baseProcedure
+  completeAppStorePurchase: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(CompleteAppStorePurchaseInputSchema)
     .output(CompleteStoreCreditPurchaseOutputSchema)
     .mutation(async ({ ctx, input }) => {
+      await enforcePurchaseCompletionLimit(ctx.user.id);
       try {
         const purchase = await verifyAppleCreditPurchase(input.signedTransactionJws);
         assertAppStoreAccountTokenMatchesUser({
@@ -193,11 +214,12 @@ export const creditsRouter = createTRPCRouter({
       }
     }),
 
-  completePlayPurchase: baseProcedure
+  completePlayPurchase: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(CompletePlayPurchaseInputSchema)
     .output(CompleteStoreCreditPurchaseOutputSchema)
     .mutation(async ({ ctx, input }) => {
+      await enforcePurchaseCompletionLimit(ctx.user.id);
       try {
         const purchase = await verifyGooglePlayCreditPurchase({
           productId: input.productId,

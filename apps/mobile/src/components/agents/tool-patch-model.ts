@@ -48,6 +48,8 @@ import { z } from 'zod';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
+import { toolPartInput } from './tool-part-input';
+
 const PATCH_FILE_CAP = 50;
 const PATCH_FILE_LINE_CAP = 500;
 const PATCH_TOTAL_LINE_CAP = 2000;
@@ -125,7 +127,7 @@ export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
   if (part.tool !== 'patch' && part.tool !== 'apply_patch') {
     return null;
   }
-  const patchText = optionalStringSchema.safeParse(part.state.input.patchText).data ?? '';
+  const patchText = optionalStringSchema.safeParse(toolPartInput(part).patchText).data ?? '';
   if (!patchText) {
     return null;
   }

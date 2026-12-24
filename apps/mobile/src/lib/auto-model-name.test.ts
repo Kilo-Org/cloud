@@ -34,6 +34,10 @@ describe('autoModelLabel', () => {
   it('keeps the catalog name for a model the catalog does not name', () => {
     expect(autoModelLabel('anthropic/claude-sonnet-4', 'Claude Sonnet 4')).toBe('Claude Sonnet 4');
   });
+
+  it.each(['constructor', '__proto__', 'toString'])('keeps the given name for the id %s', id => {
+    expect(autoModelLabel(id, 'Given name')).toBe('Given name');
+  });
 });
 
 describe('modelLabelFromCatalogue', () => {

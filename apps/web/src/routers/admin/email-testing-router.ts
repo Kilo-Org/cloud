@@ -20,11 +20,12 @@ import {
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import * as z from 'zod';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { format } from 'date-fns';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { addCalendarYearUtc } from '@kilocode/web-shared/lib/paidCreditPolicy';
+import { enforceProcedureRateLimit } from '../procedure-rate-limit';
 
 const templateNames = Object.keys(subjects) as [TemplateName, ...TemplateName[]];
 
@@ -459,10 +460,22 @@ export const emailTestingRouter = createTRPCRouter({
     .input(
       z.object({
         template: TemplateNameSchema,
-        recipient: z.string().email(),
+        recipient: z.string().max(254).email(),
       })
     )
     .mutation(async ({ input, ctx }) => {
+      await enforceProcedureRateLimit({
+        operation: 'email-test-actor',
+        subject: ctx.user.id,
+        limit: 20,
+        windowSeconds: 3600,
+      });
+      await enforceProcedureRateLimit({
+        operation: 'email-test-recipient',
+        subject: normalizeEmail(input.recipient),
+        limit: 5,
+        windowSeconds: 3600,
+      });
       const vars = fixtureTemplateVars(input.template);
       const subject = subjects[input.template];
       const html = renderTemplate(input.template, {

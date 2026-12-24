@@ -75,7 +75,12 @@ fi
 for (const withPlugins of [true, false])
   it(`isolates registry credentials and cleans up with local plugins ${withPlugins ? 'present' : 'absent'}`, async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-isolation-'));
-    const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+    const saved = {
+      PATH: process.env.PATH,
+      DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+      CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+    };
     const original = path.join(root, 'original');
     const originalConfig = JSON.stringify({
       auths: { 'unrelated.example': { auth: 'original-credential-sentinel' } },
@@ -91,13 +96,6 @@ for (const withPlugins of [true, false])
         await fs.writeFile(path.join(original, 'cli-plugins/docker-buildx'), 'plugin-sentinel');
       }
       await fs.writeFile(
-        path.join(bin, 'pnpm'),
-        '#!' +
-          process.execPath +
-          '\nconsole.log(JSON.stringify({username:"temporary-user",password:"temporary-password"}));',
-        { mode: 0o755 }
-      );
-      await fs.writeFile(
         path.join(bin, 'docker'),
         '#!' +
           process.execPath +
@@ -106,6 +104,12 @@ for (const withPlugins of [true, false])
       );
       process.env.PATH = bin + path.delimiter + saved.PATH;
       process.env.DOCKER_CONFIG = original;
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'c'.repeat(32);
+      process.env.CLOUDFLARE_API_TOKEN = 'test-api-token';
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => registryCredentialsResponse('temporary-password'))
+      );
       const run = () =>
         withRuntimeRegistry(root, async () => {
           const directory = process.env.DOCKER_CONFIG;
@@ -134,6 +138,7 @@ for (const withPlugins of [true, false])
           'plugin-sentinel'
         );
     } finally {
+      vi.unstubAllGlobals();
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
@@ -142,19 +147,101 @@ for (const withPlugins of [true, false])
     }
   });
 
-it('retries transient registry login failures and surfaces sanitized status after exhaustion', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-retry-'));
-  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+it('requests temporary registry credentials from the Cloudflare API contract used by containers push', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-api-'));
+  const saved = {
+    PATH: process.env.PATH,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+  };
   try {
     const bin = path.join(root, 'bin');
-    const countFile = path.join(root, 'attempts');
     await fs.mkdir(bin);
+    const pnpmCalls = path.join(root, 'pnpm-calls');
+    const loginPassword = path.join(root, 'login-password');
     await fs.writeFile(
       path.join(bin, 'pnpm'),
       '#!' +
         process.execPath +
-        '\nconsole.log(JSON.stringify({username:"temporary-user",password:"secret-registry-pw"}));',
+        `\nrequire("node:fs").appendFileSync(${JSON.stringify(pnpmCalls)}, JSON.stringify(process.argv.slice(2)) + "\\n");` +
+        `\nprocess.exit(1);`,
       { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      '#!' +
+        process.execPath +
+        `\nrequire("node:fs").writeFileSync(${JSON.stringify(loginPassword)}, require("node:fs").readFileSync(0, "utf8"));`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    const account = 'c'.repeat(32);
+    process.env.CLOUDFLARE_ACCOUNT_ID = account;
+    process.env.CLOUDFLARE_API_TOKEN = 'contract-api-token';
+    const requests: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        requests.push({ url, init });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            errors: [],
+            messages: [],
+            result: { username: 'contract-user', password: 'contract-password' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      })
+    );
+    await expect(
+      withRuntimeRegistry(root, async () => 'authenticated', {
+        maxLoginAttempts: 1,
+        retryDelayMs: 0,
+      })
+    ).resolves.toBe('authenticated');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`
+    );
+    expect(requests[0].init?.method).toBe('POST');
+    expect(new Headers(requests[0].init?.headers).get('authorization')).toBe(
+      'Bearer contract-api-token'
+    );
+    expect(new Headers(requests[0].init?.headers).get('content-type')).toBe('application/json');
+    expect(requests[0].init?.body).toBe(
+      JSON.stringify({ expiration_minutes: 15, permissions: ['pull'] })
+    );
+    expect(await fs.readFile(loginPassword, 'utf8')).toBe('contract-password');
+    await expect(fs.stat(pnpmCalls)).rejects.toHaveProperty('code', 'ENOENT');
+  } finally {
+    vi.unstubAllGlobals();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('retries transient registry login failures and surfaces sanitized status after exhaustion', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-retry-'));
+  const saved = {
+    PATH: process.env.PATH,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+  };
+  try {
+    const bin = path.join(root, 'bin');
+    const countFile = path.join(root, 'attempts');
+    await fs.mkdir(bin);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => registryCredentialsResponse('secret-registry-pw'))
     );
     await fs.writeFile(
       path.join(bin, 'docker'),
@@ -168,6 +255,8 @@ it('retries transient registry login failures and surfaces sanitized status afte
       { mode: 0o755 }
     );
     process.env.PATH = bin + path.delimiter + saved.PATH;
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'c'.repeat(32);
+    process.env.CLOUDFLARE_API_TOKEN = 'test-api-token';
     await expect(
       withRuntimeRegistry(root, async () => 'recovered', { maxLoginAttempts: 3, retryDelayMs: 0 })
     ).resolves.toBe('recovered');
@@ -186,6 +275,7 @@ it('retries transient registry login failures and surfaces sanitized status afte
     expect((failure as Error).message).toBe('Runtime registry authentication failed (status=17)');
     expect((failure as Error).message).not.toContain('secret-registry-pw');
   } finally {
+    vi.unstubAllGlobals();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -205,18 +295,28 @@ it('rejects non-finite retry options and sanitizes malformed credential parse er
   ).rejects.toThrow(RangeError);
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-parse-'));
-  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const saved = {
+    PATH: process.env.PATH,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+  };
   try {
     const bin = path.join(root, 'bin');
     await fs.mkdir(bin);
-    await fs.writeFile(
-      path.join(bin, 'pnpm'),
-      '#!' +
-        process.execPath +
-        '\nprocess.stdout.write("{\\"password\\":\\"secret-parse-pw\\",broken");',
-      { mode: 0o755 }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('{"password":"secret-parse-pw",broken', {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+      )
     );
     process.env.PATH = bin + path.delimiter + saved.PATH;
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'c'.repeat(32);
+    process.env.CLOUDFLARE_API_TOKEN = 'test-api-token';
     const failure = await withRuntimeRegistry(root, async () => 'unreachable', {
       maxLoginAttempts: 1,
       retryDelayMs: 0,
@@ -225,6 +325,7 @@ it('rejects non-finite retry options and sanitizes malformed credential parse er
     expect((failure as Error).message).toBe('Runtime registry credentials response was invalid');
     expect((failure as Error).message).not.toContain('secret-parse-pw');
   } finally {
+    vi.unstubAllGlobals();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -232,6 +333,18 @@ it('rejects non-finite retry options and sanitizes malformed credential parse er
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+function registryCredentialsResponse(password: string): Response {
+  return new Response(
+    JSON.stringify({
+      success: true,
+      errors: [],
+      messages: [],
+      result: { username: 'temporary-user', password },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
+}
 
 async function withTestTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
   const timeout = Promise.withResolvers<never>();
@@ -279,7 +392,7 @@ async function createGrandchildSentinel(): Promise<{
   };
 }
 
-function fakePnpmWithGrandchild(port: number): string {
+function fakeToolWithGrandchild(port: number): string {
   return (
     '#!' +
     process.execPath +
@@ -292,15 +405,26 @@ function fakePnpmWithGrandchild(port: number): string {
 
 it('terminates grandchild credential processes when a registry credential attempt times out', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-timeout-'));
-  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const saved = {
+    PATH: process.env.PATH,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+  };
   const sentinel = await createGrandchildSentinel();
   try {
     const bin = path.join(root, 'bin');
     await fs.mkdir(bin);
-    await fs.writeFile(path.join(bin, 'pnpm'), fakePnpmWithGrandchild(sentinel.port), {
+    await fs.writeFile(path.join(bin, 'docker'), fakeToolWithGrandchild(sentinel.port), {
       mode: 0o755,
     });
     process.env.PATH = bin + path.delimiter + saved.PATH;
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'c'.repeat(32);
+    process.env.CLOUDFLARE_API_TOKEN = 'test-api-token';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => registryCredentialsResponse('temporary-password'))
+    );
     const outcome = withRuntimeRegistry(root, async () => 'unreachable', {
       maxLoginAttempts: 1,
       retryDelayMs: 0,
@@ -315,11 +439,14 @@ it('terminates grandchild credential processes when a registry credential attemp
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toBeInstanceOf(Error);
-      expect((result.error as Error).message).toBe('pnpm runtime publication command failed');
+      expect((result.error as Error).message).toBe(
+        'Runtime registry authentication failed (code=ETIMEDOUT, signal=SIGKILL)'
+      );
     }
     await withTestTimeout(sentinel.closed, 'grandchild socket close');
   } finally {
     await sentinel.closeServer();
+    vi.unstubAllGlobals();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -330,15 +457,26 @@ it('terminates grandchild credential processes when a registry credential attemp
 
 it('terminates detached credential children and cleans up DOCKER_CONFIG when interrupted by SIGTERM', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-sigterm-'));
-  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const saved = {
+    PATH: process.env.PATH,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+  };
   const sentinel = await createGrandchildSentinel();
   try {
     const bin = path.join(root, 'bin');
     await fs.mkdir(bin);
-    await fs.writeFile(path.join(bin, 'pnpm'), fakePnpmWithGrandchild(sentinel.port), {
+    await fs.writeFile(path.join(bin, 'docker'), fakeToolWithGrandchild(sentinel.port), {
       mode: 0o755,
     });
     process.env.PATH = bin + path.delimiter + saved.PATH;
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'c'.repeat(32);
+    process.env.CLOUDFLARE_API_TOKEN = 'test-api-token';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => registryCredentialsResponse('temporary-password'))
+    );
     const outcome = withRuntimeRegistry(root, async () => 'unreachable', {
       maxLoginAttempts: 3,
       retryDelayMs: 5_000,
@@ -367,6 +505,7 @@ it('terminates detached credential children and cleans up DOCKER_CONFIG when int
     }
   } finally {
     await sentinel.closeServer();
+    vi.unstubAllGlobals();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

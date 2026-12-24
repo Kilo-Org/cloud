@@ -439,6 +439,90 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'oauth_redirect',
     rationale: 'Browser redirect flow disconnecting Google OAuth integration.',
   },
+  '/api/kfactory/tasks/[taskId]/artifacts': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact publication and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact publication read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/accept': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact acceptance API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/withdraw': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact acceptance withdrawal API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/consumers': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact consumer drift and consumption receipt API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/consumptions': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact consumption receipt list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/consumptions/[consumptionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact consumption receipt read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/consumptions/[consumptionId]/acknowledge': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact drift acknowledgment API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/context-links': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory non-scheduling context link create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/context-links/[linkId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory non-scheduling context link read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/handoffs': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit handoff publish, supersede and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/handoffs/[handoffId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit handoff revision read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/handoffs/[handoffId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit handoff exact revision read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/units/[unitId]/discovery': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit result, dependency and revision discovery API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/kilo-chat/event-token': {
     status: 'excluded',
     reason: 'sensitive_native_only',

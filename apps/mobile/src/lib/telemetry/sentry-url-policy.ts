@@ -17,6 +17,20 @@ export function redactSharePaths(text: string): string {
 }
 
 /**
+ * A URL inside free text. The scheme length is bounded, so a long word run
+ * cannot make the scan restart over it at every separator.
+ */
+const EMBEDDED_URL = /\b[a-z][\da-z+.-]{0,31}:\/\/[^\s"'<>`)]+/giu;
+
+/** A `?key=value` run, which a relative path in free text carries as well. */
+const QUERY_RUN = /\?[\w.~%[\]-]{1,128}=[^\s"'<>`)]*/gu;
+
+/** Reduce every URL inside free text to its origin and path, and drop every other query. */
+export function stripEmbeddedQueries(text: string): string {
+  return text.replace(EMBEDDED_URL, url => stripQueryString(url)).replace(QUERY_RUN, '');
+}
+
+/**
  * The URL form a Sentry payload carries: origin and path, with share-link
  * credentials redacted. A non-string value becomes an empty string.
  */

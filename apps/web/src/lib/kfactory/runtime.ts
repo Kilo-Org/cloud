@@ -13,6 +13,16 @@ import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
+import {
+  artifactAcknowledgments,
+  artifactAcceptances,
+  artifactConsumptions,
+  artifactPublications,
+  contextLinks,
+  handoffRevisionOutputs,
+  handoffRevisions,
+  handoffs,
+} from './handoff-schema';
 import { readKFactoryInstructions } from './instructions';
 import { readKFactoryJournalPage } from './journal';
 import {
@@ -67,7 +77,7 @@ function closeRetiredPool(retired: KFactoryDatabasePool) {
     .catch(() => console.warn('Could not close retired KFactory database pool'));
 }
 
-async function withKFactoryDatabase<T>(
+export async function withKFactoryDatabase<T>(
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
   if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
@@ -119,6 +129,14 @@ export async function getKFactoryAccess(
         union all select 1 from ${documents} where false
         union all select 1 from ${documentRevisions} where false
         union all select 1 from ${kfactoryMessagesTable} where false
+        union all select 1 from ${artifactPublications} where false
+        union all select 1 from ${artifactAcceptances} where false
+        union all select 1 from ${artifactConsumptions} where false
+        union all select 1 from ${artifactAcknowledgments} where false
+        union all select 1 from ${handoffs} where false
+        union all select 1 from ${handoffRevisions} where false
+        union all select 1 from ${handoffRevisionOutputs} where false
+        union all select 1 from ${contextLinks} where false
       `)
     );
     await kfactoryBlobStore();

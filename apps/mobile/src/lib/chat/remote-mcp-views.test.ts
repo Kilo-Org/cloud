@@ -252,6 +252,13 @@ describe('the document a view is drawn from', () => {
     expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
   });
 
+  it('counts bytes, not characters, against the cap', async () => {
+    answering('я'.repeat(MAX_VIEW_BYTES / 2 + 1), undefined);
+    const view = await discoveredWithChart();
+
+    expect(await readRemoteMcpView(view)).toEqual({ kind: 'tooLarge' });
+  });
+
   it('is drawn when the document is exactly at the cap', async () => {
     answering('x'.repeat(MAX_VIEW_BYTES), undefined);
     const view = await discoveredWithChart();

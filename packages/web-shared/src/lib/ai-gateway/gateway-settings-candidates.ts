@@ -17,6 +17,14 @@ import {
   resolveModelProviderAccess,
   type ModelProviderAccess,
 } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import { getCustomLlmApiKinds } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-kinds';
+import { findPartnerCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import {
+  gatewaySettingsAllowCustomLlm,
+  providerSettingsAllowPartner,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/eligibility';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import {
@@ -38,7 +46,6 @@ import {
   canRouteToVercel,
   canRouteToVercelInRegion,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { getManagedGatewayFromUrl } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   allowsInferenceProviderUserByok,
@@ -51,7 +58,8 @@ import {
 /**
  * What a request routes under, as far as the organization's gateway settings are concerned. It
  * exists only when they turn OpenRouter off, directly or through an inference region: Kilo then
- * pays only through Vercel, pinned to the region when one is set.
+ * pays through Vercel, pinned to the region when one is set, or without a region also through a
+ * partner whose upstream is not OpenRouter.
  */
 export type GatewaySettingsRouting = {
   /** The inference region, or null when the settings only turn OpenRouter off. */
@@ -147,18 +155,29 @@ function createCandidateBatch(
 }
 
 /**
- * Whether Kilo's route serves the model under the gateway settings: only Vercel may, under the
- * provider settings the request would route with, and only pinned to the region when one is set.
- * Extend this when another upstream can serve those requests.
+ * Whether Kilo's route serves the model under the gateway settings, with the provider settings the
+ * request would route with: Vercel, pinned to the region when one is set, or a partner the
+ * settings admit. Extend this when another upstream can serve those requests.
  */
 async function kiloRouteServes(
   routing: CandidateRouting,
   model: string,
-  provider: OpenRouterProviderConfig | undefined
+  provider: OpenRouterProviderConfig | undefined,
+  allowedProviders: ReadonlySet<string> | undefined
 ): Promise<boolean> {
-  return routing.region
-    ? canRouteToVercelInRegion(model, provider, routing.region)
-    : canRouteToVercel(model, provider);
+  if (routing.region) return canRouteToVercelInRegion(model, provider, routing.region);
+  if (await canRouteToVercel(model, provider)) return true;
+  const partner = await findPartnerCustomLlm(await resolveOpenRouterModelAlias(model));
+  return (
+    partner !== null &&
+    gatewaySettingsAllowCustomLlm(partner.definition, {
+      openRouterDisabled: true,
+      dataRegion: null,
+    }) &&
+    (routing.apiKind === null ||
+      getCustomLlmApiKinds(partner.definition).includes(routing.apiKind)) &&
+    providerSettingsAllowPartner(partner, provider, allowedProviders, await isFreeModel(model))
+  );
 }
 
 /**
@@ -185,7 +204,12 @@ async function isCatalogModelServable(
   const routingConfig = access.effectiveProviderConfig ?? routing.requestProvider;
   const kiloIgnoredProviders = await batch.ignoredProvidersFor(model);
   if (
-    await kiloRouteServes(routing, model, withIgnoredProviders(routingConfig, kiloIgnoredProviders))
+    await kiloRouteServes(
+      routing,
+      model,
+      withIgnoredProviders(routingConfig, kiloIgnoredProviders),
+      access.allowedProviders
+    )
   ) {
     return true;
   }
@@ -254,10 +278,10 @@ async function isCandidateServable(
   // A private provider id the caller's organization cannot serve fails whatever the settings.
   if (requested.kind === 'unavailable-private-model') return true;
   if (requested.kind === 'custom-llm') {
-    return (
-      routing.region === null &&
-      getManagedGatewayFromUrl(requested.customLlm.definition.base_url) !== 'openrouter'
-    );
+    return gatewaySettingsAllowCustomLlm(requested.customLlm.definition, {
+      openRouterDisabled: true,
+      dataRegion: routing.region,
+    });
   }
   if (requested.kind === 'direct-byok-model' && routing.loadStoredByokKeys) {
     const enabledKeys = await batch.getEnabledKeys();

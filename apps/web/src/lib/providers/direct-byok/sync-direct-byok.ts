@@ -19,6 +19,7 @@ import {
   modelsDevCatalogSource,
   isUsableModelsDevModel,
   normalizeRawModel,
+  preferredCanonicalModelId,
   shortenDisplayName,
   supportedReasoningOptions,
   toRawModel,
@@ -119,11 +120,6 @@ function getModelsDevId(providerId: DirectUserByokInferenceProviderId): string |
   return directByokProviderList.find(provider => provider.id === providerId)?.models_dev_id;
 }
 
-function isPreferredCatalogModelId(candidate: string, current: string, canonicalId: string) {
-  if (current === canonicalId) return false;
-  return candidate === canonicalId || candidate.length < current.length;
-}
-
 const CatalogModelIdSchema = z.object({
   id: z.string(),
   canonical_model_id: z.string().optional().catch(undefined),
@@ -148,10 +144,10 @@ export function indexCatalogModelIdsByCanonicalId(
     const canonicalId = model.canonical_model_id;
     // Variants such as `:free` are routing options of a catalog model, not separate models.
     if (!canonicalId || model.id.includes(':')) continue;
-    const current = index.get(canonicalId);
-    if (!current || isPreferredCatalogModelId(model.id, current, canonicalId)) {
-      index.set(canonicalId, model.id);
-    }
+    index.set(
+      canonicalId,
+      preferredCanonicalModelId(index.get(canonicalId), model.id, canonicalId)
+    );
   }
   return index;
 }

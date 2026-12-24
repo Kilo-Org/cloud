@@ -59,6 +59,7 @@ import {
   REVIEW_THREAD_COMMENTS_BATCH_SIZE,
   REVIEW_THREAD_COMMENTS_MAX_PAGES,
   REVIEW_THREAD_COMMENTS_PAGE_SIZE,
+  REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE,
   REVIEW_THREADS_MAX_BYTES,
   REVIEW_THREADS_PAGE_SIZE,
   REVIEW_THREADS_READ_TIMEOUT_MS,
@@ -391,7 +392,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
             originalLine
             originalStartLine
             diffSide
-            comments(first: 100) {
+            comments(first: ${REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE}) {
               pageInfo {
                 hasNextPage
                 endCursor
@@ -1097,7 +1098,7 @@ export async function fetchAllThreadComments(args: {
   const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
   const state = initialThreadCommentsState(initialConnection, budget);
   // Follow the comment cursor until GitHub reports no next page, the
-  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (500 comments), or the byte cap.
+  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (410 comments), or the byte cap.
   while (
     state.hasNext &&
     state.cursor &&
@@ -2757,6 +2758,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       withControlPlaneReadBudget({
         clock: ctx,
         message: INBOX_UNAVAILABLE_MESSAGE,
+        fallbackTimeoutMs: REVIEW_THREADS_READ_TIMEOUT_MS,
         read: signal =>
           withGitHubUserTokenRetry({
             kiloUserId: ctx.user.id,

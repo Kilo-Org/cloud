@@ -747,7 +747,8 @@ const sensitiveStepFor = async (input: {
           target,
           mainFrameId,
           classifiable,
-          readTargetProbe
+          readTargetProbe,
+          { submitsForm: input.toolName === 'browser_type' && input.args['submit'] === true }
         );
       } catch {
         return { cause: 'the target could not be inspected', kind: 'unknown' } as const;

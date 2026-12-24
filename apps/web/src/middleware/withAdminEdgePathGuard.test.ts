@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- @swc/jest does not hoist jest.mock above static imports, so mocked modules load after registration. */
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn(), captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/admin/admin-network-policy', () => {
   const actual = jest.requireActual<typeof AdminNetworkPolicy>(
@@ -12,10 +13,17 @@ jest.mock('@kilocode/web-shared/lib/admin/admin-network-policy', () => {
 import { NextRequest } from 'next/server';
 import type { NextFetchEvent } from 'next/server';
 import type * as AdminNetworkPolicy from '@kilocode/web-shared/lib/admin/admin-network-policy';
-import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
-import { classifyAdminEdgePath } from '@kilocode/web-shared/lib/admin/admin-network-policy';
-import { baseProxy, proxy } from '@/proxy';
-import { getAdminEdgePathClassification, withAdminEdgePathGuard } from './withAdminEdgePathGuard';
+import type * as AdminNetwork from '@kilocode/web-shared/lib/admin/admin-network';
+import type * as ProxyModule from '@/proxy';
+import type * as AdminEdgePathGuardModule from './withAdminEdgePathGuard';
+
+const { classifyAdminEdgePath } =
+  require('@kilocode/web-shared/lib/admin/admin-network-policy') as typeof AdminNetworkPolicy;
+const { resetAdminNetworkConfigForTest } =
+  require('@kilocode/web-shared/lib/admin/admin-network') as typeof AdminNetwork;
+const { baseProxy, proxy } = require('@/proxy') as typeof ProxyModule;
+const { getAdminEdgePathClassification, withAdminEdgePathGuard } =
+  require('./withAdminEdgePathGuard') as typeof AdminEdgePathGuardModule;
 
 const NEXT_MIDDLEWARE_BODY = 'next-middleware';
 

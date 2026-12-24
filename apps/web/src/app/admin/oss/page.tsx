@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
+import { csvField, downloadCsv } from '@/lib/admin-csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -52,24 +53,11 @@ type ImportResult = {
 };
 
 function generateSkippedRowsCsv(skippedRows: SkippedRow[]): string {
-  const header = 'Line Number,Raw Line,Reason';
-  const rows = skippedRows.map(
-    row =>
-      `${row.lineNumber},"${row.rawLine.replace(/"/g, '""')}","${row.reason.replace(/"/g, '""')}"`
+  const header = ['Line Number', 'Raw Line', 'Reason'].map(csvField).join(',');
+  const rows = skippedRows.map(row =>
+    [String(row.lineNumber), row.rawLine, row.reason].map(csvField).join(',')
   );
   return [header, ...rows].join('\n');
-}
-
-function downloadCsv(content: string, filename: string) {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }
 
 function CsvUploadSection() {
@@ -752,25 +740,29 @@ function SponsorshipsTable() {
       'Created At',
     ];
 
-    const rows = filteredAndSortedSponsorships.map(s => [
-      `"${s.organizationName.replace(/"/g, '""')}"`,
-      s.organizationId,
-      s.email || '',
-      s.kiloUserId || '',
-      s.hasKiloAccount ? 'Yes' : 'No',
-      s.hasGitHubIntegration ? 'Yes' : 'No',
-      s.hasCodeReviewsEnabled ? 'Yes' : 'No',
-      s.isOnboardingComplete ? 'Yes' : 'No',
-      s.hasCompletedCodeReview ? 'Yes' : 'No',
-      s.hasKiloClawInstance ? 'Yes' : 'No',
-      s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
-      getTierName(s.tier),
-      s.monthlyCreditsUsd?.toFixed(2) || '0',
-      s.currentBalanceUsd?.toFixed(2) || '0',
-      new Date(s.createdAt).toISOString(),
-    ]);
+    const rows = filteredAndSortedSponsorships.map(s =>
+      [
+        s.organizationName,
+        s.organizationId,
+        s.email || '',
+        s.kiloUserId || '',
+        s.hasKiloAccount ? 'Yes' : 'No',
+        s.hasGitHubIntegration ? 'Yes' : 'No',
+        s.hasCodeReviewsEnabled ? 'Yes' : 'No',
+        s.isOnboardingComplete ? 'Yes' : 'No',
+        s.hasCompletedCodeReview ? 'Yes' : 'No',
+        s.hasKiloClawInstance ? 'Yes' : 'No',
+        s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
+        getTierName(s.tier),
+        s.monthlyCreditsUsd?.toFixed(2) || '0',
+        s.currentBalanceUsd?.toFixed(2) || '0',
+        new Date(s.createdAt).toISOString(),
+      ].map(csvField)
+    );
 
-    const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
+    const csvContent = [headers.map(csvField).join(','), ...rows.map(row => row.join(','))].join(
+      '\n'
+    );
     downloadCsv(csvContent, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
     toast.success(`Exported ${filteredAndSortedSponsorships.length} sponsorships`);
   };

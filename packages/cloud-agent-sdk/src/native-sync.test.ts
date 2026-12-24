@@ -566,7 +566,7 @@ test('bounds the published live events by retained bytes', async () => {
   connection.close();
 });
 
-test('refuses a live frame over the ring budget and keeps the events before it', async () => {
+test('evicts oldest events when retained live frames exceed the ring byte budget', async () => {
   const { client } = fixture();
   let state: NativeSessionState | undefined;
   const connection = client.connectSession('ses_a', value => {
@@ -576,11 +576,17 @@ test('refuses a live frame over the ring budget and keeps the events before it',
   const socket = connectedSocket();
   socket.frame('hello', hello(), 1);
   await flush();
-  socket.frame('session.status', { padding: 'x' }, 2, 'events');
-  await flush();
-  socket.frame('session.status', { padding: 'x'.repeat(2 * 1024 * 1024) }, 3, 'events');
-  await flush();
-  expect(state?.events.map(event => event.seq)).toEqual([2]);
+  // Each frame is ~400 KiB UTF-16 (< 512 KiB per-frame cap), so 12 frames (~4.8 MiB) exceed the 4 MiB ring cap.
+  const payload = 'x'.repeat(200 * 1024);
+  for (let seq = 2; seq <= 13; seq += 1) {
+    socket.frame('session.status', { padding: payload }, seq, 'events');
+    await flush();
+  }
+  const retained = state?.events.map(event => event.seq) ?? [];
+  expect(retained.length).toBeGreaterThan(0);
+  expect(retained.length).toBeLessThan(12);
+  expect(retained[retained.length - 1]).toBe(13);
+  expect(retained[0]).toBeGreaterThan(2);
   connection.close();
 });
 

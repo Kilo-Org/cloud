@@ -1142,6 +1142,8 @@ export class NativeSyncClient {
     let ringBytes = 0;
     /** Commands this client issued or asked about; the service cannot add any other. */
     const trackedCommands = new Set<string>();
+    /** Active POST/poll requests per command id so one failing poll never untracks another. */
+    const inFlightCommands = new Map<string, number>();
     const indexPublished = (messages: NativeSnapshotMessage[]) => {
       known = indexNativeMessages(messages);
       return messages;
@@ -1177,25 +1179,45 @@ export class NativeSyncClient {
       state = { ...state, ...patch, error };
       listener(state);
     };
-    const trackCommand = (commandID: string) => {
-      trackedCommands.add(commandID);
+    const pruneTrackedCommands = (keepID?: string) => {
       if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) return;
-      // Only a settled command leaves: dropping one in flight would lose its outcome.
+      // Only a settled command with no active request leaves: dropping one in flight loses its outcome.
       const commands = { ...state.commands };
       let evicted = false;
       for (const id of trackedCommands) {
         if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) break;
         const status = commands[id];
-        if (id === commandID || status === undefined || status === 'queued') continue;
+        if (
+          id === keepID ||
+          (inFlightCommands.get(id) ?? 0) > 0 ||
+          status === undefined ||
+          status === 'queued'
+        )
+          continue;
         trackedCommands.delete(id);
         delete commands[id];
         evicted = true;
       }
       if (evicted) publish({ commands });
     };
+    const trackCommand = (commandID: string) => {
+      trackedCommands.add(commandID);
+      inFlightCommands.set(commandID, (inFlightCommands.get(commandID) ?? 0) + 1);
+      pruneTrackedCommands(commandID);
+    };
+    const releaseCommandRequest = (commandID: string) => {
+      const remaining = (inFlightCommands.get(commandID) ?? 1) - 1;
+      if (remaining > 0) {
+        inFlightCommands.set(commandID, remaining);
+        return remaining;
+      }
+      inFlightCommands.delete(commandID);
+      return 0;
+    };
     /** A command whose request failed has no status to wait for, so it must not hold a place. */
     const untrackFailedCommand = (commandID: string) => {
-      if (state.commands[commandID] === undefined) trackedCommands.delete(commandID);
+      if (releaseCommandRequest(commandID) === 0 && state.commands[commandID] === undefined)
+        trackedCommands.delete(commandID);
     };
     /** An acknowledgement of another command says nothing about the one that was asked. */
     const readCommandAck = (value: unknown, commandID: string) => {
@@ -1213,6 +1235,7 @@ export class NativeSyncClient {
       if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status])
         return current;
       publish({ commands: { ...state.commands, [commandID]: status } });
+      if (status !== 'queued') pruneTrackedCommands(commandID);
       return status;
     };
     /**
@@ -1739,6 +1762,7 @@ export class NativeSyncClient {
           ),
           commandID
         );
+        releaseCommandRequest(commandID);
         recordCommandStatus(result.commandID, result.status);
         return result.commandID;
       } catch (error) {
@@ -1801,6 +1825,7 @@ export class NativeSyncClient {
             ),
             commandID
           );
+          releaseCommandRequest(commandID);
           return recordCommandStatus(result.commandID, result.status);
         } catch (error) {
           untrackFailedCommand(commandID);
@@ -1880,6 +1905,7 @@ export class NativeSyncClient {
         ring.length = 0;
         ringBytes = 0;
         trackedCommands.clear();
+        inFlightCommands.clear();
         identity = undefined;
         liveEpoch = undefined;
       },

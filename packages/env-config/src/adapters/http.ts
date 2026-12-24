@@ -90,7 +90,7 @@ function bodyTooLarge(response: Response): RemoteApiError {
 
 /** Reads a provider's JSON body, and stops the download when it exceeds the size limit. */
 export async function readJsonBody(response: Response): Promise<unknown> {
-  if (response.body === null) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
     const whole = await response.text();
     if (new TextEncoder().encode(whole).byteLength > MAX_JSON_BODY_BYTES) {
       throw bodyTooLarge(response);

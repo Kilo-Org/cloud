@@ -33,10 +33,21 @@ const WORKTREE_MARKER_PATTERN = new RegExp(
 
 const WORKTREE_NAME_PATTERN = /worktree_/i;
 const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
-const PATH_TOKEN_PATTERN = /\/[^\s"'`<>]*/g;
-const ENCODED_PATH_PATTERN = /%2[ef]/i;
+// Ends at a URI delimiter too, so plain paths never swallow query or fragment suffixes.
+const PATH_TOKEN_PATTERN = /\/[^\s"'`<>&?#]*/g;
+const ENCODED_PATH_PATTERN = /%[0-9a-f]{2}/i;
 // Ends at a URI delimiter too, so one query parameter is one token.
 const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
+
+function safeDecodePercent(token: string): string {
+  return token.replace(/(?:%[0-9a-f]{2})+/gi, sequence => {
+    try {
+      return decodeURIComponent(sequence);
+    } catch {
+      return sequence;
+    }
+  });
+}
 
 /** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
 function canonicalPath(path: string): string {
@@ -246,12 +257,12 @@ function createTextProjector(
     if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
     return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
       if (!WORKTREE_NAME_PATTERN.test(token) || !ENCODED_PATH_PATTERN.test(token)) return token;
-      // Only separators and dots are decoded: they decide the path, and no other escape changes.
-      const canonical = canonicalPath(token.replace(/%2F/gi, '/').replace(/%2E/gi, '.'));
+      const decoded = safeDecodePercent(token);
+      const canonical = canonicalPath(decoded);
       const replaced = replace(canonical);
       if (replaced === canonical) return token;
       // A token that mixes both spellings is a plain path, not one URI component.
-      return token.includes('/') ? replaced : replaced.replaceAll('/', '%2F');
+      return token.includes('/') ? replaced : encodeURIComponent(replaced);
     });
   };
 }

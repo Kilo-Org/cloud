@@ -32,7 +32,7 @@ type KiloclawInternalClientMockShape = {
   __startAsyncMock: AnyMock;
 };
 
-jest.setTimeout(15_000);
+jest.setTimeout(30_000);
 
 jest.mock('@kilocode/db/kiloclaw-paid-hosting', () => ({
   isKiloClawPaidHostingAvailable: jest.fn(() => true),

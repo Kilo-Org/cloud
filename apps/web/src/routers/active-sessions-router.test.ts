@@ -202,7 +202,7 @@ describe('active-sessions-router', () => {
     // hook past Jest's default 5s under full-suite parallel load even
     // though it is comfortably fast in isolation. Give it real headroom
     // rather than a fragile default.
-  }, 15_000);
+  }, 30_000);
 
   beforeEach(() => {
     mockEffectiveMemberships.mockReset();

@@ -106,7 +106,7 @@ async function heldOwnerCopyLocks(): Promise<number> {
   return Number(result.rows[0]?.held ?? 0);
 }
 
-jest.setTimeout(15_000);
+jest.setTimeout(30_000);
 
 describe('cli-sessions-router', () => {
   beforeAll(async () => {

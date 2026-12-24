@@ -2,6 +2,7 @@ import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableAgentsSnapshotStatus,
+  isTerminalGlanceableStatus,
   NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
@@ -18,7 +19,7 @@ export function withStatus(
   now: number
 ): GlanceableAgentsSnapshot {
   if (status === 'stale') {
-    if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
+    if (isTerminalGlanceableStatus(snapshot.status)) {
       return snapshot;
     }
     const expired = snapshot.status === 'expired' || now >= Date.parse(snapshot.expiresAt);

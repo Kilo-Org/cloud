@@ -7,6 +7,7 @@ import {
   type GlanceableAgentsSnapshot,
   isEligibleGlanceableWork,
   isStartableGlanceableWork,
+  isTerminalGlanceableStatus,
   newestGlanceableResult,
   oldestNeedsInputSince,
   soonestScheduledAt,
@@ -549,13 +550,10 @@ export function adoptNativeActivity(
  * keeping it never leaves a stray behind.
  */
 function snapshotOwnsSurface(snapshot: GlanceableAgentsSnapshot | null, now: number): boolean {
-  return (
-    snapshot !== null &&
-    snapshot.status !== 'signed_out' &&
-    snapshot.status !== 'privacy' &&
-    snapshot.status !== 'expired' &&
-    now < Date.parse(snapshot.expiresAt)
-  );
+  if (snapshot === null || isTerminalGlanceableStatus(snapshot.status)) {
+    return false;
+  }
+  return snapshot.status !== 'expired' && now < Date.parse(snapshot.expiresAt);
 }
 
 /**
@@ -787,7 +785,7 @@ export const iosSink: GlanceableSink = {
     if (!isEligibleGlanceableWork(card)) {
       // ActivityKit owns removal after this call, even if JavaScript stops.
       // The after-date retains Lock Screen content, not the Dynamic Island.
-      const immediate = snapshot.status === 'signed_out' || snapshot.status === 'privacy';
+      const immediate = isTerminalGlanceableStatus(snapshot.status);
       // `reachEnded`: work can go empty while an idle card is already counting
       // down its 10 minute window. That card is still on screen and still shows
       // the idle counts, so the terminal window has to reach it.

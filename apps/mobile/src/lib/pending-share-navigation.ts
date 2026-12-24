@@ -34,8 +34,8 @@ export function shouldIngestShareIntent(input: {
 
 /**
  * The guards `isShellReadyForShare` conjoins. The root layout extends its
- * shared bootstrap guards with App Lock, sign-out, blocked-account, and
- * blocking startup error state so shares and deep links wait for a shell that
+ * shared bootstrap guards with App Lock, sign-out, blocked-account, and the
+ * blocking startup error states so shares and deep links wait for a shell that
  * is genuinely usable.
  */
 export type ShellReadyForShareInput = {
@@ -61,10 +61,11 @@ export type ShellReadyForShareInput = {
 /**
  * Conjunction of the guards that decide whether the shell is ready for pending
  * share and deep-link handling. It extends the shared bootstrap guards with
- * App Lock, sign-out, blocked-account, and blocking startup error state, which
- * the bootstrap decision does not consume. The root layout's `shellGate` memo
- * must match these fields; the pending-share gate effect and the pending
- * deep-link consumer both read the result.
+ * App Lock, sign-out, and blocked-account state, which the bootstrap decision
+ * does not consume, and with the blocking startup error states, which the
+ * bootstrap decision also consumes. The root layout's `shellGate` memo must
+ * match these fields; the pending-share gate effect and the pending deep-link
+ * consumer both read the result.
  */
 export function isShellReadyForShare(input: ShellReadyForShareInput): boolean {
   return (

@@ -548,6 +548,18 @@ export async function findExistingUserByAuthProvider(
   return existingUser;
 }
 
+/**
+ * Profile writes follow an unlocked read of the row. An account erased or blocked
+ * since that read must not get the identity's profile fields back.
+ */
+function stillAdmittedUser(userId: string) {
+  return and(
+    eq(kilocode_users.id, userId),
+    isNull(kilocode_users.blocked_at),
+    isNull(kilocode_users.blocked_reason)
+  );
+}
+
 export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const timer = createTimer();
 
@@ -601,13 +613,7 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
             [existingUser.google_user_email, args.google_user_email],
             args.display_name
           );
-  // The row was read without a lock. An account erased or blocked since then must
-  // not get the identity's profile fields back.
-  const stillAdmitted = and(
-    eq(kilocode_users.id, existingUser.id),
-    isNull(kilocode_users.blocked_at),
-    isNull(kilocode_users.blocked_reason)
-  );
+  const stillAdmitted = stillAdmittedUser(existingUser.id);
   if (hostedDomainChanged) {
     const [updatedDomain] = await db
       .update(kilocode_users)
@@ -2051,26 +2057,27 @@ export async function linkAccountToExistingUser(
           [existingUser.google_user_email, authProviderData.google_user_email],
           authProviderData.display_name
         );
+  const stillAdmitted = stillAdmittedUser(existingUser.id);
   if (hostedDomainChanged) {
-    await db
+    const [updatedDomain] = await db
       .update(kilocode_users)
       .set({ hosted_domain: authProviderData.hosted_domain })
-      .where(eq(kilocode_users.id, existingUser.id));
-    existingUser.hosted_domain = authProviderData.hosted_domain;
+      .where(stillAdmitted)
+      .returning({ id: kilocode_users.id });
+    if (updatedDomain) {
+      existingUser.hosted_domain = authProviderData.hosted_domain;
+    }
   }
   if (backfilledName !== null) {
     // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
     const nameWhere =
       existingUser.display_name_edited_at !== null
         ? and(
-            eq(kilocode_users.id, existingUser.id),
+            stillAdmitted,
             eq(kilocode_users.display_name_edited_at, existingUser.display_name_edited_at),
             eq(kilocode_users.google_user_name, existingUser.google_user_name)
           )
-        : and(
-            eq(kilocode_users.id, existingUser.id),
-            isNull(kilocode_users.display_name_edited_at)
-          );
+        : and(stillAdmitted, isNull(kilocode_users.display_name_edited_at));
     const [updatedName] = await db
       .update(kilocode_users)
       .set({ google_user_name: backfilledName })
@@ -2084,7 +2091,7 @@ export async function linkAccountToExistingUser(
     const [updatedImage] = await db
       .update(kilocode_users)
       .set({ google_user_image_url: validatedImageUrl })
-      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .where(and(stillAdmitted, isNull(kilocode_users.avatar_edited_at)))
       .returning({ id: kilocode_users.id });
     if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;

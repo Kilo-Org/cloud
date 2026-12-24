@@ -3486,6 +3486,48 @@ describe('User', () => {
       expect(persistedUser?.hosted_domain).toBe('example.com');
     });
 
+    it('writes no profile fields when the account is erased before the link syncs them', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'link-erased@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/before',
+        hosted_domain: null,
+      });
+
+      await linkAccountToExistingUser(
+        existingUser.id,
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'Ada Lovelace',
+          google_user_image_url: 'https://avatars.githubusercontent.com/u/1',
+          hosted_domain: 'after.example.com',
+          provider: 'github',
+          provider_account_id: `github-erased-${existingUser.id}`,
+        },
+        {
+          // The profile sync runs after this transaction commits.
+          afterLinkInTx: async tx => {
+            await tx
+              .update(kilocode_users)
+              .set({
+                blocked_reason: 'soft-deleted at 2026-01-01T00:00:00.000Z',
+                google_user_image_url: '',
+              })
+              .where(eq(kilocode_users.id, existingUser.id));
+          },
+        }
+      );
+
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser).toMatchObject({
+        google_user_name: '',
+        google_user_image_url: '',
+        hosted_domain: null,
+      });
+    });
+
     it('returns verified SSO authority on existing-user, auto-link, and new-user settlements', async () => {
       const existingDomain = `${randomUUID()}.example.com`;
       const existingEmail = `sso-existing@${existingDomain}`;

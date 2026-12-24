@@ -6,10 +6,9 @@ import {
 import { slashCommandCatalogStatusSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import type { CommandsAvailableData } from '../../shared/protocol.js';
 import {
-  boundSlashCommandCatalog,
+  boundSessionSlashCommandCatalog,
   slashCommandCatalogStatus,
   toSlashCommandInfo,
-  commandsOrDefault,
   type SlashCommandInfo,
 } from '../../shared/slash-commands.js';
 
@@ -73,14 +72,18 @@ export async function handleCommandsAvailable(
   }
 
   const validated: SlashCommandInfo[] = [];
+  let oversized = 0;
   for (const item of parsed.data.commands) {
     const trimmed = toSlashCommandInfo(item);
-    const row = trimmed && boundRow(trimmed);
-    if (row) validated.push(row);
+    if (trimmed === null) continue;
+    const row = boundRow(trimmed);
+    if (row === null) oversized += 1;
+    else validated.push(row);
   }
 
-  const bounded = boundSlashCommandCatalog(validated);
-  const toPersist = commandsOrDefault(bounded.commands);
+  const catalog = boundSessionSlashCommandCatalog(validated);
+  const bounded = { ...catalog, dropped: catalog.dropped + oversized };
+  const toPersist = bounded.commands;
   const reported = parsed.data.catalogStatus;
   const catalogStatus =
     reported === undefined

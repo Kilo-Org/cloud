@@ -151,6 +151,29 @@ export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedS
   };
 }
 
+/**
+ * Bound a catalog together with the session commands `commandsOrDefault` appends, so the status
+ * describes the list that is sent. The appended commands always stay: another non-skill row gives
+ * up its place, and when only skills are left the catalog is reported as over its limit.
+ */
+export function boundSessionSlashCommandCatalog(
+  commands: SlashCommandInfo[]
+): BoundedSlashCommandCatalog {
+  const own = boundSlashCommandCatalog(commands);
+  const present = new Set(own.commands);
+  const appended = commandsOrDefault(own.commands).filter(command => !present.has(command));
+  if (appended.length === 0) return own;
+  // Bounding drops rows from the end, so the appended rows lead here.
+  const together = boundSlashCommandCatalog([...appended, ...own.commands]);
+  const kept = new Set(together.commands);
+  const restored = appended.filter(command => !kept.has(command)).length;
+  return {
+    commands: [...own.commands.filter(command => kept.has(command)), ...appended],
+    dropped: own.dropped + together.dropped - restored,
+    overLimit: together.overLimit || restored > 0,
+  };
+}
+
 function serializedEntryBytes(command: SlashCommandInfo): number {
   return utf8ByteLength(JSON.stringify(command) ?? 'null');
 }

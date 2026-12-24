@@ -929,6 +929,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
+  /**
+   * The first rollout stage covers the calls that drive a running turn: `deliver`, `abort`,
+   * `answer` and `release`. The other RPCs still trust any caller that can bind this namespace.
+   * They must verify a capability too before a missing one can be refused.
+   */
   private authorizeCall(method: string, capability: string | undefined): void {
     assertDoCapability(this.env, 'SandboxControl', method, this.ctx.id.name, capability);
   }

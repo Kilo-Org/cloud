@@ -380,6 +380,8 @@ describe('prepareSession operation-ledger admission gate', () => {
     ['security-remediation', 'kilo-code-review-worker'],
     ['webhook', 'security-auto-analysis'],
     ['scheduled', 'kilo-code-review-worker'],
+    ['cloud-agent-web', 'security-auto-analysis'],
+    ['slack', 'cloudflare-webhook-agent-ingest'],
   ])('refuses the %s origin from the %s service', async (createdOnPlatform, workload) => {
     admitService(workload);
 

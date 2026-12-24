@@ -34,7 +34,7 @@ function queuedFrameBytes(event: MessageEvent): number {
   const raw: unknown = event.data;
   const size =
     typeof raw === 'string'
-      ? raw.length
+      ? frameEncoder.encode(raw).byteLength
       : raw instanceof Blob
         ? raw.size
         : (raw as ArrayBuffer).byteLength;

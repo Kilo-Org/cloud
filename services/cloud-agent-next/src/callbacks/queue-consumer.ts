@@ -57,11 +57,12 @@ function readJob(env: Env, body: unknown): CallbackQueueJob | 'invalid_provenanc
   if (verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance) === 'refused') {
     return 'invalid_provenance';
   }
-  return (
-    CallbackJobSchema.safeParse(signed).data ??
-    interactionCallbackJobSchema.safeParse(signed).data ??
-    'invalid_job'
-  );
+  // `CallbackJobSchema` passes unknown keys through, so only `type` tells the two jobs apart.
+  const parsed =
+    'type' in signed
+      ? interactionCallbackJobSchema.safeParse(signed)
+      : CallbackJobSchema.safeParse(signed);
+  return parsed.data ?? 'invalid_job';
 }
 
 async function processMessage(

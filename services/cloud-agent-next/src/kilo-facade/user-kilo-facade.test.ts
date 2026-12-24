@@ -3023,6 +3023,67 @@ describe('public event stream bounds', () => {
   });
 });
 
+describe('event stream limit across routes', () => {
+  it('counts system feeds and refuses a native stream before it opens a tail', async () => {
+    const facade = new UserKiloFacade(
+      { waitUntil: vi.fn() } as unknown as DurableObjectState,
+      envStub()
+    );
+    const openNativeTail = vi.fn(async (): Promise<NativeTailOpenResult> => ({
+      kind: 'open',
+      tail: nativeTailDouble(),
+    }));
+    let closeFeed: (() => void) | undefined;
+    const systemFeed = vi.fn(async (params: { onClose?: () => void }) => {
+      closeFeed = params.onClose;
+      return new Response('stream');
+    });
+    const open = (path: string) =>
+      handleKiloFacadeRequest({
+        request: new Request(
+          `http://worker.test/kilo${path}?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
+        ),
+        env: envStub(),
+        userId: 'usr_1',
+        deps: {
+          resolveRootSessionForKiloSession: async () => ({
+            cloudAgentSessionId: firstWorkspaceSessionId,
+          }),
+          globalEvents: facade,
+          reserveEventStream: () => facade.reserveEventStream(),
+          openNativeTail,
+          systemFeed,
+        },
+      });
+    const streams = Array.from({ length: MAX_PUBLIC_SUBSCRIBERS - 1 }, () =>
+      facade.openPublicSessionEventStream(kiloSessionId)
+    );
+    try {
+      systemFeed.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      expect((await open('/cloud-agent/event')).status).toBe(503);
+      // The failed start returned its slot, so the last one is still free.
+      expect((await open('/cloud-agent/event')).status).toBe(200);
+
+      expect((await open('/cloud-agent/event')).status).toBe(429);
+      expect(systemFeed).toHaveBeenCalledTimes(2);
+      expect((await open('/event')).status).toBe(429);
+      expect(openNativeTail).not.toHaveBeenCalled();
+
+      closeFeed?.();
+      const admitted = await open('/event');
+      streams.push(admitted);
+      expect(admitted.status).toBe(200);
+      expect(openNativeTail).toHaveBeenCalledOnce();
+    } finally {
+      await Promise.all(
+        streams.map(async stream => {
+          await stream.body?.cancel();
+        })
+      );
+    }
+  });
+});
+
 describe('hosted native routes', () => {
   const workspaceSession = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 

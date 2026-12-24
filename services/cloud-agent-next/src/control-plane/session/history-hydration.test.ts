@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { readHistoryExport } from './history-hydration.js';
+import { describe, expect, it, vi } from 'vitest';
+import { hydrateSessionHistory, readHistoryExport } from './history-hydration.js';
 
 const encoder = new TextEncoder();
 
@@ -48,7 +48,14 @@ describe('readHistoryExport limits', () => {
   it('stops at the item limit without reading the rest', async () => {
     // The session info counts as the first item.
     const result = await read(1000, { bytes: 1024 * 1024, items: 5 });
-    expect(result).toMatchObject({ truncated: true, pulled: 5 });
+    // The sixth chunk proves that another item exists.
+    expect(result).toMatchObject({ truncated: true, pulled: 6 });
+    expect(result.messages).toHaveLength(4);
+  });
+
+  it('reads an export of exactly the item limit as complete', async () => {
+    const result = await read(4, { bytes: 1024, items: 5 });
+    expect(result.truncated).toBe(false);
     expect(result.messages).toHaveLength(4);
   });
 
@@ -56,5 +63,30 @@ describe('readHistoryExport limits', () => {
     const result = await read(1000, { bytes: 100, items: 1000 });
     expect(result.truncated).toBe(true);
     expect(result.pulled).toBeLessThan(20);
+  });
+});
+
+describe('hydrateSessionHistory', () => {
+  it('fails a child import whose export is cut before it names the session', async () => {
+    const put = vi.fn();
+    const run = vi.fn();
+    // One chunk past the byte limit, so nothing of it is read.
+    const body = new ReadableStream<Uint8Array>({
+      start: controller => controller.enqueue(new Uint8Array(64 * 1024 * 1024 + 1)),
+    });
+    const input = {
+      db: { delete: () => ({ where: () => ({ run }) }) },
+      storage: { kv: { get: () => undefined, put } },
+      ingest: { fetch: async () => new Response(body) },
+      sessionId: 'workspace_1',
+      kiloSessionId: 'ses_child',
+      rootKiloSessionId: 'ses_root',
+      userId: 'usr_1',
+      isCurrent: () => true,
+      broadcast: vi.fn(),
+    } as unknown as Parameters<typeof hydrateSessionHistory>[0];
+
+    await expect(hydrateSessionHistory(input)).rejects.toThrow('identity mismatch');
+    expect(put).not.toHaveBeenCalled();
   });
 });

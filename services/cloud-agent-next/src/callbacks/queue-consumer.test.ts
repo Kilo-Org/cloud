@@ -72,6 +72,7 @@ describe('createCallbackQueueConsumer', () => {
     ['a target that is no URL', { ...makeJob('m'), target: { url: 'nowhere' } }],
     ['an unknown status', { ...makeJob('m'), payload: { ...makeJob('m').payload, status: 'x' } }],
     ['an interaction without a question', { type: 'interaction', target: { url: 'workspace:x' } }],
+    ['a callback job that claims a type', { ...makeJob('m'), type: 'interaction' }],
   ])('dead-letters a malformed message with %s', async (_name, body) => {
     const malformed = { ...makeMessage('malformed'), body };
     const sibling = makeMessage('sibling');

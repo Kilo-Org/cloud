@@ -215,6 +215,9 @@ async function readWorkspacePlacements(
 ): Promise<Map<string, WorkspacePlacement>> {
   if (cloudAgentSessionIds.length === 0) return new Map();
   const entrySessionId = sql<string>`manifest_entry.value ->> 'cloudAgentSessionId'`;
+  const manifest = cloud_agent_worktrees.session_manifest;
+  // PostgreSQL raises on a manifest that is not an array; such a workspace lists no session.
+  const entries = sql`CASE WHEN jsonb_typeof(${manifest}) = 'array' THEN ${manifest} ELSE '[]'::jsonb END`;
   const rows = await getPgDb(env)
     .select({
       cloudAgentSessionId: entrySessionId,
@@ -224,7 +227,7 @@ async function readWorkspacePlacements(
     })
     .from(cloud_agent_worktrees)
     .innerJoin(
-      sql`jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS manifest_entry(value)`,
+      sql`jsonb_array_elements(${entries}) AS manifest_entry(value)`,
       inArray(entrySessionId, cloudAgentSessionIds)
     )
     .where(

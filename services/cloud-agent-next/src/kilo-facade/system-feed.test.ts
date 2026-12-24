@@ -143,7 +143,8 @@ type FeedChannel = 'events' | 'sandbox';
 
 function openFeed(
   reply: (channel: FeedChannel) => Response | Promise<Response>,
-  ctx?: Pick<ExecutionContext, 'waitUntil'>
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
+  onClose?: () => void
 ) {
   const env = {
     SANDBOX_SESSION: {
@@ -158,7 +159,14 @@ function openFeed(
       }),
     },
   } as unknown as Env;
-  return openSystemFeedStream({ env, ctx, userId: 'user-1', cloudAgentSessionId, kiloSessionId });
+  return openSystemFeedStream({
+    env,
+    ctx,
+    userId: 'user-1',
+    cloudAgentSessionId,
+    kiloSessionId,
+    onClose,
+  });
 }
 
 async function readSseEvents(
@@ -539,6 +547,22 @@ describe('openSystemFeedStream', () => {
     await reader.cancel();
     expect(events.socket.close).toHaveBeenCalledOnce();
     expect(sandbox.socket.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(['cancel', 'upstream end'])('reports its end once after a %s', async cause => {
+    const events = socketDouble();
+    const sandbox = socketDouble();
+    const onClose = vi.fn();
+    const response = await openFeed(
+      channel => (channel === 'events' ? events : sandbox).upgrade,
+      undefined,
+      onClose
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    if (cause === 'cancel') await response.body?.cancel();
+    events.end();
+    sandbox.end();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('sends heartbeats on an open feed and stops them on cancellation', async () => {

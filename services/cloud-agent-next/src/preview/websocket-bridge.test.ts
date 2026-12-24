@@ -574,6 +574,8 @@ describe('relaySockets', () => {
 
   it.each([
     { name: 'large frames', data: 'x'.repeat(1024 * 1024), frames: 32 },
+    // 3 MiB each in UTF-8, so the sixth frame passes the 16 MiB bound.
+    { name: 'multibyte frames', data: '\u20ac'.repeat(1024 * 1024), frames: 6 },
     { name: 'empty frames', data: '', frames: 100_000 },
   ])('closes both sockets when $name queue behind a slow gate', ({ data, frames }) => {
     const client = new FakeSocket();

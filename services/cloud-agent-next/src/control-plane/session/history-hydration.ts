@@ -46,7 +46,7 @@ export function readHistoryHydration(storage: DurableObjectStorage, kiloSessionI
 /** The most one child import reads from an export; the rest is reported as omitted. */
 const CHILD_EXPORT_LIMITS = { bytes: 64 * 1024 * 1024, items: 20_000 };
 
-/** Reads one export to its end, or to its limits: true when the end was not reached. */
+/** Reads one export to its end, or to its limits: true when an item or bytes were left unread. */
 export async function readHistoryExport(
   body: ReadableStream<unknown>,
   item: (kind: 'info' | 'message', value: unknown, oversized: boolean) => void,
@@ -69,12 +69,13 @@ export async function readHistoryExport(
   let messages = false;
   let started = false;
   let complete = false;
+  let truncated = false;
   let messagePhase: 'first' | 'value' | 'after' = 'first';
   let rootComma = false;
   let primitive = '';
   const consume = (chunk: string) => {
     for (const character of chunk) {
-      if (items >= limits.items && !complete) return;
+      if (truncated) return;
       if (complete) {
         if (!/\s/.test(character)) throw new Error('Invalid session history archive');
         continue;
@@ -140,6 +141,10 @@ export async function readHistoryExport(
           messagePhase = 'first';
         } else if (key === 'info') {
           if (character !== '{') throw new Error('Invalid session history info');
+          if (items >= limits.items) {
+            truncated = true;
+            return;
+          }
           capture = { kind: 'info', depth: 1, value: '', oversized: false };
         } else if (character !== '{' && character !== '[' && character !== '"') {
           if (character === ',' || character === '}') {
@@ -169,6 +174,10 @@ export async function readHistoryExport(
         }
         if (character !== ']') {
           if (character !== '{') throw new Error('Invalid session history message');
+          if (items >= limits.items) {
+            truncated = true;
+            return;
+          }
           capture = { kind: 'message', depth: 2, value: '', oversized: false };
         }
       }
@@ -211,7 +220,7 @@ export async function readHistoryExport(
       bytes += next.value.byteLength;
       if (bytes > limits.bytes) return true;
       consume(decoder.decode(next.value, { stream: true }));
-      if (items >= limits.items && !complete) return true;
+      if (truncated) return true;
     }
     consume(decoder.decode());
     if (!complete || quoted || capture !== undefined || keyText !== undefined)
@@ -378,9 +387,10 @@ export async function hydrateSessionHistory(input: {
       },
       checkCurrent
     );
+    // A cut export must still have named this session before its rows are applied.
+    if (!foundInfo) throw new Error('Session history export identity mismatch');
     // The unread rest has no known size, so it counts as one omitted item.
     if (truncated) state.omittedItemCount += 1;
-    else if (!foundInfo) throw new Error('Session history export identity mismatch');
     state = { ...state, phase: 'applying' };
     input.storage.kv.put(key, state);
   }

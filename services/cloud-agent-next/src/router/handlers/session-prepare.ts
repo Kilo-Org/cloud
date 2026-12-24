@@ -330,16 +330,16 @@ const SERVICE_OWNED_ORIGINS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * The origin becomes the session's billing origin, so a verified service may claim only an origin
- * it owns or one that no service owns. A bot grant carries its own checked platform. The shared
- * internal key and the local `dev-stack` token name no single service, so they keep every origin.
+ * The origin becomes the session's billing origin and selects its defaults, so a verified service
+ * may claim only an origin it owns. Web owns every other origin, such as `cloud-agent-web` and the
+ * chat platforms. A bot grant carries its own checked platform. The shared internal key and the
+ * local `dev-stack` token name no single service, so they keep every origin.
  */
 function mayClaimOrigin(ctx: TRPCContext, origin: string | undefined): boolean {
   const workload = ctx.internalServiceWorkload;
   if (origin === undefined || ctx.botWorkGrant !== undefined) return true;
   if (workload === undefined || workload === 'dev-stack') return true;
-  const owner = SERVICE_OWNED_ORIGINS.get(origin);
-  return owner === undefined || owner === workload;
+  return (SERVICE_OWNED_ORIGINS.get(origin) ?? 'web') === workload;
 }
 
 export function createSessionPrepareHandlers(): SessionPrepareHandlers {

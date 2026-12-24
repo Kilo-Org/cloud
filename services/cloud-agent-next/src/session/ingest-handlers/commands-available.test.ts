@@ -3,10 +3,12 @@ import {
   SLASH_COMMAND_CATALOG_MAX_HINTS,
   SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH,
 } from '@kilocode/app-shared/cloud-agent';
+import { commandsAvailableDataSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { handleCommandsAvailable } from './commands-available.js';
 import {
   commandsOrDefault,
   SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES,
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
 } from '../../shared/slash-commands.js';
 
 const silentLogger = { info: () => {}, warn: () => {} };
@@ -156,6 +158,49 @@ describe('handleCommandsAvailable', () => {
     expect(persisted.commands[0].hints).toHaveLength(SLASH_COMMAND_CATALOG_MAX_HINTS);
     expect(persisted.catalogStatus.overLimit).toBe(true);
     expect(persisted.catalogStatus.dropped).toBeGreaterThan(4_000);
+  });
+
+  it.each([
+    ['command', { dropped: 1, overLimit: false }, SLASH_COMMAND_CATALOG_MAX_COMMANDS],
+    ['skill', { dropped: 0, overLimit: true }, SLASH_COMMAND_CATALOG_MAX_COMMANDS + 1],
+  ])(
+    'counts the appended compact command against a full catalog of %s rows',
+    async (source, catalogStatus, count) => {
+      const setAvailableCommands = vi.fn().mockResolvedValue(undefined);
+      await handleCommandsAvailable(
+        {
+          commands: Array.from({ length: SLASH_COMMAND_CATALOG_MAX_COMMANDS }, (_, index) => ({
+            name: `row-${index}`,
+            source,
+            hints: [],
+          })),
+        },
+        { setAvailableCommands, logger: silentLogger }
+      );
+
+      const [persisted] = setAvailableCommands.mock.calls[0] ?? [];
+      expect(persisted.catalogStatus).toEqual(catalogStatus);
+      expect(persisted.commands).toHaveLength(count);
+      expect(persisted.commands.at(-1)).toMatchObject({ name: 'compact' });
+      // The client drops the whole event when the list and its status disagree.
+      expect(commandsAvailableDataSchema.safeParse(persisted).success).toBe(true);
+    }
+  );
+
+  it('reports a row dropped for an oversized identifier', async () => {
+    const setAvailableCommands = vi.fn().mockResolvedValue(undefined);
+    await handleCommandsAvailable(
+      {
+        commands: [
+          { name: 'review', hints: [] },
+          { name: 'x'.repeat(SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH + 1), hints: [] },
+        ],
+      },
+      { setAvailableCommands, logger: silentLogger }
+    );
+    expect(setAvailableCommands).toHaveBeenCalledWith(
+      expect.objectContaining({ catalogStatus: { dropped: 1, overLimit: false } })
+    );
   });
 
   it('persists defaults when all items fail validation', async () => {

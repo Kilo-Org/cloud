@@ -11,6 +11,9 @@ import { logger } from './logger.js';
  * always refused. Refusing a missing proof is safe only once the key is deployed everywhere and
  * the `worker_capability_missing` log is silent.
  *
+ * Coverage is staged: every `AwsStackProxy` RPC and the callback queue verify a proof, but only
+ * the `SandboxControl` calls that use `authorizeCall` do.
+ *
  * Signing and verifying are synchronous: a yield before `deliver` lets a concurrent call, such as
  * the post-attach worktree capture, reach the wrapper ahead of the prompt.
  */

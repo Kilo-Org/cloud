@@ -200,6 +200,8 @@ export type KiloFacadeRequestDeps = {
    */
   systemFeed?: typeof openSystemFeedStream;
   globalEvents?: KiloFacadeGlobalEvents;
+  /** Takes one of the user's event stream slots; returns its release, or null at the limit. */
+  reserveEventStream?: () => (() => void) | null;
 };
 
 const encoder = new TextEncoder();
@@ -211,6 +213,14 @@ function facadeError(
   details?: Record<string, number>
 ): Response {
   return Response.json({ error: code, message, ...details }, { status });
+}
+
+function eventStreamLimitError(): Response {
+  return facadeError(
+    429,
+    'KILO_EVENT_STREAM_LIMIT',
+    'Too many open event streams. Close one and try again.'
+  );
 }
 
 function kiloRelativePath(pathname: string): string {
@@ -1152,13 +1162,23 @@ async function eventStreamResponse(params: {
     if (target instanceof Response) {
       return target;
     }
-    return (deps?.systemFeed ?? openSystemFeedStream)({
-      env,
-      ctx: params.ctx,
-      userId,
-      cloudAgentSessionId: target.cloudAgentSessionId,
-      kiloSessionId: target.kiloSessionId,
-    });
+    const release = deps?.reserveEventStream?.();
+    if (release === null) return eventStreamLimitError();
+    let opened = false;
+    try {
+      const response = await (deps?.systemFeed ?? openSystemFeedStream)({
+        env,
+        ctx: params.ctx,
+        userId,
+        cloudAgentSessionId: target.cloudAgentSessionId,
+        kiloSessionId: target.kiloSessionId,
+        onClose: release,
+      });
+      opened = response.ok;
+      return response;
+    } finally {
+      if (!opened) release?.();
+    }
   }
 
   if (kiloPath !== '/event') {
@@ -1197,12 +1217,17 @@ async function openHostedNativeAttachment(params: {
   const globalEvents = deps?.globalEvents;
   if (!globalEvents)
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Kilo facade stream is unavailable');
+  // Holds a slot while the tail opens; the subscriber below takes it over with no await between.
+  const release = deps?.reserveEventStream?.();
+  if (release === null) return eventStreamLimitError();
   const open = resolveNativeTailOpener(deps);
   let opened: NativeTailOpenResult;
   try {
     opened = await open({ env, userId, cloudAgentSessionId, kiloSessionId });
   } catch {
     return facadeError(503, 'KILO_SESSION_READ_RETRYABLE', 'Native event stream is unavailable');
+  } finally {
+    release?.();
   }
   if (opened.kind === 'stopped')
     return facadeError(
@@ -1775,6 +1800,8 @@ async function admitHostedCommand(params: {
 
 export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlobalEvents {
   private subscribers = new Map<string, PublicSubscriber>();
+  /** Slots of system feeds and of native tails that are still opening. */
+  private readonly reservedStreams = new Set<symbol>();
   /** SSE backpressure waiters keyed by subscriber for the hosted session tail. */
   private readonly nativeWaiters = new Map<string, () => void>();
   /** Close handles for the hosted session tails keyed by subscriber. */
@@ -1836,8 +1863,20 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
         ? {}
         : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
       authToken,
-      deps: { globalEvents: this },
+      deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
     });
+  }
+
+  /** Counts a stream that is not a subscriber against the same per-user limit. */
+  reserveEventStream(): (() => void) | null {
+    if (this.atStreamLimit()) return null;
+    const slot = Symbol('event stream');
+    this.reservedStreams.add(slot);
+    return () => void this.reservedStreams.delete(slot);
+  }
+
+  private atStreamLimit(): boolean {
+    return this.subscribers.size + this.reservedStreams.size >= MAX_PUBLIC_SUBSCRIBERS;
   }
 
   openPublicGlobalEventStream(
@@ -1889,13 +1928,9 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     globalUserId?: string,
     openNativeTail?: KiloFacadeNativeTailOpener
   ): Response {
-    if (this.subscribers.size >= MAX_PUBLIC_SUBSCRIBERS) {
+    if (this.atStreamLimit()) {
       native?.tail.close();
-      return facadeError(
-        429,
-        'KILO_EVENT_STREAM_LIMIT',
-        'Too many open event streams. Close one and try again.'
-      );
+      return eventStreamLimitError();
     }
     const subscriberId = crypto.randomUUID();
     const publicConnectionEvent = () =>

@@ -5,7 +5,17 @@
  * secret values, and every hint is a pure function of the name the requester
  * is about to create.
  */
+import {
+  SECRET_CRUD_REFUSAL_REASONS,
+  type SecretCrudRefusalReason,
+  type SecretCrudResult,
+} from '@kilocode/sts-contracts';
 import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
+
+export type SecretCrudUiErrorCode =
+  | SecretCrudRefusalReason
+  | Exclude<SecretCrudResult['status'], 'ok' | 'refused' | 'unavailable'>
+  | typeof STEP_UP_REQUIRED_ERROR;
 
 export type SecretKeyHintKind = 'non_secret' | 'tokenless' | 'infisical_integration';
 export type SecretKeyHintSeverity = 'error' | 'warning' | 'info';
@@ -178,7 +188,7 @@ export function analyzeNewSecretKey(key: string): SecretKeyHint[] {
   return hints;
 }
 
-const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
+const REFUSAL_GUIDANCE: Readonly<Record<SecretCrudUiErrorCode, string>> = {
   undeclared_in_production_policy:
     'This key is not declared in the production STS policy yet. A new production secret must first be declared in services/sts/policy/<workload>.yaml (or declared for /shared readers) through a reviewed PR and deployed by STS before it can be created here. Ask a super-admin if OIDC / a dynamic grant fits better than a stored value.',
   folder_not_canonical_owner:
@@ -239,6 +249,20 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
     'The staff token did not match this blind-write request or value. Refresh the page and submit the blind write again.',
   operation_mismatch:
     'This request does not match the selected action. Refresh the page and use the matching action for its operation.',
+  duplicate_approver:
+    'This super-admin already approved this request. Ask a different super-admin to approve it.',
+  step_up_stale:
+    'Your fresh Kilo sign-in expired before STS accepted it. Sign in again in this browser, then retry.',
+  approval_challenge_invalid:
+    'The approval confirmation was invalid or expired. Refresh the page and start the approval again.',
+  approval_replayed:
+    'This approval confirmation was already used. Refresh the page and check the request\u2019s current state.',
+  already_executing:
+    'This request is already executing. Wait for it to finish, then refresh the page to see its result.',
+  scope_mismatch:
+    'The verified staff token was issued for a different scope. Sign in again in this browser, then retry.',
+  not_configured:
+    'STS secret management is not configured for this environment. Ask a super-admin to configure it.',
   [STEP_UP_REQUIRED_ERROR]:
     'A fresh Kilo sign-in is required before this change can continue. Sign in again in this browser, then retry.',
 };
@@ -253,7 +277,7 @@ export function formatSecretCrudRefusal(
   folder: string,
   operation?: 'write' | 'delete' | 'export'
 ): string {
-  const code = Object.keys(REFUSAL_GUIDANCE).find(
+  const code = (Object.keys(REFUSAL_GUIDANCE) as SecretCrudUiErrorCode[]).find(
     candidate => reason.trim() === candidate || reason.includes(candidate)
   );
   if (code === undefined) return reason;
@@ -263,12 +287,11 @@ export function formatSecretCrudRefusal(
       : code === 'incomplete_visibility' && operation === 'export'
         ? 'STS refused this dev export: a secret in one of the exported dev folders is not visible to the dev CRUD identity. Grant it read access, then download again; no folders were exported.'
         : REFUSAL_GUIDANCE[code];
-  if (guidance === undefined) return reason;
   const folderNote = folder.trim() === '' ? '' : ` Folder: ${folder.trim()}.`;
   return `${guidance}${folderNote}`;
 }
 
-const PRE_CLAIM_BLIND_WRITE_REFUSALS: ReadonlySet<string> = new Set([
+const PRE_CLAIM_BLIND_WRITE_REFUSALS: ReadonlySet<SecretCrudUiErrorCode> = new Set([
   'reference_not_allowed',
   'slot_invalid',
   STEP_UP_REQUIRED_ERROR,
@@ -285,5 +308,47 @@ const PRE_CLAIM_BLIND_WRITE_REFUSALS: ReadonlySet<string> = new Set([
  * approval row active so the admin UI should keep the blind-write form open.
  */
 export function isPreClaimBlindWriteRefusal(reason: string): boolean {
-  return PRE_CLAIM_BLIND_WRITE_REFUSALS.has(reason);
+  return PRE_CLAIM_BLIND_WRITE_REFUSALS.has(reason as SecretCrudUiErrorCode);
+}
+
+const DELETE_KEEP_ACTIVE_REFUSALS: ReadonlySet<SecretCrudUiErrorCode> = new Set([
+  STEP_UP_REQUIRED_ERROR,
+  'not_requester',
+  'identity_rejected',
+  'invalid_request',
+  'approver_revoked',
+  'operation_mismatch',
+  'incomplete_visibility',
+  'axiom_unavailable',
+  'historical_index_warming_up',
+  'still_referenced_in_policy',
+  'imported_by_folder',
+]);
+
+/**
+ * True when an execute-delete refusal leaves the approval row active, so the
+ * admin UI should not tell the admin to refresh and avoid retrying blindly.
+ */
+export function isKeepActiveDeleteRefusal(reason: string): boolean {
+  return DELETE_KEEP_ACTIVE_REFUSALS.has(reason as SecretCrudUiErrorCode);
+}
+
+const VALIDATE_NON_RETRYABLE_REFUSALS: ReadonlySet<SecretCrudRefusalReason> = new Set(
+  SECRET_CRUD_REFUSAL_REASONS.filter(
+    reason =>
+      reason === 'undeclared_in_production_policy' ||
+      reason === 'folder_not_canonical_owner' ||
+      reason === 'minting_folder_blocked'
+  )
+);
+
+/**
+ * True when a validate error message carries a refusal that retrying cannot
+ * resolve, so the admin UI should show guidance instead of a Retry button.
+ */
+export function isNonRetryableValidateRefusal(message: string): boolean {
+  for (const code of VALIDATE_NON_RETRYABLE_REFUSALS) {
+    if (message.includes(code)) return true;
+  }
+  return false;
 }

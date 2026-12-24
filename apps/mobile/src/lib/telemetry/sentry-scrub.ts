@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- cohesive Sentry scrubber: the event walker and its app-set identifier policy share one total pipeline */
 /**
  * Pure total Sentry event and breadcrumb scrubbers.
  *
@@ -384,14 +385,61 @@ function scrubExceptions(exception: Record<string, unknown>): void {
 }
 
 /**
- * Scrub one caller-supplied fingerprint part. A single-token app-set identifier
- * (`credit-catalog-query`, `/v1/latency`, a tRPC procedure name) keeps its word
- * chains so Sentry grouping stays stable, while its URL query/fragment and any
- * credential-shaped run are still removed. A longer run of text is a raw error
- * message and is reduced like a fallback fingerprint message.
+ * The exact app-set fingerprint parts that keep their word-chain runs readable.
+ * A fingerprint can also carry an error's own name or message from a render
+ * boundary, so word-chain shape alone does not prove a run is an app identifier.
+ * Only these known literals keep word chains; every other part is reduced on
+ * shape alone while its URL query/fragment and credential-prefixed values are
+ * still removed.
+ */
+const FINGERPRINT_IDENTIFIERS = new Set([
+  'ERR_IMAGE_MANIPULATOR_IMAGE_LOADING_FAILED',
+  'ERR_IMAGE_MANIPULATOR_IMAGE_WRITE_FAILED',
+  'active-sessions-refresh-storm',
+  'agent-attachments-delete-cache-file',
+  'agent-attachments-strip-image-metadata',
+  'agent-message-render',
+  'android-picker-recovery-failure',
+  'cli-command-unavailable',
+  'cliSessionsV2.getSessionMessagesPage',
+  'code-reviews-refusal',
+  'create-purchase-connector',
+  'credit-catalog-query',
+  'draft-read-shape-mismatch',
+  'draft-read-size-limit',
+  'draft-write-unsupported-value',
+  'encrypted-kv-missing-sqlcipher',
+  'kilo-pass-product-query',
+  'login-draft-retirement',
+  'outbox-read-shape-mismatch',
+  'outbox-write-unsupported-row',
+  'pending-review-invalid-items',
+  'pick-agent-documents',
+  'purchase-verification-finish-failed',
+  'refresh_token_absent',
+  'secure-store-failure',
+  'security-agent-finding-detail',
+  'session-history-page',
+  'session-titles-hydrate-failure',
+  'share-intent-provider-error',
+  'transcription-models-fetch',
+]);
+
+/**
+ * Scrub one caller-supplied fingerprint part. Every branch reads at most the
+ * {@link FINGERPRINT_MESSAGE_LIMIT} prefix, so a single-token error message
+ * cannot make `beforeSend` run the URL and token patterns over megabytes. A
+ * whitespace-free value keeps its word chains only when it is a known app-set
+ * identifier ({@link FINGERPRINT_IDENTIFIERS}); a longer run of text is reduced
+ * like a fallback fingerprint message.
  */
 function scrubFingerprintPart(part: string): string {
-  return /\s/.test(part) ? fingerprintMessage(part) : redactString(scrubUrl(part), true);
+  const bounded = part.slice(0, FINGERPRINT_MESSAGE_LIMIT);
+  if (/\s/.test(bounded)) {
+    return fingerprintMessage(bounded);
+  }
+  const scrubbed = scrubUrl(bounded);
+  return redactString(scrubbed, FINGERPRINT_IDENTIFIERS.has(bounded));
 }
 
 /** Scrub every part of a caller-supplied fingerprint array. */
@@ -455,6 +503,9 @@ function scrubContexts(ctx: Record<string, unknown>): void {
  *   The `network` context uses {@link scrubNetworkContext}, with app-set
  *   identifiers preserved through {@link NETWORK_IDENTIFIER_FIELDS}.
  * - Redacts exception messages and `event.message`.
+ * - Redacts caller-supplied fingerprint parts to a bounded prefix, keeping word
+ *   chains only for the known app-set identifiers in
+ *   {@link FINGERPRINT_IDENTIFIERS}.
  * - Gives an event with no fingerprint the fallback {@link fallbackFingerprint},
  *   so a volatile build path, host, or port inside the message or the stack
  *   cannot split one defect into many issues.
@@ -492,13 +543,16 @@ export function scrubEvent<T>(event: T): T | null {
     // Fingerprint fallback. Only fills a gap: an app-set fingerprint is kept.
     // It reads the unredacted message; the redaction below would not change
     // its result, but the fingerprint is the one copy that must stay stable.
-    if (!hasFingerprint(e)) {
+    // The fallback is already built from the bounded, redacted message, so only
+    // a caller-supplied array needs the fingerprint scrub below.
+    if (hasFingerprint(e)) {
+      scrubFingerprint(e);
+    } else {
       const fallback = fallbackFingerprint(e);
       if (fallback !== undefined) {
         e.fingerprint = fallback;
       }
     }
-    scrubFingerprint(e);
 
     // The exception messages and event.message carry the same text the issue
     // view shows, so both go through the same redaction as the fingerprint.

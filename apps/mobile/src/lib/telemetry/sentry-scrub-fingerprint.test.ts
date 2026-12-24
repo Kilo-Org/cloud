@@ -178,6 +178,37 @@ describe('scrubEvent fingerprint fallback', () => {
     expect(serialized).not.toContain('abcdefghijklmnopqrst');
   });
 
+  it('redacts an unknown word-chain fingerprint part while keeping app-set labels', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        'agent-message-render',
+        'render_part',
+        'Error',
+        'unrecognized-word-chain-value',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'agent-message-render',
+      'render_part',
+      'Error',
+      '[redacted]',
+    ]);
+  });
+
+  it('bounds a pathologically long single-token fingerprint part', () => {
+    const part = 'a.'.repeat(100_000);
+    const event: FallbackEvent = {
+      fingerprint: [part],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    const [scrubbed] = scrubEvent(event).fingerprint ?? [];
+
+    expect(scrubbed).toBe(part.slice(0, FINGERPRINT_MESSAGE_LIMIT));
+  });
+
   it('scrubs arbitrary contexts and non-url response fields', () => {
     const result = scrubEvent({
       exception: { values: [{ type: 'NetworkError' }] },

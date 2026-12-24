@@ -9,6 +9,7 @@
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 
 import { i18n } from '@/i18n';
+import { isAppUnlocked } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
@@ -35,6 +36,12 @@ type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>,
  * mount without one failing.
  */
 export type AppActionDispatcherDeps = {
+  /**
+   * Waits until the app is in the foreground and the privacy lock reports
+   * unlocked. Loaded together with the confirmation surface, which reaches
+   * react-native, so the dispatcher stays importable from the boot path.
+   */
+  waitUntilActiveAndUnlocked?: () => Promise<boolean>;
   /** Resolves the repository value used by the session start path. */
   resolveRepository?: (
     input: StartAgentInput
@@ -51,7 +58,11 @@ export type AppActionDispatcherDeps = {
   ) => Promise<AppActionResult>;
 };
 
-const defaultDeps: AppActionDispatcherDeps = {
+const defaultDeps = {
+  waitUntilActiveAndUnlocked: async () => {
+    const { waitUntilActiveAndUnlocked } = await import('./confirm-app-action-start');
+    return waitUntilActiveAndUnlocked();
+  },
   resolveRepository: async input => {
     const { resolveStartAgentRepository } = await import('./start-agent');
     return resolveStartAgentRepository(input);
@@ -64,7 +75,7 @@ const defaultDeps: AppActionDispatcherDeps = {
     const { startAgent } = await import('./start-agent');
     return startAgent(input);
   },
-};
+} satisfies AppActionDispatcherDeps;
 
 /**
  * Reports one error to Sentry. A failed report is swallowed: it is cosmetic,
@@ -177,11 +188,21 @@ async function runStartAgent(
     ...(request.repository === undefined ? {} : { repository: request.repository }),
     ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
   };
+  const waitUntilReady = deps.waitUntilActiveAndUnlocked ?? defaultDeps.waitUntilActiveAndUnlocked;
+  if (!(await waitUntilReady())) {
+    return startCancelledResult();
+  }
+  if (!isAppUnlocked()) {
+    return startCancelledResult();
+  }
   let confirmedInput = input;
   let resolvedRepository: NewSessionRepository | undefined = undefined;
   if (deps.resolveRepository !== undefined) {
     try {
       const resolution = await deps.resolveRepository(input);
+      if (!isAppUnlocked()) {
+        return startCancelledResult();
+      }
       if (!resolution.ok) {
         return resolution.result;
       }
@@ -192,6 +213,9 @@ async function runStartAgent(
         repository: `${provider}: ${resolution.repository.fullName}`,
       };
     } catch (error) {
+      if (!isAppUnlocked()) {
+        return startCancelledResult();
+      }
       await captureAppActionError(error, 'resolve_start_agent_repository');
       return {
         ok: false,
@@ -206,6 +230,9 @@ async function runStartAgent(
   try {
     confirmed = await deps.confirmStart(confirmedInput);
   } catch (error) {
+    if (!isAppUnlocked()) {
+      return startCancelledResult();
+    }
     await captureAppActionError(error, 'confirm_start_agent');
     return {
       ok: false,
@@ -214,6 +241,9 @@ async function runStartAgent(
       code: 'start-failed',
       message: i18n.t('agentChat.session.serviceUnavailable'),
     };
+  }
+  if (!isAppUnlocked()) {
+    return startCancelledResult();
   }
   if (!confirmed) {
     return startCancelledResult();

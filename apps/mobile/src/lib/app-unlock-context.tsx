@@ -12,6 +12,7 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import { setAppLockStatus } from '@/lib/app-lock-state';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
@@ -148,6 +149,9 @@ export function AppUnlockProvider({
     if (mounted.current) {
       // Native events must see the committed value and busy phase before React renders.
       current.current = { ...current.current, ...patch };
+      // Non-React consumers (catalog publish, external app actions) read the
+      // lock synchronously, including the lock a foreground return publishes.
+      setAppLockStatus(current.current.status);
       setState(current.current);
     }
   }, []);
@@ -325,6 +329,9 @@ export function AppUnlockProvider({
     void restore();
     return () => {
       mounted.current = false;
+      // No provider is observing the lock: a non-React consumer must not see
+      // this instance's last status after unmount.
+      setAppLockStatus('preference-loading');
       subscription.remove();
     };
   }, [authenticate, publish, reReadAfterFailure, restore]);

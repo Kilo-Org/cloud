@@ -10,6 +10,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { getAppLockStatus, subscribeAppLockStatus } from '@/lib/app-lock-state';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -70,8 +71,14 @@ export function usePendingAppAction({
   // trial refusal announces on this surface matches the step it offers.
   const canManageBilling = useCanManageBilling();
   const pendingAppAction = useSyncExternalStore(subscribePendingAppAction, getPendingAppAction);
+  const appLockStatus = useSyncExternalStore(subscribeAppLockStatus, getAppLockStatus);
   useEffect(() => {
     if (pendingAppAction === null) {
+      return;
+    }
+    // A parked StartAgent waits for the privacy lock instead of being consumed
+    // behind the lock surface; the unlock edge reruns this effect.
+    if (pendingAppAction.action === 'StartAgent' && appLockStatus !== 'unlocked') {
       return;
     }
     // Wait for the live list to settle before answering "the one waiting
@@ -126,6 +133,7 @@ export function usePendingAppAction({
     }
   }, [
     pendingAppAction,
+    appLockStatus,
     orgLoaded,
     isLoading,
     isError,

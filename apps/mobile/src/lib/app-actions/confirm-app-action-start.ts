@@ -10,45 +10,65 @@
 import { Alert, AppState, type AppStateStatus } from 'react-native';
 
 import { i18n } from '@/i18n';
+import { isAppUnlocked, subscribeAppLockStatus } from '@/lib/app-lock-state';
 
-/** How long a backgrounded request waits for the app to reach an activity. */
+/** How long a backgrounded or locked request waits to become actionable. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
 
 /**
- * Wait until the app is attached to an activity.
+ * Wait until the app is attached to an activity and unlocked.
  *
  * A backgrounded app launches its main activity for the confirmation. React
  * Native drops an alert that runs before the activity attaches
  * ("Tried to show an alert while not attached to an Activity"), and the promise
  * would never settle, so the confirmation waits for the active state first.
- * False on the bound: the request is then refused rather than left hanging.
+ * The privacy lock gates the same surface: the alert renders above the lock
+ * scene, so it must not open until the lock reports unlocked. A foreground
+ * transition can synchronously lock the app inside the provider's listener, so
+ * the active check is deferred one microtask to observe that update. False on
+ * the bound: the request is then refused rather than left hanging.
  */
-function waitUntilActive(): Promise<boolean> {
-  if (AppState.currentState === 'active') {
+export function waitUntilActiveAndUnlocked(): Promise<boolean> {
+  if (AppState.currentState === 'active' && isAppUnlocked()) {
     return Promise.resolve(true);
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();
   let settled = false;
-  const finish = (active: boolean): void => {
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  let unsubscribeAppState: (() => void) | null = null;
+  let unsubscribeLock: (() => void) | null = null;
+  const finish = (ready: boolean): void => {
     if (settled) {
       return;
     }
     settled = true;
-    clearTimeout(timer);
-    unsubscribe();
-    resolve(active);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    unsubscribeAppState?.();
+    unsubscribeLock?.();
+    unsubscribeLock = null;
+    resolve(ready);
   };
-  const timer = setTimeout(() => {
-    finish(false);
-  }, ACTIVATION_TIMEOUT_MS);
-  const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
-    if (state === 'active') {
+  const check = (): void => {
+    if (AppState.currentState === 'active' && isAppUnlocked()) {
       finish(true);
     }
+  };
+  timer = setTimeout(() => {
+    finish(false);
+  }, ACTIVATION_TIMEOUT_MS);
+  unsubscribeLock = subscribeAppLockStatus(check);
+  const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
+    if (state === 'active') {
+      // Let the provider's synchronous foreground lock settle before acting.
+      queueMicrotask(check);
+    }
   });
-  const unsubscribe = (): void => {
+  unsubscribeAppState = (): void => {
     subscription.remove();
   };
+  check();
   return promise;
 }
 
@@ -80,15 +100,20 @@ function displayRepository(repository: string | undefined): string {
  * Ask the person to confirm a `StartAgent` request another surface sent.
  * Resolves true on Continue, false on Cancel, on dismissal, and on a back press.
  *
- * A request that arrives while the app is backgrounded waits for the app to
- * reach an activity; an app that does not reach one inside the bound resolves
- * false, so the request is refused instead of left unanswered.
+ * A request that arrives while the app is backgrounded or locked waits for the
+ * app to become active and unlocked; an app that does not inside the bound
+ * resolves false, so the request is refused instead of left unanswered.
  *
  * The dispatcher only calls `startAgent` after this resolves true, so a
  * confirmed run is the one the person agreed to.
  */
 export async function confirmAppActionStart(input: StartConfirmationInput): Promise<boolean> {
-  if (!(await waitUntilActive())) {
+  if (!(await waitUntilActiveAndUnlocked())) {
+    return false;
+  }
+  // The app can re-lock, or leave the foreground, between the gate resolving
+  // and this continuation: never open the alert over the lock surface.
+  if (AppState.currentState !== 'active' || !isAppUnlocked()) {
     return false;
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -114,7 +139,9 @@ export async function confirmAppActionStart(input: StartConfirmationInput): Prom
       {
         text: i18n.t('common.continue'),
         onPress: () => {
-          resolve(true);
+          // The app can lock while the alert is open; Continue only confirms
+          // an unlocked app.
+          resolve(isAppUnlocked());
         },
       },
     ],

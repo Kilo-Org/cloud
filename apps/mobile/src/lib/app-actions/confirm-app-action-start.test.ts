@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setAppLockStatus } from '@/lib/app-lock-state';
+
 import { confirmAppActionStart } from './confirm-app-action-start';
 
 const mocks = vi.hoisted(() => ({
@@ -34,12 +36,14 @@ async function openedAlert(): Promise<{ message: string; buttons: AlertButton[] 
 
 beforeEach(() => {
   vi.resetAllMocks();
+  setAppLockStatus('unlocked');
   mocks.state = 'active';
   mocks.addEventListener.mockReturnValue({ remove: vi.fn() });
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  setAppLockStatus('preference-loading');
 });
 
 describe('confirmAppActionStart', () => {
@@ -82,6 +86,74 @@ describe('confirmAppActionStart', () => {
     expect(message).toContain('ses_original');
   });
 
+  it('does not show the alert while the app is locked and waits for the unlock', async () => {
+    setAppLockStatus('locked');
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    await Promise.resolve();
+    expect(mocks.alert).not.toHaveBeenCalled();
+    setAppLockStatus('unlocked');
+    const { buttons } = await openedAlert();
+    buttons[1]?.onPress();
+    await expect(answer).resolves.toBe(true);
+  });
+
+  it('resolves false when Continue is pressed after the app re-locks', async () => {
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    const { buttons } = await openedAlert();
+    setAppLockStatus('locked');
+    buttons[1]?.onPress();
+    await expect(answer).resolves.toBe(false);
+  });
+
+  it('refuses without an alert when the app stays locked past the bound', async () => {
+    vi.useFakeTimers();
+    setAppLockStatus('locked');
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(answer).resolves.toBe(false);
+    expect(mocks.alert).not.toHaveBeenCalled();
+  });
+
+  it('waits for a foreground lock transition before deciding the app is actionable', async () => {
+    vi.useFakeTimers();
+    setAppLockStatus('unlocked');
+    mocks.state = 'background';
+    const listeners: ((state: string) => void)[] = [];
+    mocks.addEventListener.mockImplementation(
+      (_event: string, listener: (state: string) => void) => {
+        listeners.push(listener);
+        return { remove: vi.fn() };
+      }
+    );
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    await Promise.resolve();
+    // The listener is notified while the lock still reports unlocked, then the
+    // provider's foreground lock lands in the same tick. Only the microtask
+    // deferral sees the lock instead of acting on the stale status.
+    mocks.state = 'active';
+    listeners[0]?.('active');
+    setAppLockStatus('locked');
+    await Promise.resolve();
+    expect(mocks.alert).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(answer).resolves.toBe(false);
+    expect(mocks.alert).not.toHaveBeenCalled();
+  });
+
+  it('does not show the alert when the app re-locks after becoming actionable', async () => {
+    vi.useFakeTimers();
+    setAppLockStatus('locked');
+    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    await Promise.resolve();
+    setAppLockStatus('unlocked');
+    setAppLockStatus('locked');
+    await Promise.resolve();
+    expect(mocks.alert).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(answer).resolves.toBe(false);
+    expect(mocks.alert).not.toHaveBeenCalled();
+  });
+
   it('resolves false when the person cancels', async () => {
     const answer = confirmAppActionStart({ prompt: 'fix the build' });
     const { buttons } = await openedAlert();
@@ -119,6 +191,7 @@ describe('confirmAppActionStart', () => {
     await Promise.resolve();
     expect(mocks.alert).not.toHaveBeenCalled();
 
+    mocks.state = 'active';
     listeners[0]?.('active');
     const { buttons } = await openedAlert();
     buttons[0]?.onPress();

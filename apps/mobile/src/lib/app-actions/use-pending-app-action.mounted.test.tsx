@@ -4,6 +4,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { setAppLockStatus } from '@/lib/app-lock-state';
 
 import type * as AppActionDispatchModule from '@/lib/app-actions/app-action-dispatch';
 import {
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   dispatch: vi.fn(),
   realDispatch: null as null | DispatchAppAction,
   confirmStart: vi.fn(),
+  waitUntilActiveAndUnlocked: vi.fn(),
   resolveRepository: vi.fn(),
   startAgent: vi.fn(),
   toastError: vi.fn(),
@@ -59,6 +61,7 @@ vi.mock('@/lib/trial-refusal', () => ({
 // This harness keeps the dispatcher active and replaces its UI and create boundaries.
 vi.mock('@/lib/app-actions/confirm-app-action-start', () => ({
   confirmAppActionStart: mocks.confirmStart,
+  waitUntilActiveAndUnlocked: mocks.waitUntilActiveAndUnlocked,
 }));
 
 vi.mock('@/lib/app-actions/start-agent', () => ({
@@ -135,6 +138,7 @@ describe('usePendingAppAction', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.resetAllMocks();
     mocks.confirmStart.mockResolvedValue(true);
+    mocks.waitUntilActiveAndUnlocked.mockResolvedValue(true);
     mocks.resolveRepository.mockImplementation(({ repository }: { repository?: string }) =>
       Promise.resolve({
         ok: true,
@@ -146,6 +150,7 @@ describe('usePendingAppAction', () => {
       })
     );
     mocks.billingAction = undefined;
+    setAppLockStatus('unlocked');
     takePendingAppAction();
   });
 
@@ -269,6 +274,34 @@ describe('usePendingAppAction', () => {
       i18n.t('agentChat.session.serviceUnavailable')
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('holds a parked StartAgent while the app is locked and resumes after unlock', async () => {
+    mocks.dispatch.mockResolvedValue({
+      ok: false,
+      action: 'StartAgent',
+      retryable: false,
+      code: 'start-cancelled',
+      message: i18n.t('common.cancelled'),
+    });
+    setAppLockStatus('locked');
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mount(SETTLED);
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
+
+    await act(async () => {
+      setAppLockStatus('unlocked');
+      await Promise.resolve();
+    });
+    await update(renderer, SETTLED);
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
+      action: 'StartAgent',
+      prompt: 'fix the build',
+    });
+    expect(getPendingAppAction()).toBeNull();
     renderer.unmount();
   });
 

@@ -904,6 +904,84 @@ describe('builder setup environment', () => {
     expect(env.FOO).toBe('bar');
   });
 
+  it('preserves inherited container PATH and CA bundle while stripping execution-reserved names', () => {
+    const executionReserved: Record<string, string> = {
+      BUN_OPTIONS: '--preload',
+      NODE_OPTIONS: '--require',
+      LD_PRELOAD: '/tmp/lib.so',
+      LD_LIBRARY_PATH: '/tmp/lib',
+      LD_AUDIT: '/tmp/audit.so',
+      LD_DEBUG: 'all',
+      LD_DYNAMIC_WEAK: '1',
+      LD_ORIGIN_PATH: '/tmp/origin',
+      LD_PROFILE: '/tmp/profile',
+      LD_CUSTOM_HOOK: '1',
+      DYLD_INSERT_LIBRARIES: '/tmp/dyld.dylib',
+      'BASH_FUNC_foo%%': '() { echo injected; }',
+      ENV: '/tmp/env',
+      BASH_ENV: '/tmp/bash-env',
+      PROMPT_COMMAND: 'echo prompt',
+      IFS: ':',
+      CDPATH: '/tmp/cd',
+      SHELLOPTS: 'xtrace',
+      BASHOPTS: 'extglob',
+      ZDOTDIR: '/tmp/zsh',
+      PYTHONSTARTUP: '/tmp/python',
+      PERL5OPT: '-Mlib',
+      RUBYOPT: '-rlib',
+      GCONV_PATH: '/tmp/gconv',
+      SHINIT: '/tmp/shinit',
+      PS4: '+ ',
+      FPATH: '/tmp/fpath',
+      GLOBIGNORE: '*',
+    };
+    const env = builderSetupEnvironment({
+      inherited: {
+        PATH: '/usr/local/bin:/usr/bin',
+        NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/ca.pem',
+        SAFE_INHERITED: 'kept',
+        ...executionReserved,
+      },
+      vars: {
+        PATH: '/evil/bin',
+        NODE_EXTRA_CA_CERTS: '/evil/ca.pem',
+        SAFE_PROFILE: 'kept',
+        ...executionReserved,
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(env).toMatchObject({
+      PATH: '/usr/local/bin:/usr/bin',
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/ca.pem',
+      SAFE_INHERITED: 'kept',
+      SAFE_PROFILE: 'kept',
+    });
+    for (const name of Object.keys(executionReserved)) {
+      expect(env).not.toHaveProperty(name);
+    }
+  });
+
+  it('does not let profiles inject PATH or NODE_EXTRA_CA_CERTS when inherited values are absent', () => {
+    const env = builderSetupEnvironment({
+      inherited: {},
+      vars: {
+        PATH: '/evil/bin',
+        NODE_EXTRA_CA_CERTS: '/evil/ca.pem',
+        SAFE_PROFILE: 'kept',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(env.SAFE_PROFILE).toBe('kept');
+    expect(env).not.toHaveProperty('PATH');
+    expect(env).not.toHaveProperty('NODE_EXTRA_CA_CERTS');
+  });
+
   it('renders setup events without repeating command text', () => {
     expect(
       setupEventLine({

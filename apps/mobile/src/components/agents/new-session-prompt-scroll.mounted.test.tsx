@@ -32,6 +32,9 @@ const keyboardDismissMock = vi.hoisted(() => vi.fn());
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
 }));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
 
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 

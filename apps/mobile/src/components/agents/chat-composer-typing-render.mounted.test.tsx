@@ -48,6 +48,10 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
+
 // The composer reads the keyboard from the provider, not from a listener of its own.
 vi.mock('react-native-keyboard-controller', () => ({
   useKeyboardState: <T,>(selector: (state: { height: number }) => T) => selector({ height: 0 }),

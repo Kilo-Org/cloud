@@ -28,6 +28,9 @@ const TEXT_DIRECTIONS = [
 ];
 
 vi.mock('@rn-primitives/slot', () => ({ Text: 'SlotText' }));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
 
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();

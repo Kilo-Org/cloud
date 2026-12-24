@@ -19,7 +19,9 @@ const state = vi.hoisted(() => {
   };
   return {
     terminal,
+    unlockStatus: { status: 'unlocked' as 'unlocked' | 'locked' | 'preference-loading' },
     clipboard: vi.fn<() => Promise<string>>(),
+    blurShell: vi.fn<(terminal: unknown) => Promise<void>>(),
     pasteToShell: vi.fn<(terminal: unknown, text: string) => Promise<void>>(),
   };
 });
@@ -36,7 +38,13 @@ vi.mock('../../../../modules/kilo-ssh/src', async () => {
   return { TerminalView };
 });
 vi.mock('expo-clipboard', () => ({ getStringAsync: state.clipboard }));
-vi.mock('@/components/ssh/session/terminal-input', () => ({ pasteToShell: state.pasteToShell }));
+vi.mock('@/components/ssh/session/terminal-input', () => ({
+  blurShell: state.blurShell,
+  pasteToShell: state.pasteToShell,
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: state.unlockStatus.status }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -64,6 +72,7 @@ function Harness() {
       sourceId: 'source-1',
       fontSize: 14,
       handleRef: terminalRef,
+      autoFocus: true,
       onPasteRequest: () => {
         requestedPaste = paste.pasteFromClipboard();
       },
@@ -109,7 +118,10 @@ async function requestPaste(renderer: ReactTestRenderer, text: string): Promise<
 
 beforeEach(() => {
   requestedPaste = Promise.resolve();
+  state.unlockStatus.status = 'unlocked';
   state.clipboard.mockReset();
+  state.blurShell.mockReset();
+  state.blurShell.mockResolvedValue(undefined);
   state.pasteToShell.mockReset();
   state.pasteToShell.mockResolvedValue(undefined);
 });
@@ -158,5 +170,26 @@ describe('terminal native paste request', () => {
     expect(state.pasteToShell).toHaveBeenCalledOnce();
     expect(state.pasteToShell).toHaveBeenCalledWith(state.terminal, 'echo hello\r');
     expect(sheet(renderer)).toBeUndefined();
+  });
+});
+
+describe('terminal focus behind App Lock', () => {
+  it.each(['locked', 'preference-loading'] as const)(
+    'keeps autoFocus off and blurs the terminal while App Lock status is %s',
+    async status => {
+      state.unlockStatus.status = status;
+
+      const renderer = await mount();
+
+      expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(false);
+      expect(state.blurShell).toHaveBeenCalledWith(state.terminal);
+    }
+  );
+
+  it('keeps autoFocus enabled and leaves the terminal focused when the app is unlocked', async () => {
+    const renderer = await mount();
+
+    expect(renderer.root.findByType('TerminalView').props.autoFocus).toBe(true);
+    expect(state.blurShell).not.toHaveBeenCalled();
   });
 });

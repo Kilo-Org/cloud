@@ -97,6 +97,10 @@ vi.mock('expo-router', () => ({
   usePreventRemove: vi.fn(),
 }));
 
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
+
 // ── presentation children ────────────────────────────────────────────────────
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: () => null }));
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));

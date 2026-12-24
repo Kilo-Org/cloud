@@ -48,6 +48,7 @@ import { usePreventRemove } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { toast } from 'sonner-native';
 
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { i18n } from '@/i18n';
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
@@ -379,6 +380,7 @@ export function ChatComposer({
   // Draft persistence is fenced on identity: while the user id is unknown,
   // drafts neither save nor flush (the drafts module no-ops on an empty id).
   const { userId } = useCurrentUserId();
+  const unlocked = useAppUnlock().status === 'unlocked';
   const textRef = useRef('');
   const inputRef = useRef<TextInput>(null);
   // Last caret the input reported. Paste inserts here so the button behaves
@@ -454,8 +456,10 @@ export function ChatComposer({
   // pending restore after the restore flag was already consumed.
   const disabledRef = useRef(disabled);
   const isSendingRef = useRef(isSending);
+  const unlockedRef = useRef(unlocked);
   disabledRef.current = disabled;
   isSendingRef.current = isSending;
+  unlockedRef.current = unlocked;
 
   // Single send-admission authority. `settleVoiceInputBeforeSubmit` owns
   // this lock for the full voice-settle + asynchronous send sequence, and
@@ -779,7 +783,9 @@ export function ChatComposer({
       selection: { start: value.length, end: value.length },
     });
     selectionRef.current = { start: value.length, end: value.length };
-    inputRef.current?.focus();
+    if (unlockedRef.current) {
+      inputRef.current?.focus();
+    }
     if (draftKey && userId) {
       saveDraft(userId, draftKey, value);
     }
@@ -1063,6 +1069,18 @@ export function ChatComposer({
   const showAttachments = attachmentsEnabled || upload.attachments.length > 0;
 
   useEffect(() => {
+    if (unlocked) {
+      return;
+    }
+    if (restoreFocusTimeoutRef.current !== null) {
+      clearTimeout(restoreFocusTimeoutRef.current);
+      restoreFocusTimeoutRef.current = null;
+    }
+    restoreFocusOnActiveRef.current = false;
+    inputRef.current?.blur();
+  }, [unlocked]);
+
+  useEffect(() => {
     const clearRestoreFocusTimeout = () => {
       if (restoreFocusTimeoutRef.current !== null) {
         clearTimeout(restoreFocusTimeoutRef.current);
@@ -1090,7 +1108,7 @@ export function ChatComposer({
         clearRestoreFocusTimeout();
         restoreFocusTimeoutRef.current = setTimeout(() => {
           restoreFocusTimeoutRef.current = null;
-          if (disabledRef.current || isSendingRef.current) {
+          if (!unlockedRef.current || disabledRef.current || isSendingRef.current) {
             return;
           }
           inputRef.current?.focus();

@@ -24,6 +24,12 @@ const remoteExitState: RemoteCommandState = {
 };
 
 const layoutDirection = vi.hoisted(() => ({ isRTL: false }));
+const unlockStatus = vi.hoisted(() => ({
+  status: 'unlocked' as 'unlocked' | 'locked' | 'preference-loading',
+}));
+const appStateListener = vi.hoisted(() => ({
+  current: null as ((nextAppState: string) => void) | null,
+}));
 const safeAreaInsets = vi.hoisted(() => ({ bottom: 0, left: 0, right: 0, top: 0 }));
 // The side insets as the shared helper reports them for the style props: the
 // physical safe-area sides, swapped in a right-to-left layout.
@@ -40,6 +46,9 @@ const TEXT_DIRECTIONS = [
 ];
 
 vi.mock('@rn-primitives/slot', () => ({ Text: 'SlotText' }));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: unlockStatus.status }),
+}));
 
 // The composer's uncontrolled input is covered by Appium E2E; this suite pins
 // the draft-restore contract that a native E2E cannot easily prove: a restored
@@ -114,7 +123,10 @@ vi.mock('react', async () => {
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility },
   AppState: {
-    addEventListener: () => ({ remove: vi.fn() }),
+    addEventListener: (_event: string, listener: (nextAppState: string) => void) => {
+      appStateListener.current = listener;
+      return { remove: vi.fn() };
+    },
   },
   Keyboard: { dismiss: vi.fn() },
   I18nManager: layoutDirection,
@@ -612,6 +624,8 @@ beforeEach(() => {
   stateSlots.cursor = 0;
   returnSendsPref.returnSendsMessage = false;
   reducedMotionOn.value = false;
+  unlockStatus.status = 'unlocked';
+  appStateListener.current = null;
   layoutDirection.isRTL = false;
   keyboardState.height = 0;
   keyboardProgress.value = 0;
@@ -640,6 +654,67 @@ const RESTORE_CASES = [
     sent: null,
   },
 ] as const;
+
+describe('ChatComposer app lock focus', () => {
+  it.each(['locked', 'preference-loading'] as const)(
+    'blurs the input and skips foreground focus restore while App Lock status is %s',
+    async status => {
+      vi.useFakeTimers();
+      try {
+        const props = makeProps();
+        const render = await mount(props);
+        const inputRefSlot = refSlots.slots[1];
+        if (inputRefSlot === undefined) {
+          throw new Error('TextInput ref slot was not mounted');
+        }
+        const blur = vi.fn();
+        const focus = vi.fn();
+        inputRefSlot.current = { blur, focus };
+        const onInputFocus = findInputRowProps(render)?.onInputFocus as (() => void) | undefined;
+        onInputFocus?.();
+        appStateListener.current?.('background');
+        blur.mockClear();
+        unlockStatus.status = status;
+
+        await rerender(props);
+        appStateListener.current?.('active');
+        vi.advanceTimersByTime(200);
+
+        expect(blur).toHaveBeenCalledOnce();
+        expect(focus).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('restores foreground focus and does not blur while the app is unlocked', async () => {
+    vi.useFakeTimers();
+    try {
+      const props = makeProps();
+      const render = await mount(props);
+      const inputRefSlot = refSlots.slots[1];
+      if (inputRefSlot === undefined) {
+        throw new Error('TextInput ref slot was not mounted');
+      }
+      const blur = vi.fn();
+      const focus = vi.fn();
+      inputRefSlot.current = { blur, focus };
+      const onInputFocus = findInputRowProps(render)?.onInputFocus as (() => void) | undefined;
+      onInputFocus?.();
+      appStateListener.current?.('background');
+      blur.mockClear();
+
+      appStateListener.current?.('active');
+      vi.advanceTimersByTime(200);
+
+      expect(blur).not.toHaveBeenCalled();
+      expect(focus).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('ChatComposer draft restore', () => {
   it.each(RESTORE_CASES)('$name', async ({ initialDraft, sent }) => {

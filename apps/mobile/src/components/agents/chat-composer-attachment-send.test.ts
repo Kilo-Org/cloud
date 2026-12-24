@@ -76,6 +76,9 @@ vi.mock('react', async () => {
 
 // ── react-native and native bridges ────────────────────────────────────────
 vi.mock('@rn-primitives/slot', () => ({ Text: 'SlotText' }));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));
 
 // The composer reads the live system font scale; this suite calls it as a
 // plain function, so the provider's React context cannot answer a hook.

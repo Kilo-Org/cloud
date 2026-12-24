@@ -323,10 +323,7 @@ async function answerPendingPermission(
       // `none` is nothing pending; `stale` and `ambiguous` are a live request set
       // that does not single out the drawn one. All three answer nothing, and the
       // session keeps waiting for whichever request it now holds.
-      return {
-        kind: 'gone',
-        replaced: match.kind === 'none' ? undefined : true,
-      };
+      return { kind: 'gone', replaced: match.kind === 'none' ? undefined : true };
     }
     const permissionId = match.permissionId;
     const answered = await answerSessionPermission({
@@ -398,8 +395,7 @@ async function fetchTrayRowsOrNull(
   organizationId: string | null
 ): Promise<readonly TraySessionRow[] | null> {
   try {
-    const rows = await fetchRows(organizationId);
-    return rows;
+    return await fetchRows(organizationId);
   } catch {
     return null;
   }
@@ -407,9 +403,7 @@ async function fetchTrayRowsOrNull(
 
 async function defaultSleep(ms: number): Promise<void> {
   await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
+    setTimeout(resolve, ms);
   });
 }
 

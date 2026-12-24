@@ -8,6 +8,13 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 
 import { NewSessionPrompt } from '@/components/agents/new-session-prompt';
 
+const unlockStatus = vi.hoisted(() => ({
+  status: 'unlocked' as 'unlocked' | 'locked' | 'preference-loading',
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: unlockStatus.status }),
+}));
+
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 
 vi.mock('react-native', () => ({
@@ -169,6 +176,7 @@ describe('NewSessionPrompt accessible name', () => {
   beforeEach(() => {
     // The catalogs are loaded once; a previous suite cannot change this copy.
     expect(PROMPT_PLACEHOLDER).not.toBe('');
+    unlockStatus.status = 'unlocked';
   });
 
   it('names the empty prompt field with the placeholder copy', async () => {
@@ -203,6 +211,31 @@ describe('NewSessionPrompt accessible name', () => {
     expect(input.props.accessibilityLabel).toBe(PROMPT_PLACEHOLDER);
     expect(input.props.defaultValue).toBe('   ');
 
+    renderer.unmount();
+  });
+});
+
+describe('NewSessionPrompt focus behind App Lock', () => {
+  beforeEach(() => {
+    unlockStatus.status = 'unlocked';
+  });
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'does not auto-focus the prompt while App Lock status is %s',
+    async status => {
+      unlockStatus.status = status;
+
+      const renderer = await mountPrompt();
+
+      expect(findPromptInput(renderer).props.autoFocus).toBe(false);
+      renderer.unmount();
+    }
+  );
+
+  it('auto-focuses the prompt when the app is unlocked', async () => {
+    const renderer = await mountPrompt();
+
+    expect(findPromptInput(renderer).props.autoFocus).toBe(true);
     renderer.unmount();
   });
 });

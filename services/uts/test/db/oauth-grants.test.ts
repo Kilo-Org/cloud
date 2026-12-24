@@ -817,7 +817,18 @@ describe('code exchange', () => {
   it('revokes the grant a code created when the code is used again', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);
+    // Replaying the already-spent DPoP proof returns dpop_replay without revoking the grant.
     expect(await grants.exchangeCode({ ...grant, grantId: randomUUID() })).toEqual({
+      outcome: 'dpop_replay',
+      feedEntries: [],
+    });
+    const freshBinding =
+      grant.binding.kind === 'first_party'
+        ? { ...grant.binding, proof: proofOf(grant.binding.proof.jkt) }
+        : grant.binding;
+    expect(
+      await grants.exchangeCode({ ...grant, grantId: randomUUID(), binding: freshBinding })
+    ).toEqual({
       outcome: 'invalid_grant',
       feedEntries: [feedEntry('grant', grant.grantId)],
       deniedAudited: true,

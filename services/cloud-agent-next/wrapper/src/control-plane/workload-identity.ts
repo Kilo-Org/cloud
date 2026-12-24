@@ -3,8 +3,15 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
-import { git, type ExecResult, type ProcessOptions } from '../utils.js';
-import { pinWorkspaceDirectory } from './sandbox-files.js';
+import { git, type ExecResult, type ProcessOptions, type ProcessSpawn } from '../utils.js';
+import {
+  chownTrustedEntryAt,
+  closePinnedDescriptor,
+  openTrustedChildDirectory,
+  openTrustedFileAt,
+  pinTrustedHome,
+  pinWorkspaceDirectory,
+} from './sandbox-files.js';
 
 /** The unprivileged identity every workload process runs under. */
 export type WorkloadIdentity = {
@@ -151,6 +158,85 @@ export async function workloadOwnsDirectory(directory: string, uid: number): Pro
   }
 }
 
+/**
+ * Git `-c` flags that neutralize repository-local command execution hooks in
+ * `.git/config` when inspecting or operating on an attacker-writable worktree.
+ */
+export const WORKLOAD_HARDENED_GIT_CONFIG_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.sshCommand=false',
+  '-c',
+  'protocol.ext.allow=never',
+  '-c',
+  'core.hooksPath=/dev/null',
+] as const;
+
+/** Wraps `node:child_process.spawn` to drop privileges to `workload`. */
+export function createWorkloadSpawn(
+  workload: WorkloadIdentity,
+  spawnImpl: ProcessSpawn = spawn
+): ProcessSpawn {
+  return (command, argv, opts) =>
+    spawnImpl(command, argv, { ...opts, uid: workload.uid, gid: workload.gid });
+}
+
+/**
+ * Shared hardened Git execution options for wrapper operations that inspect or mutate an
+ * attacker-writable repository: neutralizes repo-local hooks/fsmonitor/sshCommand/ext protocol,
+ * disables system/global git config and interactive prompts, and drops to the unprivileged
+ * workload UID/GID when `workload` separates from the wrapper.
+ */
+export function hardenedWorkloadGitOptions(
+  env: NodeJS.ProcessEnv | undefined,
+  candidateWorkload: WorkloadIdentity | undefined
+): {
+  workload: WorkloadIdentity | undefined;
+  configArgs: readonly string[];
+  spawn: ProcessSpawn | undefined;
+  env: NodeJS.ProcessEnv;
+} {
+  const workload =
+    candidateWorkload !== undefined && separatesFromWrapper(candidateWorkload)
+      ? candidateWorkload
+      : undefined;
+  const spawnImpl = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const configArgs = [
+    '--no-pager',
+    ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
+  ];
+  const hardenedEnv: NodeJS.ProcessEnv =
+    env !== undefined
+      ? {
+          ...env,
+          ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_SSH: undefined,
+          GIT_SSH_COMMAND: undefined,
+        }
+      : workload !== undefined
+        ? {
+            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+            HOME: workload.home,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+          }
+        : {
+            ...process.env,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_SSH: undefined,
+            GIT_SSH_COMMAND: undefined,
+          };
+  return { workload, configArgs, spawn: spawnImpl, env: hardenedEnv };
+}
+
 export async function runWorkloadGit(
   workload: WorkloadIdentity,
   executablePath: string | undefined,
@@ -171,11 +257,131 @@ export async function runWorkloadGit(
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_TERMINAL_PROMPT: '0',
       },
-      spawn: (command, argv, opts) =>
-        spawn(command, argv, { ...opts, uid: workload.uid, gid: workload.gid }),
+      spawn: createWorkloadSpawn(workload),
     });
   } finally {
     pin.close();
+  }
+}
+
+/**
+ * Assigns ownership of `target` (without following symlinks) and each parent
+ * directory from `stopAt` down to `target` using descriptor-pinned `openat`
+ * (`O_DIRECTORY | O_NOFOLLOW`) + `fchown`/`fchownat(AT_SYMLINK_NOFOLLOW)` so no
+ * intermediate symlink can redirect a root `chown`.
+ */
+export async function chownPathToWorkload(
+  identity: WorkloadIdentity,
+  target: string,
+  stopAt?: string
+): Promise<void> {
+  if (process.getuid?.() !== 0 || !separatesFromWrapper(identity)) return;
+  const resolvedTarget = path.resolve(target);
+  const resolvedStop = stopAt === undefined ? resolvedTarget : path.resolve(stopAt);
+  if (resolvedTarget !== resolvedStop && !resolvedTarget.startsWith(`${resolvedStop}${path.sep}`)) {
+    throw new Error(`Refusing chown outside root ${resolvedStop}`);
+  }
+  const owner = { uid: identity.uid, gid: identity.gid };
+  const stopPin = pinTrustedHome(resolvedStop, { allowedUid: identity.uid });
+  let currentFd = stopPin.fd;
+  let currentPath = stopPin.path;
+  try {
+    fs.fchownSync(currentFd, owner.uid, owner.gid);
+    const relative = path.relative(resolvedStop, resolvedTarget);
+    if (relative === '') return;
+    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        try {
+          chownTrustedEntryAt(currentFd, segment, owner);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        return;
+      }
+      const nextFd = openTrustedChildDirectory(currentFd, segment, {
+        lexicalParent: currentPath,
+        allowedUid: identity.uid,
+      });
+      if (nextFd === null) return;
+      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+      currentFd = nextFd;
+      currentPath = path.join(currentPath, segment);
+      fs.fchownSync(currentFd, owner.uid, owner.gid);
+    }
+  } finally {
+    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+    closePinnedDescriptor(stopPin.fd);
+  }
+}
+
+/**
+ * Grants read/traverse-only group access (`root:identity.gid`, mode `0o750` on
+ * directories and `0o640`/`0o750` on regular files) to `target` and each
+ * directory from `stopAt` down to `target` using descriptor-pinned `openat`
+ * (`O_NOFOLLOW`) + `fchown`/`fchmod`. Root retains exclusive write ownership so
+ * the workload user can read staged files without gaining symlink-swap control
+ * over wrapper-written directories.
+ */
+export async function grantWorkloadReadAccess(
+  identity: WorkloadIdentity,
+  target: string,
+  stopAt?: string
+): Promise<void> {
+  if (process.getuid?.() !== 0 || !separatesFromWrapper(identity)) return;
+  const resolvedTarget = path.resolve(target);
+  const resolvedStop = stopAt === undefined ? resolvedTarget : path.resolve(stopAt);
+  if (resolvedTarget !== resolvedStop && !resolvedTarget.startsWith(`${resolvedStop}${path.sep}`)) {
+    throw new Error(`Refusing group read grant outside root ${resolvedStop}`);
+  }
+  const stopPin = pinTrustedHome(resolvedStop);
+  let currentFd = stopPin.fd;
+  let currentPath = stopPin.path;
+  try {
+    fs.fchownSync(currentFd, 0, identity.gid);
+    fs.fchmodSync(currentFd, 0o750);
+    const relative = path.relative(resolvedStop, resolvedTarget);
+    if (relative === '') return;
+    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        let leafFd: number;
+        try {
+          leafFd = openTrustedFileAt(currentFd, segment, {
+            mode: 'read',
+            lexicalParent: currentPath,
+          });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw error;
+        }
+        try {
+          const st = fs.fstatSync(leafFd);
+          const nextMode = (st.mode & 0o100) !== 0 ? 0o750 : 0o640;
+          fs.fchownSync(leafFd, 0, identity.gid);
+          fs.fchmodSync(leafFd, nextMode);
+        } finally {
+          closePinnedDescriptor(leafFd);
+        }
+        return;
+      }
+      const nextFd = openTrustedChildDirectory(currentFd, segment, {
+        lexicalParent: currentPath,
+      });
+      if (nextFd === null) return;
+      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+      currentFd = nextFd;
+      currentPath = path.join(currentPath, segment);
+      fs.fchownSync(currentFd, 0, identity.gid);
+      fs.fchmodSync(currentFd, 0o750);
+    }
+  } finally {
+    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+    closePinnedDescriptor(stopPin.fd);
   }
 }
 

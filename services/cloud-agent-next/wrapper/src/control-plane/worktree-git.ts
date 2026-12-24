@@ -7,6 +7,7 @@ import {
   type WorktreeBranchOperationResult,
 } from '../../../src/shared/worktree-git-operations.js';
 import { managedGitHubPreparationGitArgs } from './repository-preparation.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import {
   createWorktreeGitExecutor,
   runWorktreeRestack,
@@ -36,6 +37,8 @@ export type ControlPlaneWorktreeGitDeps = {
   hasActiveTurnInDirectory: (directory: string) => boolean;
   /** Prompt admission resumes when the rewrite releases the directory. */
   resumeDirectory?: (directory: string) => void;
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
   log?: (message: string) => void;
   runSync?: typeof runWorktreeSync;
   runRestack?: typeof runWorktreeRestack;
@@ -93,6 +96,7 @@ export function createControlPlaneWorktreeGit(deps: ControlPlaneWorktreeGitDeps)
       directory: context.directory,
       env: context.env,
       configArgs,
+      ...(deps.workload === undefined ? {} : { workload: deps.workload }),
     });
     if (deps.hasActiveTurnInDirectory(context.directory)) {
       const branch = await executor.currentBranch();

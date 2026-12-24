@@ -24,11 +24,16 @@ export function isReservedSharedFolder(folder: string): boolean {
   return folder === SHARED_FOLDER_PATH;
 }
 
-/** Whether `policy` declares `key` as a granted secret name or an approved alias name/target. */
-function declares(policy: Policy, key: string): boolean {
-  if (policy.secrets.includes(key)) return true;
+/**
+ * Whether `policy` references `key` in `/shared`: an approved alias TARGET, or an unaliased
+ * granted secret name (never an own-folder alias NAME, which resolves to its alias target rather
+ * than `/shared/<aliasName>`).
+ */
+function declaresShared(policy: Policy, key: string): boolean {
   const aliases = policy.aliases ?? {};
-  return Object.hasOwn(aliases, key) || Object.values(aliases).includes(key);
+  if (Object.values(aliases).includes(key)) return true;
+  if (Object.hasOwn(aliases, key)) return false;
+  return policy.secrets.includes(key);
 }
 
 /** The one production policy whose own folder is exactly `folder`, or undefined. */
@@ -50,7 +55,9 @@ export function checkProductionWriteTarget(
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'folder_not_canonical_owner' };
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
   if (folder === '/shared') {
-    return policies.some(policy => declares(policy, key) && !policy.localOnlySecrets?.includes(key))
+    return policies.some(
+      policy => declaresShared(policy, key) && !policy.localOnlySecrets?.includes(key)
+    )
       ? OK
       : { ok: false, reason: 'undeclared_in_production_policy' };
   }
@@ -77,7 +84,7 @@ export function checkZeroPolicyRefs(
   // policy: zero references can never be proven, with or without a current member policy.
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'still_referenced_in_policy' };
   if (folder === '/shared') {
-    return policies.some(policy => declares(policy, key))
+    return policies.some(policy => declaresShared(policy, key))
       ? { ok: false, reason: 'still_referenced_in_policy' }
       : OK;
   }

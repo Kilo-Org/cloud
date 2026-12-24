@@ -11,6 +11,7 @@ import compiledPolicies from '../../src/policy/compiled.generated.json';
 import {
   loadPolicies,
   loadPolicyDocuments,
+  mintPolicyIdentityDigest,
   parsePolicySources,
   policyIdentityDigest,
 } from '../../src/policy/load';
@@ -756,6 +757,29 @@ describe('lazy policy index', () => {
     } finally {
       digest.mockRestore();
     }
+  });
+
+  it('includes requireRefProtected in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+    const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
+      .all()
+      .find(policy => policy.identity.kind === 'github-oidc');
+    if (base === undefined || base.identity.kind !== 'github-oidc') {
+      throw new Error('missing github-oidc fixture policy');
+    }
+    const unprotected = {
+      ...base,
+      identity: { ...base.identity, requireRefProtected: undefined },
+    };
+    const protectedPolicy = {
+      ...base,
+      identity: { ...base.identity, requireRefProtected: true as const },
+    };
+    expect(await policyIdentityDigest(unprotected)).toBe(
+      await policyIdentityDigest(protectedPolicy)
+    );
+    expect(await mintPolicyIdentityDigest(unprotected)).not.toBe(
+      await mintPolicyIdentityDigest(protectedPolicy)
+    );
   });
 
   it('matches the eager index for every workload, environment and issuer', async () => {

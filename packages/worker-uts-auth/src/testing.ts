@@ -83,6 +83,7 @@ export type FixtureClaims = {
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  sandbox_grant?: true;
   /** Only on a runtime Session Ingest token. */
   root_session_id?: string | undefined;
   workflow_grant?: true;
@@ -90,6 +91,7 @@ export type FixtureClaims = {
   target?: string;
   /** The durable workflow grant a bot reservation is minted under. */
   workflow_root?: string;
+  automation_runtime?: true;
   /** Overrides the generated JWT id; a bot launch derives its session id from it. */
   jti?: string;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */

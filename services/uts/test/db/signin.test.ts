@@ -2703,7 +2703,18 @@ describe('device grant', () => {
     );
     expect(untouched.rows).toEqual([{ status: 'active', feed: 0 }]);
 
-    // Every device code is strictly single-use: replaying under the bound key revokes the grant.
+    // Replaying the exact spent DPoP proof returns dpop_replay without revoking the grant.
+    expect(await signIn.exchangeDeviceCode(first)).toEqual({
+      outcome: 'dpop_replay',
+      feedEntries: [],
+    });
+    const stillActive = await owner.query<{ status: string }>(
+      `SELECT status FROM uts.refresh_grants WHERE id = $1::uuid`,
+      [grantId]
+    );
+    expect(stillActive.rows).toEqual([{ status: 'active' }]);
+
+    // Every device code is strictly single-use: a fresh proof under the bound key revokes the grant.
     expect(
       (await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(jkt), grantId })))
         .outcome

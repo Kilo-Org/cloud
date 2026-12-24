@@ -1,6 +1,10 @@
 import fs from 'node:fs/promises';
 import { z } from 'zod';
 import { FULL_COMMIT_HASH, immutableGit } from './commit-objects.js';
+import {
+  hardenedWorkloadGitOptions,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
 import { gitCredentialRecordPath } from './control/git-credentials.js';
 import { git, type ExecResult, type GitOptions } from './utils.js';
 
@@ -72,6 +76,7 @@ export type GitHubSignedCommitOptions = {
   /** The validated upstream remote-tracking ref, e.g. `origin/feature`; undefined means none. */
   upstream: string | undefined;
   env?: NodeJS.ProcessEnv;
+  workload?: WorkloadIdentity;
   signal?: AbortSignal;
   log: (message: string) => void;
   fetchImpl?: typeof fetch;
@@ -718,12 +723,21 @@ export async function publishSignedCommit(
   options: GitHubSignedCommitOptions
 ): Promise<GitHubSignedCommitOutcome> {
   const { workspacePath, branch, upstream, env, signal, log } = options;
+  const {
+    workload,
+    configArgs: gitConfigArgs,
+    spawn: workloadSpawn,
+    env: hardenedEnv,
+  } = hardenedWorkloadGitOptions(env, options.workload);
   const trackingUpstream = upstream !== undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
   const run = (args: string[], timeoutMs: number): Promise<ExecResult> =>
     git(args, {
       cwd: workspacePath,
-      ...(env === undefined ? {} : { env, inheritEnv: false }),
+      configArgs: gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: hardenedEnv,
+      inheritEnv: false,
       timeoutMs,
       signal,
     });
@@ -731,7 +745,12 @@ export async function publishSignedCommit(
     args: string[],
     extra: Pick<GitOptions, 'maxOutputBytes' | 'stdin'> = {}
   ): Promise<ExecResult> =>
-    immutableGit(workspacePath, args, { timeoutMs: GITHUB_LOCAL_TIMEOUT_MS, signal, ...extra });
+    immutableGit(workspacePath, args, {
+      timeoutMs: GITHUB_LOCAL_TIMEOUT_MS,
+      signal,
+      ...(workload === undefined ? {} : { workload }),
+      ...extra,
+    });
   const localOid = async (ref: string): Promise<string | undefined> => {
     const result = await local(['rev-parse', '--verify', ref]);
     const value = result.exitCode === 0 ? result.stdout.trim() : '';

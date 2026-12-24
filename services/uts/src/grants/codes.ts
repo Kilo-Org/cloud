@@ -420,6 +420,11 @@ export async function exchangeCode(
   // that matches the full binding revokes the issued grant immediately.
   if (retry && !bindingMatches) return { outcome: 'invalid_grant', feedEntries: [] };
   if (retry) {
+    // Reject a replayed HTTP DPoP proof before revoking the grant: an intercepted exact replay
+    // of the original token request proves no private-key misuse and must not DoS the session.
+    if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {
+      return { outcome: 'dpop_replay', feedEntries: [] };
+    }
     if (
       code.grantId !== null &&
       (await endGrant(tx, code.clientKind, code.grantId, 'reuse_detected')) !== null

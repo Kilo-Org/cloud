@@ -39,6 +39,7 @@ import {
   type BotIdentityLinkPurgeOutboxPayload,
   type ExternalSideEffectOutboxRow,
   type InviteEmailOutboxPayload,
+  type WebhookTriggerCleanupOutboxPayload,
 } from './schema';
 
 // ----- constants -----------------------------------------------------------
@@ -461,6 +462,153 @@ export async function rearmFailedBotIdentityLinkPurges(
         eq(external_side_effect_outbox.status, 'failed'),
         eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
         sql`${external_side_effect_outbox.last_error} is distinct from 'bot_identity_purge_malformed'`
+      )
+    )
+    .returning();
+}
+
+const WEBHOOK_TRIGGER_CLEANUP_OPERATION = 'cleanup_webhook_trigger' as const;
+
+export type WebhookTriggerCleanupOutboxInput = {
+  triggerRowId: string;
+  triggerId: string;
+  userId: string | null;
+  organizationId: string | null;
+};
+
+/**
+ * Enqueues durable worker cleanup for deactivated triggers in one statement.
+ * The trigger row id is the unique key, so a repeated recovery of the same
+ * trigger resets its existing row to pending instead of adding another.
+ */
+export async function enqueueWebhookTriggerCleanups(
+  database: SideEffectOutboxDatabase,
+  inputs: readonly WebhookTriggerCleanupOutboxInput[]
+): Promise<ExternalSideEffectOutboxRow[]> {
+  if (inputs.length === 0) return [];
+  return database
+    .insert(external_side_effect_outbox)
+    .values(
+      inputs.map(input => ({
+        operation: WEBHOOK_TRIGGER_CLEANUP_OPERATION,
+        invitation_id: input.triggerRowId,
+        payload: {
+          triggerId: input.triggerId,
+          userId: input.userId,
+          organizationId: input.organizationId,
+        } satisfies WebhookTriggerCleanupOutboxPayload,
+      }))
+    )
+    .onConflictDoUpdate({
+      target: external_side_effect_outbox.invitation_id,
+      set: {
+        operation: WEBHOOK_TRIGGER_CLEANUP_OPERATION,
+        payload: sql`excluded.payload`,
+        status: 'pending',
+        attempts: 0,
+        next_attempt_at: null,
+        claimed_at: null,
+        delivered_at: null,
+        last_error: null,
+      },
+    })
+    .returning();
+}
+
+/** Claims due pending trigger-cleanup rows with `FOR UPDATE SKIP LOCKED`. */
+export async function claimDueWebhookTriggerCleanups(
+  database: SideEffectOutboxDatabase,
+  limit: number,
+  invitationIds?: readonly string[]
+): Promise<ExternalSideEffectOutboxRow[]> {
+  if (limit <= 0) return [];
+  const scoped =
+    invitationIds === undefined || invitationIds.length === 0
+      ? undefined
+      : invitationIds.length === 1
+        ? eq(external_side_effect_outbox.invitation_id, invitationIds[0])
+        : inArray(external_side_effect_outbox.invitation_id, [...invitationIds]);
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'sending',
+      claimed_at: sql`now()`,
+    })
+    .where(sql`${external_side_effect_outbox.id} IN (
+      SELECT ${external_side_effect_outbox.id}
+      FROM ${external_side_effect_outbox}
+      WHERE ${external_side_effect_outbox.status} = 'pending'
+        AND ${external_side_effect_outbox.operation} = ${WEBHOOK_TRIGGER_CLEANUP_OPERATION}
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+        AND ${scoped ?? sql`TRUE`}
+      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )`)
+    .returning();
+}
+
+/** Reclaims stale `sending` trigger-cleanup claims after a crashed drainer. */
+export async function reclaimStaleWebhookTriggerCleanups(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  const staleBefore = new Date(
+    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+  ).toISOString();
+  return database
+    .update(external_side_effect_outbox)
+    .set({ status: 'pending', claimed_at: null })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_CLEANUP_OPERATION),
+        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+      )
+    )
+    .returning();
+}
+
+/** Returns a trigger-cleanup claim to pending without consuming an attempt. */
+export async function releaseWebhookTriggerCleanupClaim(
+  database: SideEffectOutboxDatabase,
+  input: { id: string; claimedAt: string }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      next_attempt_at: sql`now()`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.id, input.id),
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_CLEANUP_OPERATION),
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
+/** Re-arms terminal failed trigger-cleanup rows after a cooldown. */
+export async function rearmFailedWebhookTriggerCleanups(
+  database: SideEffectOutboxDatabase
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      attempts: 0,
+      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'failed'),
+        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_CLEANUP_OPERATION),
+        sql`${external_side_effect_outbox.last_error} is distinct from 'webhook_trigger_cleanup_malformed'`
       )
     )
     .returning();

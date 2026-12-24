@@ -4,19 +4,25 @@ jest.mock('@/lib/organizations/dispatch-invite-email-outbox', () => ({
 jest.mock('@/lib/bot/identity-purge-outbox', () => ({
   dispatchQueuedBotIdentityLinkPurges: jest.fn(),
 }));
+jest.mock('@/lib/webhook-agent/trigger-cleanup-outbox', () => ({
+  dispatchQueuedWebhookTriggerCleanups: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: () => jest.fn(),
 }));
 
 import { dispatchQueuedBotIdentityLinkPurges } from '@/lib/bot/identity-purge-outbox';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
+import { dispatchQueuedWebhookTriggerCleanups } from '@/lib/webhook-agent/trigger-cleanup-outbox';
 import { GET } from './route';
 
 const mockInvite = jest.mocked(dispatchQueuedInviteEmails);
 const mockBot = jest.mocked(dispatchQueuedBotIdentityLinkPurges);
+const mockTriggerCleanup = jest.mocked(dispatchQueuedWebhookTriggerCleanups);
 
 const inviteSummary = { reclaimed: 0, claimed: 1, delivered: 1, retried: 0, failed: 0 };
 const botSummary = { reclaimed: 0, claimed: 2, delivered: 2, retried: 0, failed: 0 };
+const triggerCleanupSummary = { reclaimed: 0, claimed: 1, delivered: 1, retried: 0, failed: 0 };
 const testCronSecret = 'synthetic-cron-secret';
 const testAuthorization = ['Bearer', testCronSecret].join(' ');
 
@@ -30,6 +36,7 @@ beforeEach(() => {
   process.env.CRON_SECRET = testCronSecret;
   mockInvite.mockReset().mockResolvedValue(inviteSummary);
   mockBot.mockReset().mockResolvedValue(botSummary);
+  mockTriggerCleanup.mockReset().mockResolvedValue(triggerCleanupSummary);
 });
 
 test('drains both outboxes and returns both summaries', async () => {
@@ -38,11 +45,13 @@ test('drains both outboxes and returns both summaries', async () => {
   expect(response.status).toBe(200);
   expect(mockInvite).toHaveBeenCalledTimes(1);
   expect(mockBot).toHaveBeenCalledTimes(1);
+  expect(mockTriggerCleanup).toHaveBeenCalledTimes(1);
   await expect(response.json()).resolves.toEqual(
     expect.objectContaining({
       success: true,
       summary: inviteSummary,
       botIdentityPurgeSummary: botSummary,
+      webhookTriggerCleanupSummary: triggerCleanupSummary,
       failed: [],
     })
   );

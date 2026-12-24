@@ -6844,6 +6844,8 @@ export const cloud_agent_webhook_triggers = pgTable(
     organization_id: uuid('organization_id').references(() => organizations.id, {
       onDelete: 'cascade',
     }),
+    // The account an organization trigger runs as, when it was created with runAsCreator.
+    execution_user_id: text('execution_user_id'),
     target_type: text('target_type').notNull().default('cloud_agent'),
     cloud_agent_session_id: text('cloud_agent_session_id'),
     // KiloClaw Chat target: which instance to send messages to
@@ -6881,6 +6883,7 @@ export const cloud_agent_webhook_triggers = pgTable(
     // Indexes
     index('IDX_cloud_agent_webhook_triggers_user').on(table.user_id),
     index('IDX_cloud_agent_webhook_triggers_org').on(table.organization_id),
+    index('IDX_cloud_agent_webhook_triggers_execution_user').on(table.execution_user_id),
     index('IDX_cloud_agent_webhook_triggers_active').on(table.is_active),
     index('IDX_cloud_agent_webhook_triggers_profile').on(table.profile_id),
     // Owner check constraint - exactly one must be set
@@ -14464,6 +14467,9 @@ export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_cl
  * chat-identity cleanup still needs to run. Its deterministic `invitation_id`
  * is derived from `userId` so a retry of the same deletion cannot enqueue a
  * duplicate row.
+ *
+ * `cleanup_webhook_trigger` retries worker-side cleanup for a webhook trigger
+ * that account recovery deactivated. Its `invitation_id` is the trigger row id.
  */
 export type InviteEmailOutboxPayload = {
   invitationId: string;
@@ -14482,13 +14488,21 @@ export type BotIdentityLinkPurgeOutboxPayload = {
   userId: string;
 };
 
+export type WebhookTriggerCleanupOutboxPayload = {
+  triggerId: string;
+  userId: string | null;
+  organizationId: string | null;
+};
+
 export type ExternalSideEffectOutboxPayload =
   | InviteEmailOutboxPayload
-  | BotIdentityLinkPurgeOutboxPayload;
+  | BotIdentityLinkPurgeOutboxPayload
+  | WebhookTriggerCleanupOutboxPayload;
 
 export type ExternalSideEffectOutboxOperation =
   | 'send_org_invite_email'
-  | 'purge_bot_identity_links';
+  | 'purge_bot_identity_links'
+  | 'cleanup_webhook_trigger';
 
 export const external_side_effect_outbox = pgTable(
   'external_side_effect_outbox',

@@ -2727,6 +2727,14 @@ export async function anonymizeCloudUserData(
       )
     )
   );
+  await tx
+    .delete(external_side_effect_outbox)
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'cleanup_webhook_trigger'),
+        sql`${external_side_effect_outbox.payload}->>'userId' = ${userId}`
+      )
+    );
   // Delete invitations sent BY this user and invitations sent TO this user's email
   await tx.delete(organization_invitations).where(eq(organization_invitations.invited_by, userId));
   await tx

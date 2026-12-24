@@ -75,9 +75,84 @@ const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
+type TriggerCleanupRow = {
+  triggerRowId: string;
+  triggerId: string;
+  userId: string | null;
+  organizationId: string | null;
+};
+const mockEnqueueTriggerCleanupForRow = jest.fn(async (_input: TriggerCleanupRow) => {});
+const mockDispatchQueuedWebhookTriggerCleanups = jest.fn(
+  async (_params?: {
+    limit?: number;
+    deadlineMs?: number;
+    concurrency?: number;
+    invitationIds?: readonly string[];
+  }) => ({
+    reclaimed: 0,
+    claimed: 0,
+    delivered: 0,
+    retried: 0,
+    failed: 0,
+  })
+);
 const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbDelete = jest.fn();
+const mockAccountRow: {
+  web_session_pepper: string | null;
+  api_token_pepper: string | null;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+} = {
+  web_session_pepper: null,
+  api_token_pepper: null,
+  blocked_at: null,
+  blocked_reason: null,
+};
+type TxSelectResult = {
+  from: () => {
+    where: () => {
+      for: () => Promise<Record<string, unknown>[]>;
+      limit: () => Promise<Record<string, unknown>[]>;
+    };
+  };
+};
+const defaultTxSelect = (): TxSelectResult => ({
+  from: () => ({
+    where: () => ({
+      for: () => Promise.resolve([mockAccountRow]),
+      limit: () => Promise.resolve([mockAccountRow]),
+    }),
+  }),
+});
+const mockTxSelect = jest.fn(defaultTxSelect);
+const mockDbTransaction = jest.fn(async (work: (tx: unknown) => Promise<unknown>) =>
+  work({
+    select: mockTxSelect,
+    insert: mockDbInsert.mockImplementation(() => ({
+      values: () => {
+        const builder = {
+          returning: () =>
+            Promise.resolve([
+              {
+                id: '00000000-0000-4000-8000-000000000002',
+                created_at: '2026-01-01T00:00:00.000Z',
+              },
+            ]),
+          onConflictDoUpdate: () => builder,
+        };
+        return builder;
+      },
+    })),
+    update: mockDbUpdate.mockImplementation(() => ({
+      set: () => ({ where: () => Promise.resolve() }),
+    })),
+    delete: mockDbDelete.mockImplementation(() => ({
+      where: () => Promise.resolve(),
+    })),
+  })
+);
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
@@ -124,15 +199,19 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
         }),
       }),
       insert: mockDbInsert.mockImplementation(() => ({
-        values: () => ({
-          returning: () =>
-            Promise.resolve([
-              {
-                id: '00000000-0000-4000-8000-000000000002',
-                created_at: '2026-01-01T00:00:00.000Z',
-              },
-            ]),
-        }),
+        values: () => {
+          const builder = {
+            returning: () =>
+              Promise.resolve([
+                {
+                  id: '00000000-0000-4000-8000-000000000002',
+                  created_at: '2026-01-01T00:00:00.000Z',
+                },
+              ]),
+            onConflictDoUpdate: () => builder,
+          };
+          return builder;
+        },
       })),
       update: mockDbUpdate.mockImplementation(() => ({
         set: () => ({ where: () => Promise.resolve() }),
@@ -140,6 +219,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
       delete: mockDbDelete.mockImplementation(() => ({
         where: () => Promise.resolve(),
       })),
+      transaction: mockDbTransaction,
     },
   };
 });
@@ -155,6 +235,10 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
   listWorkerRequests: mockListWorkerRequests,
+}));
+jest.mock('@/lib/webhook-agent/trigger-cleanup-outbox', () => ({
+  enqueueTriggerCleanupForRow: mockEnqueueTriggerCleanupForRow,
+  dispatchQueuedWebhookTriggerCleanups: mockDispatchQueuedWebhookTriggerCleanups,
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
@@ -733,6 +817,76 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbInsert).not.toHaveBeenCalled();
     expect(mockDbDelete).not.toHaveBeenCalled();
     expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('refuses trigger create and update after the account was reset', async () => {
+    mockAccountRow.api_token_pepper = 'new-pepper';
+    try {
+      const staleUser = { ...user, api_token_pepper: 'old-pepper' } as User;
+      await expect(createCaller({ user: staleUser }).create(createInput)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+
+      mockSelectWhere.mockResolvedValue([
+        { id: 'trigger-row', activation_mode: 'webhook', target_type: 'cloud_agent' },
+      ]);
+      await expect(
+        createCaller({ user: staleUser }).update({ triggerId: 'trigger-id', isActive: true })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    } finally {
+      mockAccountRow.api_token_pepper = null;
+    }
+
+    mockAccountRow.web_session_pepper = 'new-session-pepper';
+    try {
+      await expect(
+        createCaller({
+          user: { ...user, web_session_pepper: 'new-session-pepper' },
+          credential: 'session',
+          webSessionPepper: 'old-session-pepper',
+        }).create(createInput)
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+    } finally {
+      mockAccountRow.web_session_pepper = null;
+    }
+  });
+
+  it('cleans up a trigger created while recovery was deactivating its row', async () => {
+    const rowId = '00000000-0000-4000-8000-000000000002';
+    let limitCalls = 0;
+    mockTxSelect.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          for: () => Promise.resolve([mockAccountRow]),
+          limit: () => {
+            limitCalls += 1;
+            return Promise.resolve(limitCalls === 1 ? [{ is_active: false }] : [mockAccountRow]);
+          },
+        }),
+      }),
+    }));
+    try {
+      await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+      expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
+      expect(mockEnqueueTriggerCleanupForRow).toHaveBeenCalledWith({
+        triggerRowId: rowId,
+        triggerId: 'trigger-id',
+        userId: 'user-1',
+        organizationId: null,
+      });
+      expect(mockDispatchQueuedWebhookTriggerCleanups).toHaveBeenCalledWith({
+        limit: 1,
+        deadlineMs: 15_000,
+        invitationIds: [rowId],
+      });
+    } finally {
+      mockTxSelect.mockImplementation(defaultTxSelect);
+    }
   });
 
   it('invokes nothing when the webhook agent worker is not configured', async () => {

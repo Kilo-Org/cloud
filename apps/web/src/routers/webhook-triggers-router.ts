@@ -39,12 +39,15 @@ import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   cloud_agent_webhook_triggers,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  kilocode_users,
   organization_memberships,
   agent_environment_profiles,
   kiloclaw_instances,
@@ -88,6 +91,11 @@ import {
   webhookTriggersUnavailable,
   type EnrichedCapturedRequest,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import { runAfterResponse } from '@/lib/after-response';
+import {
+  dispatchQueuedWebhookTriggerCleanups,
+  enqueueTriggerCleanupForRow,
+} from '@/lib/webhook-agent/trigger-cleanup-outbox';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
@@ -366,6 +374,133 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
   await db
     .delete(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
+}
+
+/**
+ * Locks the account row and confirms the request still matches it. Account
+ * recovery rotates the row's peppers under the same lock, so a trigger write
+ * serializes with recovery: either it commits before recovery and recovery
+ * deactivates it, or recovery commits first and this refuses the stale
+ * request before it can create or reactivate a trigger.
+ */
+async function assertTriggerAccountCurrent(
+  tx: DrizzleTransaction,
+  ctx: TRPCContext
+): Promise<void> {
+  const [account] = await tx
+    .select({
+      web_session_pepper: kilocode_users.web_session_pepper,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, ctx.user.id))
+    .for('no key update');
+  if (!account) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Your session is no longer active. Sign in again.',
+    });
+  }
+  const browserSession =
+    isBrowserSessionCredential(ctx.credential) || ctx.browserSessionFamily === 'uts';
+  const current = browserSession
+    ? isWebSessionCurrent(ctx.webSessionPepper, account)
+    : (ctx.user.api_token_pepper ?? null) === (account.api_token_pepper ?? null);
+  if (!current) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Your session is no longer active. Sign in again.',
+    });
+  }
+  if (account.blocked_at || account.blocked_reason) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Account access is blocked' });
+  }
+}
+
+async function withCurrentTriggerAccount<T>(
+  ctx: TRPCContext,
+  work: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  return db.transaction(async tx => {
+    await assertTriggerAccountCurrent(tx, ctx);
+    return work(tx);
+  });
+}
+
+function scheduleTriggerCleanup(triggerRowId: string): Promise<void> {
+  return runAfterResponse(
+    async () => {
+      await dispatchQueuedWebhookTriggerCleanups({
+        limit: 1,
+        deadlineMs: 15_000,
+        invitationIds: [triggerRowId],
+      });
+    },
+    error => {
+      console.error('[webhook-trigger-cleanup] failed to schedule trigger cleanup', { error });
+    }
+  );
+}
+
+async function cleanupTriggerAfterRace(input: {
+  triggerRowId: string;
+  triggerId: string;
+  userId: string | null;
+  organizationId: string | null;
+}): Promise<void> {
+  try {
+    await enqueueTriggerCleanupForRow(input);
+    await scheduleTriggerCleanup(input.triggerRowId);
+  } catch (error) {
+    console.error('[webhook-trigger-cleanup] failed to queue trigger cleanup', { error });
+    try {
+      if (input.organizationId) {
+        await updateWorkerTrigger(undefined, input.organizationId, input.triggerId, {
+          isActive: false,
+        });
+      } else if (input.userId) {
+        await deleteWorkerTrigger(input.userId, undefined, input.triggerId);
+      }
+    } catch (fallbackError) {
+      console.error('[webhook-trigger-cleanup] failed to clean up trigger after race', {
+        error: fallbackError,
+      });
+    }
+  }
+}
+
+/**
+ * An account reset can commit between the create's database insert and the
+ * worker call, leaving cleanup to observe no worker trigger before this one
+ * creates it. Re-read the row after the worker succeeds and undo the worker
+ * object through the durable cleanup path if recovery won the race.
+ */
+async function ensureCreatedTriggerStillActive(input: {
+  rowId: string;
+  triggerId: string;
+  userId: string | null;
+  organizationId: string | null;
+}): Promise<void> {
+  const [current] = await db.transaction(async tx =>
+    tx
+      .select({ is_active: cloud_agent_webhook_triggers.is_active })
+      .from(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.id, input.rowId))
+      .limit(1)
+  );
+  if (current && current.is_active !== false) return;
+  await cleanupTriggerAfterRace({
+    triggerRowId: input.rowId,
+    triggerId: input.triggerId,
+    userId: input.organizationId ? null : input.userId,
+    organizationId: input.organizationId,
+  });
+  throw new TRPCError({
+    code: 'CONFLICT',
+    message: 'The trigger changed while it was being created. Please try again.',
+  });
 }
 
 function assertExecutionUserMatches(
@@ -1088,24 +1223,28 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Insert into PostgreSQL first - unique constraint is source of truth
       let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
       try {
-        const [inserted] = await db
-          .insert(cloud_agent_webhook_triggers)
-          .values({
-            trigger_id: input.triggerId,
-            user_id: input.organizationId ? null : userId,
-            organization_id: input.organizationId ?? null,
-            target_type: input.targetType,
-            cloud_agent_session_id: input.cloudAgentSessionId ?? null,
-            activation_mode: input.activationMode,
-            kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
-            github_repo: input.githubRepo ?? null,
-            is_active: true,
-            profile_id: input.profileId ?? null,
-            cron_expression: input.cronExpression ?? null,
-            cron_timezone: input.cronTimezone ?? 'UTC',
-          })
-          .returning();
-        dbRecord = inserted;
+        dbRecord = await withCurrentTriggerAccount(ctx, async tx => {
+          const [inserted] = await tx
+            .insert(cloud_agent_webhook_triggers)
+            .values({
+              trigger_id: input.triggerId,
+              user_id: input.organizationId ? null : userId,
+              organization_id: input.organizationId ?? null,
+              execution_user_id: input.organizationId && input.runAsCreator ? userId : null,
+              target_type: input.targetType,
+              cloud_agent_session_id: input.cloudAgentSessionId ?? null,
+              activation_mode: input.activationMode,
+              kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
+              github_repo: input.githubRepo ?? null,
+              is_active: true,
+              profile_id: input.profileId ?? null,
+              cron_expression: input.cronExpression ?? null,
+              cron_timezone: input.cronTimezone ?? 'UTC',
+            })
+            .returning();
+          if (!inserted) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR' });
+          return inserted;
+        });
       } catch (error) {
         // Unique constraint violation = trigger already exists
         if (isUniqueViolation(error)) {
@@ -1184,6 +1323,13 @@ export const webhookTriggersRouter = createTRPCRouter({
           message: 'Failed to create trigger',
         });
       }
+
+      await ensureCreatedTriggerStillActive({
+        rowId: dbRecord.id,
+        triggerId: input.triggerId,
+        userId: input.organizationId ? null : userId,
+        organizationId: input.organizationId ?? null,
+      });
 
       const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
@@ -1346,6 +1492,10 @@ export const webhookTriggersRouter = createTRPCRouter({
         cronTimezone: isScheduledTrigger ? input.cronTimezone : undefined,
       };
 
+      await db.transaction(async tx => {
+        await assertTriggerAccountCurrent(tx, ctx);
+      });
+
       const workerResult = await updateWorkerTrigger(
         input.organizationId ? undefined : userId,
         input.organizationId,
@@ -1368,20 +1518,39 @@ export const webhookTriggersRouter = createTRPCRouter({
         });
       }
 
-      await db
-        .update(cloud_agent_webhook_triggers)
-        .set({
-          ...(input.isActive !== undefined ? { is_active: input.isActive } : {}),
-          ...(input.profileId !== undefined ? { profile_id: input.profileId } : {}),
-          ...(isScheduledTrigger && input.cronExpression !== undefined
-            ? { cron_expression: input.cronExpression }
-            : {}),
-          ...(isScheduledTrigger && input.cronTimezone !== undefined
-            ? { cron_timezone: input.cronTimezone }
-            : {}),
-          updated_at: new Date().toISOString(),
-        })
-        .where(eq(cloud_agent_webhook_triggers.id, dbTrigger.id));
+      try {
+        await withCurrentTriggerAccount(ctx, async tx => {
+          await tx
+            .update(cloud_agent_webhook_triggers)
+            .set({
+              ...(input.isActive !== undefined ? { is_active: input.isActive } : {}),
+              ...(input.organizationId ? { execution_user_id: executionUserId } : {}),
+              ...(input.profileId !== undefined ? { profile_id: input.profileId } : {}),
+              ...(isScheduledTrigger && input.cronExpression !== undefined
+                ? { cron_expression: input.cronExpression }
+                : {}),
+              ...(isScheduledTrigger && input.cronTimezone !== undefined
+                ? { cron_timezone: input.cronTimezone }
+                : {}),
+              updated_at: new Date().toISOString(),
+            })
+            .where(eq(cloud_agent_webhook_triggers.id, dbTrigger.id));
+        });
+      } catch (error) {
+        if (
+          error instanceof TRPCError &&
+          error.code === 'UNAUTHORIZED' &&
+          (dbTrigger.organization_id === null || executionUserId === userId)
+        ) {
+          await cleanupTriggerAfterRace({
+            triggerRowId: dbTrigger.id,
+            triggerId: input.triggerId,
+            userId: dbTrigger.organization_id ? null : dbTrigger.user_id,
+            organizationId: dbTrigger.organization_id,
+          });
+        }
+        throw error;
+      }
 
       if (input.organizationId && executionUserId && executionUserId !== userId) {
         await createAuditLog({

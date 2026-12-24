@@ -171,6 +171,30 @@ describe('useSessionSharing', () => {
     ).toContain('could not be checked');
   });
 
+  it('does not enable an unconfirmed session with cached history when either check fails', () => {
+    for (const [sessionResult, historyResult] of [
+      [
+        { data: { version: 0 }, isError: true },
+        { data: null, isError: false },
+      ],
+      [
+        { data: { version: 0 }, isError: false },
+        { data: null, isError: true },
+      ],
+    ] as const) {
+      mockSessionResult = sessionResult;
+      mockHistoryResult = historyResult;
+
+      expect(
+        renderSharing({
+          kiloSessionId: 'ses_synthetic',
+          cloudAgentSessionId: 'workspace_synthetic',
+          enabled: true,
+        })
+      ).toContain('could not be checked');
+    }
+  });
+
   it.each([
     {
       label: 'disabled',

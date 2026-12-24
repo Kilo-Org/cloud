@@ -332,6 +332,47 @@ describe('hosted list and search tenant scope', () => {
     });
   });
 
+  it('reports the recorded harness version on hosted list and search rows', async () => {
+    await db
+      .update(cli_sessions_v2)
+      .set({ version: 1 })
+      .where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    const caller = await createCallerForUser(user.id);
+
+    const listed = await caller.cliSessionsV2.list({ organizationId: organization.id });
+    expect(listed.cliSessions).toMatchObject([{ session_id: ORG_SESSION, version: 1 }]);
+
+    const searched = await caller.cliSessionsV2.search({
+      search_string: 'Hosted',
+      organizationId: organization.id,
+    });
+    expect(searched.results).toMatchObject([{ session_id: ORG_SESSION, version: 1 }]);
+
+    const v1 = await caller.cliSessionsV2.list({ organizationId: organization.id, version: 1 });
+    expect(v1.cliSessions.map(row => row.session_id)).toEqual([ORG_SESSION]);
+    const v2 = await caller.cliSessionsV2.list({ organizationId: organization.id, version: 2 });
+    expect(v2.cliSessions).toEqual([]);
+  });
+
+  it('reports unknown version 0 on hosted list and search rows without a legacy row', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    const caller = await createCallerForUser(user.id);
+
+    const listed = await caller.cliSessionsV2.list({ organizationId: organization.id });
+    expect(listed.cliSessions).toMatchObject([{ session_id: ORG_SESSION, version: 0 }]);
+
+    const searched = await caller.cliSessionsV2.search({
+      search_string: 'Hosted',
+      organizationId: organization.id,
+    });
+    expect(searched.results).toMatchObject([{ session_id: ORG_SESSION, version: 0 }]);
+
+    const v0 = await caller.cliSessionsV2.list({ organizationId: organization.id, version: 0 });
+    expect(v0.cliSessions.map(row => row.session_id)).toEqual([ORG_SESSION]);
+    const v1 = await caller.cliSessionsV2.list({ organizationId: organization.id, version: 1 });
+    expect(v1.cliSessions).toEqual([]);
+  });
+
   it('leaves the version unknown when a hosted session has no legacy row', async () => {
     await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, ORG_SESSION));
     mockLookupSummary.mockImplementation(

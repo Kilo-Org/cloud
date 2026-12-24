@@ -5,7 +5,7 @@ import {
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
-import { isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
@@ -33,7 +33,6 @@ import {
   type WorkspaceRegistryRow,
   type WorkspaceScope,
 } from './worktree-session-manifest';
-import { and, eq } from 'drizzle-orm';
 
 /**
  * The single-session and message-list views of a hosted Cloud Agent session. The workspace sidebar
@@ -277,6 +276,29 @@ export type HostedSessionRow = CliSessionV2 & {
   latest_run_failure_kind: LatestRunFailureKind | null;
   latest_run_terminal_at: string | null;
 };
+
+/**
+ * The recorded harness version of each hosted session's legacy `cli_sessions_v2` row. A hosted
+ * session with no legacy row is unknown (`0`), matching `readHostedSessionRow`.
+ */
+export async function readHostedSessionVersions(
+  database: Pick<WorkerDb, 'select'>,
+  userId: string,
+  sessionIds: readonly string[]
+): Promise<Map<string, number>> {
+  const uniqueIds = [...new Set(sessionIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const rows = await database
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      version: cli_sessions_v2.version,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(eq(cli_sessions_v2.kilo_user_id, userId), inArray(cli_sessions_v2.session_id, uniqueIds))
+    );
+  return new Map(rows.map(row => [row.sessionId, row.version]));
+}
 
 /**
  * One hosted session in the shape of a `cli_sessions_v2` row, for the readers that still hand that

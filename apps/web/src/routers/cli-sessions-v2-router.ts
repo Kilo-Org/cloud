@@ -99,7 +99,6 @@ import {
   projectPrivateWorktreePaths,
   projectKnownCloudAgentPath,
   getSessionMessagesPageInputSchema,
-  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
@@ -198,6 +197,7 @@ import {
 import {
   readHostedSessionCandidates,
   readHostedSessionRow,
+  readHostedSessionVersions,
   type HostedSessionCandidate,
 } from '@/lib/cloud-agent/hosted-session-rows';
 import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
@@ -1425,7 +1425,7 @@ function renameNotifyFailure(error: unknown): {
  * and every client stay unchanged. Columns the retired session row owned and Session Sync does not
  * carry are null: cost, the verified PR link and the public share id.
  */
-function hostedSessionRow(candidate: HostedSessionCandidate) {
+function hostedSessionRow(candidate: HostedSessionCandidate, version: number) {
   const summary = candidate.summary;
   return {
     session_id: summary.sessionID,
@@ -1443,7 +1443,7 @@ function hostedSessionRow(candidate: HostedSessionCandidate) {
     created_at: new Date(summary.createdAt).toISOString(),
     updated_at: new Date(summary.updatedAt).toISOString(),
     last_activity_at: new Date(summary.lastActivityAt).toISOString(),
-    version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+    version,
     latest_run_status: candidate.run?.latestRunStatus ?? null,
     latest_run_failure_kind: candidate.run?.latestRunFailureKind ?? null,
     latest_run_terminal_at: candidate.run?.latestRunTerminalAt ?? null,
@@ -2155,10 +2155,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
-      const hostedAvailable =
-        hostedSummariesConfigured() &&
-        !sharedOnly &&
-        (version === undefined || version === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2);
+      const hostedAvailable = hostedSummariesConfigured() && !sharedOnly;
       // Session Sync is authoritative for hosted sessions whenever it answers; the legacy arm then
       // lists only the local CLI rows, so a hosted session is never counted twice.
       const hosted = hostedAvailable
@@ -2181,44 +2178,59 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
       }
 
-      const pgResults = await db
-        .select(commonSessionFieldsWithPr)
-        .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
-        .where(and(...whereConditions))
-        .orderBy(desc(orderColumn))
-        .limit(effectiveLimit + 1);
-
-      const hostedRows =
+      const hostedCandidates =
         hosted?.ok === true
-          ? hosted.candidates
-              .filter(candidate => {
-                const summary = candidate.summary;
-                if (input.standaloneOnly && candidate.worktreeId !== null) return false;
-                if (worktreeId !== undefined && candidate.worktreeId !== worktreeId) return false;
-                if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
-                  return false;
-                }
-                if (gitUrl !== undefined) {
-                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
-                }
-                const orderValue = hostedOrderValue(candidate, orderBy);
-                if (cursor !== undefined && orderValue >= cursor) return false;
-                if (
-                  updatedSince !== undefined &&
-                  (orderBy === 'activity'
-                    ? new Date(summary.lastActivityAt).toISOString()
-                    : orderBy === 'updated_at'
-                      ? new Date(summary.updatedAt).toISOString()
-                      : new Date(summary.createdAt).toISOString()) < updatedSince
-                ) {
-                  return false;
-                }
-                return true;
-              })
-              .map(hostedSessionRow)
+          ? hosted.candidates.filter(candidate => {
+              const summary = candidate.summary;
+              if (input.standaloneOnly && candidate.worktreeId !== null) return false;
+              if (worktreeId !== undefined && candidate.worktreeId !== worktreeId) return false;
+              if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
+                return false;
+              }
+              if (gitUrl !== undefined) {
+                const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
+                if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
+              }
+              const orderValue = hostedOrderValue(candidate, orderBy);
+              if (cursor !== undefined && orderValue >= cursor) return false;
+              if (
+                updatedSince !== undefined &&
+                (orderBy === 'activity'
+                  ? new Date(summary.lastActivityAt).toISOString()
+                  : orderBy === 'updated_at'
+                    ? new Date(summary.updatedAt).toISOString()
+                    : new Date(summary.createdAt).toISOString()) < updatedSince
+              ) {
+                return false;
+              }
+              return true;
+            })
           : [];
+      const hostedVersionsRead =
+        hostedCandidates.length === 0
+          ? Promise.resolve(new Map<string, number>())
+          : readHostedSessionVersions(
+              db,
+              ctx.user.id,
+              hostedCandidates.map(candidate => candidate.summary.sessionID)
+            );
+
+      const [pgResults, hostedVersions] = await Promise.all([
+        db
+          .select(commonSessionFieldsWithPr)
+          .from(cli_sessions_v2)
+          .leftJoinLateral(sessionAssociatedPr, sql`true`)
+          .where(and(...whereConditions))
+          .orderBy(desc(orderColumn))
+          .limit(effectiveLimit + 1),
+        hostedVersionsRead,
+      ]);
+
+      const hostedRows = hostedCandidates.flatMap(candidate => {
+        const recordedVersion = hostedVersions.get(candidate.summary.sessionID) ?? 0;
+        if (version !== undefined && recordedVersion !== version) return [];
+        return [hostedSessionRow(candidate, recordedVersion)];
+      });
 
       const merged = mergeOrderedSessionPages(
         [...pgResults, ...hostedRows],
@@ -2367,34 +2379,47 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const baseWhere = and(...whereConditions);
 
+      const hostedCandidates =
+        hosted?.ok === true
+          ? hosted.candidates.filter(candidate => {
+              const summary = candidate.summary;
+              if (worktreeId !== undefined && candidate.worktreeId !== worktreeId) return false;
+              if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
+                return false;
+              }
+              if (gitUrl !== undefined) {
+                const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
+                if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
+              }
+              return true;
+            })
+          : [];
+      const hostedVersionsRead =
+        hostedCandidates.length === 0
+          ? Promise.resolve(new Map<string, number>())
+          : readHostedSessionVersions(
+              db,
+              ctx.user.id,
+              hostedCandidates.map(candidate => candidate.summary.sessionID)
+            );
+
       // A merged page needs every row from both sources, so the legacy arm reads from the start
       // and the page is sliced after the sort. Without Session Sync it keeps offset paging.
-      const rawResults = await db
-        .select(commonSessionFieldsWithPr)
-        .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
-        .where(baseWhere)
-        .orderBy(desc(orderColumn))
-        .limit(hosted?.ok === true ? pageOffset + limit + 1 : limit + 1)
-        .offset(hosted?.ok === true ? 0 : pageOffset);
+      const [rawResults, hostedVersions] = await Promise.all([
+        db
+          .select(commonSessionFieldsWithPr)
+          .from(cli_sessions_v2)
+          .leftJoinLateral(sessionAssociatedPr, sql`true`)
+          .where(baseWhere)
+          .orderBy(desc(orderColumn))
+          .limit(hosted?.ok === true ? pageOffset + limit + 1 : limit + 1)
+          .offset(hosted?.ok === true ? 0 : pageOffset),
+        hostedVersionsRead,
+      ]);
 
-      const hostedRows =
-        hosted?.ok === true
-          ? hosted.candidates
-              .filter(candidate => {
-                const summary = candidate.summary;
-                if (worktreeId !== undefined && candidate.worktreeId !== worktreeId) return false;
-                if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
-                  return false;
-                }
-                if (gitUrl !== undefined) {
-                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
-                }
-                return true;
-              })
-              .map(hostedSessionRow)
-          : [];
+      const hostedRows = hostedCandidates.map(candidate =>
+        hostedSessionRow(candidate, hostedVersions.get(candidate.summary.sessionID) ?? 0)
+      );
 
       const merged = mergeOrderedSessionPages(
         [...rawResults, ...hostedRows],

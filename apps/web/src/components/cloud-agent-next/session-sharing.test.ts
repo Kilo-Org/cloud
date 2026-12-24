@@ -57,6 +57,8 @@ describe('session sharing availability', () => {
       { session: { version: 1 }, isError: true },
       { session: { version: 0 }, historyIsError: true },
       { session: { version: 0 }, history: {}, historyIsError: true },
+      { session: { version: 0 }, history: null, isError: true },
+      { session: { version: 0 }, history: null, historyIsError: true },
     ]) {
       expect(getSessionSharingDisabledReason({ ...cloudSession, ...state })).toContain(
         'could not be checked'

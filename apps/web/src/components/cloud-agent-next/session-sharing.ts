@@ -36,8 +36,8 @@ export function getSessionSharingDisabledReason({
   // native v2 sessions cannot, and a missing registration (`null`) is a legacy v1 session.
   if (session.version !== V1_VERSION) {
     if (history?.source?.version === 'v2') return 'Sharing is not available for Kilo v2 sessions.';
-    if (history === null) return undefined;
     if (isError || historyIsError) return SHARING_UNAVAILABLE_ERROR;
+    if (history === null) return undefined;
     if (history === undefined) return SHARING_CHECKING;
     return undefined;
   }

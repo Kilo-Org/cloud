@@ -50,6 +50,44 @@ describe('readLlmProxyHeaders trace context', () => {
   });
 });
 
+describe('readLlmProxyHeaders session id fallback', () => {
+  function sessionId(values: Record<string, string>) {
+    return readLlmProxyHeaders({
+      headers: {
+        get: (name: string) => values[name] ?? null,
+      },
+    } as never).sessionId;
+  }
+
+  test.each<[string, Record<string, string>, string]>([
+    [
+      'the Kilo task id over both session headers',
+      {
+        'x-kilocode-taskid': 'task-1',
+        'x-kilo-session': 'kilo-session-1',
+        'x-session-id': 'session-1',
+      },
+      'task-1',
+    ],
+    [
+      'x-kilo-session over x-session-id',
+      { 'x-kilo-session': 'kilo-session-1', 'x-session-id': 'session-1' },
+      'kilo-session-1',
+    ],
+    [
+      'x-session-id without a Kilo session header',
+      { 'x-session-id': 'session-1' },
+      'session-1',
+    ],
+  ])('prefers %s', (_description, headerValues, expected) => {
+    expect(sessionId(headerValues)).toBe(expected);
+  });
+
+  test('leaves the session id unset when no session header is present', () => {
+    expect(sessionId({})).toBeUndefined();
+  });
+});
+
 function parse(pathAndQuery: string) {
   return parseLlmProxyPath(new URL(`http://localhost:3000${pathAndQuery}`));
 }

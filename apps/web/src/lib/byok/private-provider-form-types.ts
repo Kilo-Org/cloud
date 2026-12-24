@@ -46,7 +46,7 @@ export type PrivateModelRow = {
   /** One path per line. */
   remove_from_body: string | null;
   reasoning_effort_map: EffortMapRow[] | null;
-  /** Null guesses the options from the model ID. */
+  /** Null offers no reasoning effort choice. */
   reasoning_options: ReasoningOption[] | null;
 };
 

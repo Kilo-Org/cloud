@@ -4370,7 +4370,7 @@ export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
   serve_catalog_models: z.boolean().optional(),
   /**
    * The reasoning options clients offer for the model, for models with the `reasoning` flag.
-   * Without them, they are guessed from the model id.
+   * Without them, clients offer no effort choice.
    */
   reasoning_options: z
     .array(ReasoningOptionSchema)

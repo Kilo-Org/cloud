@@ -52,7 +52,13 @@ export const ModelsDevModelSchema = z.object({
   cost: modelsDevPricing.optional().catch(undefined),
   name: z.string().optional(),
   reasoning: z.boolean().optional(),
-  reasoning_options: z.array(ReasoningOptionSchema).optional().catch(undefined),
+  // Token budgets are not supported, but must not hide the toggle or efforts listed next to them.
+  reasoning_options: z
+    .array(z.looseObject({ type: z.string() }))
+    .transform(options => options.filter(option => option.type !== 'budget_tokens'))
+    .pipe(z.array(ReasoningOptionSchema))
+    .optional()
+    .catch(undefined),
   status: z.enum(['alpha', 'beta', 'deprecated']).optional().catch(undefined),
   limit: z
     .object({
@@ -244,9 +250,9 @@ export function shortenDisplayName(id: string | undefined) {
   return slash >= 0 ? id.slice(slash + 1).trim() : id;
 }
 
-// models.dev `[]` and effort values the gateway cannot send are treated as unknown, so that
-// reasoning models fall back to the model-name defaults when served.
-function supportedReasoningOptions(
+// models.dev `[]` (no reasoning control) and effort values the gateway cannot send offer no choice.
+// The gateway's own `[]` would still give older clients a `thinking` variant, so store nothing.
+export function supportedReasoningOptions(
   options: ReasoningOption[] | undefined
 ): ReasoningOption[] | undefined {
   return options?.length && toLegacyVariants(options, undefined) ? options : undefined;

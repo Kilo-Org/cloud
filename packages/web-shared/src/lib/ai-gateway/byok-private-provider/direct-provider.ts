@@ -33,7 +33,6 @@ import {
   toGcpVertexAnthropicRequest,
   toMistralChatCompletionsBody,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
-import { getFallbackReasoningOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 import { replaceMaxTokensWithMaxCompletionTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import {
   getByokPrivateModelRoute,
@@ -86,11 +85,7 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
     max_completion_tokens: model.max_completion_tokens,
     // In catalog mode the private provider serves each model under the catalog id it is named after.
     catalog_model_id: model.id,
-    reasoning_options: model.flags?.includes('reasoning')
-      ? (model.reasoning_options ??
-        getFallbackReasoningOptions(model.id) ??
-        getFallbackReasoningOptions(model.internal_id))
-      : undefined,
+    reasoning_options: model.reasoning_options,
   };
 }
 

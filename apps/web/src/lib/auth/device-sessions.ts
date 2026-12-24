@@ -247,7 +247,7 @@ async function lockDeviceSessionOwner(
     .for('update')
     .limit(1);
   if (!owner) throw new DeviceSessionOwnerUnavailableError();
-  if (owner.blockedAt || owner.blockedReason) throw new DeviceSessionOwnerUnavailableError();
+  if (isBlockedAccount(owner)) throw new DeviceSessionOwnerUnavailableError();
   if (
     (expectedPeppers?.webSessionPepper !== undefined &&
       expectedPeppers.webSessionPepper !== owner.webSessionPepper) ||

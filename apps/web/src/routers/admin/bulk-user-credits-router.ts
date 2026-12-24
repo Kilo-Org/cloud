@@ -7,6 +7,7 @@ import { inArray } from 'drizzle-orm';
 import { grantBulkPersonalCreditsForCategoryConfig } from '@kilocode/web-shared/lib/promotionalCredits';
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import {
   adminAuditErrorCode,
@@ -165,6 +166,7 @@ export const bulkUserCreditsRouter = createTRPCRouter({
               .select({
                 id: kilocode_users.id,
                 google_user_email: kilocode_users.google_user_email,
+                blocked_at: kilocode_users.blocked_at,
                 blocked_reason: kilocode_users.blocked_reason,
               })
               .from(kilocode_users)
@@ -186,7 +188,7 @@ export const bulkUserCreditsRouter = createTRPCRouter({
           continue;
         }
 
-        if (user.blocked_reason) {
+        if (isBlockedAccount(user)) {
           outcomes[index] = failureOutcome(
             { email, userId: user.id, success: false, error: 'User is blocked' },
             'user_blocked'

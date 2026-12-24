@@ -319,6 +319,7 @@ describe('bulk user credits router', () => {
       );
       expect(userSelections).toHaveLength(1);
       expect(Object.keys(userSelections[0] as Record<string, unknown>).sort()).toEqual([
+        'blocked_at',
         'blocked_reason',
         'google_user_email',
         'id',

@@ -8,6 +8,7 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 /**
  * Sign-in context detection: has this user signed in from this device, or
@@ -306,12 +307,15 @@ export async function recordSignInContext(params: {
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
       const [account] = await tx
-        .select({ blocked_reason: kilocode_users.blocked_reason })
+        .select({
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+        })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, userId))
         .for('no key update');
       // A soft-deleted account keeps its row with a soft-delete blocked reason.
-      if (!account || account.blocked_reason !== null) return { kind: 'account_inactive' };
+      if (!account || isBlockedAccount(account)) return { kind: 'account_inactive' };
 
       const { rows } = await tx.execute(sql`
         WITH recent AS (

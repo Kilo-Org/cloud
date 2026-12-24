@@ -63,6 +63,7 @@ import {
 } from '@/components/agents/session-goal-collapse';
 import {
   CONTINUE_SCOPE_WAIT_MS,
+  type RouteSessionMetadata,
   SessionDetailContent,
 } from '@/components/agents/session-detail-content';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
@@ -113,6 +114,7 @@ import {
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const managerSlot = vi.hoisted(() => ({ current: null as SessionManager | null }));
+const getWithRuntimeStateQueryMock = vi.hoisted(() => vi.fn());
 // The open gate's verdict the list mock publishes. `true` is the settled open
 // these cases describe; a test that needs the still-measuring window sets it to
 // `false`, and `null` models a list that never reports.
@@ -756,6 +758,9 @@ vi.mock('@/lib/trpc', () => ({
     organizations: {
       cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
     },
+    cliSessionsV2: {
+      getWithRuntimeState: { query: getWithRuntimeStateQueryMock },
+    },
   },
   useTRPC: () => ({
     cloudAgentNext: sandboxTrpc,
@@ -1060,6 +1065,7 @@ beforeEach(() => {
   scopeReads.profiles.length = 0;
   scopeReads.modes.length = 0;
   scopeReads.catalogModels = [];
+  getWithRuntimeStateQueryMock.mockReset();
   _resetNeedsInputReplyDraftForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
   vi.mocked(restartAgentSession).mockReset();
@@ -1085,6 +1091,8 @@ type MountDetailsOptions = {
    * route-keyed provider does.
    */
   keepInstanceOnSwitch?: boolean;
+  /** The route-level `getWithRuntimeState` result shared with the screen. */
+  routeMetadata?: RouteSessionMetadata;
 };
 
 async function mountDetails(
@@ -1199,6 +1207,7 @@ async function mountDetails(
     connection.destroy();
   });
   let currentRootId: KiloSessionId = ROOT_ID;
+  let currentRouteMetadata = options.routeMetadata;
   const element = (id: KiloSessionId, at: string | null | undefined = resumeAt) =>
     createElement(
       // The real screen publishes the manager so the in-transcript subagent
@@ -1215,6 +1224,7 @@ async function mountDetails(
           displayScope,
           ...(cachedTitle === undefined ? {} : { cachedTitle }),
           ...(at === undefined ? {} : { resumeAt: at }),
+          ...(currentRouteMetadata === undefined ? {} : { routeMetadata: currentRouteMetadata }),
         })
       )
     );
@@ -1272,6 +1282,15 @@ async function mountDetails(
             { client: view.queryClient },
             element(currentRootId, next)
           )
+        );
+        await Promise.resolve();
+      });
+    },
+    updateRouteMetadata: async (routeMetadata: RouteSessionMetadata) => {
+      await act(async () => {
+        currentRouteMetadata = routeMetadata;
+        view.renderer.update(
+          createElement(QueryClientProvider, { client: view.queryClient }, element(currentRootId))
         );
         await Promise.resolve();
       });
@@ -5173,6 +5192,132 @@ describe('session detail composer cannot-send reason', () => {
     });
 
     expect(composerProps(view).sendDisabledReason).toBeNull();
+  });
+});
+
+describe('SessionDetailContent shared route metadata', () => {
+  function metadataFor(associatedPr: AssociatedPrData | null) {
+    return {
+      session_id: ROOT_ID,
+      associatedPr,
+    } as unknown as NonNullable<RouteSessionMetadata['data']>;
+  }
+
+  it('syncs associatedPr and reuses the route query on focus regain', async () => {
+    const refetch = vi.fn(() => Promise.resolve(metadataFor(null)));
+    const initialMetadata = metadataFor(null);
+    const focusEffectsBefore = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      routeMetadata: { data: initialMetadata, dataUpdatedAt: 1, refetch },
+    });
+    const focusEffects = vi
+      .mocked(useFocusEffect)
+      .mock.calls.slice(focusEffectsBefore)
+      .map(([effect]) => effect);
+
+    // First focus belongs to switchSession; a later focus is handled by the
+    // shared route query instead of a second direct getWithRuntimeState read.
+    await act(async () => {
+      for (const effect of focusEffects) {
+        effect();
+      }
+      await Promise.resolve();
+    });
+    await act(async () => {
+      for (const effect of focusEffects) {
+        effect();
+      }
+      await Promise.resolve();
+    });
+    expect(getWithRuntimeStateQueryMock).not.toHaveBeenCalled();
+
+    const updatedPr: AssociatedPrData = {
+      ...ASSOCIATED_PR,
+      url: 'https://github.com/acme/repo/pull/77',
+      number: 77,
+    };
+    const updateSpy = vi.spyOn(view.manager, 'updateFetchedAssociatedPr');
+    await view.updateRouteMetadata({
+      data: metadataFor(updatedPr),
+      dataUpdatedAt: 2,
+      refetch,
+    });
+    expect(updateSpy).toHaveBeenCalledWith(updatedPr);
+  });
+
+  it('schedules one 4s reviewDecisionPending follow-up through the shared refetch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pendingPr: AssociatedPrData = { ...ASSOCIATED_PR, reviewDecisionPending: true };
+      const metadata = metadataFor(pendingPr);
+      const refetch = vi.fn(() => Promise.resolve(metadata));
+      await mountDetails([], {
+        routeMetadata: { data: metadata, dataUpdatedAt: 1, refetch },
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3999);
+      });
+      expect(refetch).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the shared follow-up when reviewDecisionPending clears before the timer fires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pendingMetadata = metadataFor({ ...ASSOCIATED_PR, reviewDecisionPending: true });
+      const refetch = vi.fn(() => Promise.resolve(metadataFor(null)));
+      const view = await mountDetails([], {
+        routeMetadata: { data: pendingMetadata, dataUpdatedAt: 1, refetch },
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      await view.updateRouteMetadata({
+        data: metadataFor(ASSOCIATED_PR),
+        dataUpdatedAt: 2,
+        refetch,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(refetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the shared follow-up when the screen unmounts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pendingMetadata = metadataFor({ ...ASSOCIATED_PR, reviewDecisionPending: true });
+      const refetch = vi.fn(() => Promise.resolve(pendingMetadata));
+      const view = await mountDetails([], {
+        routeMetadata: { data: pendingMetadata, dataUpdatedAt: 1, refetch },
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        view.renderer.unmount();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(refetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -100,7 +100,10 @@ import { VisibleSessionPublisher } from '@/components/agents/visible-session-pub
 import { selectSessionTodoSummary } from '@/components/agents/session-todo-summary';
 import { selectSessionCostInputs } from '@/components/agents/session-list-helpers';
 import { buildRemoteAttachmentParts } from '@/components/agents/mobile-session-manager-helpers';
-import { isCancelQueuedUpgradeRequired } from '@/components/agents/mobile-session-manager';
+import {
+  isCancelQueuedUpgradeRequired,
+  type SessionWithRuntimeState,
+} from '@/components/agents/mobile-session-manager';
 import { firstHumanText, isFilePart, withoutReasoningParts } from './part-types';
 import {
   buildRemoteAttachmentPartsWithRetryableFeedback,
@@ -280,6 +283,12 @@ const GOAL_ACTION_LABEL_KEY = {
  */
 const ANCHOR_PUBLISH_DEBOUNCE_MS = 500;
 
+export type RouteSessionMetadata = {
+  data: SessionWithRuntimeState | undefined;
+  dataUpdatedAt: number;
+  refetch: () => Promise<SessionWithRuntimeState | undefined>;
+};
+
 type SessionDetailContentProps = {
   sessionId: KiloSessionId;
   displayScope: ContextDisplayScope;
@@ -296,6 +305,11 @@ type SessionDetailContentProps = {
   openStartedAt?: number;
   /** Message id the opening `?at=` deep link named; the list scrolls to it. */
   resumeAt?: string | null;
+  /**
+   * Route-level `getWithRuntimeState` result when that query is enabled.
+   * Focus refreshes share this query instead of issuing a direct tRPC call.
+   */
+  routeMetadata?: RouteSessionMetadata;
 };
 
 type CancelQueuedStatus = {
@@ -331,6 +345,7 @@ export function SessionDetailContent({
   cachedTitle,
   openStartedAt,
   resumeAt,
+  routeMetadata,
 }: Readonly<SessionDetailContentProps>) {
   const manager = useSessionManager();
   const { t } = useTranslation();
@@ -1025,8 +1040,77 @@ export function SessionDetailContent({
   // already fetches the session metadata (including `associatedPr`). Every
   // later focus refetches; this ref tracks which id has been seeded.
   const seededSessionIdRef = useRef<string | null>(null);
+  // When the route's metadata query is shared, its result drives the PR badge
+  // and the one-shot follow-up instead of a second direct tRPC call.
+  const sharedMetadataRef = useRef<{
+    data: SessionWithRuntimeState;
+    dataUpdatedAt: number;
+  } | null>(null);
+  const sharedFollowUpScheduledRef = useRef(false);
+  const sharedFollowUpTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sharedRouteMetadataEnabled = routeMetadata !== undefined;
+  useEffect(() => {
+    const metadata = routeMetadata;
+    if (metadata?.data === undefined) {
+      return;
+    }
+    const data = metadata.data;
+    const previous = sharedMetadataRef.current;
+    if (previous?.data === data && previous.dataUpdatedAt === metadata.dataUpdatedAt) {
+      return;
+    }
+    sharedMetadataRef.current = { data, dataUpdatedAt: metadata.dataUpdatedAt };
+    manager.updateFetchedAssociatedPr(data.associatedPr);
+    if (!data.associatedPr?.reviewDecisionPending) {
+      if (sharedFollowUpTimeoutRef.current !== null) {
+        clearTimeout(sharedFollowUpTimeoutRef.current);
+        sharedFollowUpTimeoutRef.current = null;
+      }
+      sharedFollowUpScheduledRef.current = false;
+      return;
+    }
+    if (sharedFollowUpScheduledRef.current) {
+      return;
+    }
+    sharedFollowUpScheduledRef.current = true;
+    sharedFollowUpTimeoutRef.current = setTimeout(() => {
+      sharedFollowUpTimeoutRef.current = null;
+      void metadata.refetch();
+    }, 4000);
+  }, [manager, routeMetadata]);
+
+  useEffect(
+    () => () => {
+      if (sharedFollowUpTimeoutRef.current !== null) {
+        clearTimeout(sharedFollowUpTimeoutRef.current);
+        sharedFollowUpTimeoutRef.current = null;
+      }
+    },
+    []
+  );
+
   useFocusEffect(
     useCallback(() => {
+      if (sharedRouteMetadataEnabled) {
+        if (shouldRefetchOnFocus(seededSessionIdRef.current, sessionId)) {
+          // Focus regains refresh the route query through
+          // useRouteForegroundRefresh; its next result schedules at most one follow-up.
+          if (sharedFollowUpTimeoutRef.current !== null) {
+            clearTimeout(sharedFollowUpTimeoutRef.current);
+            sharedFollowUpTimeoutRef.current = null;
+          }
+          sharedFollowUpScheduledRef.current = false;
+        } else {
+          seededSessionIdRef.current = sessionId;
+        }
+        return () => {
+          if (sharedFollowUpTimeoutRef.current !== null) {
+            clearTimeout(sharedFollowUpTimeoutRef.current);
+            sharedFollowUpTimeoutRef.current = null;
+          }
+        };
+      }
+
       let cancelled = false;
       let pendingTimeout: ReturnType<typeof setTimeout> | null = null;
       let unsubscribe: (() => void) | null = null;
@@ -1099,7 +1183,7 @@ export function SessionDetailContent({
           clearTimeout(pendingTimeout);
         }
       };
-    }, [manager, sessionId, store])
+    }, [manager, sessionId, sharedRouteMetadataEnabled, store])
   );
 
   useEffect(() => {

@@ -45,7 +45,9 @@ const useRouterMock = vi.hoisted(() => vi.fn());
 const useQueryMock = vi.hoisted(() => vi.fn());
 const queryOptionsMock = vi.hoisted(() => vi.fn());
 // The route builds its narrowed foreground key from this session-scoped input.
-const cliSessionGetQueryKeyMock = vi.hoisted(() => vi.fn(() => [['cliSessionsV2', 'get']]));
+const cliSessionGetQueryKeyMock = vi.hoisted(() =>
+  vi.fn(() => [['cliSessionsV2', 'getWithRuntimeState']])
+);
 const organizations = vi.hoisted(() => [
   {
     organizationId: '3f6c1d9a-8b2e-4c7f-9a1d-5e8b2c4f6a10',
@@ -249,7 +251,7 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     cliSessionsV2: {
-      get: {
+      getWithRuntimeState: {
         queryOptions: queryOptionsMock,
         queryKey: cliSessionGetQueryKeyMock,
       },
@@ -1218,10 +1220,94 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     });
     expect(useRouteForegroundRefreshMock).toHaveBeenCalled();
     const keys = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[0];
-    expect(keys).toEqual([[['cliSessionsV2', 'get']], [['modelPreferences']]]);
+    expect(keys).toEqual([[['cliSessionsV2', 'getWithRuntimeState']], [['modelPreferences']]]);
     // The whole-procedure prefix would refetch every retained `cliSessionsV2`
     // query — the stored `cliSessionsV2.list` pages behind this pushed route.
     expect(keys).not.toContainEqual([['cliSessionsV2']]);
+  });
+
+  it('shares the route getWithRuntimeState metadata with the provider and detail content', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': sessionId });
+    const metadataSeed = {
+      session_id: sessionId,
+      title: 'Shared session',
+      cloud_agent_session_id: null,
+      organization_id: null,
+      runtimeState: null,
+      associatedPr: null,
+    };
+    const metadata = metadataSeed as NonNullable<typeof queryState.data>;
+    queryState.data = metadata;
+    queryState.dataUpdatedAt = Date.now() + 1000;
+
+    const renderer = await mountRoute();
+
+    expect(queryOptionsMock).toHaveBeenCalledWith({ session_id: sessionId }, expect.anything());
+    expect(createMobileManagerMock.mock.calls.at(-1)?.[0]).toMatchObject({
+      initialSession: metadata,
+    });
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    expect(propOf(content, 'routeMetadata')).toMatchObject({
+      data: metadata,
+      dataUpdatedAt: queryState.dataUpdatedAt,
+    });
+  });
+
+  it('does not seed the manager from a stale cached metadata row', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': sessionId });
+    const metadataSeed = {
+      session_id: sessionId,
+      title: 'Cached session',
+      cloud_agent_session_id: null,
+      organization_id: null,
+      runtimeState: null,
+      associatedPr: null,
+    };
+    const metadata = metadataSeed as NonNullable<typeof queryState.data>;
+    queryState.data = metadata;
+    // A row read before this open started is background work, not the open's
+    // resolved metadata.
+    queryState.dataUpdatedAt = Date.now() - 60_000;
+
+    const renderer = await mountRoute();
+
+    expect(createMobileManagerMock.mock.calls.at(-1)?.[0]).toHaveProperty(
+      'initialSession',
+      undefined
+    );
+    expect(findByType(renderer.root, 'SessionDetailContent')).toHaveLength(1);
+  });
+
+  it('does not seed the manager on an org-scoped route whose metadata query is disabled', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId =
+      organizations[0]?.organizationId ?? '00000000-0000-4000-8000-000000000001';
+    useLocalSearchParamsMock.mockReturnValue({
+      'session-id': sessionId,
+      organizationId,
+    });
+    const metadataSeed = {
+      session_id: sessionId,
+      title: 'Cached org session',
+      cloud_agent_session_id: null,
+      organization_id: organizationId,
+      runtimeState: null,
+      associatedPr: null,
+    };
+    const metadata = metadataSeed as NonNullable<typeof queryState.data>;
+    queryState.data = metadata;
+    queryState.dataUpdatedAt = Date.now();
+
+    const renderer = await mountRoute();
+
+    expect(createMobileManagerMock.mock.calls.at(-1)?.[0]).toHaveProperty(
+      'initialSession',
+      undefined
+    );
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    expect(propOf(content, 'routeMetadata')).toBeUndefined();
   });
 });
 
@@ -1494,7 +1580,7 @@ describe('SessionDetailScreen owner-scoped metadata and recovery', () => {
     useQueryMock.mockImplementation(actual.useQuery);
     const metadata = Promise.withResolvers<{ organization_id: string }>();
     queryOptionsMock.mockImplementation(() => ({
-      queryKey: [['cliSessionsV2', 'get']],
+      queryKey: [['cliSessionsV2', 'getWithRuntimeState']],
       queryFn: async () => {
         const account = requestAccount;
         await Promise.resolve();
@@ -1939,7 +2025,7 @@ describe.each([
       const identity = Promise.withResolvers<{ id: string }>();
       confirmationRequests.getMe.mockReturnValueOnce(identity.promise);
       queryOptionsMock.mockImplementation(() => ({
-        queryKey: [['cliSessionsV2', 'get']],
+        queryKey: [['cliSessionsV2', 'getWithRuntimeState']],
         queryFn: async () => {
           const account = requestAccount;
           await Promise.resolve();

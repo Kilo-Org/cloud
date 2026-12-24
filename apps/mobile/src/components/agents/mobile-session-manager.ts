@@ -57,7 +57,7 @@ function assertInteractionPending(result: { success: boolean } | undefined): voi
   }
 }
 
-type SessionWithRuntimeState =
+export type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
 
 /** Flat 1s cadence — same budget as the session-detail route's spawned retry. */
@@ -280,6 +280,12 @@ type CreateMobileAgentSessionManagerOptions = {
   userId?: string;
   /** A session just cloned onto a remote CLI: its first page waits for the synced transcript. */
   clonedSessionId?: KiloSessionId;
+  /**
+   * Metadata the route already read with `getWithRuntimeState` for this open.
+   * Consumed once by `fetchSession` for the matching session id; later fetches
+   * still read fresh metadata from the network.
+   */
+  initialSession?: SessionWithRuntimeState;
 };
 
 const skipBatchOptions = { context: { skipBatch: true } };
@@ -290,9 +296,14 @@ export function createMobileAgentSessionManager({
   organizationId: initialOrganizationId,
   userId,
   clonedSessionId,
+  initialSession,
 }: Readonly<CreateMobileAgentSessionManagerOptions>): SessionManager {
   // Cleared by the first successful read, so reconnect replays never wait.
   let awaitingClonedHistory = clonedSessionId ?? null;
+  // The route's resolved metadata is a one-shot seed for the open it belongs
+  // to. Matching on the session id keeps retries, reconnects, and child opens
+  // on the fresh network path.
+  let seededInitialSession: SessionWithRuntimeState | null = initialSession ?? null;
   // The route resolves the session's organization from its metadata read, but
   // that read can be paused (offline) or stalled when the route mounts the
   // session on its persisted transcript, so the scope handed in may still be
@@ -305,14 +316,58 @@ export function createMobileAgentSessionManager({
   // a UUID, and an invalid value would fail them all with a permanent
   // `BAD_REQUEST` that no retry can fix.
   let organizationId = parseOrganizationScope(initialOrganizationId);
+  if (organizationId === undefined && initialSession !== undefined) {
+    organizationId = parseOrganizationScope(initialSession.organization_id);
+  }
   // Last successful `fetchSession` metadata, memoized so `resolveSession` can
   // read `cloud_agent_session_id` without a duplicate serial
   // `cliSessionsV2.get`. It is only consulted when the id matches; any other
-  // resolve keeps the defensive query.
+  // resolve keeps the defensive query. The route's seed primes it so the SDK's
+  // resolve-before-fetch order skips `cliSessionsV2.get` on primary open.
   let fetchedMetadata: {
     sessionId: KiloSessionId;
     cloudAgentSessionId: CloudAgentSessionId | null;
-  } | null = null;
+  } | null =
+    initialSession === undefined
+      ? null
+      : {
+          sessionId: initialSession.session_id as KiloSessionId,
+          cloudAgentSessionId: parseCloudAgentSessionId(initialSession.cloud_agent_session_id),
+        };
+  const adoptSessionMetadata = (
+    kiloSessionId: KiloSessionId,
+    sessionResult: SessionWithRuntimeState
+  ): FetchedSessionData => {
+    // The route mounted before its metadata read could settle (offline or
+    // stalled): adopt the organization this read resolves so org-scoped
+    // requests carry it. An explicit route scope always wins.
+    organizationId ??= parseOrganizationScope(sessionResult.organization_id);
+    const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
+    // Memoize the metadata `resolveSession` needs so it never re-reads the row.
+    fetchedMetadata = { sessionId: kiloSessionId, cloudAgentSessionId };
+    const rs = sessionResult.runtimeState;
+    return {
+      kiloSessionId,
+      cloudAgentSessionId,
+      title: sessionResult.title,
+      organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
+      profileId: sessionResult.profile_id,
+      gitUrl: sessionResult.git_url,
+      gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
+      mode: rs?.mode ?? null,
+      model: rs?.model ?? null,
+      variant: rs?.variant ?? null,
+      repository: rs?.githubRepo ?? null,
+      isInitiated: Boolean(rs?.initiatedAt),
+      isPreparingAsync: Boolean(rs && !rs.preparedAt),
+      prompt: rs?.prompt ?? null,
+      initialMessageId: rs?.initialMessageId ?? null,
+      associatedPr: sessionResult.associatedPr,
+      runtimeAgents: rs?.runtimeAgents,
+      totalCostMicrodollars: sessionResult.total_cost_microdollars,
+      createdOnPlatform: sessionResult.created_on_platform,
+    };
+  };
   // The auth epoch this manager was created under. A resolved-delivery-failure
   // write captured before a sign-out/sign-in must not land in the previous
   // account's scope, so the write path re-checks this epoch. An empty owner
@@ -634,36 +689,13 @@ export function createMobileAgentSessionManager({
     // oxlint-disable-next-line no-empty-function -- the SDK's status indicator owns the failed-send surface
     onSendFailed: () => {},
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
+      const seeded = seededInitialSession;
+      if (seeded?.session_id === kiloSessionId) {
+        seededInitialSession = null;
+        return adoptSessionMetadata(kiloSessionId, seeded);
+      }
       const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId);
-      // The route mounted before its metadata read could settle (offline or
-      // stalled): adopt the organization this read resolves so org-scoped
-      // requests carry it. An explicit route scope always wins.
-      organizationId ??= parseOrganizationScope(sessionResult.organization_id);
-      const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
-      // Memoize the metadata `resolveSession` needs so it never re-reads the row.
-      fetchedMetadata = { sessionId: kiloSessionId, cloudAgentSessionId };
-      const rs = sessionResult.runtimeState;
-      return {
-        kiloSessionId,
-        cloudAgentSessionId,
-        title: sessionResult.title,
-        organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
-        profileId: sessionResult.profile_id,
-        gitUrl: sessionResult.git_url,
-        gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
-        mode: rs?.mode ?? null,
-        model: rs?.model ?? null,
-        variant: rs?.variant ?? null,
-        repository: rs?.githubRepo ?? null,
-        isInitiated: Boolean(rs?.initiatedAt),
-        isPreparingAsync: Boolean(rs && !rs.preparedAt),
-        prompt: rs?.prompt ?? null,
-        initialMessageId: rs?.initialMessageId ?? null,
-        associatedPr: sessionResult.associatedPr,
-        runtimeAgents: rs?.runtimeAgents,
-        totalCostMicrodollars: sessionResult.total_cost_microdollars,
-        createdOnPlatform: sessionResult.created_on_platform,
-      };
+      return adoptSessionMetadata(kiloSessionId, sessionResult);
     },
   });
   // The provider destroys this manager when the route unmounts, the owner

@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getLiveSessionManager } from '@/components/agents/live-session-manager-registry';
+import { type SessionWithRuntimeState } from '@/components/agents/mobile-session-manager';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -14,7 +15,12 @@ import {
 
 import { AgentSessionProvider } from './session-provider';
 
-type ManagerFactoryOptions = { store: unknown; userId: string; organizationId?: string };
+type ManagerFactoryOptions = {
+  store: unknown;
+  userId: string;
+  organizationId?: string;
+  initialSession?: unknown;
+};
 
 const mocks = vi.hoisted(() => {
   const manager = {
@@ -77,6 +83,20 @@ describe('AgentSessionProvider live manager registry', () => {
     // The store must travel with the manager: the orchestrator reads the
     // manager's atoms through the store it was created with.
     expect(registered?.store).toBe(options?.store);
+
+    unmount();
+  });
+
+  it('passes the route metadata seed to the created session manager', async () => {
+    mocks.route.params = { 'session-id': 'provider-session-seeded' };
+    const seed = { session_id: 'provider-session-seeded' };
+    const initialSession = seed as unknown as SessionWithRuntimeState;
+
+    const { unmount } = await renderWithProviders(
+      <AgentSessionProvider initialSession={initialSession}>{null}</AgentSessionProvider>
+    );
+
+    expect(mocks.createManager.mock.calls[0]?.[0].initialSession).toBe(initialSession);
 
     unmount();
   });

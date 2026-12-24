@@ -3,7 +3,7 @@ import { type Href, useLocalSearchParams } from 'expo-router';
 import { hashKey, useQuery } from '@tanstack/react-query';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useRef, useSyncExternalStore } from 'react';
+import { useMemo, useRef, useSyncExternalStore } from 'react';
 
 import {
   getAuthenticatedOwner,
@@ -58,7 +58,7 @@ export default function SessionDetailScreen() {
     via?: string;
     /**
      * C3b: set to `'1'` by the new-agent screen's `kilo remote` happy
-     * path. A transient `NOT_FOUND` from `cliSessionsV2.get` (the
+     * path. A transient `NOT_FOUND` from `cliSessionsV2.getWithRuntimeState` (the
      * ingest row has not been written yet) is retried up to 8 times at
      * 1s each before falling through to the permanent not-found screen —
      * whether or not this param is present. The param only marks the
@@ -130,10 +130,10 @@ export default function SessionDetailScreen() {
   // `cliSessionsV2` procedure prefix would also invalidate the stored
   // `cliSessionsV2.list` pages behind this pushed route, so returning to the app
   // (or refocusing the route) refetched every retained list page alongside the
-  // metadata. `SessionDetailContent` already refetches `getWithRuntimeState` on
-  // focus, and this key still refreshes the opened session's metadata.
+  // metadata. The route's `getWithRuntimeState` query is shared with
+  // `SessionDetailContent`, so focus regains refresh it through this key.
   useRouteForegroundRefresh([
-    trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
+    trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
     [['modelPreferences']],
   ]);
 
@@ -147,9 +147,14 @@ export default function SessionDetailScreen() {
   // a fresh sign-in is not a restore, so the route must stay pending
   // (`identityPending`) until `user.getMe` answers.
   const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
+  const metadataQueryEnabled =
+    isAuthenticatedOwner(owner) &&
+    routeOrganizationId === undefined &&
+    sessionId !== null &&
+    isAddressableStoredSessionId(sessionId);
   const sessionQuery = useQuery(
     {
-      ...trpc.cliSessionsV2.get.queryOptions(
+      ...trpc.cliSessionsV2.getWithRuntimeState.queryOptions(
         { session_id: sessionId ?? '' },
         {
           retry: (failureCount, error) => {
@@ -181,7 +186,7 @@ export default function SessionDetailScreen() {
       ),
       // Isolate account metadata while preserving the typed tRPC key and prefix invalidation.
       queryHash: hashKey([
-        ...trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
+        ...trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
         owner.authEpoch,
         owner.generation,
         owner.userId,
@@ -192,13 +197,26 @@ export default function SessionDetailScreen() {
       // without an organization. The rule accepts every id shape the store can
       // hold, not only the canonical one, because an older stored session is
       // addressed by the id it was created with.
-      enabled:
-        isAuthenticatedOwner(owner) &&
-        routeOrganizationId === undefined &&
-        sessionId !== null &&
-        isAddressableStoredSessionId(sessionId),
+      enabled: metadataQueryEnabled,
     }
     // The route renders the session's own subtree; no suspense boundary.
+  );
+  const sessionData = sessionQuery.data;
+  const sessionDataUpdatedAt = sessionQuery.dataUpdatedAt;
+  const refetchSession = sessionQuery.refetch;
+  const routeMetadata = useMemo(
+    () =>
+      metadataQueryEnabled
+        ? {
+            data: sessionData,
+            dataUpdatedAt: sessionDataUpdatedAt,
+            refetch: async () => {
+              const result = await refetchSession();
+              return result.data;
+            },
+          }
+        : undefined,
+    [metadataQueryEnabled, sessionData, sessionDataUpdatedAt, refetchSession]
   );
 
   // Sign-in clears the prior hint before storing new credentials.
@@ -384,6 +402,17 @@ export default function SessionDetailScreen() {
   }
 
   const organizationId = routeOrganizationId ?? sessionQuery.data?.organization_id ?? undefined;
+  // Only a metadata row read during this open seeds the manager. Org-scoped
+  // routes keep their query disabled (so a cached row from another open must
+  // not bypass the manager's own fetch), and a stale cached row returned on a
+  // warm reopen while the background refresh is in flight must not pin the
+  // session to the previous snapshot.
+  const freshSessionData =
+    metadataQueryEnabled &&
+    sessionQuery.data != null &&
+    sessionQuery.dataUpdatedAt >= openStart.current.startedAt
+      ? sessionQuery.data
+      : undefined;
   // Same-scope metadata is background work once the transcript has mounted.
   // Confirmation/reconnection must not replace it with the initial skeleton.
   displayedProviderKey.current = providerKey;
@@ -409,6 +438,7 @@ export default function SessionDetailScreen() {
       organizationId={organizationId}
       restoredUserId={restoredUserId ?? undefined}
       clonedSessionId={cloned === '1' ? (sessionId as KiloSessionId) : undefined}
+      initialSession={freshSessionData}
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}
@@ -420,6 +450,7 @@ export default function SessionDetailScreen() {
         spawnedMode={spawnedMode}
         openStartedAt={openStart.current.startedAt}
         resumeAt={resumeAt}
+        routeMetadata={routeMetadata}
       />
     </AgentSessionProvider>
   );

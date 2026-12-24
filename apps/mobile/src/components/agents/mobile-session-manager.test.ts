@@ -1049,6 +1049,125 @@ describe('createMobileAgentSessionManager metadata memo', () => {
   });
 });
 
+describe('createMobileAgentSessionManager route metadata seed', () => {
+  beforeEach(() => {
+    configHolder.current = null;
+    mockCreateSessionManager.mockClear();
+    getSessionQuery.mockReset();
+    getWithRuntimeStateQuery.mockReset();
+    getSessionMessagesPageQuery.mockReset();
+  });
+
+  function setup(initialSession?: unknown): SessionManagerConfig {
+    const options = {
+      store: {},
+      userWebConnection: {},
+      ...(initialSession === undefined ? {} : { initialSession }),
+    };
+    createMobileAgentSessionManager(options as never);
+    const config = configHolder.current;
+    if (config === null) {
+      throw new Error('createSessionManager did not capture a config');
+    }
+    return config;
+  }
+
+  const seededSession = {
+    session_id: SESSION_ID,
+    title: 'Seeded title',
+    cloud_agent_session_id: 'agent_seeded',
+    organization_id: ORGANIZATION_ID,
+    profile_id: 'profile_1',
+    git_url: 'https://example.com/repo.git',
+    git_branch: 'main',
+    created_on_platform: 'mobile',
+    total_cost_microdollars: 42,
+    runtimeState: {
+      upstreamBranch: 'feature',
+      mode: 'code',
+      model: 'kilo/test-model',
+      variant: 'high',
+      githubRepo: 'kilo/repo',
+      initiatedAt: '2026-01-01T00:00:00.000Z',
+      preparedAt: '2026-01-01T00:00:01.000Z',
+      prompt: 'hello',
+      initialMessageId: 'msg_1',
+      runtimeAgents: [],
+    },
+    associatedPr: null,
+  };
+
+  it('consumes the matching initialSession once without a metadata query', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue({
+      session_id: SESSION_ID,
+      title: 'Fresh title',
+      cloud_agent_session_id: 'agent_fresh',
+      organization_id: ORGANIZATION_ID,
+      runtimeState: null,
+      associatedPr: null,
+    });
+    const config = setup(seededSession);
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: 'agent_seeded',
+    });
+    expect(getSessionQuery).not.toHaveBeenCalled();
+
+    const first = await config.fetchSession(SESSION_ID);
+    expect(first).toMatchObject({
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_seeded',
+      title: 'Seeded title',
+      organizationId: ORGANIZATION_ID,
+      gitBranch: 'feature',
+      mode: 'code',
+      model: 'kilo/test-model',
+      variant: 'high',
+      repository: 'kilo/repo',
+      isInitiated: true,
+      isPreparingAsync: false,
+      prompt: 'hello',
+      initialMessageId: 'msg_1',
+      totalCostMicrodollars: 42,
+    });
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+
+    const second = await config.fetchSession(SESSION_ID);
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+    expect(second).toMatchObject({
+      cloudAgentSessionId: 'agent_fresh',
+      title: 'Fresh title',
+    });
+  });
+
+  it('fetches fresh metadata for another session id without consuming the seed', async () => {
+    const otherId = 'ses_test_session_id_0000000002' as KiloSessionId;
+    getWithRuntimeStateQuery.mockResolvedValue({
+      session_id: otherId,
+      title: 'Other session',
+      cloud_agent_session_id: 'agent_other',
+      organization_id: ORGANIZATION_ID,
+      runtimeState: null,
+      associatedPr: null,
+    });
+    const config = setup(seededSession);
+
+    await expect(config.fetchSession(otherId)).resolves.toMatchObject({
+      kiloSessionId: otherId,
+      cloudAgentSessionId: 'agent_other',
+      title: 'Other session',
+    });
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+
+    await expect(config.fetchSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_seeded',
+      title: 'Seeded title',
+    });
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('createMobileAgentSessionManager cold open', () => {
   beforeEach(() => {
     configHolder.current = null;

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, or } from 'drizzle-orm';
 import type { KFactoryDatabase } from './database';
 import {
   artifactAcknowledgments,
@@ -21,7 +21,7 @@ import type {
   KFactoryWorkflowDefinition,
 } from './workflows';
 
-type KFactoryQuery = Pick<KFactoryDatabase, 'select'>;
+type KFactoryQuery = Pick<KFactoryDatabase, 'select' | 'selectDistinctOn'>;
 export type KFactoryConditionTarget = { kind: 'task' } | { kind: 'unit'; unitId: string };
 export type KFactoryConsumerChangePolicy = KFactoryWorkflowDefinition['consumerChangePolicy'];
 
@@ -126,22 +126,21 @@ export async function readLatestManualAssertions(
   db: KFactoryQuery,
   input: { ownerId: string; taskId: string }
 ) {
-  const rows = await db
-    .select()
+  return db
+    .selectDistinctOn(
+      [manualAssertions.targetKind, manualAssertions.unitId, manualAssertions.conditionId],
+      getTableColumns(manualAssertions)
+    )
     .from(manualAssertions)
     .where(
       and(eq(manualAssertions.ownerId, input.ownerId), eq(manualAssertions.taskId, input.taskId))
     )
-    .orderBy(desc(manualAssertions.version));
-  const seen = new Set<string>();
-  const latest: Array<typeof manualAssertions.$inferSelect> = [];
-  for (const row of rows) {
-    const key = `${row.targetKind}:${row.unitId ?? ''}:${row.conditionId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    latest.push(row);
-  }
-  return latest;
+    .orderBy(
+      asc(manualAssertions.targetKind),
+      asc(manualAssertions.unitId),
+      asc(manualAssertions.conditionId),
+      desc(manualAssertions.version)
+    );
 }
 
 export async function readSimulationCurrency(
@@ -267,8 +266,16 @@ export async function readDocumentRolePresence(
 
 async function readTaskHandoffPresence(
   db: KFactoryQuery,
-  input: { ownerId: string; taskId: string; kind: KFactoryHandoffKind }
+  input: {
+    ownerId: string;
+    taskId: string;
+    kind: KFactoryHandoffKind;
+    unitIds: readonly string[];
+  }
 ) {
+  if (input.unitIds.length === 0) {
+    return { satisfies: false, kind: input.kind, handoff: null };
+  }
   const [row] = await db
     .select({
       handoffId: handoffs.id,
@@ -290,7 +297,8 @@ async function readTaskHandoffPresence(
       and(
         eq(handoffs.ownerId, input.ownerId),
         eq(handoffs.taskId, input.taskId),
-        eq(handoffRevisions.kind, input.kind)
+        eq(handoffRevisions.kind, input.kind),
+        inArray(handoffs.producerUnitId, [...input.unitIds])
       )
     )
     .orderBy(desc(handoffRevisions.createdAt), desc(handoffRevisions.id))
@@ -560,6 +568,7 @@ export async function evaluateTransitionCondition(
       ownerId: input.ownerId,
       taskId: input.taskId,
       kind: condition.bindings.kind,
+      unitIds: input.snapshot.units.map(unit => unit.id),
     });
     return {
       ...base,
@@ -643,40 +652,75 @@ export async function readConsumerDrift(
   for (const row of consumptionRows) {
     if (!latestByDocument.has(row.documentId)) latestByDocument.set(row.documentId, row);
   }
+  if (latestByDocument.size === 0) return [];
 
-  const items: KFactoryConsumerDriftItem[] = [];
-  for (const consumption of latestByDocument.values()) {
-    const [latestPublication] = await db
-      .select({
-        id: artifactPublications.id,
-        version: artifactPublications.version,
-      })
-      .from(artifactPublications)
-      .where(
-        and(
-          eq(artifactPublications.ownerId, input.ownerId),
-          eq(artifactPublications.taskId, input.taskId),
-          eq(artifactPublications.documentId, consumption.documentId)
-        )
+  const documentIds = [...latestByDocument.keys()];
+  const latestPublications = await db
+    .selectDistinctOn([artifactPublications.documentId], {
+      id: artifactPublications.id,
+      documentId: artifactPublications.documentId,
+      version: artifactPublications.version,
+    })
+    .from(artifactPublications)
+    .where(
+      and(
+        eq(artifactPublications.ownerId, input.ownerId),
+        eq(artifactPublications.taskId, input.taskId),
+        inArray(artifactPublications.documentId, documentIds)
       )
-      .orderBy(desc(artifactPublications.version), desc(artifactPublications.createdAt))
-      .limit(1);
-    if (!latestPublication || latestPublication.version <= consumption.publicationVersion) {
-      continue;
-    }
-    const [acknowledgment] = await db
-      .select({ id: artifactAcknowledgments.id })
+    )
+    .orderBy(
+      asc(artifactPublications.documentId),
+      desc(artifactPublications.version),
+      desc(artifactPublications.createdAt),
+      desc(artifactPublications.id)
+    );
+  const latestByDocumentId = new Map(
+    latestPublications.map(publication => [publication.documentId, publication])
+  );
+  const affected: Array<{
+    consumption: (typeof consumptionRows)[number];
+    latest: { id: string; version: number };
+  }> = [];
+  for (const consumption of latestByDocument.values()) {
+    const latest = latestByDocumentId.get(consumption.documentId);
+    if (!latest || latest.version <= consumption.publicationVersion) continue;
+    affected.push({
+      consumption,
+      latest: { id: latest.id, version: latest.version },
+    });
+  }
+  if (affected.length === 0) return [];
+
+  const acknowledgedKeys = new Set<string>();
+  if (input.policy !== 'notify') {
+    const acknowledgments = await db
+      .select({
+        consumptionId: artifactAcknowledgments.consumptionId,
+        publicationId: artifactAcknowledgments.publicationId,
+      })
       .from(artifactAcknowledgments)
       .where(
         and(
           eq(artifactAcknowledgments.ownerId, input.ownerId),
           eq(artifactAcknowledgments.taskId, input.taskId),
-          eq(artifactAcknowledgments.consumptionId, consumption.id),
-          eq(artifactAcknowledgments.publicationId, latestPublication.id)
+          inArray(
+            artifactAcknowledgments.consumptionId,
+            affected.map(item => item.consumption.id)
+          ),
+          inArray(
+            artifactAcknowledgments.publicationId,
+            affected.map(item => item.latest.id)
+          )
         )
-      )
-      .limit(1);
-    const acknowledged = acknowledgment !== undefined;
+      );
+    for (const acknowledgment of acknowledgments) {
+      acknowledgedKeys.add(`${acknowledgment.consumptionId}:${acknowledgment.publicationId}`);
+    }
+  }
+
+  return affected.map(({ consumption, latest }) => {
+    const acknowledged = acknowledgedKeys.has(`${consumption.id}:${latest.id}`);
     let blocking = false;
     let reason: string | null = null;
     if (input.policy === 'acknowledge' && !acknowledged) {
@@ -689,19 +733,18 @@ export async function readConsumerDrift(
       blocking = true;
       reason = 'consumer_reconciliation_required';
     }
-    items.push({
+    return {
       documentId: consumption.documentId,
       consumptionId: consumption.id,
       pinnedPublicationId: consumption.publicationId,
       pinnedPublicationVersion: consumption.publicationVersion,
-      latestPublicationId: latestPublication.id,
-      latestPublicationVersion: latestPublication.version,
+      latestPublicationId: latest.id,
+      latestPublicationVersion: latest.version,
       policy: input.policy,
       requiredAction: input.policy,
       acknowledged,
       blocking,
       reason,
-    });
-  }
-  return items;
+    };
+  });
 }

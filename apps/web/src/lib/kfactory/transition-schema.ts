@@ -69,7 +69,7 @@ export const manualAssertions = kfactory.table(
       table.targetKind,
       table.unitId,
       table.conditionId,
-      table.version
+      table.version.desc()
     ),
     check('factory_manual_assertion_owner', sql`length(${table.ownerId}) > 0`),
     check('factory_manual_assertion_actor', sql`length(${table.actor}) > 0`),

@@ -84,6 +84,26 @@ export const kfactoryJournal = kfactory.table(
       sql`${table.actorKind} is null or ${table.actorKind} in ('user', 'factory')`
     ),
     check('factory_journal_owner', sql`${table.ownerId} is null or length(${table.ownerId}) > 0`),
+    check(
+      'factory_journal_unit',
+      sql`${table.unitId} is null or length(${table.unitId}) between 1 and 100`
+    ),
+    check(
+      'factory_journal_condition',
+      sql`${table.conditionId} is null or length(${table.conditionId}) between 1 and 100`
+    ),
+    check(
+      'factory_journal_transition',
+      sql`${table.transitionId} is null or length(${table.transitionId}) between 1 and 100`
+    ),
+    check(
+      'factory_journal_from_state',
+      sql`${table.fromState} is null or length(${table.fromState}) between 1 and 100`
+    ),
+    check(
+      'factory_journal_to_state',
+      sql`${table.toState} is null or length(${table.toState}) between 1 and 100`
+    ),
     check('factory_journal_version', sql`${table.version} is null or ${table.version} > 0`),
   ]
 );

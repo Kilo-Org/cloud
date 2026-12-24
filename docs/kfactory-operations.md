@@ -192,7 +192,10 @@ releases ignore those tables. The workflow-transitions migration only adds defau
 unit instance version columns, optional journal transition/assertion fields and a separate
 append-only `manual_assertions` planning table; it backfills task state from each pinned workflow's
 initial state without rewriting existing task revisions, and old releases ignore the new columns and
-table. The task-documents migration only adds separate `documents` and
+table. Because older releases omit `task_state` and therefore write its `'open'` default even for
+tasks pinned to custom workflows, task and transition reads resolve a task state not declared by the
+pinned task machine to that machine's initial state. Do not rewrite or drop the column on rollback.
+The task-documents migration only adds separate `documents` and
 `document_revisions` tables plus nullable `journal.document_id` / `journal.document_revision_id`
 attribution columns without changing existing task rows or revisions; old releases ignore those
 tables and columns. The task-messages migration only adds a separate append-only `messages` table
@@ -229,7 +232,9 @@ as part of rollback.
   unreferenced pending uploads, then in one transaction removes the owner's profile publication
   state (`configuration_profile_publications`), managed profile identities
   (`configuration_profile_managed_items`) and profile bindings (`configuration_profile_bindings`),
-  then the owner's message rows in dependency order—replies before their thread roots—then the
+  then the owner's planning assertions (`manual_assertions`) by `owner_id` before task or referenced
+  artifact publication rows are deleted, then the owner's message rows in dependency order—replies
+  before their thread roots—then the
   owner's document history in dependency order—`document_revisions` first, then
   `documents`—in the same transaction as the task rows below so the deferred current-revision
   constraints are checked at commit, then the owner's task rows in dependency order—

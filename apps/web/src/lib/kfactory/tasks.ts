@@ -784,9 +784,7 @@ function buildDraftForUpdate(
     previousState !== undefined && workflow.unitMachine.states.includes(previousState)
       ? previousState
       : workflow.unitMachine.initial;
-  const keptTaskState = workflow.taskMachine.states.includes(previous.taskState)
-    ? previous.taskState
-    : workflow.taskMachine.initial;
+  const keptTaskState = resolveKFactoryTaskMachineState(previous.taskState, workflow);
   const keptUnitVersion = (
     previousUnit: KFactoryTaskSnapshotUnit | undefined,
     nextState: string
@@ -1325,6 +1323,13 @@ export async function loadTaskCurrentState(
   return { task, snapshot };
 }
 
+export function resolveKFactoryTaskMachineState(
+  taskState: string,
+  workflow: KFactoryWorkflowDefinition
+): string {
+  return workflow.taskMachine.states.includes(taskState) ? taskState : workflow.taskMachine.initial;
+}
+
 export async function resolveConfigurationPinWorkflow(
   db: Pick<KFactoryDatabase, 'select'>,
   ownerId: string,
@@ -1586,7 +1591,7 @@ export async function getKFactoryTask(
       createdAt: row.createdAt.toISOString(),
     })),
     taskMachineVersion: workflow.taskMachine.version,
-    state: current.snapshot.taskState,
+    state: resolveKFactoryTaskMachineState(current.snapshot.taskState, workflow),
     prompt: detailed.prompt,
     milestones: detailed.milestones,
     units: detailed.units,
@@ -1620,7 +1625,7 @@ export async function readKFactoryTaskRevision(
     configurationRevisionId: snapshot.configurationRevisionId,
     machineVersion: snapshot.machineVersion,
     taskMachineVersion: workflow.taskMachine.version,
-    state: snapshot.taskState,
+    state: resolveKFactoryTaskMachineState(snapshot.taskState, workflow),
     createdAt: snapshot.createdAt.toISOString(),
     prompt: detailed.prompt,
     milestones: detailed.milestones,

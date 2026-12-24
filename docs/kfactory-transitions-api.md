@@ -321,6 +321,10 @@ Migration `0010_workflow_transitions_factory_api.sql` is additive: it adds
 `task_revisions.task_state` with a workflow-initial backfill and default `open`,
 `task_revision_units.version` default `1`, optional transition/assertion fields on `journal`, and
 the append-only `manual_assertions` table (existing rows are untouched). Old releases ignore the
-new columns and table. Rolling back the migration after new writes discards planning assertions and
-transition-specific journal fields, so retain the migration and table on rollback; if a full schema
-rollback is required, downgrade only after confirming no active task relies on advanced states.
+new columns and table, but an older release writing a task revision for a custom workflow omits
+`task_state` and triggers the `'open'` default; task and transition reads resolve any task state not
+declared by the pinned task machine to that machine's initial state, so such rows remain readable
+and the next advanced or edited revision stores the resolved state. Rolling back the migration after
+new writes discards planning assertions and transition-specific journal fields, so retain the
+migration and table on rollback; if a full schema rollback is required, downgrade only after
+confirming no active task relies on advanced states.

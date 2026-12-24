@@ -12,6 +12,8 @@ import {
   KFactoryTaskTransitionStaleError,
   KFACTORY_WORK_ITEM_STATE_CONDITION,
   loadTaskCurrentState,
+  resolveConfigurationPinWorkflow,
+  resolveKFactoryTaskMachineState,
   type KFactoryTaskSnapshot,
   type KFactoryTaskWaitingReason,
 } from './tasks';
@@ -33,7 +35,7 @@ import {
   type KFactoryWorkflowMachine,
 } from './workflows';
 
-type KFactoryQuery = Pick<KFactoryDatabase, 'select'>;
+type KFactoryQuery = Pick<KFactoryDatabase, 'select' | 'selectDistinctOn'>;
 
 export const MAX_KFACTORY_TRANSITION_REQUEST_BYTES = 64 * 1024;
 
@@ -369,8 +371,9 @@ class TransitionCommandError extends Error {
   }
 }
 
-function normalizeAssertionRequest(input: KFactoryAssertionInput) {
+function normalizeAssertionRequest(taskId: string, input: KFactoryAssertionInput) {
   return {
+    taskId,
     target: input.target,
     conditionId: input.conditionId,
     asserted: input.asserted,
@@ -380,8 +383,9 @@ function normalizeAssertionRequest(input: KFactoryAssertionInput) {
   };
 }
 
-function normalizeTransitionRequest(input: KFactoryTransitionInput) {
+function normalizeTransitionRequest(taskId: string, input: KFactoryTransitionInput) {
   return {
+    taskId,
     target: input.target,
     ...(input.transitionId !== undefined ? { transitionId: input.transitionId } : {}),
     expectedVersion: input.expectedVersion,
@@ -462,6 +466,7 @@ async function evaluateTargetRead(
     snapshot: KFactoryTaskSnapshot;
     target: KFactoryConditionTarget;
     taskVersion: number;
+    latestAssertions?: Array<typeof manualAssertions.$inferSelect>;
   }
 ): Promise<KFactoryTargetRead> {
   const target = input.target;
@@ -475,7 +480,10 @@ async function evaluateTargetRead(
   }
   const machine: KFactoryWorkflowMachine =
     unit === null ? input.workflow.taskMachine : input.workflow.unitMachine;
-  const currentState = unit === null ? input.snapshot.taskState : unit.state;
+  const currentState =
+    unit === null
+      ? resolveKFactoryTaskMachineState(input.snapshot.taskState, input.workflow)
+      : unit.state;
   if (!machine.states.includes(currentState)) {
     throw new Error('KFactory instance state is unavailable in its pinned machine');
   }
@@ -502,27 +510,33 @@ async function evaluateTargetRead(
 
   const pendingEdges: KFactoryPendingEdge[] = [];
   const evidenceById = new Map<string, KFactoryTransitionConditionEvaluation>();
+  const evaluationByConditionId = new Map<string, Promise<KFactoryTransitionConditionEvaluation>>();
   for (const transition of outgoing) {
     const evaluations: KFactoryTransitionConditionEvaluation[] = [];
     for (const conditionId of transition.conditions) {
-      const condition = conditionsById.get(conditionId);
-      const evaluation = condition
-        ? await evaluateTransitionCondition(db, {
-            ownerId: input.ownerId,
-            taskId: input.taskId,
-            snapshot: input.snapshot,
-            target,
-            condition,
-          })
-        : {
-            conditionId,
-            implementation: 'unavailable' as const,
-            bindings: {},
-            satisfied: false,
-            status: 'unavailable' as const,
-            reason: 'condition_definition_unavailable',
-            evidence: {},
-          };
+      let evaluationPromise = evaluationByConditionId.get(conditionId);
+      if (!evaluationPromise) {
+        const condition = conditionsById.get(conditionId);
+        evaluationPromise = condition
+          ? evaluateTransitionCondition(db, {
+              ownerId: input.ownerId,
+              taskId: input.taskId,
+              snapshot: input.snapshot,
+              target,
+              condition,
+            })
+          : Promise.resolve({
+              conditionId,
+              implementation: 'unavailable' as const,
+              bindings: {},
+              satisfied: false,
+              status: 'unavailable' as const,
+              reason: 'condition_definition_unavailable',
+              evidence: {},
+            });
+        evaluationByConditionId.set(conditionId, evaluationPromise);
+      }
+      const evaluation = await evaluationPromise;
       evaluations.push(evaluation);
       if (!evidenceById.has(conditionId)) evidenceById.set(conditionId, evaluation);
     }
@@ -552,10 +566,12 @@ async function evaluateTargetRead(
     });
   }
 
-  const latestAssertions = await readLatestManualAssertions(db, {
-    ownerId: input.ownerId,
-    taskId: input.taskId,
-  });
+  const latestAssertions =
+    input.latestAssertions ??
+    (await readLatestManualAssertions(db, {
+      ownerId: input.ownerId,
+      taskId: input.taskId,
+    }));
   const assertions = latestAssertions
     .filter(row =>
       targetUnitId === null
@@ -600,9 +616,17 @@ export async function getKFactoryTaskTransitions(
 ): Promise<KFactoryTaskTransitionsRead | null> {
   const current = await loadTaskCurrentState(db, input.ownerId, input.taskId);
   if (!current) return null;
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return null;
-  const workflow = context.workflow;
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    input.ownerId,
+    current.snapshot.configurationId,
+    current.snapshot.configurationRevisionId
+  );
+  if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
+  const latestAssertions = await readLatestManualAssertions(db, {
+    ownerId: input.ownerId,
+    taskId: input.taskId,
+  });
   const task = await evaluateTargetRead(db, {
     ownerId: input.ownerId,
     taskId: input.taskId,
@@ -610,6 +634,7 @@ export async function getKFactoryTaskTransitions(
     snapshot: current.snapshot,
     target: { kind: 'task' },
     taskVersion: current.task.version,
+    latestAssertions,
   });
   const units: KFactoryTargetRead[] = [];
   for (const unit of current.snapshot.units) {
@@ -621,6 +646,7 @@ export async function getKFactoryTaskTransitions(
         snapshot: current.snapshot,
         target: { kind: 'unit', unitId: unit.id },
         taskVersion: current.task.version,
+        latestAssertions,
       })
     );
   }
@@ -654,22 +680,23 @@ export async function assertKFactoryCondition(
     input: KFactoryAssertionInput;
   }
 ): Promise<KFactoryAssertionResult> {
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.input.target.kind === 'unit' && !context.unitIds.has(input.input.target.unitId)) {
-    return { status: 'not_found' };
-  }
   const idempotency = {
     db,
     ownerId: input.ownerId,
     scope: 'transitions.assert',
     key: input.idempotencyKey,
-    request: normalizeAssertionRequest(input.input),
+    request: normalizeAssertionRequest(input.taskId, input.input),
     storedResponseSchema: assertionResponseSchema,
   };
   const preflight = await checkKFactoryIdempotentWrite(idempotency);
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
+
+  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
+  if (!context) return { status: 'not_found' };
+  if (input.input.target.kind === 'unit' && !context.unitIds.has(input.input.target.unitId)) {
+    return { status: 'not_found' };
+  }
 
   try {
     return await runKFactoryIdempotentWrite({
@@ -854,22 +881,23 @@ export async function advanceKFactoryTransition(
     input: KFactoryTransitionInput;
   }
 ): Promise<KFactoryTransitionResult> {
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
-  if (input.input.target.kind === 'unit' && !context.unitIds.has(input.input.target.unitId)) {
-    return { status: 'not_found' };
-  }
   const idempotency = {
     db,
     ownerId: input.ownerId,
     scope: 'transitions.advance',
     key: input.idempotencyKey,
-    request: normalizeTransitionRequest(input.input),
+    request: normalizeTransitionRequest(input.taskId, input.input),
     storedResponseSchema: transitionResponseSchema,
   };
   const preflight = await checkKFactoryIdempotentWrite(idempotency);
   if (preflight.status === 'replayed') return preflight;
   if (preflight.status === 'conflict') return preflight;
+
+  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
+  if (!context) return { status: 'not_found' };
+  if (input.input.target.kind === 'unit' && !context.unitIds.has(input.input.target.unitId)) {
+    return { status: 'not_found' };
+  }
 
   try {
     return await runKFactoryIdempotentWrite({
@@ -947,7 +975,10 @@ export async function advanceKFactoryTransition(
           target.kind === 'unit' && unit
             ? { unitId: unit.id, state: firedEdge.to, version: unit.version + 1 }
             : undefined;
-        const nextTaskState = target.kind === 'task' ? firedEdge.to : current.snapshot.taskState;
+        const nextTaskState =
+          target.kind === 'task'
+            ? firedEdge.to
+            : resolveKFactoryTaskMachineState(current.snapshot.taskState, locked.workflow);
         let revision: { revisionId: string; version: number };
         try {
           revision = await appendKFactoryTaskTransitionRevision(tx, {

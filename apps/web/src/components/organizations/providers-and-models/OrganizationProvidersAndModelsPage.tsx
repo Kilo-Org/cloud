@@ -63,6 +63,10 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { AdvancedPoliciesTab } from '@/components/organizations/providers-and-models/AdvancedPoliciesTab';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
 type Props = {
   organizationId: string;
@@ -135,7 +139,14 @@ function EnterpriseModelAccess({
 
   const trpc = useTRPC();
   const { data: gateway } = useQuery(
-    trpc.organizations.settings.getGatewaySettings.queryOptions({ organizationId })
+    trpc.organizations.settings.getGatewaySettings.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
   );
   const gatewaySettings = gateway?.available ? gateway : undefined;
   const {
@@ -143,7 +154,14 @@ function EnterpriseModelAccess({
     isError: isByokRulesError,
     refetch: refetchByokRules,
   } = useQuery(
-    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
+    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
   );
   const hasByokRules = kiloByokOnlyProviderRules !== undefined;
   const isKiloByokOnlyOffering = useMemo(

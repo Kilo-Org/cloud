@@ -13,6 +13,8 @@ import {
 import { useNewSessionCreator } from './use-new-session-creator';
 import { clearDraft, flushDraft, loadDraft } from '@/lib/persist/drafts';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
@@ -286,6 +288,7 @@ async function flushMicrotasks(): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'sess-1' });
   invalidateAgentSessionQueries.mockResolvedValue(undefined);
   hapticsMock.calls = 0;
@@ -1058,6 +1061,94 @@ describe('useNewSessionCreator in-flight draft edit', () => {
       expect.objectContaining({ prompt: 'first draft' })
     );
     expect(routerReplace).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useNewSessionCreator auth fencing', () => {
+  it('abandons the create when the auth epoch changes during the attachment upload', async () => {
+    const setIsCreating = vi.fn(() => undefined);
+    const gatedAttachments: CreatorInput['attachments'] = {
+      ...FAKE_ATTACHMENTS,
+      uploadPending: vi.fn(async () => {
+        bumpAuthEpoch();
+        return { ok: true as const, wire: undefined, submission: undefined };
+      }),
+    };
+    const resultRef = mountCreator(
+      createInput({ organizationId: 'org-1', setIsCreating, attachments: gatedAttachments })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('stays silent and resets creating when sign-out starts and the upload rejects', async () => {
+    const setIsCreating = vi.fn(() => undefined);
+    const gatedAttachments: CreatorInput['attachments'] = {
+      ...FAKE_ATTACHMENTS,
+      uploadPending: vi.fn(async () => {
+        setSignOutActive(true);
+        throw new Error('upload_failed');
+      }),
+    };
+    const resultRef = mountCreator(
+      createInput({ organizationId: 'org-1', setIsCreating, attachments: gatedAttachments })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await expect(createSessionFromDraft()).resolves.toBeUndefined();
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('abandons the unsent create when the auth epoch changes during the outbox load', async () => {
+    outboxMock.whenLoaded.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return true;
+    });
+    const setIsCreating = vi.fn(() => undefined);
+    const resultRef = mountCreator(createInput({ organizationId: 'org-1', setIsCreating }));
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('stays silent when sign-out starts as the create settles, never navigating or clearing the draft', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      return sessionResult();
+    });
+    const onCreated = vi.fn(() => undefined);
+    const resultRef = mountCreator(createInput({ organizationId: 'org-1', onCreated }));
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'Hello agent';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 });
 

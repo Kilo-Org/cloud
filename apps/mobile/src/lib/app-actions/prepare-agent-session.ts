@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the shared prepare core keeps the retry fingerprint, safe-retry persistence, request dispatch, and caller transition accounting together. */
 // The React-free core of the two in-app create controls: the new-session form
 // (`useNewSessionCreator`) and the Continue clone (`useContinueCloudCreate`).
 //
@@ -25,6 +26,8 @@ import {
 } from '@/components/agents/prepare-session-repository';
 import { i18n } from '@/i18n';
 import { type AgentAttachmentWire } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
 import { trpcClient } from '@/lib/trpc';
 
@@ -121,6 +124,13 @@ export type PrepareAgentSessionDeps = {
    * change the plan, which is true for a reader the step would refuse.
    */
   canManageBilling?: boolean;
+  /**
+   * The auth epoch the caller captured before it started resolving this
+   * intent. Omitted, the prepare captures the current epoch itself. A changed
+   * epoch or an active sign-out aborts the intent silently while preserving
+   * the operation key and safe-retry row a retry needs to dedupe.
+   */
+  authEpoch?: number;
 };
 
 /**
@@ -129,9 +139,13 @@ export type PrepareAgentSessionDeps = {
  * toasts its own "could not read pending sessions" and never offers the
  * server's message, while the action path reports a retryable start failure.
  * `aborted` is not a failure at all: the caller's `shouldAbort` predicate
- * cancelled the intent before any request was sent, so there is no rejection
- * to report and `message` is empty — the caller stays silent and keeps the
- * draft. Only a caller that supplied `shouldAbort` can receive it.
+ * cancelled the intent, or the auth epoch changed / sign-out became active
+ * for the intent's account. Any caller can receive it, with or without
+ * supplying `shouldAbort`, and it can arrive after `prepareSession` was
+ * dispatched or even accepted a session; the operation key and safe-retry
+ * row are left intact so a later retry dedupes against the same session.
+ * There is no rejection to report and `message` is empty — the caller stays
+ * silent and keeps the draft.
  *
  * `trialRefusal` says the organization subscription gate refused the create,
  * so a caller whose toast can carry the plan step offers it to the role that
@@ -165,12 +179,39 @@ export async function prepareAgentSession(
   input: PrepareAgentSessionInput,
   deps: PrepareAgentSessionDeps
 ): Promise<PrepareAgentSessionOutcome> {
+  const authEpoch = deps.authEpoch ?? currentAuthEpoch();
+  const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
+  const aborted = (): PrepareAgentSessionOutcome => ({
+    ok: false,
+    reason: 'aborted',
+    retryable: false,
+    message: '',
+    trialRefusal: false,
+  });
+
+  if (isStale()) {
+    return aborted();
+  }
   const fingerprint = intentFingerprint(input);
   // Gate on the outbox load first: a prepare that races the launch load would
   // read empty rows and mint a duplicate. A failed read reads as no stored
   // rows, so refuse instead of minting a fresh key over a row whose POST the
   // server may already have accepted.
-  if (!(await deps.whenLoaded())) {
+  let loaded = false;
+  try {
+    loaded = await deps.whenLoaded();
+  } catch (error) {
+    // A load rejected after the account changed is stale work, not a failure
+    // the old account should surface. Same-account rejections still propagate.
+    if (isStale()) {
+      return aborted();
+    }
+    throw error;
+  }
+  if (isStale()) {
+    return aborted();
+  }
+  if (!loaded) {
     return {
       ok: false,
       reason: 'outbox-unreadable',
@@ -206,9 +247,18 @@ export async function prepareAgentSession(
     // consumed legacy row migrates to the scoped fingerprint only after the
     // scoped row exists: a crash between the two writes would otherwise lose
     // the key and mint a duplicate session on relaunch.
+    if (isStale()) {
+      return aborted();
+    }
     await deps.writeSafeRetry({ operationKey, fingerprint, input: body });
+    if (isStale()) {
+      return aborted();
+    }
     if (legacyRowToDrop !== null) {
       await deps.removeOutboxRow(legacyRowToDrop);
+      if (isStale()) {
+        return aborted();
+      }
     }
 
     // The in-app form's composer keeps taking edits while a create is in
@@ -222,13 +272,12 @@ export async function prepareAgentSession(
     // still holds a row from an earlier same-intent attempt must keep its
     // dedupe key.
     if (deps.shouldAbort?.() === true) {
-      return {
-        ok: false,
-        reason: 'aborted',
-        retryable: false,
-        message: '',
-        trialRefusal: false,
-      };
+      return aborted();
+    }
+    // The intent belongs to the account that started it: once the epoch moves
+    // or sign-out becomes active, never send its body under the new account.
+    if (isStale()) {
+      return aborted();
     }
 
     const result = input.organizationId
@@ -237,30 +286,42 @@ export async function prepareAgentSession(
           organizationId: input.organizationId,
         })
       : await trpcClient.cloudAgentNext.prepareSession.mutate(body);
+    if (isStale()) {
+      return aborted();
+    }
 
     // The session exists from here on, so no post-success work may report the
-    // create as failed. Rotate before the cleanup so a cleanup failure cannot
-    // keep the successful key for a retry; the local outbox delete is
-    // best-effort like the invalidation below. A row left behind is harmless:
-    // a relaunch reuses its stored operation key, and the server dedupes that
-    // key to this same session.
+    // create as failed. Refresh the caller's caches first, while the intent's
+    // key and safe-retry row are still intact: if the account changes during
+    // the refresh, aborting here leaves the dedupe state for the next attempt.
+    // A post-success invalidation failure is cosmetic and must not report the
+    // create as failed or invite a duplicate retry.
+    try {
+      await deps.invalidate?.();
+    } catch {
+      // Cosmetic; the caller still signals success.
+    }
+    if (isStale()) {
+      return aborted();
+    }
+
+    // Rotate before the cleanup so a cleanup failure cannot keep the successful
+    // key for a retry; the local outbox delete is best-effort. A row left
+    // behind is harmless: a relaunch reuses its stored operation key, and the
+    // server dedupes that key to this same session. Cleanup runs only after the
+    // last staleness check, so an auth transition during it cannot turn the
+    // succeeded create into an abort whose dedupe state is already erased.
     try {
       deps.rotateKey();
       await deps.removeOutboxRow(fingerprint);
     } catch {
       // Cosmetic; the caller still signals success.
     }
-
-    // The cloud session already exists, so a post-success invalidation failure
-    // is cosmetic and must not report the create as failed or invite a
-    // duplicate retry.
-    try {
-      await deps.invalidate?.();
-    } catch {
-      // Cosmetic; the caller still signals success.
-    }
     return { ok: true, sessionId: result.kiloSessionId };
   } catch (error) {
+    if (isStale()) {
+      return aborted();
+    }
     const retryable = isCloudPrepareRetryableError(error);
     // The refusal's sentence follows the reader the caller resolved; the flag
     // travels with it so the caller's toast can add the plan step the copy

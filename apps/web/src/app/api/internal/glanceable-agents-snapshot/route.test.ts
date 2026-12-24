@@ -281,8 +281,10 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
 
   it.each([
     { reason: 'http_error' as const, status: 500 },
+    { reason: 'http_error' as const, status: null },
     { reason: 'transport_error' as const, status: null },
     { reason: 'timeout' as const, status: null },
+    { reason: 'credential_unavailable' as const, status: null },
     { reason: 'summaries_unavailable' as const, status: null },
   ])(
     'answers 503 and warns once for a retryable hosted summaries failure ($reason)',
@@ -318,6 +320,8 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
     { reason: 'rejected' as const, status: 403 },
     { reason: 'http_error' as const, status: 403 },
     { reason: 'sender_refused' as const, status: null },
+    { reason: 'unconfigured' as const, status: null },
+    { reason: 'invalid_response' as const, status: 200 },
   ])(
     'rethrows a non-retryable hosted summaries failure ($reason) at error level',
     async ({ reason, status }) => {

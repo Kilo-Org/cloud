@@ -4,6 +4,7 @@ import { attachDatabasePool } from '@vercel/functions';
 import { sql } from 'drizzle-orm';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
 import { kfactoryBlobStore } from './blob';
@@ -58,8 +59,7 @@ import type { KFactoryWorkflowDefinition } from './workflows';
 export function kfactoryEnabled() {
   return (
     process.env.FACTORY_ENABLED === 'true' &&
-    (process.env.VERCEL !== '1' ||
-      (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'))
+    (process.env.VERCEL !== '1' || isConfirmedVercelProduction(process.env))
   );
 }
 

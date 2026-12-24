@@ -30,6 +30,7 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { WEB_OAUTH_AND_WORKOS_PROVIDERS } from '@kilocode/web-shared/lib/auth/constants';
 
 jest.mock('@/lib/user/next-auth-options', () => ({ nextAuthHttpHandler: jest.fn() }));
 jest.mock('@/lib/auth/web-sign-in-device', () => ({
@@ -275,6 +276,35 @@ function finish(
     mode
   );
 }
+
+test('legacy browser facts accept every derived Web OAuth provider and reject anthropic', () => {
+  const facts = {
+    account: {
+      google_user_email: 'fixture@example.test',
+      google_user_name: 'Fixture',
+      google_user_image_url: '',
+      hosted_domain: null,
+      provider_account_id: 'provider-account-fixture',
+    },
+    verifiedEmail: true,
+    githubMailboxProof: null,
+    returnPath: '/users/after-sign-in',
+  };
+  for (const provider of WEB_OAUTH_AND_WORKOS_PROVIDERS) {
+    expect(
+      legacyBrowserFactsSchema.safeParse({
+        ...facts,
+        account: { ...facts.account, provider },
+      }).success
+    ).toBe(true);
+  }
+  expect(
+    legacyBrowserFactsSchema.safeParse({
+      ...facts,
+      account: { ...facts.account, provider: 'anthropic' },
+    }).success
+  ).toBe(false);
+});
 
 test('a stored signup OAuth attempt is unavailable without a session', async () => {
   const state = 'retired-signup-state';

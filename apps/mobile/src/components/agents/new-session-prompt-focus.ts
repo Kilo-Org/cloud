@@ -27,11 +27,12 @@ import { type NewSessionPrefill, resolvePrefillRepoSelection } from './new-sessi
  * form; tapping the input still focuses it, so prompt-first typing costs one tap
  * exactly where the session needed a decision first.
  *
- * A share payload vetoes focus on every entry: the payload prefills the input
- * and raising the keyboard on arrival would hide the attachment strip and Start.
+ * A share prefill vetoes focus on every entry: the shared content fills the
+ * input and raising the keyboard on arrival would hide the attachment strip
+ * and Start.
  */
 export type NewSessionPromptFocusInput = {
-  /** The entry carries a share payload, which prefills the composer itself. */
+  /** The entry arrived from a share, which prefills the composer itself. */
   sharePrefilled: boolean;
   /** A repository is already selected on this mount. */
   hasSelectedRepository: boolean;
@@ -54,4 +55,24 @@ export function shouldAutoFocusNewSessionPrompt(input: NewSessionPromptFocusInpu
     input.reposSettled &&
     resolvePrefillRepoSelection([...input.repositories], input.prefill) !== null
   );
+}
+
+/**
+ * Hold the arrival focus decision once the repository inputs the screen mounted
+ * with have settled. Returns the decision to keep, or null while the screen is
+ * still waiting for a late arrival grant from those inputs.
+ *
+ * Latching the decision is what keeps a later user-driven configuration change
+ * — picking a repository in the picker — from turning a declined arrival
+ * decision into a focus request while the picker closes.
+ */
+export function latchNewSessionArrivalFocus(input: {
+  latched: boolean | null;
+  settled: boolean;
+  shouldFocus: boolean;
+}): boolean | null {
+  if (input.latched !== null || !input.settled) {
+    return input.latched;
+  }
+  return input.shouldFocus;
 }

@@ -80,7 +80,8 @@ describe('GET /pages-auth', () => {
       expect(actionUrl.pathname).toBe('/api/auth/kilo/callback');
       expect(actionUrl.search).toBe('');
       expect(state).toBe(STATE);
-      expect(html).toContain('<button type="submit">Continue</button>');
+      expect(html).toContain('<noscript><button type="submit">Continue</button></noscript>');
+      expect(html).toContain('<svg class="mark"');
 
       const expectedHash = createHash('sha256').update(script).digest('base64');
       const csp = response.headers.get('content-security-policy') ?? '';

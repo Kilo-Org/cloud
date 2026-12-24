@@ -32,6 +32,7 @@ exports[`privileged inventory covers discovered route handlers the privileged ro
   "/admin/api/backfills/blocked-at write -> rest.admin.backfills",
   "/admin/api/backfills/blocked-user-pepper read -> rest.admin.backfills",
   "/admin/api/backfills/blocked-user-pepper write -> rest.admin.backfills",
+  "/admin/api/backfills/counts read -> rest.admin.backfills",
   "/admin/api/backfills/email-domain read -> rest.admin.backfills",
   "/admin/api/backfills/email-domain write -> rest.admin.backfills",
   "/admin/api/backfills/normalized-email read -> rest.admin.backfills",

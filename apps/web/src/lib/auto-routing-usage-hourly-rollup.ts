@@ -2,6 +2,14 @@ import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
 import {
+  AUTO_ROUTING_BIGINT_MEASURES,
+  AUTO_ROUTING_COUNT_MEASURES,
+  AUTO_ROUTING_ROLLUP_DIMENSIONS,
+  USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+  USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+  USAGE_ROLLUP_SHARED_DIMENSIONS,
+} from '@kilocode/db';
+import {
   auto_model,
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
@@ -48,43 +56,15 @@ const UTC_HOUR_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:00:00(?:\.000)?(?:Z|\+00:00)$
 const INSERT_BATCH_SIZE = 1_000;
 const STATEMENT_TIMEOUT_MS = 60_000;
 
-const ROUTING_DIMENSIONS = [
-  'user_numeric_id',
-  'organization_numeric_id',
-  'model',
-  'requested_model',
-  'auto_model_id',
-  'provider',
-  'inference_provider',
-  'feature_id',
-  'mode_id',
-  'project',
-  'task_type',
-  'subtask_type',
-] as const;
+const ROUTING_DIMENSIONS = AUTO_ROUTING_ROLLUP_DIMENSIONS;
 
-const COUNT_MEASURES = [
-  'request_count',
-  'error_count',
-  'cancelled_count',
-  'latency_count',
-  'generation_time_count',
-] as const;
+const COUNT_MEASURES = USAGE_ROLLUP_SHARED_COUNT_MEASURES;
 
-const BIGINT_MEASURES = [
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'latency_ms_sum',
-  'generation_time_ms_sum',
-] as const;
+const BIGINT_MEASURES = USAGE_ROLLUP_SHARED_BIGINT_MEASURES;
 
 // Routing-only measures. General usage has no counterpart, so the parity check skips them.
-const ROUTING_COUNT_MEASURES = [...COUNT_MEASURES, 'auto_answer_count'] as const;
-const ROUTING_BIGINT_MEASURES = [...BIGINT_MEASURES, 'auto_answer_cost_microdollars'] as const;
+const ROUTING_COUNT_MEASURES = AUTO_ROUTING_COUNT_MEASURES;
+const ROUTING_BIGINT_MEASURES = AUTO_ROUTING_BIGINT_MEASURES;
 type BigintMeasure = (typeof ROUTING_BIGINT_MEASURES)[number];
 
 /**
@@ -239,18 +219,7 @@ type Transaction = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
 
 // The shared reporting grain covers every grouped reader's scope and filter.
 // Compare sums at this grain, ignoring routing-only dimensions and free/BYOK.
-const GENERAL_DIMENSIONS = [
-  'user_numeric_id',
-  'organization_numeric_id',
-  'model_id',
-  'requested_model_id',
-  'auto_model_id',
-  'provider_id',
-  'inference_provider_id',
-  'feature_id',
-  'mode_id',
-  'project_id',
-] as const;
+const GENERAL_DIMENSIONS = USAGE_ROLLUP_SHARED_DIMENSIONS;
 
 function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
   const dimensions = sql.join(

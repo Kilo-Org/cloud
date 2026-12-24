@@ -9,7 +9,10 @@ import {
   parseInternalServiceUrl,
 } from '@kilocode/web-shared/lib/internal-service-url';
 import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
-import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
+import {
+  isConfirmedVercelProduction,
+  stsIssuerOfDeployment,
+} from '@kilocode/web-shared/lib/sts-deployment';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const scope = STS_WEB_BOT_LINK_VALIDATE;
@@ -25,7 +28,7 @@ export type GatewayBotLink = BotRuntimeLink;
  * deployed environment (local development and tests).
  */
 function validatorBase(): string | null {
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+  if (isConfirmedVercelProduction(process.env)) {
     return 'https://app.kilo.ai';
   }
   // Any other Vercel deployment (a preview, or a development deployment) has no pinned Web

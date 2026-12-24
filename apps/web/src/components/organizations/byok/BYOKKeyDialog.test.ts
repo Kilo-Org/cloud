@@ -21,6 +21,9 @@ let mockKeys: object[] = [];
 let mockCatalogModels: () => Promise<Record<string, unknown[]>>;
 let mockProviderModels: () => Promise<Record<string, unknown[]>>;
 let mockModelDetailQueries: boolean[] = [];
+let mockRoutingPreviewRenders = 0;
+let mockListedKeyRowRenders = 0;
+let mockModelsTableRenders = 0;
 const mockCreate = jest.fn(async (_input: object) => ({}));
 const mockTestUnsaved = jest.fn(async (_input: object): Promise<object> => ({}));
 const mockTestStored = jest.fn(async (_input: object): Promise<object> => ({}));
@@ -117,7 +120,25 @@ jest.mock('@/components/shared/ModelCombobox', () => {
     },
   };
 });
-jest.mock('./BYOKRoutingPreview', () => ({ BYOKRoutingPreview: () => null }));
+jest.mock('./BYOKRoutingPreview', () => ({
+  BYOKRoutingPreview: () => {
+    mockRoutingPreviewRenders += 1;
+    return null;
+  },
+}));
+jest.mock('./ByokModels', () => {
+  const { createElement: h, memo } = jest.requireActual<typeof React>('react');
+  return {
+    ByokModelsTable: memo(function MockByokModelsTable({ models }: { models: { id: string }[] }) {
+      mockModelsTableRenders += 1;
+      return h('div', null, models.map(model => model.id).join(' '));
+    }),
+    KeyModelsDialog: () => {
+      mockListedKeyRowRenders += 1;
+      return null;
+    },
+  };
+});
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('@/components/shared/usePreferredModels', () => ({ usePreferredModels: () => [] }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -168,6 +189,9 @@ describe('BYOK key dialog', () => {
     mockCatalogModels = async () => CATALOG_MODELS;
     mockProviderModels = async () => PROVIDER_MODELS;
     mockModelDetailQueries = [];
+    mockRoutingPreviewRenders = 0;
+    mockListedKeyRowRenders = 0;
+    mockModelsTableRenders = 0;
     mockCreate.mockClear();
     mockTestUnsaved.mockReset().mockResolvedValue(TEST_OK);
     mockTestStored.mockReset().mockResolvedValue(TEST_OK);
@@ -258,6 +282,42 @@ describe('BYOK key dialog', () => {
     await selectProvider('openrouter');
     expect(mockInput).toMatchObject({ value: '', type: 'password' });
     expect(button('Test key')?.disabled).toBe(true);
+  });
+
+  it('does not rerender the manager, listed rows, routing preview, or model table on credential keystrokes', async () => {
+    mockKeys = [
+      {
+        id: 'key-1',
+        provider_id: 'openai',
+        provider_name: 'OpenAI API key',
+        management_source: 'user',
+        is_enabled: true,
+        serve_catalog_models: false,
+        supports_catalog_mode: false,
+        can_change_catalog_mode: false,
+        created_at: '2026-01-01T00:00:00.000Z',
+        private_provider: null,
+      },
+    ];
+    await openDialog();
+    await selectProvider('opencode-go');
+    expect(mockRoutingPreviewRenders).toBeGreaterThan(0);
+    expect(mockListedKeyRowRenders).toBeGreaterThan(0);
+    expect(mockModelsTableRenders).toBeGreaterThan(0);
+    const renders = {
+      routingPreview: mockRoutingPreviewRenders,
+      listedKeyRows: mockListedKeyRowRenders,
+      modelsTable: mockModelsTableRenders,
+    };
+    await enterKey('s');
+    await enterKey('se');
+    await enterKey('secret');
+    expect(mockInput.value).toBe('secret');
+    expect({
+      routingPreview: mockRoutingPreviewRenders,
+      listedKeyRows: mockListedKeyRowRenders,
+      modelsTable: mockModelsTableRenders,
+    }).toEqual(renders);
   });
 
   it('drops the test result of a key that was replaced', async () => {

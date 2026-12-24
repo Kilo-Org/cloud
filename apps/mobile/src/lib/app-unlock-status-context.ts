@@ -13,7 +13,12 @@ export type AppLockStatus = 'preference-loading' | 'locked' | 'unlocked';
  */
 export const AppUnlockStatusContext = createContext<AppLockStatus>('unlocked');
 
+/** The provider's raw App Lock status, including while its preference loads. */
+export function useAppLockStatus(): AppLockStatus {
+  return useContext(AppUnlockStatusContext);
+}
+
 /** Whether the app is unlocked (and not still reading its preference). */
 export function useAppUnlocked(): boolean {
-  return useContext(AppUnlockStatusContext) === 'unlocked';
+  return useAppLockStatus() === 'unlocked';
 }

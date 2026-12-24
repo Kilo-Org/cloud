@@ -2,6 +2,7 @@ import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/app-shared/auth';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  UTS_OAUTH_PROVIDERS,
   UTS_SIGNUP_STEP_UP_PROVIDERS,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
@@ -20,6 +21,20 @@ export function utsProviderIdForWebProvider<T extends AuthProviderId>(
 export function utsProviderIdForWebProvider(provider: string) {
   return provider === 'claude' ? 'anthropic' : provider;
 }
+
+export type WebOAuthProvider = Exclude<UtsOAuthProvider, 'anthropic'> | 'claude';
+export type WebOAuthAndWorkosProvider = WebOAuthProvider | 'workos';
+
+/** Web's accepted OAuth provider IDs, derived from the canonical UTS contract. */
+export const WEB_OAUTH_PROVIDERS = UTS_OAUTH_PROVIDERS.map(provider =>
+  webProviderIdForUtsProvider(provider)
+) as [WebOAuthProvider, ...WebOAuthProvider[]];
+
+/** Web's OAuth provider IDs plus WorkOS enterprise SSO. */
+export const WEB_OAUTH_AND_WORKOS_PROVIDERS = [...WEB_OAUTH_PROVIDERS, 'workos'] as [
+  WebOAuthAndWorkosProvider,
+  ...WebOAuthAndWorkosProvider[],
+];
 
 /** Whether a lowercased address domain is the Gmail domain SSO policy always exempts. */
 export function isGmailDomain(domain: string | null | undefined): boolean {

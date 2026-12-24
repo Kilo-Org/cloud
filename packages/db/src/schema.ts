@@ -3331,8 +3331,7 @@ export const microdollar_usage_v2_backfill = pgTable(
   ]
 );
 
-const hourlyUsageColumns = () => ({
-  hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+const sharedUsageRollupColumns = () => ({
   input_tokens: bigint({ mode: 'number' }).notNull(),
   output_tokens: bigint({ mode: 'number' }).notNull(),
   cache_write_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3361,6 +3360,16 @@ const hourlyUsageColumns = () => ({
   generation_time_count: integer().notNull(),
 });
 
+const generalUsageRollupFlagColumns = () => ({
+  is_user_byok: boolean().notNull(),
+  is_free: boolean().notNull(),
+});
+
+const hourlyUsageColumns = () => ({
+  hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  ...sharedUsageRollupColumns(),
+});
+
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -3380,8 +3389,7 @@ export const usage_hourly = pgTable(
   'usage_hourly',
   {
     ...hourlyUsageColumns(),
-    is_user_byok: boolean().notNull(),
-    is_free: boolean().notNull(),
+    ...generalUsageRollupFlagColumns(),
   },
   table => [
     // Each hour's rows are inserted together, so a BRIN index on `hour` stays tight and tiny.
@@ -3563,33 +3571,8 @@ export const usage_daily = pgTable(
   'usage_daily',
   {
     day: date({ mode: 'string' }).notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
-    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
-    // NULL as in `usage_hourly`: usage without an account.
-    user_numeric_id: integer(),
-    // NULL is personal usage.
-    organization_numeric_id: integer(),
-    model_id: integer(),
-    requested_model_id: integer(),
-    auto_model_id: integer(),
-    provider_id: integer(),
-    inference_provider_id: integer(),
-    feature_id: integer(),
-    mode_id: integer(),
-    project_id: integer(),
-    request_count: integer().notNull(),
-    error_count: integer().notNull(),
-    cancelled_count: integer().notNull(),
-    latency_count: integer().notNull(),
-    generation_time_count: integer().notNull(),
-    is_user_byok: boolean().notNull(),
-    is_free: boolean().notNull(),
+    ...sharedUsageRollupColumns(),
+    ...generalUsageRollupFlagColumns(),
   },
   table => [
     // Each day's rows are inserted together, so a BRIN index on `day` stays tight and tiny.

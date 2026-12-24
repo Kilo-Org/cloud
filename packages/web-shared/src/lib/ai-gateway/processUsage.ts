@@ -42,6 +42,7 @@ import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-executio
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
 import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { z } from 'zod';
 import type { EventSourceMessage } from 'eventsource-parser';
 import type {
@@ -487,9 +488,7 @@ async function enqueueUsageWithinLifetime(
 type UsageAccountingTransport = 'queue' | 'direct';
 
 function usageAccountingTransport(): UsageAccountingTransport {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return production ? 'queue' : 'direct';
+  return isConfirmedVercelProduction(process.env) ? 'queue' : 'direct';
 }
 
 export async function logMicrodollarUsage(

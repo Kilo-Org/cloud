@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { applyThinkingToggleAndReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { generateProviderSpecificSessionHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
@@ -2559,6 +2560,76 @@ describe('remainingOnlyProviders', () => {
     ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
   ] as const)('with %s', (_name, only, ignored, expected) => {
     expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
+});
+
+describe('applyProviderSpecificLogic tracking session ids', () => {
+  const userId = 'user-1';
+  const model = 'vendor/model';
+
+  async function applyWithTrackingIds(
+    sessionId: string | null,
+    taskId: string | null
+  ): Promise<Extract<GatewayRequest, { kind: 'chat_completions' }>> {
+    const request = makeRequest(model);
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId,
+      organizationId: null,
+      sessionId,
+      taskId,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request;
+  }
+
+  it('uses sessionId ahead of taskId for prompt_cache_key', async () => {
+    const request = await applyWithTrackingIds('session-1', 'task-1');
+
+    expect(request.body.prompt_cache_key).toBe(
+      generateProviderSpecificSessionHash(userId, 'session-1', makeProvider(null))
+    );
+  });
+
+  it('falls back to taskId when sessionId is absent', async () => {
+    const request = await applyWithTrackingIds(null, 'task-1');
+
+    expect(request.body.prompt_cache_key).toBe(
+      generateProviderSpecificSessionHash(userId, 'task-1', makeProvider(null))
+    );
+  });
+
+  it('sets the Vercel messages session_id from sessionId ahead of taskId', async () => {
+    const request: Extract<GatewayRequest, { kind: 'messages' }> = {
+      kind: 'messages',
+      body: { model, messages: [{ role: 'user', content: 'hello' }], max_tokens: 100 },
+    };
+    const provider = createUserVercelAiGatewayProvider('user-key');
+
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId,
+      organizationId: null,
+      sessionId: 'session-1',
+      taskId: 'task-1',
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    expect(request.body.session_id).toBe(
+      generateProviderSpecificSessionHash(userId, 'session-1', provider)
+    );
   });
 });
 

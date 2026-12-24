@@ -512,6 +512,25 @@ describe('gatewayUsageContextBase', () => {
     });
   });
 
+  it.each<[string, Record<string, string>, string]>([
+    [
+      'x-kilo-session over x-session-id',
+      { 'x-kilo-session': 'kilo-session-1', 'x-session-id': 'session-1' },
+      'kilo-session-1',
+    ],
+    ['x-session-id without a Kilo session header', { 'x-session-id': 'session-1' }, 'session-1'],
+  ])('records session_id from %s', (_, headerValues, expected) => {
+    const anonymous = createAnonymousContext('192.0.2.1');
+
+    const { context } = gatewayUsageContextBase(
+      request(headerValues),
+      { kind: 'anonymous', user: anonymous },
+      { requestStartedAt: 0 }
+    );
+
+    expect(context.session_id).toBe(expected);
+  });
+
   it.each<{ headers: Record<string, string>; clientAttributed: boolean }>([
     { headers: {}, clientAttributed: false },
     { headers: { 'x-kilocode-feature': 'not-a-feature' }, clientAttributed: false },

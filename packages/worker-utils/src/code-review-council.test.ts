@@ -21,6 +21,7 @@ import {
   parseCouncilResultManifest,
   presetToSpecialist,
   reconcileCouncilVotes,
+  resolveCouncilSpecialistSelection,
   summarizeCouncilManifest,
   upsertCouncilVerdictInBody,
   type SpecialistVote,
@@ -525,6 +526,69 @@ describe('decideCouncilFromManifest (coverage-aware)', () => {
 });
 
 describe('council config helpers', () => {
+  describe('resolveCouncilSpecialistSelection', () => {
+    const baseSpecialist = {
+      id: 'performance',
+      role: 'performance' as const,
+      name: 'Performance',
+      enabled: true,
+      required: false,
+      lens: 'performance',
+    };
+
+    it('inherits the base model and thinking effort when the specialist has neither', () => {
+      expect(
+        resolveCouncilSpecialistSelection({
+          specialist: baseSpecialist,
+          baseModel: 'base/model',
+          baseThinkingEffort: 'high',
+        })
+      ).toEqual({ model: 'base/model', thinkingEffort: 'high' });
+    });
+
+    it('uses the specialist own thinking effort on the inherited base model', () => {
+      expect(
+        resolveCouncilSpecialistSelection({
+          specialist: { ...baseSpecialist, thinking_effort: 'low' },
+          baseModel: 'base/model',
+          baseThinkingEffort: 'high',
+        })
+      ).toEqual({ model: 'base/model', thinkingEffort: 'low' });
+    });
+
+    it('uses the specialist own model and effort without inheriting base effort', () => {
+      expect(
+        resolveCouncilSpecialistSelection({
+          specialist: { ...baseSpecialist, model_slug: 'own/model', thinking_effort: 'low' },
+          baseModel: 'base/model',
+          baseThinkingEffort: 'high',
+        })
+      ).toEqual({ model: 'own/model', thinkingEffort: 'low' });
+    });
+
+    it('does not inherit base thinking effort when the specialist has its own model', () => {
+      expect(
+        resolveCouncilSpecialistSelection({
+          specialist: { ...baseSpecialist, model_slug: 'own/model' },
+          baseModel: 'base/model',
+          baseThinkingEffort: 'high',
+        })
+      ).toEqual({ model: 'own/model', thinkingEffort: null });
+    });
+
+    it('treats an empty or blank model_slug as inheriting the base model and effort together', () => {
+      for (const model_slug of ['', '   ']) {
+        expect(
+          resolveCouncilSpecialistSelection({
+            specialist: { ...baseSpecialist, model_slug },
+            baseModel: 'base/model',
+            baseThinkingEffort: 'high',
+          })
+        ).toEqual({ model: 'base/model', thinkingEffort: 'high' });
+      }
+    });
+  });
+
   const council: CodeReviewCouncilConfig = {
     enabled: true,
     aggregation_strategy: 'unanimous',

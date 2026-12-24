@@ -663,6 +663,35 @@ describe('mcp-catalog catalog', () => {
       expect(required).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
     });
+
+    it('publishes the batched open setup-run status query with its owner input', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            path?: string;
+            kind?: string;
+            summary?: string;
+            inputSchema?: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const path = 'cloudEnvironments.setupRuns.listOpenStatuses';
+      const row = catalog[path];
+      expect(row).toMatchObject({
+        path,
+        kind: 'query',
+        summary: expect.stringMatching(/\S/),
+        tags: expect.arrayContaining(['cloudenvironments', 'setupruns', 'listopenstatuses']),
+      });
+      expect(row?.inputSchema?.properties).toHaveProperty('organizationId');
+      expect(row?.inputSchema?.required ?? []).not.toContain('organizationId');
+      expect(row?.searchBlob).toContain(path);
+    });
   });
 
   describe('generateMissingSummaries', () => {

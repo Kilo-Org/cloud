@@ -443,23 +443,38 @@ const KILO_MCP_RELEASE_APP_GRANT = {
  * `github-app-token` grant, with no bundle secret, token or environment grant. `githubProblems`
  * refuses `issue_comment` for every other policy, so adding an event here never widens another one.
  * The fields are derived from `policy/ci-meta-janitor-approve.yaml` as compiled into
- * `compiled.generated.json`, so the YAML declaration is the single source of truth; the pin
- * deliberately leaves `requireRefProtected` unpinned to preserve its existing contract.
+ * `compiled.generated.json` and parsed through `PolicySchema`; the pin must still match the
+ * narrow exception below, so an edit that widens the YAML fails closed at module load instead of
+ * moving the pin in lockstep. The pin deliberately leaves `requireRefProtected` unpinned to
+ * preserve its existing contract.
  */
 const CI_META_JANITOR_POLICY_KEY = 'ci-meta-janitor-approve.yaml';
 
-type CompiledGithubPolicyDocument = Pick<
-  Policy,
-  'workload' | 'environments' | 'identity' | 'secrets' | 'dynamic'
->;
+/** The narrow exception `ci-meta-janitor-approve.yaml` must declare exactly. */
+const CI_META_JANITOR_PINNED_POLICY: PinnedPolicy = {
+  workload: 'ci-meta-janitor-approve',
+  ...KILO_ORG_CLOUD_REPOSITORY,
+  environment: 'meta-janitor-approve',
+  refs: [GITHUB_PRODUCTION_REF],
+  jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
+  events: ['issue_comment'],
+  environments: ['production'],
+  secrets: [],
+  githubAppToken: {
+    installation: 'kilo-maintainer',
+    repositories: ['Kilo-Org/cloud'],
+    permissions: { pull_requests: 'write' },
+    maxPerHour: 12,
+  },
+};
 
 export function pinnedCiMetaJanitorPolicy(
-  document: CompiledGithubPolicyDocument = compiledPolicies[
-    CI_META_JANITOR_POLICY_KEY
-  ] as unknown as CompiledGithubPolicyDocument
+  document: unknown = compiledPolicies[CI_META_JANITOR_POLICY_KEY]
 ): PinnedPolicy {
-  const identity = document.identity;
-  const grant = document.dynamic.find(
+  // Parse the compiled declaration so schema defaults (refs, dynamic) apply before deriving.
+  const policy = PolicySchema.parse(document);
+  const identity = policy.identity;
+  const grant = policy.dynamic.find(
     (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
   );
   if (
@@ -471,9 +486,14 @@ export function pinnedCiMetaJanitorPolicy(
       'compiled ci-meta-janitor-approve policy must declare a github-oidc identity with an environment and one github-app-token grant'
     );
   }
+  if (!matchesPin(policy, identity, CI_META_JANITOR_PINNED_POLICY)) {
+    throw new Error(
+      'compiled ci-meta-janitor-approve policy must match its narrow pinned exception; widening the YAML requires updating the pin explicitly'
+    );
+  }
   const { installation, repositories, permissions, maxPerHour, maxPerRun } = grant;
   return {
-    workload: document.workload,
+    workload: policy.workload,
     repository: identity.repository,
     repositoryId: identity.repositoryId,
     repositoryOwnerId: identity.repositoryOwnerId,
@@ -481,8 +501,8 @@ export function pinnedCiMetaJanitorPolicy(
     refs: identity.refs,
     jobWorkflowRefs: identity.jobWorkflowRefs,
     events: identity.events,
-    environments: document.environments,
-    secrets: document.secrets,
+    environments: policy.environments,
+    secrets: policy.secrets,
     githubAppToken: {
       installation,
       repositories,
@@ -492,8 +512,6 @@ export function pinnedCiMetaJanitorPolicy(
     },
   };
 }
-
-export const CI_META_JANITOR_BUNDLE_EXCEPTION = [pinnedCiMetaJanitorPolicy()] as const;
 
 /** One policy pin: every listed field must match, and nothing may add a grant outside `secrets`. */
 type PinnedPolicy = {
@@ -515,27 +533,33 @@ type PinnedPolicy = {
   githubAppToken?: PinnedGithubAppGrant;
 };
 
-/**
- * Every policy the loader admits by exact match alone: one whose events or ref no other policy may
- * use. A later exception is one more entry here, pinned to the whole policy; it must not widen an
- * existing entry.
- */
-const PINNED_POLICIES: readonly PinnedPolicy[] = [
-  ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
-  ...CI_META_JANITOR_BUNDLE_EXCEPTION,
-  {
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    workload: 'ci-kilo-mcp-release',
-    environment: 'release-kilo-mcp',
-    refs: [GITHUB_PRODUCTION_REF],
-    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
-    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
-    events: CARVE_OUT_EVENTS,
-    environments: ['production'],
-    secrets: [],
-    githubAppToken: KILO_MCP_RELEASE_APP_GRANT,
-  },
-];
+/** True when the policy exactly matches one pin, including its one `github-app-token` grant. */
+function matchesPin(policy: Policy, identity: GithubIdentity, pin: PinnedPolicy): boolean {
+  return (
+    policy.workload === pin.workload &&
+    identity.repository === pin.repository &&
+    identity.repositoryId === pin.repositoryId &&
+    identity.repositoryOwnerId === pin.repositoryOwnerId &&
+    identity.environment === pin.environment &&
+    sameList(identity.refs, pin.refs) &&
+    (pin.requireRefProtected === undefined ||
+      identity.requireRefProtected === pin.requireRefProtected) &&
+    sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
+    sameList(identity.events, pin.events) &&
+    identity.jobWorkflowEvents === undefined &&
+    (pin.callerWorkflowRefs === undefined ||
+      (identity.callerWorkflowRefs !== undefined &&
+        sameList(identity.callerWorkflowRefs, pin.callerWorkflowRefs))) &&
+    sameList(policy.environments, pin.environments) &&
+    sameList(policy.secrets, pin.secrets) &&
+    (pin.githubAppToken === undefined
+      ? policy.dynamic.length === 0
+      : matchesPinnedGithubAppGrant(policy, pin.githubAppToken)) &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
 
 /**
  * True when the policy is exactly one pin: the same workload, repository and ids, GitHub
@@ -544,31 +568,7 @@ const PINNED_POLICIES: readonly PinnedPolicy[] = [
  * environment grant.
  */
 function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean {
-  return PINNED_POLICIES.some(
-    pin =>
-      policy.workload === pin.workload &&
-      identity.repository === pin.repository &&
-      identity.repositoryId === pin.repositoryId &&
-      identity.repositoryOwnerId === pin.repositoryOwnerId &&
-      identity.environment === pin.environment &&
-      sameList(identity.refs, pin.refs) &&
-      (pin.requireRefProtected === undefined ||
-        identity.requireRefProtected === pin.requireRefProtected) &&
-      sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
-      sameList(identity.events, pin.events) &&
-      identity.jobWorkflowEvents === undefined &&
-      (pin.callerWorkflowRefs === undefined ||
-        (identity.callerWorkflowRefs !== undefined &&
-          sameList(identity.callerWorkflowRefs, pin.callerWorkflowRefs))) &&
-      sameList(policy.environments, pin.environments) &&
-      sameList(policy.secrets, pin.secrets) &&
-      (pin.githubAppToken === undefined
-        ? policy.dynamic.length === 0
-        : matchesPinnedGithubAppGrant(policy, pin.githubAppToken)) &&
-      policy.audiences.length === 0 &&
-      policy.scopes.length === 0 &&
-      Object.keys(policy.environmentGrants).length === 0
-  );
+  return PINNED_POLICIES.some(pin => matchesPin(policy, identity, pin));
 }
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
@@ -1166,6 +1166,30 @@ export function effectivePolicy(policy: Policy, environment: StsEnvironment): Po
     environmentGrants: {},
   };
 }
+
+export const CI_META_JANITOR_BUNDLE_EXCEPTION = [pinnedCiMetaJanitorPolicy()] as const;
+
+/**
+ * Every policy the loader admits by exact match alone: one whose events or ref no other policy may
+ * use. A later exception is one more entry here, pinned to the whole policy; it must not widen an
+ * existing entry.
+ */
+const PINNED_POLICIES: readonly PinnedPolicy[] = [
+  ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
+  ...CI_META_JANITOR_BUNDLE_EXCEPTION,
+  {
+    ...KILO_ORG_CLOUD_REPOSITORY,
+    workload: 'ci-kilo-mcp-release',
+    environment: 'release-kilo-mcp',
+    refs: [GITHUB_PRODUCTION_REF],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
+    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
+    events: CARVE_OUT_EVENTS,
+    environments: ['production'],
+    secrets: [],
+    githubAppToken: KILO_MCP_RELEASE_APP_GRANT,
+  },
+];
 
 export const PolicySnapshotEntrySchema = z.strictObject({
   workload: z.string(),

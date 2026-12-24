@@ -710,6 +710,8 @@ it('patches personal profile caches across every organization listCombined entry
   };
   queryClient.setQueryData(bindingsKey, [matchingBinding, otherBinding]);
 
+  const updatedAt = '2026-02-02T03:04:05.000Z';
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse(updatedAt));
   const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
   const mutations = renderHookResult(() =>
     useCombinedProfileMutations({ organizationId: 'org-1' })
@@ -720,32 +722,39 @@ it('patches personal profile caches across every organization listCombined entry
   expect(queryClient.getQueryData(getKey)).toMatchObject({
     name: 'Alpha',
     description: 'old description',
+    updatedAt,
   });
   expect(queryClient.getQueryData(overviewKey)).toMatchObject({
     name: 'Alpha',
     description: 'old description',
+    updatedAt,
   });
   expect(queryClient.getQueryData(listKey)).toEqual([
-    expect.objectContaining({ id: 'profile-1', name: 'Alpha', description: 'old description' }),
     expect.objectContaining({ id: 'profile-2', name: 'Beta' }),
+    expect.objectContaining({
+      id: 'profile-1',
+      name: 'Alpha',
+      description: 'old description',
+      updatedAt,
+    }),
   ]);
   expect(queryClient.getQueryData(orgListKey)).toBe(orgList);
   const combinedOrg1 = queryClient.getQueryData<{
     orgProfiles: (typeof orgProfile)[];
     personalProfiles: (typeof personal)[];
   }>(combinedOrg1Key);
-  expect(combinedOrg1?.personalProfiles.map(p => [p.id, p.name])).toEqual([
-    ['profile-1', 'Alpha'],
-    ['profile-2', 'Beta'],
+  expect(combinedOrg1?.personalProfiles.map(p => [p.id, p.name, p.updatedAt])).toEqual([
+    ['profile-2', 'Beta', '2026-01-01T00:00:00.000Z'],
+    ['profile-1', 'Alpha', updatedAt],
   ]);
   expect(combinedOrg1?.orgProfiles).toEqual([orgProfile]);
   const combinedOrg2 = queryClient.getQueryData<{
     orgProfiles: (typeof orgProfile)[];
     personalProfiles: (typeof personal)[];
   }>(combinedOrg2Key);
-  expect(combinedOrg2?.personalProfiles.map(p => [p.id, p.name])).toEqual([
-    ['profile-1', 'Alpha'],
-    ['profile-2', 'Beta'],
+  expect(combinedOrg2?.personalProfiles.map(p => [p.id, p.name, p.updatedAt])).toEqual([
+    ['profile-2', 'Beta', '2026-01-01T00:00:00.000Z'],
+    ['profile-1', 'Alpha', updatedAt],
   ]);
   expect(queryClient.getQueryData(combinedOrg3Key)).toBeUndefined();
   const settings = queryClient.getQueryData<{ repositories: (typeof matchingSettingsRow)[] }>(
@@ -920,4 +929,332 @@ it('patches description without touching settings or bindings in useProfileMutat
   ).toEqual([expect.objectContaining({ name: 'Zeta', description: 'new description' })]);
   expect(queryClient.getQueryData(settingsKey)).toBe(settings);
   expect(queryClient.getQueryData(bindingsKey)).toBe(bindings);
+});
+
+it('preserves pending invalidations instead of clearing them with a cache patch', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const personal = profileWithOwner('profile-1', 'Zeta', 'old');
+  const listKey = trpc.agentProfiles.list.queryKey({ organizationId: undefined });
+  const combinedOrg1Key = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-1' });
+  const combinedOrg2Key = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-2' });
+  const combinedOrg2 = {
+    orgProfiles: [],
+    personalProfiles: [profileWithOwner('profile-1', 'Zeta', 'old')],
+    effectiveDefaultId: null,
+  };
+  queryClient.setQueryData(listKey, [personal]);
+  queryClient.setQueryData(combinedOrg1Key, {
+    orgProfiles: [],
+    personalProfiles: [personal],
+    effectiveDefaultId: null,
+  });
+  queryClient.setQueryData(combinedOrg2Key, combinedOrg2);
+  await queryClient.invalidateQueries({ queryKey: listKey, refetchType: 'none' });
+  await queryClient.invalidateQueries({ queryKey: combinedOrg2Key, refetchType: 'none' });
+
+  const mutations = renderHookResult(() => useProfileMutations());
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Alpha' });
+
+  expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryData(listKey)).toEqual([personal]);
+  expect(queryClient.getQueryState(combinedOrg2Key)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryData(combinedOrg2Key)).toBe(combinedOrg2);
+  const combinedOrg1 = queryClient.getQueryData<{
+    personalProfiles: Array<{ id: string; name: string }>;
+  }>(combinedOrg1Key);
+  expect(combinedOrg1?.personalProfiles).toEqual([
+    expect.objectContaining({ id: 'profile-1', name: 'Alpha' }),
+  ]);
+});
+
+it('cancels an in-flight profile refetch so it cannot overwrite patched metadata', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const getKey = trpc.agentProfiles.get.queryKey({ profileId: 'profile-1' });
+  const cached = profileDetails('profile-1', 'Zeta', 'old');
+  queryClient.setQueryData(getKey, cached);
+
+  let resolveStale: ((data: typeof cached) => void) | undefined;
+  const inFlight = queryClient.fetchQuery({
+    queryKey: getKey,
+    queryFn: () =>
+      new Promise<typeof cached>(resolve => {
+        resolveStale = resolve;
+      }),
+    staleTime: 0,
+  });
+  void inFlight.catch(() => undefined);
+  await flushPendingMicrotasks();
+  expect(resolveStale).toBeDefined();
+  expect(queryClient.getQueryState(getKey)?.fetchStatus).toBe('fetching');
+
+  const mutations = renderHookResult(() => useProfileMutations());
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Alpha' });
+
+  expect(queryClient.getQueryData(getKey)).toMatchObject({ name: 'Alpha' });
+  resolveStale?.(cached);
+  await flushPendingMicrotasks();
+  expect(queryClient.getQueryData(getKey)).toMatchObject({ name: 'Alpha' });
+});
+
+it('refetches an active unpopulated profile query instead of accepting a stale in-flight response', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const getKey = trpc.agentProfiles.get.queryKey({ profileId: 'profile-1' });
+  const stale = profileDetails('profile-1', 'Zeta', 'old');
+  const fresh = profileDetails('profile-1', 'Alpha', 'old');
+  const resolvers: Array<(data: typeof stale) => void> = [];
+  const queryFn = jest.fn(
+    () =>
+      new Promise<typeof stale>(resolve => {
+        resolvers.push(resolve);
+      })
+  );
+
+  const observer = new QueryObserver(queryClient, { queryKey: getKey, queryFn });
+  const unsubscribe = observer.subscribe(() => {});
+  await flushPendingMicrotasks();
+  expect(queryFn).toHaveBeenCalledTimes(1);
+
+  const mutations = renderHookResult(() => useProfileMutations());
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Alpha' });
+  await flushPendingMicrotasks();
+  expect(queryFn).toHaveBeenCalledTimes(2);
+
+  resolvers[0]?.(stale);
+  await flushPendingMicrotasks();
+  expect(queryClient.getQueryData(getKey)).toBeUndefined();
+
+  resolvers[1]?.(fresh);
+  await flushPendingMicrotasks();
+  expect(queryClient.getQueryData(getKey)).toMatchObject({ name: 'Alpha' });
+  unsubscribe();
+});
+
+it('re-invalidates a canceled in-flight refetch on a populated query with an active observer', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const getKey = trpc.agentProfiles.get.queryKey({ profileId: 'profile-1' });
+  const cached = profileDetails('profile-1', 'Zeta', 'old');
+  const stale = profileDetails('profile-1', 'Zeta', 'stale');
+  const fresh = {
+    ...profileDetails('profile-1', 'Alpha', 'old'),
+    description: 'concurrent server change',
+    updatedAt: '2026-03-03T00:00:00.000Z',
+  };
+  queryClient.setQueryData(getKey, cached);
+  const resolvers: Array<(data: typeof cached) => void> = [];
+  const queryFn = jest.fn(
+    () =>
+      new Promise<typeof cached>(resolve => {
+        resolvers.push(resolve);
+      })
+  );
+
+  const observer = new QueryObserver(queryClient, { queryKey: getKey, queryFn, staleTime: 0 });
+  const unsubscribe = observer.subscribe(() => {});
+  await flushPendingMicrotasks();
+  expect(queryFn).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(getKey)?.fetchStatus).toBe('fetching');
+
+  const mutations = renderHookResult(() => useProfileMutations());
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Alpha' });
+  await flushPendingMicrotasks();
+  expect(queryFn).toHaveBeenCalledTimes(2);
+  expect(queryClient.getQueryData(getKey)).toMatchObject({ name: 'Alpha', description: 'old' });
+
+  resolvers[0]?.(stale);
+  await flushPendingMicrotasks();
+  expect(queryClient.getQueryData(getKey)).toMatchObject({ name: 'Alpha', description: 'old' });
+
+  resolvers[1]?.(fresh);
+  await flushPendingMicrotasks();
+  expect(queryClient.getQueryData(getKey)).toEqual(fresh);
+  unsubscribe();
+});
+
+it('preserves query freshness timestamps when patching metadata', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const personal = profileWithOwner('profile-1', 'Zeta', 'old');
+  const getKey = trpc.agentProfiles.get.queryKey({ profileId: 'profile-1' });
+  const overviewKey = trpc.agentProfiles.overview.queryKey({ profileId: 'profile-1' });
+  const listKey = trpc.agentProfiles.list.queryKey({ organizationId: undefined });
+  const combinedKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-1' });
+  const settingsKey = trpc.cloudAgentSettings.get.queryKey({ organizationId: undefined });
+  const bindingsKey = trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: undefined });
+
+  const seeded: Array<[readonly unknown[], unknown, number]> = [
+    [getKey, profileDetails('profile-1', 'Zeta', 'old'), 1_000],
+    [overviewKey, { ...profileSummary('profile-1', 'Zeta', 'old'), lastUsedAt: null }, 2_000],
+    [listKey, [personal], 3_000],
+    [
+      combinedKey,
+      { orgProfiles: [], personalProfiles: [personal], effectiveDefaultId: null },
+      4_000,
+    ],
+    [
+      settingsKey,
+      settingsWithRepositories([
+        {
+          repositoryFullName: 'kilo/repo-1',
+          repositoryPlatform: 'github',
+          profileId: 'profile-1',
+          profileName: 'Zeta',
+          allocation: null,
+        },
+      ]),
+      5_000,
+    ],
+    [
+      bindingsKey,
+      [
+        {
+          repoFullName: 'kilo/repo-1',
+          platform: 'github',
+          profileId: 'profile-1',
+          profileName: 'Zeta',
+        },
+      ],
+      6_000,
+    ],
+  ];
+  for (const [key, data, updatedAt] of seeded) {
+    queryClient.setQueryData(key, data, { updatedAt });
+  }
+
+  jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+  const mutations = renderHookResult(() => useProfileMutations());
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Alpha' });
+
+  for (const [key, , updatedAt] of seeded) {
+    expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(updatedAt);
+  }
+  expect(queryClient.getQueryData(getKey)).toMatchObject({
+    name: 'Alpha',
+    updatedAt: '2023-11-14T22:13:20.000Z',
+  });
+  expect(queryClient.getQueryData(listKey)).toEqual([
+    expect.objectContaining({ id: 'profile-1', name: 'Alpha' }),
+  ]);
+});
+
+it('patches personal caches when the update omits organizationId even with an organization-scoped hook', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const personal = profileWithOwner('profile-1', 'Zeta', 'old');
+  const orgProfile = profileWithOwner('profile-1', 'Zeta', 'old', 'organization');
+  const personalListKey = trpc.agentProfiles.list.queryKey({ organizationId: undefined });
+  const orgListKey = trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' });
+  const combinedKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-1' });
+  const personalSettingsKey = trpc.cloudAgentSettings.get.queryKey({ organizationId: undefined });
+  const orgSettingsKey = trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' });
+  const personalBindingsKey = trpc.agentProfiles.listRepoBindings.queryKey({
+    organizationId: undefined,
+  });
+  const orgBindingsKey = trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' });
+  const personalSettings = settingsWithRepositories([
+    {
+      repositoryFullName: 'kilo/personal-repo',
+      repositoryPlatform: 'github',
+      profileId: 'profile-1',
+      profileName: 'Zeta',
+      allocation: null,
+    },
+  ]);
+  const orgSettings = settingsWithRepositories([
+    {
+      repositoryFullName: 'kilo/org-repo',
+      repositoryPlatform: 'github',
+      profileId: 'profile-1',
+      profileName: 'Zeta',
+      allocation: null,
+    },
+  ]);
+  const personalBindings = [
+    {
+      repoFullName: 'kilo/personal-repo',
+      platform: 'github',
+      profileId: 'profile-1',
+      profileName: 'Zeta',
+    },
+  ];
+  const orgBindings = [
+    {
+      repoFullName: 'kilo/org-repo',
+      platform: 'github',
+      profileId: 'profile-1',
+      profileName: 'Zeta',
+    },
+  ];
+  queryClient.setQueryData(personalListKey, [personal]);
+  queryClient.setQueryData(orgListKey, [orgProfile]);
+  queryClient.setQueryData(combinedKey, {
+    orgProfiles: [orgProfile],
+    personalProfiles: [personal],
+    effectiveDefaultId: null,
+  });
+  queryClient.setQueryData(personalSettingsKey, personalSettings);
+  queryClient.setQueryData(orgSettingsKey, orgSettings);
+  queryClient.setQueryData(personalBindingsKey, personalBindings);
+  queryClient.setQueryData(orgBindingsKey, orgBindings);
+
+  const mutations = renderHookResult(() => useProfileMutations({ organizationId: 'org-1' }));
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Alpha' });
+
+  expect(queryClient.getQueryData(personalListKey)).toEqual([
+    expect.objectContaining({ id: 'profile-1', name: 'Alpha' }),
+  ]);
+  const combined = queryClient.getQueryData<{
+    orgProfiles: Array<{ id: string; name: string }>;
+    personalProfiles: Array<{ id: string; name: string }>;
+  }>(combinedKey);
+  expect(combined?.personalProfiles).toEqual([
+    expect.objectContaining({ id: 'profile-1', name: 'Alpha' }),
+  ]);
+  expect(combined?.orgProfiles).toEqual([orgProfile]);
+  expect(queryClient.getQueryData(orgListKey)).toEqual([orgProfile]);
+  expect(queryClient.getQueryData(personalSettingsKey)).toMatchObject({
+    repositories: [expect.objectContaining({ profileName: 'Alpha' })],
+  });
+  expect(queryClient.getQueryData(orgSettingsKey)).toBe(orgSettings);
+  expect(queryClient.getQueryData(personalBindingsKey)).toEqual([
+    expect.objectContaining({ profileName: 'Alpha' }),
+  ]);
+  expect(queryClient.getQueryData(orgBindingsKey)).toBe(orgBindings);
+});
+
+it('keeps server-provided profile order instead of re-sorting renamed metadata', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const listKey = trpc.agentProfiles.list.queryKey({ organizationId: undefined });
+  queryClient.setQueryData(listKey, [
+    profileWithOwner('profile-1', 'Alpha', 'old'),
+    profileWithOwner('profile-2', 'Zeta', 'other'),
+  ]);
+
+  const mutations = renderHookResult(() => useProfileMutations());
+  await mutations.updateProfile.mutateAsync({ profileId: 'profile-1', name: 'Zzz' });
+
+  expect(
+    queryClient
+      .getQueryData<Array<{ id: string; name: string }>>(listKey)
+      ?.map(profile => [profile.id, profile.name])
+  ).toEqual([
+    ['profile-1', 'Zzz'],
+    ['profile-2', 'Zeta'],
+  ]);
+
+  queryClient.setQueryData(listKey, [
+    profileWithOwner('profile-3', 'Zeta', 'old'),
+    profileWithOwner('profile-4', 'Alpha', 'other'),
+  ]);
+  await mutations.updateProfile.mutateAsync({
+    profileId: 'profile-3',
+    name: 'Zeta',
+    description: 'new',
+  });
+
+  expect(
+    queryClient
+      .getQueryData<Array<{ id: string; name: string; description: string | null }>>(listKey)
+      ?.map(profile => [profile.id, profile.name, profile.description])
+  ).toEqual([
+    ['profile-3', 'Zeta', 'new'],
+    ['profile-4', 'Alpha', 'other'],
+  ]);
 });

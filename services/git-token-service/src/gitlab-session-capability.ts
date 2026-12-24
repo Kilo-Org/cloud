@@ -57,6 +57,227 @@ const GITLAB_PROJECT_FAMILY_SEGMENT_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0
 
 const GITLAB_PROJECT_READ_METHODS: readonly string[] = ['GET', 'HEAD'];
 
+type GitLabRouteSegmentMatcher = (segment: string) => boolean;
+
+type GitLabMutationRoute = {
+  methods: readonly string[];
+  segments: readonly (string | GitLabRouteSegmentMatcher)[];
+};
+
+const stripGitLabFormatSuffix = (segment: string): string => segment.replace(/\.[A-Za-z0-9]+$/, '');
+
+const normalizeGitLabRouteSegment = (segment: string): string =>
+  stripGitLabFormatSuffix(segment).toLowerCase();
+
+const numericRouteSegment: GitLabRouteSegmentMatcher = segment =>
+  /^\d+$/.test(stripGitLabFormatSuffix(segment));
+
+const anyRouteSegment: GitLabRouteSegmentMatcher = () => true;
+
+const mutationRoute = (
+  methods: readonly string[],
+  ...segments: (string | GitLabRouteSegmentMatcher)[]
+): GitLabMutationRoute => ({ methods, segments });
+
+const GITLAB_PROJECT_MUTATION_ROUTES: Record<string, readonly GitLabMutationRoute[]> = {
+  issues: [
+    mutationRoute(['POST'], 'issues'),
+    mutationRoute(['PUT', 'PATCH'], 'issues', numericRouteSegment),
+    mutationRoute(['DELETE'], 'issues', numericRouteSegment),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'notes'),
+    mutationRoute(
+      ['PUT', 'PATCH', 'DELETE'],
+      'issues',
+      numericRouteSegment,
+      'notes',
+      numericRouteSegment
+    ),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'discussions'),
+    mutationRoute(['PUT', 'PATCH'], 'issues', numericRouteSegment, 'discussions', anyRouteSegment),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'discussions', anyRouteSegment, 'notes'),
+    mutationRoute(
+      ['PUT', 'PATCH', 'DELETE'],
+      'issues',
+      numericRouteSegment,
+      'discussions',
+      anyRouteSegment,
+      'notes',
+      numericRouteSegment
+    ),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'links'),
+    mutationRoute(['DELETE'], 'issues', numericRouteSegment, 'links', numericRouteSegment),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'time_estimate'),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'reset_time_estimate'),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'add_spent_time'),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'reset_spent_time'),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'subscribe'),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'unsubscribe'),
+    mutationRoute(['POST'], 'issues', numericRouteSegment, 'todo'),
+  ],
+  jobs: [
+    mutationRoute(['POST'], 'jobs', numericRouteSegment, 'retry'),
+    mutationRoute(['POST'], 'jobs', numericRouteSegment, 'cancel'),
+  ],
+  labels: [
+    mutationRoute(['POST'], 'labels'),
+    mutationRoute(['PUT', 'PATCH'], 'labels', anyRouteSegment),
+    mutationRoute(['DELETE'], 'labels', anyRouteSegment),
+  ],
+  merge_requests: [
+    mutationRoute(['POST'], 'merge_requests'),
+    mutationRoute(['PUT', 'PATCH'], 'merge_requests', numericRouteSegment),
+    mutationRoute(['DELETE'], 'merge_requests', numericRouteSegment),
+    mutationRoute(['POST'], 'merge_requests', numericRouteSegment, 'notes'),
+    mutationRoute(
+      ['PUT', 'PATCH', 'DELETE'],
+      'merge_requests',
+      numericRouteSegment,
+      'notes',
+      numericRouteSegment
+    ),
+    mutationRoute(['POST'], 'merge_requests', numericRouteSegment, 'discussions'),
+    mutationRoute(
+      ['PUT', 'PATCH'],
+      'merge_requests',
+      numericRouteSegment,
+      'discussions',
+      anyRouteSegment
+    ),
+    mutationRoute(
+      ['POST'],
+      'merge_requests',
+      numericRouteSegment,
+      'discussions',
+      anyRouteSegment,
+      'notes'
+    ),
+    mutationRoute(
+      ['PUT', 'PATCH', 'DELETE'],
+      'merge_requests',
+      numericRouteSegment,
+      'discussions',
+      anyRouteSegment,
+      'notes',
+      numericRouteSegment
+    ),
+    mutationRoute(['POST'], 'merge_requests', numericRouteSegment, 'draft_notes'),
+    mutationRoute(
+      ['PUT', 'PATCH', 'DELETE'],
+      'merge_requests',
+      numericRouteSegment,
+      'draft_notes',
+      numericRouteSegment
+    ),
+    mutationRoute(
+      ['POST'],
+      'merge_requests',
+      numericRouteSegment,
+      'draft_notes',
+      numericRouteSegment,
+      'publish'
+    ),
+  ],
+  milestones: [
+    mutationRoute(['POST'], 'milestones'),
+    mutationRoute(['PUT', 'PATCH'], 'milestones', numericRouteSegment),
+    mutationRoute(['DELETE'], 'milestones', numericRouteSegment),
+  ],
+  pipelines: [
+    mutationRoute(['POST'], 'pipelines', numericRouteSegment, 'retry'),
+    mutationRoute(['POST'], 'pipelines', numericRouteSegment, 'cancel'),
+  ],
+  releases: [
+    mutationRoute(['POST'], 'releases'),
+    mutationRoute(['PUT', 'PATCH'], 'releases', anyRouteSegment),
+    mutationRoute(['DELETE'], 'releases', anyRouteSegment),
+  ],
+  repository: [
+    mutationRoute(['POST'], 'repository', 'commits'),
+    mutationRoute(['POST'], 'repository', 'commits', anyRouteSegment, 'cherry_pick'),
+    mutationRoute(['POST'], 'repository', 'commits', anyRouteSegment, 'revert'),
+    mutationRoute(['POST'], 'repository', 'branches'),
+    mutationRoute(['DELETE'], 'repository', 'branches', anyRouteSegment),
+    mutationRoute(['POST'], 'repository', 'tags'),
+    mutationRoute(['DELETE'], 'repository', 'tags', anyRouteSegment),
+    mutationRoute(['POST'], 'repository', 'files', anyRouteSegment),
+    mutationRoute(['PUT', 'PATCH'], 'repository', 'files', anyRouteSegment),
+    mutationRoute(['DELETE'], 'repository', 'files', anyRouteSegment),
+  ],
+  snippets: [
+    mutationRoute(['POST'], 'snippets'),
+    mutationRoute(['PUT', 'PATCH'], 'snippets', numericRouteSegment),
+    mutationRoute(['DELETE'], 'snippets', numericRouteSegment),
+  ],
+  statuses: [mutationRoute(['POST'], 'statuses', anyRouteSegment)],
+  uploads: [mutationRoute(['POST'], 'uploads')],
+  wikis: [
+    mutationRoute(['POST'], 'wikis'),
+    mutationRoute(['POST'], 'wikis', 'attachments'),
+    mutationRoute(['PUT', 'PATCH'], 'wikis', anyRouteSegment),
+    mutationRoute(['DELETE'], 'wikis', anyRouteSegment),
+  ],
+};
+
+const GITLAB_MERGE_REQUEST_DENIED_SUBPATHS = new Set([
+  'approval_rules',
+  'approvals',
+  'approve',
+  'unapprove',
+  'reset_approvals',
+  'merge',
+  'cancel_merge_when_pipeline_succeeds',
+  'rebase',
+]);
+
+const GITLAB_ISSUE_DENIED_SUBPATHS = new Set(['move', 'clone', 'promote_to_epic']);
+
+function isDeniedGitLabProjectSubpath(
+  family: string,
+  subSegments: readonly string[],
+  method: string
+): boolean {
+  const normalizedTokens = subSegments
+    .flatMap(segment => segment.split('/'))
+    .map(normalizeGitLabRouteSegment);
+  switch (family) {
+    case 'merge_requests':
+      return normalizedTokens.some(token => GITLAB_MERGE_REQUEST_DENIED_SUBPATHS.has(token));
+    case 'issues':
+      return normalizedTokens.some(token => GITLAB_ISSUE_DENIED_SUBPATHS.has(token));
+    case 'jobs':
+      return (
+        normalizedTokens.includes('erase') ||
+        (method === 'DELETE' && normalizedTokens.includes('artifacts'))
+      );
+    case 'labels':
+    case 'milestones':
+      return normalizedTokens.includes('promote');
+    case 'repository':
+      return (
+        (normalizedTokens[0] === 'branches' &&
+          (normalizedTokens[2] === 'protect' || normalizedTokens[2] === 'unprotect')) ||
+        (normalizedTokens[0] === 'merged_branches' && method === 'DELETE')
+      );
+    case 'pipelines':
+      return normalizedTokens.includes('variables');
+    default:
+      return false;
+  }
+}
+
+function matchesGitLabMutationRoute(
+  segments: readonly string[],
+  route: GitLabMutationRoute
+): boolean {
+  if (segments.length !== route.segments.length) return false;
+  return route.segments.every((expected, index) => {
+    const segment = segments[index] ?? '';
+    return typeof expected === 'string'
+      ? normalizeGitLabRouteSegment(segment) === expected
+      : expected(segment);
+  });
+}
+
 const GitLabSessionIdentitySchema = z
   .object({
     accountId: z.string().min(1).nullable(),
@@ -155,15 +376,13 @@ export function validateGitLabSessionCapabilityPath(
 
   const projectApiPrefix = `${basePath}/api/v4/projects/`;
   if (pathname.startsWith(projectApiPrefix)) {
-    const [projectSelector, ...remainingSegments] = pathname
-      .slice(projectApiPrefix.length)
-      .split('/');
-    if (!projectSelector) return { failure: 'invalid_upstream_url', authSurface: 'api' };
+    const [rawProjectSelector, ...rawSegments] = pathname.slice(projectApiPrefix.length).split('/');
+    if (!rawProjectSelector) return { failure: 'invalid_upstream_url', authSurface: 'api' };
     let decodedProjectSelector: string;
-    let decodedFamilySegment: string;
+    let decodedSegments: string[];
     try {
-      decodedProjectSelector = decodeURIComponent(projectSelector);
-      decodedFamilySegment = decodeURIComponent(remainingSegments[0] ?? '');
+      decodedProjectSelector = decodeURIComponent(rawProjectSelector);
+      decodedSegments = rawSegments.map(segment => decodeURIComponent(segment));
     } catch {
       return { failure: 'invalid_upstream_url', authSurface: 'api' };
     }
@@ -172,35 +391,60 @@ export function validateGitLabSessionCapabilityPath(
       (session.source.type === 'project' &&
         decodedProjectSelector === String(session.source.projectId));
     if (!selectorMatches) return { failure: 'repository_mismatch', authSurface: 'api' };
-    // Only the exact project root (no following segments) answers reads only.
-    // Any empty segment (e.g. `//variables` or a trailing slash) or a family
-    // segment that is not a single identifier with an optional format suffix
-    // (rejecting decoded slashes/backslashes, nested percent-encoding, and
-    // leading dots) is refused rather than falling back to the root policy.
-    if (remainingSegments.some(segment => segment === '')) {
+    // Decode and validate every segment after the project selector before any
+    // family or route matching. Empty segments (e.g. `//variables` or a
+    // trailing slash), backslashes, and dot-segment traversal are refused, and
+    // the family segment must be a single identifier with an optional format
+    // suffix (rejecting decoded slashes/backslashes, nested percent-encoding,
+    // and leading dots).
+    if (
+      decodedSegments.some(segment => {
+        if (segment === '' || segment.includes('\\')) return true;
+        return segment.split('/').some(part => part === '' || part === '.' || part === '..');
+      })
+    ) {
       return { failure: 'invalid_upstream_request', authSurface: 'api' };
     }
-    if (remainingSegments.length === 0) {
+    // Only the exact project root (no following segments) answers reads only.
+    if (decodedSegments.length === 0) {
       return {
         failure: GITLAB_PROJECT_READ_METHODS.includes(method) ? null : 'invalid_upstream_request',
         authSurface: 'api',
       };
     }
+    const decodedFamilySegment = decodedSegments[0] ?? '';
     if (!GITLAB_PROJECT_FAMILY_SEGMENT_PATTERN.test(decodedFamilySegment)) {
       return { failure: 'invalid_upstream_request', authSurface: 'api' };
     }
     // Strip the optional format suffix, which the upstream router strips
     // before it selects a resource.
-    const family = (decodedFamilySegment.split('.')[0] ?? '').toLowerCase();
+    const family = normalizeGitLabRouteSegment(decodedFamilySegment);
     const policy = Object.hasOwn(GITLAB_PROJECT_FAMILY_POLICY, family)
       ? GITLAB_PROJECT_FAMILY_POLICY[family]
       : 'refused';
+    if (policy === 'refused') {
+      return { failure: 'invalid_upstream_request', authSurface: 'api' };
+    }
+    if (policy === 'read-only') {
+      return {
+        failure: GITLAB_PROJECT_READ_METHODS.includes(method) ? null : 'invalid_upstream_request',
+        authSurface: 'api',
+      };
+    }
+    if (isDeniedGitLabProjectSubpath(family, decodedSegments.slice(1), method)) {
+      return { failure: 'invalid_upstream_request', authSurface: 'api' };
+    }
+    if (GITLAB_PROJECT_READ_METHODS.includes(method)) {
+      return { failure: null, authSurface: 'api' };
+    }
+    // Mutating requests under read-write families are default-deny: both the
+    // HTTP method and the full decoded subpath must match an explicit route.
+    const routes = GITLAB_PROJECT_MUTATION_ROUTES[family] ?? [];
+    const permitted = routes.some(
+      route => route.methods.includes(method) && matchesGitLabMutationRoute(decodedSegments, route)
+    );
     return {
-      failure:
-        policy === 'refused' ||
-        (policy === 'read-only' && !GITLAB_PROJECT_READ_METHODS.includes(method))
-          ? 'invalid_upstream_request'
-          : null,
+      failure: permitted ? null : 'invalid_upstream_request',
       authSurface: 'api',
     };
   }

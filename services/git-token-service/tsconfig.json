@@ -9,7 +9,11 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["@types/node"]
+    "types": ["@types/node"],
+    "paths": {
+      "@kilocode/sts-contracts": ["../../packages/sts-contracts/src/index.ts"],
+      "@kilocode/sts-contracts/*": ["../../packages/sts-contracts/src/*.ts"]
+    }
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "worker-configuration.d.ts"]
 }

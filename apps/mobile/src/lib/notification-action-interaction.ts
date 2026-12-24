@@ -97,6 +97,12 @@ export type NeedsInputSessionManager = {
   respondToPermission(requestId: string, response: 'once'): Promise<void>;
   answerQuestion(requestId: string, answers: string[][]): Promise<void>;
   destroy(): void;
+  /**
+   * Whether this manager has already been torn down. Teardown can outlive the
+   * auth transition that triggered it, so in-flight work treats a destroyed
+   * manager as stale.
+   */
+  isDestroyed?: () => boolean;
   atoms: {
     activePermission: Atom<PendingRequest | null>;
     activeQuestion: Atom<PendingRequest | null>;
@@ -298,7 +304,14 @@ export async function runNeedsInputInteraction({
       return 'retryable';
     }
     const manager = createManager({ store, organizationId, userId });
+    isFenceCurrent = () =>
+      !(manager.isDestroyed?.() ?? false) &&
+      isAuthFenceCurrent(authEpoch, capturedOwner) &&
+      ownerMatchesUserId(capturedOwner, userId);
     try {
+      if (!isFenceCurrent()) {
+        return 'retryable';
+      }
       // The id arrives from the notification payload as a plain string; the
       // session read above proved it is a real session, which is the invariant
       // the branded type stands for.
@@ -625,7 +638,9 @@ async function defaultSleep(ms: number): Promise<void> {
 function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSessionManager {
   const capturedEpoch = currentAuthEpoch();
   const capturedOwner = getAuthenticatedOwner();
+  let tornDown = false;
   const isCurrent = () =>
+    !tornDown &&
     isAuthFenceCurrent(capturedEpoch, capturedOwner) &&
     ownerMatchesUserId(capturedOwner, options.userId);
   const connection = createUserWebConnection({
@@ -648,7 +663,6 @@ function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSession
     organizationId: options.organizationId,
     userId: options.userId,
   });
-  let tornDown = false;
   let unsubscribeOwner: (() => void) | undefined = undefined;
   let unsubscribeSignOut: (() => void) | undefined = undefined;
   const teardown = () => {
@@ -682,5 +696,6 @@ function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSession
   return {
     ...manager,
     destroy: teardown,
+    isDestroyed: () => tornDown,
   };
 }

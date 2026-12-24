@@ -9,7 +9,6 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
@@ -26,7 +25,11 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { isServiceAccountUserId, type BotRuntimePurpose } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  isServiceAccountUserId,
+  type BotRuntimePurpose,
+} from '@kilocode/uts-contracts';
 import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,

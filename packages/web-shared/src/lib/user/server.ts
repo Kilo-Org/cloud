@@ -126,6 +126,7 @@ import {
 import { findUserWithSsoAuthority } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import type * as BrowserSessionModuleNamespace from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -141,7 +142,6 @@ import {
   isCloudAgentAuthorityHttpPathAllowed,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_EXCHANGE_SAFE_CLAIM_NAMES,
   isKiloCredentialExchangeEligible,

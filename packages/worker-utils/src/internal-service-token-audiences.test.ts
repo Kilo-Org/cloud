@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE as CANONICAL_RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from '@kilocode/sts-contracts/service-names';
+import {
+  CLOUD_AGENT_NEXT_AUDIENCE as CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE,
+  KILO_API_AUDIENCE as CANONICAL_KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE as CANONICAL_KILO_GATEWAY_AUDIENCE,
+  RUNTIME_CREDENTIAL_PROXY_AUDIENCE as CANONICAL_RUNTIME_CREDENTIAL_PROXY_AUDIENCE,
+} from '@kilocode/sts-contracts/service-names';
 import {
   GITLAB_CREDENTIAL_BROKER_AUDIENCE as RootGitLabCredentialBrokerAudience,
   SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS as RootSessionIngestAssertionMaxLifetimeSeconds,
@@ -13,9 +18,12 @@ import {
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
+  CLOUD_AGENT_NEXT_AUDIENCE,
   DEFAULT_INTERNAL_ASSERTION_MAX_LIFETIME_SECONDS,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
+  KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
   RUNTIME_CREDENTIAL_PROXY_AUDIENCE,
   SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_AUDIENCE,
@@ -59,6 +67,15 @@ describe('internal service token audiences', () => {
   it('re-exports the canonical runtime credential proxy audience', () => {
     expect(RUNTIME_CREDENTIAL_PROXY_AUDIENCE).toBe(CANONICAL_RUNTIME_CREDENTIAL_PROXY_AUDIENCE);
     expect(RUNTIME_CREDENTIAL_PROXY_AUDIENCE).toBe('cloud-agent-next:runtime-credential-proxy');
+  });
+
+  it('re-exports the canonical service audiences from sts-contracts', () => {
+    expect(KILO_API_AUDIENCE).toBe(CANONICAL_KILO_API_AUDIENCE);
+    expect(KILO_API_AUDIENCE).toBe('kilo-api');
+    expect(KILO_GATEWAY_AUDIENCE).toBe(CANONICAL_KILO_GATEWAY_AUDIENCE);
+    expect(KILO_GATEWAY_AUDIENCE).toBe('kilo-gateway');
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe(CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE);
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe('cloud-agent-next');
   });
 
   it('defines one lifetime ceiling per bounded audience and re-exports it from the root', () => {

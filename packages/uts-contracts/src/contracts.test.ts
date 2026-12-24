@@ -27,6 +27,9 @@ import {
 import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   BotKeyRecordSchema,
+  CLOUD_AGENT_NEXT_AUDIENCE as CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE,
+  KILO_API_AUDIENCE as CANONICAL_KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE as CANONICAL_KILO_GATEWAY_AUDIENCE,
   PatRecordSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
@@ -34,6 +37,7 @@ import {
   UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -560,6 +564,17 @@ describe('the AI gateway resource', () => {
     );
     expect(audienceOfResource(`http://localhost:3010${path}`, 'development')).toBe('kilo-gateway');
     expect(audienceOfResource(`http://localhost:3010${path}`, 'production')).toBeNull();
+  });
+});
+
+describe('the canonical service audiences', () => {
+  it('re-exports the audience identifiers defined once in sts-contracts', () => {
+    expect(KILO_API_AUDIENCE).toBe(CANONICAL_KILO_API_AUDIENCE);
+    expect(KILO_API_AUDIENCE).toBe('kilo-api');
+    expect(KILO_GATEWAY_AUDIENCE).toBe(CANONICAL_KILO_GATEWAY_AUDIENCE);
+    expect(KILO_GATEWAY_AUDIENCE).toBe('kilo-gateway');
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe(CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE);
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe('cloud-agent-next');
   });
 });
 

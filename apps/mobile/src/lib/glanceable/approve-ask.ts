@@ -407,9 +407,7 @@ async function fetchTrayRowsOrNull(
 
 async function defaultSleep(ms: number): Promise<void> {
   await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
+    setTimeout(resolve, ms);
   });
 }
 
@@ -480,7 +478,9 @@ export async function refreshGlanceableSnapshot(
   for (let elapsedMs = 0; ; elapsedMs += pollMs) {
     // eslint-disable-next-line no-await-in-loop -- one fetch per poll tick
     const rows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
-    if (rows === null) break;
+    if (rows === null) {
+      break;
+    }
     // eslint-disable-next-line no-await-in-loop -- armed once above; already racing the fetch
     await hydrationSettled;
     publisher.handleSessions(resolveAnsweredRaises(rows), ctx);

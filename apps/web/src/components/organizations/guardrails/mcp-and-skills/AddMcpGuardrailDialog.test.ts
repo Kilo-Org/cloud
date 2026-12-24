@@ -13,40 +13,19 @@ type MockEntry = {
   key: string;
 };
 
-type Deferred = {
-  promise: Promise<void>;
-  resolve: () => void;
-  reject: (reason: unknown) => void;
-};
-
 const mockPickerEntries: MockEntry[] = [];
 const mockMutationInputs: unknown[] = [];
-const mockDeferreds: Deferred[] = [];
-let mockActive = 0;
-let mockPeak = 0;
+let mockMutationResult: unknown = [];
+let mockMutationError: unknown;
 const mockInvalidateQueries = jest.fn(async (_options: unknown) => undefined);
 const mockOnClose = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
 
-const mockMutateAsync = jest.fn((input: unknown) => {
+const mockMutateAsync = jest.fn(async (input: unknown) => {
   mockMutationInputs.push(input);
-  mockActive += 1;
-  if (mockActive > mockPeak) mockPeak = mockActive;
-  let resolveDeferred!: () => void;
-  let rejectDeferred!: (reason: unknown) => void;
-  const promise = new Promise<void>((resolve, reject) => {
-    resolveDeferred = () => {
-      mockActive -= 1;
-      resolve();
-    };
-    rejectDeferred = reason => {
-      mockActive -= 1;
-      reject(reason);
-    };
-  });
-  mockDeferreds.push({ promise, resolve: resolveDeferred, reject: rejectDeferred });
-  return promise;
+  if (mockMutationError !== undefined) throw mockMutationError;
+  return mockMutationResult;
 });
 
 jest.mock('@tanstack/react-query', () => ({
@@ -59,6 +38,7 @@ jest.mock('@/lib/trpc/utils', () => ({
     organizations: {
       mcpGuardrails: {
         add: { mutationOptions: (options: unknown) => options },
+        addMany: { mutationOptions: (options: unknown) => options },
         list: {
           queryKey: (input: unknown) => ['organizations', 'mcpGuardrails', 'list', input],
         },
@@ -168,6 +148,16 @@ function makeEntry(
   };
 }
 
+function mutationItem(entry: MockEntry) {
+  return {
+    type: 'mcp',
+    source: entry.source,
+    sourceId: entry.sourceId,
+    identityKey: entry.identityKey,
+    ...(entry.isPackage ? { versionSpec: entry.versionSpec } : {}),
+  };
+}
+
 let root: Root | undefined;
 let previousGlobals: Map<string, PropertyDescriptor | undefined> | undefined;
 
@@ -257,9 +247,8 @@ afterEach(async () => {
   await cleanupDialog();
   mockPickerEntries.length = 0;
   mockMutationInputs.length = 0;
-  mockDeferreds.length = 0;
-  mockActive = 0;
-  mockPeak = 0;
+  mockMutationResult = [];
+  mockMutationError = undefined;
   mockInvalidateQueries.mockClear();
   mockOnClose.mockClear();
   mockToastSuccess.mockClear();
@@ -268,7 +257,7 @@ afterEach(async () => {
 });
 
 describe('AddMcpGuardrailDialog', () => {
-  test('adds selected MCP servers concurrently within a bounded pool', async () => {
+  test('adds selected MCP servers in one batched mutation', async () => {
     const entries = [
       makeEntry('a', 'Alpha', { versionSpec: '^9.9.9' }),
       makeEntry('b', 'Beta', { isPackage: true, versionSpec: '^1.2.3' }),
@@ -280,45 +269,26 @@ describe('AddMcpGuardrailDialog', () => {
       makeEntry('h', 'Theta'),
     ];
     mockPickerEntries.push(...entries);
+    mockMutationResult = entries.map(entry => ({
+      ok: true,
+      guardrail: { id: `id-${entry.sourceId}` },
+    }));
 
     const container = await renderDialog();
     await selectAndAdd(container, entries);
-
-    expect(mockMutationInputs).toHaveLength(6);
-    expect(mockPeak).toBeGreaterThan(1);
-    expect(mockPeak).toBeLessThanOrEqual(6);
-    expect(mockInvalidateQueries).not.toHaveBeenCalled();
-
-    await act(async () => {
-      for (const index of [5, 0, 4, 1, 3, 2]) {
-        mockDeferreds[index].resolve();
-      }
-      await new Promise<void>(resolve => setImmediate(resolve));
-    });
-
-    expect(mockMutationInputs).toHaveLength(8);
-    expect(mockPeak).toBe(6);
-
-    await act(async () => {
-      mockDeferreds[6].resolve();
-      mockDeferreds[7].resolve();
-      await new Promise<void>(resolve => setImmediate(resolve));
-    });
     await flush();
 
-    expect(mockMutationInputs).toEqual(
-      entries.map(entry => ({
-        organizationId: 'org-1',
-        type: 'mcp',
-        source: entry.source,
-        sourceId: entry.sourceId,
-        identityKey: entry.identityKey,
-        ...(entry.isPackage ? { versionSpec: entry.versionSpec } : {}),
-      }))
+    expect(mockMutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockMutationInputs).toEqual([
+      { organizationId: 'org-1', items: entries.map(mutationItem) },
+    ]);
+    expect((mockMutationInputs[0] as { items: unknown[] }).items[0]).not.toHaveProperty(
+      'versionSpec'
     );
-    expect(mockMutationInputs[0]).not.toHaveProperty('versionSpec');
-    expect(mockMutationInputs[1]).toHaveProperty('versionSpec', '^1.2.3');
-
+    expect((mockMutationInputs[0] as { items: unknown[] }).items[1]).toHaveProperty(
+      'versionSpec',
+      '^1.2.3'
+    );
     expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
     expect(mockInvalidateQueries.mock.calls).toEqual([
       [
@@ -333,27 +303,55 @@ describe('AddMcpGuardrailDialog', () => {
     expect(mockOnClose).toHaveBeenCalledTimes(1);
   });
 
-  test('reports failures in selection order and keeps failed entries selected', async () => {
+  test('reports failures in selection order and keeps only failed entries selected', async () => {
     const entries = [makeEntry('a', 'Alpha'), makeEntry('b', 'Beta'), makeEntry('c', 'Gamma')];
     mockPickerEntries.push(...entries);
+    mockMutationResult = [
+      { ok: true, guardrail: { id: 'id-a' } },
+      { ok: false, code: 'CONFLICT', message: 'b broke' },
+      { ok: false, code: 'BAD_REQUEST', message: 'c broke' },
+    ];
 
     const container = await renderDialog();
     await selectAndAdd(container, entries);
-
-    expect(mockMutationInputs).toHaveLength(3);
-    expect(mockPeak).toBeGreaterThan(1);
-    expect(mockInvalidateQueries).not.toHaveBeenCalled();
-
-    await act(async () => {
-      mockDeferreds[2].reject('not an error');
-      mockDeferreds[1].reject(new Error('b broke'));
-      mockDeferreds[0].resolve();
-      await new Promise<void>(resolve => setImmediate(resolve));
-    });
     await flush();
 
     expect(mockToastSuccess).toHaveBeenCalledWith('Added 1 allowed MCP server.');
-    expect(mockToastError).toHaveBeenCalledWith('Beta: b broke\nGamma: It couldn’t be added.');
+    expect(mockToastError).toHaveBeenCalledWith('Beta: b broke\nGamma: c broke');
+    expect(mockOnClose).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
+
+    const retryButton = findButton(container, 'Add 2 MCP servers');
+    expect(retryButton.disabled).toBe(false);
+
+    mockMutationResult = [
+      { ok: false, code: 'CONFLICT', message: 'still failing' },
+      { ok: true, guardrail: { id: 'id-c' } },
+    ];
+    await act(async () => {
+      retryButton.click();
+    });
+    await flush();
+
+    expect(mockMutationInputs).toHaveLength(2);
+    expect(mockMutationInputs[1]).toEqual({
+      organizationId: 'org-1',
+      items: [mutationItem(entries[1]), mutationItem(entries[2])],
+    });
+  });
+
+  test('keeps all entries selected when the batch request fails', async () => {
+    const entries = [makeEntry('a', 'Alpha'), makeEntry('b', 'Beta')];
+    mockPickerEntries.push(...entries);
+    mockMutationError = new Error('network down');
+
+    const container = await renderDialog();
+    await selectAndAdd(container, entries);
+    await flush();
+
+    expect(mockMutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith('Alpha: network down\nBeta: network down');
     expect(mockOnClose).not.toHaveBeenCalled();
     expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
 

@@ -181,6 +181,7 @@ describe('mcp-catalog catalog', () => {
       );
       expect(mutations.map(leaf => leaf.path).sort()).toEqual([
         'organizations.mcpGuardrails.add',
+        'organizations.mcpGuardrails.addMany',
         'organizations.mcpGuardrails.approveConnection',
         'organizations.mcpGuardrails.delete',
         'organizations.mcpGuardrails.setEnforcement',

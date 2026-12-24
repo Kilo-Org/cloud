@@ -226,13 +226,19 @@ describe('blob attempt fencing', () => {
   it('re-arms cleanup when a retry finds a reservation without an alarm', async () => {
     const { principal, sessionID, stub } = await fixture();
     const upload = await begin(stub, principal, sessionID, new TextEncoder().encode('lost alarm'));
-    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    await expect(
+      runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.deleteAlarm();
+        await state.abort('Synthetic lost alarm restart');
+      })
+    ).rejects.toThrow();
+    const restarted = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
     const { attempt: _attempt, ...input } = upload.input;
-    const retry = await stub.beginBlob(input);
+    const retry = await restarted.beginBlob(input);
     expect(retry.ok).toBe(false);
     if (!retry.ok) expect(retry.error.code).toBe('upload_in_progress');
     expect(
-      await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())
+      await runInDurableObject(restarted, (_instance, state) => state.storage.getAlarm())
     ).not.toBeNull();
   });
 });

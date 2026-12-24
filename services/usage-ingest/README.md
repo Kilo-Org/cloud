@@ -58,6 +58,14 @@ fields, but Exa log values never include the user, organization, path, cost, fea
 | Production stall hedge | `usage-ingest` | `usage-ingest-processing` | `usage-ingest-processing-dlq` |
 | Production Enkrypt and Exa fallback | `usage-ingest` | `usage-ingest-enkrypt-eu` | `usage-ingest-enkrypt-dlq-eu` |
 
+These queue names, producer binding names, the Worker name, and the selected
+production shared pair are defined once in
+`packages/worker-utils/src/usage-ingest-queues.ts` (re-exported from
+`@kilocode/worker-utils`). Update `USAGE_INGEST_SELECTED_PAIR` in that module
+alongside `wrangler.jsonc` during cutover or routing rollback, keeping the EU and
+global identities distinct; o11y alerting and queue preparation read the same
+source.
+
 Production publishes LLM usage to its EU pair and runs three consumers: the main
 EU queue, the global [stall hedge](#stall-hedge-to-the-global-queue) queue (the old
 global pair, cap 25) and the
@@ -683,9 +691,10 @@ API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN` with Queues Read. Each DL
 has its own alert state and cooldown, and a failed lookup of one does not skip the
 other. Tests in this service and usage-ingest fail if any watched name drifts
 from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed
-production DLQ is added without being watched. On an EU/global routing rollback, change the
-shared DLQ in both places; the tagged pair stays in EU, so
-`ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
+production DLQ is added without being watched. On an EU/global routing rollback, update
+`USAGE_INGEST_SELECTED_PAIR` in
+`packages/worker-utils/src/usage-ingest-queues.ts` and `wrangler.jsonc` together;
+the tagged pair stays in EU, so `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
 
 It alerts when the backlog rises above the lowest backlog seen since the last
 alert: the first dead letter, more dead letters, or new ones after a replay or

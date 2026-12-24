@@ -7,6 +7,8 @@ import { i18n } from '@/i18n';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { resolveStartAgentRepository, startAgent } from './start-agent';
 
 const SESSION_ID = 'ses_12345678901234567890123456';
@@ -106,6 +108,26 @@ function badRequestError(): Error {
   return Object.assign(new Error('session_creation_failed'), { data: { code: 'BAD_REQUEST' } });
 }
 
+/**
+ * A rejection that starts sign-out while the prepare handles it and clears it
+ * again before the action resumes, mirroring a sign-out that clears without an
+ * epoch change. The prepare observes sign-out active and aborts; the action's
+ * own post-prepare check then observes it cleared.
+ */
+function signOutClearingRejection(error: Error): Promise<never> {
+  setSignOutActive(true);
+  return new Promise((_resolve, reject) => {
+    queueMicrotask(() => {
+      reject(error);
+      // Queue the clear after the prepare's rejection handler has observed
+      // sign-out active.
+      queueMicrotask(() => {
+        setSignOutActive(false);
+      });
+    });
+  });
+}
+
 /** The organization subscription gate's rejection of a create. */
 function trialRefusalError(): Error {
   return Object.assign(new Error(ORGANIZATION_TRIAL_EXPIRED_MESSAGE), {
@@ -125,6 +147,7 @@ function writtenRow(index = 0): OutboxRow {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   cryptoMock.next = 0;
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
@@ -512,5 +535,85 @@ describe('startAgent continue variant', () => {
 
     expect(result.ok).toBe(true);
     expect(prepareSessionMutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('startAgent auth fencing', () => {
+  it('returns start-cancelled without creating when the auth epoch changes while resolving the user', async () => {
+    getMeQuery.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return { id: 'user-1' };
+    });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('returns start-cancelled without creating when sign-out starts while resolving the repository', async () => {
+    recentRepositoriesQuery.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      return { repositories: [{ gitUrl: 'https://github.com/owner/recent.git' }] };
+    });
+
+    await expect(startAgent({ prompt: 'fix the failing build' })).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('returns start-cancelled when a resolution rejects after the account changed', async () => {
+    getMeQuery.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      throw new Error('network_down');
+    });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('maps an auth-aborted prepare to start-cancelled instead of a retryable failure', async () => {
+    listOutboxRows.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return [];
+    });
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('maps an aborted prepare to start-cancelled when sign-out clears before the action resumes', async () => {
+    prepareSessionMutate.mockImplementationOnce(() => signOutClearingRejection(badRequestError()));
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(removeOutboxRow).not.toHaveBeenCalled();
   });
 });

@@ -939,47 +939,46 @@ public final class TerminalEmulator {
                     // the meaning of e.g. "ku", "kd", "kr", "kl"
 
                     for (String part : dcs.substring(2).split(";")) {
-                        if (part.length() % 2 == 0) {
-                            StringBuilder transBuffer = new StringBuilder();
-                            for (int i = 0; i < part.length(); i += 2) {
-                                char c = (char) Long.decode("0x" + part.charAt(i) + "" + part.charAt(i + 1)).longValue();
-                                transBuffer.append(c);
-                            }
-                            String trans = transBuffer.toString();
-                            String responseValue;
+                        if (part.length() % 2 != 0) {
+                            mClient.logError(LOG_TAG, "Invalid device termcap/terminfo name of odd length: " + part);
+                            continue;
+                        }
+                        String trans = decodeHexString(part);
+                        if (trans == null) {
+                            mClient.logError(LOG_TAG, "Invalid device termcap/terminfo name: " + part);
+                            continue;
+                        }
+                        String responseValue;
+                        switch (trans) {
+                            case "Co":
+                            case "colors":
+                                responseValue = "256"; // Number of colors.
+                                break;
+                            case "TN":
+                            case "name":
+                                responseValue = "xterm";
+                                break;
+                            default:
+                                responseValue = KeyHandler.getCodeFromTermcap(trans, isDecsetInternalBitSet(DECSET_BIT_APPLICATION_CURSOR_KEYS),
+                                    isDecsetInternalBitSet(DECSET_BIT_APPLICATION_KEYPAD));
+                                break;
+                        }
+                        if (responseValue == null) {
                             switch (trans) {
-                                case "Co":
-                                case "colors":
-                                    responseValue = "256"; // Number of colors.
-                                    break;
-                                case "TN":
-                                case "name":
-                                    responseValue = "xterm";
+                                case "%1": // Help key - ignore
+                                case "&8": // Undo key - ignore.
                                     break;
                                 default:
-                                    responseValue = KeyHandler.getCodeFromTermcap(trans, isDecsetInternalBitSet(DECSET_BIT_APPLICATION_CURSOR_KEYS),
-                                        isDecsetInternalBitSet(DECSET_BIT_APPLICATION_KEYPAD));
-                                    break;
+                                    mClient.logWarn(LOG_TAG, "Unhandled termcap/terminfo name: '" + trans + "'");
                             }
-                            if (responseValue == null) {
-                                switch (trans) {
-                                    case "%1": // Help key - ignore
-                                    case "&8": // Undo key - ignore.
-                                        break;
-                                    default:
-                                        mClient.logWarn(LOG_TAG, "Unhandled termcap/terminfo name: '" + trans + "'");
-                                }
-                                // Respond with invalid request:
-                                mSession.write("\033P0+r" + part + "\033\\");
-                            } else {
-                                StringBuilder hexEncoded = new StringBuilder();
-                                for (int j = 0; j < responseValue.length(); j++) {
-                                    hexEncoded.append(String.format("%02X", (int) responseValue.charAt(j)));
-                                }
-                                mSession.write("\033P1+r" + part + "=" + hexEncoded + "\033\\");
-                            }
+                            // Respond with invalid request:
+                            mSession.write("\033P0+r" + part + "\033\\");
                         } else {
-                            mClient.logError(LOG_TAG, "Invalid device termcap/terminfo name of odd length: " + part);
+                            StringBuilder hexEncoded = new StringBuilder();
+                            for (int j = 0; j < responseValue.length(); j++) {
+                                hexEncoded.append(String.format("%02X", (int) responseValue.charAt(j)));
+                            }
+                            mSession.write("\033P1+r" + part + "=" + hexEncoded + "\033\\");
                         }
                     }
                 } else {
@@ -999,6 +998,25 @@ public final class TerminalEmulator {
                     continueSequence(mEscapeState);
                 }
         }
+    }
+
+    private static int hexDigitValue(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    private static String decodeHexString(String part) {
+        if (part.length() % 2 != 0) return null;
+        StringBuilder decoded = new StringBuilder(part.length() / 2);
+        for (int i = 0; i < part.length(); i += 2) {
+            int high = hexDigitValue(part.charAt(i));
+            int low = hexDigitValue(part.charAt(i + 1));
+            if (high < 0 || low < 0) return null;
+            decoded.append((char) ((high << 4) | low));
+        }
+        return decoded.toString();
     }
 
     private int nextTabStop(int numTabs) {

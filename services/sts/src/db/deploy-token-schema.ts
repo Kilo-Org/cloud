@@ -65,19 +65,19 @@ export const deployToken = sqliteTable(
     intendedRoutes: text('intended_routes').notNull(),
     /**
      * The minting grant's per-script `intendedRoutesByScript` narrowed to the minted script (JSON
-     * object), for the window check. Null for a grant without them; rows minted before this column
-     * existed read a legacy KV sidecar instead.
+     * object), for the window check. Null for a grant without them or for a row minted before this
+     * column existed whose legacy KV sidecar held none.
      */
     intendedRoutesByScript: text('intended_routes_by_script'),
     /**
      * The fingerprint of the minting grant's compiled privilege coverage, so narrowing a
      * permission set under the same name marks the token owed for deletion. Null for a row minted
-     * before this column existed; such a row reads a legacy KV sidecar instead.
+     * before this column existed whose legacy KV sidecar held none.
      */
     grantFingerprint: text('grant_fingerprint'),
     /**
      * The minting policy's identity digest, so narrowing `policy.identity` revokes the token. Null
-     * for a row minted before this column existed; such a row reads a legacy KV sidecar instead.
+     * for a row minted before this column existed whose legacy KV sidecar held none.
      */
     policyIdentityDigest: text('policy_identity_digest'),
     /** The policy's zones when the token was made (JSON array): the routes the token could write. */

@@ -126,6 +126,17 @@ describe('DestructiveConfirmDialog', () => {
     ).toHaveLength(1);
   });
 
+  it('uses the primary fill when a neutral confirm variant is requested', () => {
+    const root = mount({ confirmVariant: 'default' });
+
+    expect(pressableWith(root, 'bg-primary')).toBeDefined();
+    expect(
+      root.findAll(
+        node => isType(node, 'Pressable') && classNameOf(node).includes('bg-destructive-solid')
+      )
+    ).toHaveLength(0);
+  });
+
   it('draws the title in the sheet header over a gutted body', () => {
     const root = mount();
 

@@ -17,7 +17,10 @@ import {
   setPendingAppAction,
   takePendingAppAction,
 } from '@/lib/app-actions/pending-app-action';
-import { usePendingAppAction } from '@/lib/app-actions/use-pending-app-action';
+import {
+  takeReadyPendingAppAction,
+  usePendingAppAction,
+} from '@/lib/app-actions/use-pending-app-action';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 
 type DispatchAppAction = typeof AppActionDispatchModule.dispatchAppActionRequest;
@@ -275,6 +278,14 @@ describe('usePendingAppAction', () => {
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
     renderer.unmount();
+  });
+
+  it('leaves a live StartAgent parked when the app is locked at consume time', () => {
+    setAppLockStatus('locked');
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+
+    expect(takeReadyPendingAppAction(true)).toBeNull();
+    expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
   });
 
   it('holds a parked StartAgent while the app is locked and resumes after unlock', async () => {

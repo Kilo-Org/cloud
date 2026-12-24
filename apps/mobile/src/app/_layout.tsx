@@ -51,6 +51,7 @@ import { View, type ViewInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { AnimatedSplashOverlay } from '@/components/animated-splash-overlay';
+import { AppActionStartConfirmHost } from '@/components/app-action-start-confirm-host';
 import { AppRootProviders } from '@/components/app-root-providers';
 import { BlockedAccountSurface } from '@/components/blocked-account-surface';
 import { BootstrapErrorScreen } from '@/components/bootstrap-error-screen';
@@ -1313,6 +1314,7 @@ function RootLayout() {
               </AppContentReveal>
               <AnimatedSplashOverlay />
               <SettingsConfirmHost />
+              <AppActionStartConfirmHost />
             </AppRootProviders>
           </OfflineBannerSpaceGate>
         </ThemeProvider>

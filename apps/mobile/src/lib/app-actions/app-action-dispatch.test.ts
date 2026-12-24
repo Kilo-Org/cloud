@@ -118,6 +118,35 @@ describe('dispatchAppActionRequest', () => {
     expect(getPendingAppAction()).toBeNull();
   });
 
+  it('reports a rejected activation gate as a retryable failure without running StartAgent', async () => {
+    const gateError = new Error('activation failed');
+    const waitUntilActiveAndUnlocked = vi.fn().mockRejectedValue(gateError);
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      { waitUntilActiveAndUnlocked, resolveRepository, confirmStart, startAgent }
+    );
+    expect(result).toEqual({
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'start-failed',
+      message: i18n.t('agentChat.session.serviceUnavailable'),
+    });
+    expect(mocks.captureException).toHaveBeenCalledExactlyOnceWith(gateError, {
+      tags: {
+        'error.subsystem': 'app_actions',
+        'error.operation': 'wait_for_start_agent_activation',
+      },
+    });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
   it('waits for the app to become active before resolving even while the lock reports unlocked', async () => {
     setAppLockStatus('unlocked');
     const ready = Promise.withResolvers<boolean>();

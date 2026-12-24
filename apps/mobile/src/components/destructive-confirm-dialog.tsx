@@ -12,6 +12,8 @@ export type DestructiveConfirmDialogProps = {
   title: string;
   message: string;
   confirmLabel: string;
+  /** The confirm button's tone; defaults to the destructive red fill. */
+  confirmVariant?: 'destructive' | 'default';
   /** The safe choice's label; defaults to the generic Cancel. */
   cancelLabel?: string;
   /**
@@ -37,7 +39,9 @@ export type DestructiveConfirmDialogProps = {
 
 /**
  * In-app confirmation for a destructive action, rendered with the destructive
- * (red) button variant.
+ * (red) button variant by default. A neutral confirmation passes
+ * `confirmVariant="default"` when its surface must follow app state, where a
+ * native alert would stay presented.
  *
  * The native `Alert.alert` cannot carry the affordance on Android: its
  * `AlertDialog` paints every button with the theme accent, so
@@ -67,6 +71,7 @@ export function DestructiveConfirmDialog({
   title,
   message,
   confirmLabel,
+  confirmVariant = 'destructive',
   cancelLabel,
   extraAction,
   dismissRequested = false,
@@ -129,7 +134,7 @@ export function DestructiveConfirmDialog({
         <Text variant="muted">{message}</Text>
         <View className="gap-2">
           <Button
-            variant="destructive"
+            variant={confirmVariant}
             className="w-full"
             onPress={() => {
               dismiss(onConfirm);

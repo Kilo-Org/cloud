@@ -107,11 +107,14 @@ export async function action(enabled?: boolean) {
     }
   });
 }
-export async function transition(next: string, elapsed = 0) {
+export function transitionNow(next: string, elapsed = 0): void {
   now += elapsed;
   appState.currentState = next;
+  appState.listener?.(next);
+}
+export async function transition(next: string, elapsed = 0) {
   await flush(() => {
-    appState.listener?.(next);
+    transitionNow(next, elapsed);
   });
 }
 export async function finish<T>(pending: PromiseWithResolvers<T>, result: T | Error) {

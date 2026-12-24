@@ -2,16 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setAppLockStatus } from '@/lib/app-lock-state';
 
-import { confirmAppActionStart } from './confirm-app-action-start';
+import { confirmAppActionStart, waitUntilActiveAndUnlocked } from './confirm-app-action-start';
+import {
+  answerAppActionStartConfirm,
+  getAppActionStartConfirmRequest,
+  setAppActionStartConfirmHostMounted,
+  settleAllAppActionStartConfirms,
+  startConfirmationCopy,
+} from './start-confirm';
 
 const mocks = vi.hoisted(() => ({
-  alert: vi.fn(),
   addEventListener: vi.fn(),
   state: 'active' as string,
 }));
 
 vi.mock('react-native', () => ({
-  Alert: { alert: mocks.alert },
   AppState: {
     get currentState(): string {
       return mocks.state;
@@ -20,98 +25,74 @@ vi.mock('react-native', () => ({
   },
 }));
 
-type AlertButton = { text: string; onPress: () => void };
-
-/** The alert the confirmation opened, after the activation gate lets it. */
-async function openedAlert(): Promise<{ message: string; buttons: AlertButton[] }> {
-  await vi.waitFor(() => {
-    expect(mocks.alert).toHaveBeenCalled();
-  });
-  const call = mocks.alert.mock.calls.at(0);
-  if (call === undefined) {
-    throw new Error('the confirmation did not open an alert');
-  }
-  return { message: String(call[1]), buttons: call[2] as AlertButton[] };
-}
-
 beforeEach(() => {
   vi.resetAllMocks();
   setAppLockStatus('unlocked');
   mocks.state = 'active';
   mocks.addEventListener.mockReturnValue({ remove: vi.fn() });
+  setAppActionStartConfirmHostMounted(false);
+  settleAllAppActionStartConfirms(false);
 });
 
 afterEach(() => {
   vi.useRealTimers();
   setAppLockStatus('preference-loading');
+  setAppActionStartConfirmHostMounted(false);
+  settleAllAppActionStartConfirms(false);
 });
 
-describe('confirmAppActionStart', () => {
-  it('shows the whole prompt the run will use', async () => {
+describe('startConfirmationCopy', () => {
+  it('shows the whole prompt the run will use', () => {
     const prompt = `${'First sentence. '.repeat(40)}Then the last instruction.`;
-    void confirmAppActionStart({ prompt, repository: 'owner/repo' });
-    const { message } = await openedAlert();
+    const { message } = startConfirmationCopy({ prompt, repository: 'owner/repo' });
     expect(message).toContain('Then the last instruction.');
     expect(message).toContain(prompt.trim());
     expect(message).not.toContain('…');
   });
 
-  it('collapses whitespace in the prompt for the one-line alert', async () => {
-    void confirmAppActionStart({ prompt: '  fix\n\nthe   build  ', repository: 'owner/repo' });
-    const { message } = await openedAlert();
+  it('collapses whitespace in the prompt for the confirmation body', () => {
+    const { message } = startConfirmationCopy({
+      prompt: '  fix\n\nthe   build  ',
+      repository: 'owner/repo',
+    });
     expect(message).toContain('fix the build');
   });
 
-  it('renders repository text in full', async () => {
+  it('renders repository text in full', () => {
     const repository = `gitlab: group/${'r'.repeat(400)}`;
-    void confirmAppActionStart({ prompt: 'fix the build', repository });
-    const { message } = await openedAlert();
+    const { message } = startConfirmationCopy({ prompt: 'fix the build', repository });
     expect(message).toContain(repository);
   });
 
-  it('names the recent repository when the request names none', async () => {
-    void confirmAppActionStart({ prompt: 'fix the build' });
-    const { message } = await openedAlert();
+  it('names the recent repository when the request names none', () => {
+    const { message } = startConfirmationCopy({ prompt: 'fix the build' });
     expect(message).toContain('your most recent repository');
   });
 
-  it('names the continued session', async () => {
-    void confirmAppActionStart({
+  it('names the continued session', () => {
+    const { message } = startConfirmationCopy({
       prompt: 'Review the build',
       repository: 'owner/repo',
       sessionId: 'ses_original',
     });
-    const { message } = await openedAlert();
     expect(message).toContain('owner/repo');
     expect(message).toContain('ses_original');
   });
+});
 
-  it('does not show the alert while the app is locked and waits for the unlock', async () => {
+describe('waitUntilActiveAndUnlocked', () => {
+  it('does not resolve while the app is locked and resolves once it unlocks', async () => {
     setAppLockStatus('locked');
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    const gate = waitUntilActiveAndUnlocked();
+    let settled = false;
+    void (async () => {
+      await gate;
+      settled = true;
+    })();
     await Promise.resolve();
-    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
     setAppLockStatus('unlocked');
-    const { buttons } = await openedAlert();
-    buttons[1]?.onPress();
-    await expect(answer).resolves.toBe(true);
-  });
-
-  it('resolves false when Continue is pressed after the app re-locks', async () => {
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
-    const { buttons } = await openedAlert();
-    setAppLockStatus('locked');
-    buttons[1]?.onPress();
-    await expect(answer).resolves.toBe(false);
-  });
-
-  it('refuses without an alert when the app stays locked past the bound', async () => {
-    vi.useFakeTimers();
-    setAppLockStatus('locked');
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
-    await vi.advanceTimersByTimeAsync(10_000);
-    await expect(answer).resolves.toBe(false);
-    expect(mocks.alert).not.toHaveBeenCalled();
+    await expect(gate).resolves.toBe(true);
   });
 
   it('waits for a foreground lock transition before deciding the app is actionable', async () => {
@@ -125,59 +106,35 @@ describe('confirmAppActionStart', () => {
         return { remove: vi.fn() };
       }
     );
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    const gate = waitUntilActiveAndUnlocked();
+    const settled = vi.fn();
+    void (async () => {
+      settled(await gate);
+    })();
     await Promise.resolve();
     // The listener is notified while the lock still reports unlocked, then the
-    // provider's foreground lock lands in the same tick. Only the microtask
-    // deferral sees the lock instead of acting on the stale status.
+    // provider's foreground lock lands in the same tick. The gate must not
+    // settle synchronously before that update; only the microtask deferral
+    // observes the lock instead of acting on the stale status.
     mocks.state = 'active';
     listeners[0]?.('active');
     setAppLockStatus('locked');
     await Promise.resolve();
-    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10_000);
-    await expect(answer).resolves.toBe(false);
-    expect(mocks.alert).not.toHaveBeenCalled();
+    await expect(gate).resolves.toBe(false);
+    expect(settled).toHaveBeenCalledWith(false);
   });
 
-  it('does not show the alert when the app re-locks after becoming actionable', async () => {
+  it('refuses without waiting past the bound when the app stays locked', async () => {
     vi.useFakeTimers();
     setAppLockStatus('locked');
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
-    await Promise.resolve();
-    setAppLockStatus('unlocked');
-    setAppLockStatus('locked');
-    await Promise.resolve();
-    expect(mocks.alert).not.toHaveBeenCalled();
+    const gate = waitUntilActiveAndUnlocked();
     await vi.advanceTimersByTimeAsync(10_000);
-    await expect(answer).resolves.toBe(false);
-    expect(mocks.alert).not.toHaveBeenCalled();
+    await expect(gate).resolves.toBe(false);
   });
 
-  it('resolves false when the person cancels', async () => {
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
-    const { buttons } = await openedAlert();
-    buttons[0]?.onPress();
-    await expect(answer).resolves.toBe(false);
-  });
-  it('resolves false when the confirmation is dismissed', async () => {
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
-    await openedAlert();
-    const call = mocks.alert.mock.calls.at(0);
-    const options = call?.[3] as { onDismiss: () => void } | undefined;
-    expect(options?.onDismiss).toBeTypeOf('function');
-    options?.onDismiss();
-    await expect(answer).resolves.toBe(false);
-  });
-
-  it('resolves true when the person continues', async () => {
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
-    const { buttons } = await openedAlert();
-    buttons[1]?.onPress();
-    await expect(answer).resolves.toBe(true);
-  });
-
-  it('shows no alert until a backgrounded app reaches an activity', async () => {
+  it('shows no gate resolution until a backgrounded app reaches an activity', async () => {
     mocks.state = 'background';
     const listeners: ((state: string) => void)[] = [];
     mocks.addEventListener.mockImplementation(
@@ -186,29 +143,90 @@ describe('confirmAppActionStart', () => {
         return { remove: vi.fn() };
       }
     );
-
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    const gate = waitUntilActiveAndUnlocked();
+    let settled = false;
+    void (async () => {
+      await gate;
+      settled = true;
+    })();
     await Promise.resolve();
-    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
 
     mocks.state = 'active';
     listeners[0]?.('active');
-    const { buttons } = await openedAlert();
-    buttons[0]?.onPress();
-    await expect(answer).resolves.toBe(false);
+    await expect(gate).resolves.toBe(true);
   });
 
-  it('refuses without an alert when the app never reaches an activity', async () => {
+  it('refuses when the app never reaches an activity', async () => {
     vi.useFakeTimers();
     mocks.state = 'background';
     const remove = vi.fn();
     mocks.addEventListener.mockReturnValue({ remove });
 
-    const answer = confirmAppActionStart({ prompt: 'fix the build' });
+    const gate = waitUntilActiveAndUnlocked();
     await vi.advanceTimersByTimeAsync(10_000);
 
-    await expect(answer).resolves.toBe(false);
-    expect(mocks.alert).not.toHaveBeenCalled();
+    await expect(gate).resolves.toBe(false);
     expect(remove).toHaveBeenCalled();
+  });
+});
+
+describe('confirmAppActionStart', () => {
+  it('refuses without a mounted confirmation surface', async () => {
+    await expect(confirmAppActionStart({ prompt: 'fix the build' })).resolves.toBe(false);
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+  });
+
+  it('publishes the request to the mounted host and resolves its answer', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const pending = confirmAppActionStart({
+      prompt: 'fix the build',
+      repository: 'owner/repo',
+      sessionId: 'ses_original',
+    });
+    await vi.waitFor(() => {
+      expect(getAppActionStartConfirmRequest()).toBeDefined();
+    });
+    const request = getAppActionStartConfirmRequest();
+    if (request === undefined) {
+      throw new Error('the confirmation request was not published');
+    }
+    expect(request.input).toEqual({
+      prompt: 'fix the build',
+      repository: 'owner/repo',
+      sessionId: 'ses_original',
+    });
+    answerAppActionStartConfirm(request.id, true);
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('resolves false when the mounted host reports cancellation', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const pending = confirmAppActionStart({ prompt: 'fix the build' });
+    await vi.waitFor(() => {
+      expect(getAppActionStartConfirmRequest()).toBeDefined();
+    });
+    const request = getAppActionStartConfirmRequest();
+    if (request === undefined) {
+      throw new Error('the confirmation request was not published');
+    }
+    answerAppActionStartConfirm(request.id, false);
+    await expect(pending).resolves.toBe(false);
+  });
+
+  it('resolves false when Continue arrives after the app locks before the host dismisses', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const pending = confirmAppActionStart({ prompt: 'fix the build' });
+    await vi.waitFor(() => {
+      expect(getAppActionStartConfirmRequest()).toBeDefined();
+    });
+    const request = getAppActionStartConfirmRequest();
+    if (request === undefined) {
+      throw new Error('the confirmation request was not published');
+    }
+    setAppLockStatus('locked');
+    answerAppActionStartConfirm(request.id, true);
+    await expect(pending).resolves.toBe(false);
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
   });
 });

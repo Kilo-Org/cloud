@@ -18,6 +18,7 @@ import { trialRefusalMessage } from '@/lib/trial-refusal-copy';
 
 import {
   appActionHref,
+  type AppActionRequest,
   type NeedsInputSession,
   resolveNeedsInputHref,
 } from './app-action-contract';
@@ -27,6 +28,27 @@ import {
   subscribePendingAppAction,
   takePendingAppAction,
 } from './pending-app-action';
+
+/**
+ * Consume the parked request once it can be answered. The live slot may differ
+ * from the render snapshot when a concurrent arrival replaced it: a StartAgent
+ * that is locked now stays parked for the unlock instead of being dispatched
+ * behind the lock surface, and an unsettled OpenNeedsInput stays parked for
+ * the same reason.
+ */
+export function takeReadyPendingAppAction(needsInputSettled: boolean): AppActionRequest | null {
+  const request = getPendingAppAction();
+  if (request === null) {
+    return null;
+  }
+  if (request.action === 'StartAgent' && getAppLockStatus() !== 'unlocked') {
+    return null;
+  }
+  if (request.action === 'OpenNeedsInput' && !needsInputSettled) {
+    return null;
+  }
+  return takePendingAppAction();
+}
 
 /**
  * Consume one parked app action once the shell can answer it.
@@ -77,8 +99,13 @@ export function usePendingAppAction({
       return;
     }
     // A parked StartAgent waits for the privacy lock instead of being consumed
-    // behind the lock surface; the unlock edge reruns this effect.
-    if (pendingAppAction.action === 'StartAgent' && appLockStatus !== 'unlocked') {
+    // behind the lock surface; the unlock edge reruns this effect. The live
+    // status is checked beside the snapshot because the lock can close before
+    // this effect runs.
+    if (
+      pendingAppAction.action === 'StartAgent' &&
+      (appLockStatus !== 'unlocked' || getAppLockStatus() !== 'unlocked')
+    ) {
       return;
     }
     // Wait for the live list to settle before answering "the one waiting
@@ -94,8 +121,9 @@ export function usePendingAppAction({
     // Act on what this run consumed, not on the snapshot it rendered with: an
     // effect replay (StrictMode) or a concurrent arrival can consume the slot
     // between this render and this run, and a second navigate or a second
-    // StartAgent would be a real duplicate.
-    const request = takePendingAppAction();
+    // StartAgent would be a real duplicate. The live lock is re-checked there
+    // too, because the lock can close between render and this effect.
+    const request = takeReadyPendingAppAction(needsInputSettled);
     if (request === null) {
       return;
     }

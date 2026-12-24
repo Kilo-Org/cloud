@@ -189,7 +189,20 @@ async function runStartAgent(
     ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
   };
   const waitUntilReady = deps.waitUntilActiveAndUnlocked ?? defaultDeps.waitUntilActiveAndUnlocked;
-  if (!(await waitUntilReady())) {
+  let ready = false;
+  try {
+    ready = await waitUntilReady();
+  } catch (error) {
+    await captureAppActionError(error, 'wait_for_start_agent_activation');
+    return {
+      ok: false,
+      action: 'StartAgent',
+      retryable: true,
+      code: 'start-failed',
+      message: i18n.t('agentChat.session.serviceUnavailable'),
+    };
+  }
+  if (!ready) {
     return startCancelledResult();
   }
   if (!isAppUnlocked()) {

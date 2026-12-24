@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { getAppLockStatus } from '@/lib/app-lock-state';
+import { act } from '@/test/renderer';
 
 // The recovery fixtures share the mounted provider environment (mocks, state
 // hooks, transitions) with app-unlock-context.mounted.test.tsx, which sits at
@@ -17,6 +18,7 @@ import {
   storage,
   SUCCESS,
   transition,
+  transitionNow,
 } from '@/lib/app-unlock-context.test-helpers';
 
 it('re-arms an exhausted-budget preference read on foreground recovery', async () => {
@@ -108,9 +110,12 @@ it('publishes the foreground background-timeout lock synchronously to non-React 
   const auth = Promise.withResolvers<unknown>();
   native.authenticateAsync.mockReturnValueOnce(auth.promise);
   await transition('background');
-  await transition('active', 300_000);
-  // Published inside the foreground transition before React effects run.
-  expect(getAppLockStatus()).toBe('locked');
+  act(() => {
+    transitionNow('active', 300_000);
+    // Published inside the foreground transition before React effects run.
+    expect(getAppLockStatus()).toBe('locked');
+  });
+  await flush();
   await finish(auth, SUCCESS);
   expect(getAppLockStatus()).toBe('unlocked');
 });

@@ -14,6 +14,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
+// Use a sentinel header name so the test proves routing reads the shared
+// constant instead of duplicating the literal header name.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/header', () => ({
+  ANTHROPIC_USER_PROFILE_HEADER: 'x-test-anthropic-user-profile-header',
+}));
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -29,6 +34,7 @@ import {
   CLAUDE_BILLING_REQUIRED_MESSAGE,
 } from './routing';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { ANTHROPIC_USER_PROFILE_HEADER } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/header';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
@@ -267,7 +273,7 @@ describe('Claude customer-billed routing', () => {
       model: 'claude-sonnet-4-6',
       billing_policy: { type: 'billing_policy', bill_to: 'user_profile' },
     });
-    expect(headers['anthropic-user-profile-id']).toBe('uprof_test');
+    expect(headers[ANTHROPIC_USER_PROFILE_HEADER]).toBe('uprof_test');
     expect(headers['anthropic-beta']).toContain('user-profiles-billing-2026-10-01');
     expect(result.skipBalanceCheck).toBe(true);
     expect(result.provider.claudeBillingHasRefusal).toBe(false);

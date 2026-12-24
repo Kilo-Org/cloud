@@ -111,8 +111,8 @@ function NativeRemoteScope({ organizationID }: { organizationID: string | undefi
   }, [client, session]);
 
   const sessions = useInfiniteQuery({
-    queryKey: ['native-remote', 'sessions'],
-    queryFn: ({ pageParam }) => client.listSessions(pageParam),
+    queryKey: ['native-remote', 'sessions', organizationID ?? null],
+    queryFn: ({ pageParam }) => client.listSessions(pageParam, organizationID),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: page => page.cursor ?? undefined,
     refetchInterval: 10000,

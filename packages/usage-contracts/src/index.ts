@@ -82,6 +82,7 @@ export {
   USAGE_INGEST_EXA_USAGE_PATH,
   USAGE_INGEST_PUBLISH_PATHS,
   USAGE_INGEST_USAGE_PATH,
+  usageIngestPublishUrl,
 } from './usage-ingest-publish';
 export type { UsageIngestPublishPath } from './usage-ingest-publish';
 export {

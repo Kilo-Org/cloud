@@ -31,6 +31,7 @@ import type {
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import type { ReactNode } from 'react';
 import { ProviderCountry } from './ProviderCountry';
+import { getProviderDescription } from './providerDescriptions';
 import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 
@@ -66,6 +67,7 @@ export function ProviderDetailsDialog({
   const isProviderEnabled = infoProvider
     ? enabledProviderSlugs.has(infoProvider.providerSlug)
     : false;
+  const description = infoProvider && getProviderDescription(infoProvider.providerSlug);
   const providerModelIds = infoProviderModels.map(model => model.modelId);
   const hasModels = providerModelIds.length > 0;
   const allModelsAllowed = providerModelIds.every(modelId => allowedModelIds.has(modelId));
@@ -104,6 +106,8 @@ export function ProviderDetailsDialog({
         <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoProvider ? (
             <div className="space-y-3">
+              {description ? <p className="text-sm">{description}</p> : null}
+
               <div className="flex min-h-5 flex-wrap items-center gap-2">
                 <RouteRequirements byok={infoProvider.byokOnly} />
                 <ProviderPolicyTags provider={infoProvider} showScope />

@@ -300,6 +300,70 @@ const PUBLISHED_RPC_METHODS = new Set([
 
 const FEEDBACK_CATALOG_PATH = 'feedback.submit';
 const MAX_TOP_SEARCH_PATHS = 3;
+/** Maximum JSON-RPC request body size accepted by POST /mcp before rejecting with 413. */
+export const MAX_MCP_REQUEST_BODY_BYTES = 1024 * 1024;
+const REQUEST_UTF8_ENCODER = new TextEncoder();
+const REQUEST_UTF8_DECODER = new TextDecoder();
+
+type BoundedJsonRequestRead =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: 'too_large' | 'invalid_json' };
+
+async function readBoundedJsonRequest(
+  request: Request,
+  maxBytes = MAX_MCP_REQUEST_BODY_BYTES
+): Promise<BoundedJsonRequestRead> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null) {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await request.body?.cancel().catch(() => {});
+      return { ok: false, reason: 'too_large' };
+    }
+  }
+  const reader = request.body?.getReader() as ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let text: string;
+  if (!reader) {
+    try {
+      text = await request.text();
+    } catch {
+      return { ok: false, reason: 'invalid_json' };
+    }
+    if (REQUEST_UTF8_ENCODER.encode(text).byteLength > maxBytes) {
+      return { ok: false, reason: 'too_large' };
+    }
+  } else {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, reason: 'too_large' };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      await reader.cancel().catch(() => {});
+      return { ok: false, reason: 'invalid_json' };
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    text = REQUEST_UTF8_DECODER.decode(combined);
+  }
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, reason: 'invalid_json' };
+  }
+}
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -2242,12 +2306,20 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         415
       );
     }
-    let raw: unknown;
-    try {
-      raw = await request.json();
-    } catch {
+    const bodyRead = await readBoundedJsonRequest(request);
+    if (!bodyRead.ok) {
+      if (bodyRead.reason === 'too_large') {
+        return jsonRpcError(
+          null,
+          INVALID_REQUEST,
+          'Request body exceeds maximum allowed size.',
+          undefined,
+          413
+        );
+      }
       return jsonRpcError(null, PARSE_ERROR, 'Request body is not valid JSON.');
     }
+    const raw: unknown = bodyRead.value;
     if (Array.isArray(raw)) {
       return jsonRpcError(
         null,

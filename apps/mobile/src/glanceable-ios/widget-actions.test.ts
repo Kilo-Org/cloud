@@ -615,6 +615,16 @@ describe('runPendingWidgetActions', () => {
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
 
+  it('hands a locked approve to the app without failure feedback', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'locked' });
+
+    await runPendingWidgetActions();
+
+    expect(getSurfaceExtras().actionFeedback).toBeNull();
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+  });
+
   it('keeps a failed press on the widget without opening the app', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
     mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });

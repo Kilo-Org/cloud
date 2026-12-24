@@ -970,6 +970,44 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
+  it('keeps a review pending when preparation hits a retryable service error', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockPrepareReviewPayload.mockRejectedValue(
+      Object.assign(new Error('temporary read failure'), { name: 'SecretUnavailableError' })
+    );
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({
+        status: 'pending',
+        dispatchReservationId: null,
+        errorMessage: null,
+      })
+    );
+    expect(captureException).not.toHaveBeenCalled();
+    expect(dispatchOutcomeEvents()).toEqual([]);
+  });
+
   it('records an unclassified pre-dispatch failure as unknown without its message', async () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;

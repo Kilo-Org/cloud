@@ -37,6 +37,9 @@ import {
 } from '@/lib/integrations/platforms/github/webhook-handlers';
 import { PLATFORM, GITHUB_EVENT, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { handleGitHubReviewCommentReply } from '@/lib/code-reviews/review-memory/github-feedback';
+import { isKiloGitHubBotLogin } from '@/lib/code-reviews/kilo-bot-logins';
+import { PULL_REQUEST_UPSERT_ACTIONS } from './webhook-handlers/upsert-cli-session-pull-requests';
+import { PULL_REQUEST_CODE_REVIEW_ACTIONS } from './webhook-handlers/pull-request-handler';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   MAX_GITHUB_WEBHOOK_BODY_BYTES,
@@ -861,25 +864,11 @@ async function processGitHubWebhook(
 
       const action = parseResult.data.action;
 
-      // Log webhook event (also for `closed`, so that closed/merged deliveries
-      // are deduplicated before the upsert mutates pr_state below). Dedup has
-      // to sit above the upsert — otherwise a redelivered older
-      // `opened`/`synchronize` event could stomp a later `closed`/`merged`
-      // terminal state back to `open`.
-      const logResult = await logWebhook(integration, action);
-      if (logResult.isDuplicate) {
-        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
+      const isCodeReviewAction = PULL_REQUEST_CODE_REVIEW_ACTIONS.has(action);
+      if (!isCodeReviewAction && !PULL_REQUEST_UPSERT_ACTIONS.has(action)) {
+        return NextResponse.json({ message: 'Event received' }, { status: 200 });
       }
 
-      // Side-effect: upsert the PR summary onto any cloud-agent-next sessions
-      // whose (git_url, git_branch) matches AND that are owned by this
-      // installation's tenant. Runs for all pull_request actions (including
-      // `closed`), independently of the code-review routing below. The upsert
-      // itself guards against demoting `closed`/`merged` back to active states
-      // so that even out-of-order deliveries stay monotonic. Wrapped in after()
-      // to avoid blocking the webhook response — when a matching session is on
-      // a supported platform the function makes an outbound GitHub GraphQL
-      // call, which can add significant latency.
       const upsertOwner = isSecondaryOrganizationInstallation
         ? null
         : integration.owned_by_organization_id
@@ -891,12 +880,38 @@ async function processGitHubWebhook(
             ? ({ kind: 'user', userId: integration.owned_by_user_id } as const)
             : null;
 
-      // `closed` events are not routed to the code-review pipeline.
-      if (action === GITHUB_ACTION.CLOSED) {
+      // A secondary organization installation has no tenant-side upsert work
+      // for non-review actions, so skip logging and deferred dispatch entirely.
+      if (!isCodeReviewAction && !upsertOwner) {
+        return NextResponse.json({ message: 'Event received' }, { status: 200 });
+      }
+
+      // Log webhook event (also for `closed` and other upsert-only actions, so
+      // redeliveries are deduplicated before the upsert mutates pr_state
+      // below). Dedup has to sit above the upsert — otherwise a redelivered
+      // older `opened`/`synchronize` event could stomp a later
+      // `closed`/`merged` terminal state back to `open`.
+      const logResult = await logWebhook(integration, action);
+      if (logResult.isDuplicate) {
+        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
+      }
+
+      // Upsert-only actions never reach code-review routing or handlePullRequest.
+      if (!isCodeReviewAction) {
         if (upsertOwner) {
           after(async () => {
             if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
             await upsertCliSessionPullRequestsFromWebhook(parseResult.data, upsertOwner);
+            if (action !== GITHUB_ACTION.CLOSED) {
+              // Link a verified layer's PR to its verified parent's stack. Best
+              // effort and gated by the stacked-workspaces flag inside the helper.
+              await linkStackedPullRequestsFromWebhook({
+                payload: parseResult.data,
+                owner: upsertOwner,
+                installationId: integration.platform_installation_id,
+                appType: integration.github_app_type ?? 'standard',
+              });
+            }
             if (logResult.webhookEvent) {
               try {
                 await updateWebhookEvent(logResult.webhookEvent, {
@@ -914,6 +929,14 @@ async function processGitHubWebhook(
         return NextResponse.json({ message: 'Event received' }, { status: 200 });
       }
 
+      // Side-effect: upsert the PR summary onto any cloud-agent-next sessions
+      // whose (git_url, git_branch) matches AND that are owned by this
+      // installation's tenant, independently of the code-review routing below.
+      // The upsert itself guards against demoting `closed`/`merged` back to
+      // active states so that even out-of-order deliveries stay monotonic.
+      // Wrapped in after() to avoid blocking the webhook response — when a
+      // matching session is on a supported platform the function makes an
+      // outbound GitHub GraphQL call, which can add significant latency.
       if (upsertOwner) {
         after(async () => {
           if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
@@ -1079,6 +1102,17 @@ async function processGitHubWebhook(
 
       // Only process 'created' actions (new comments)
       if (action !== GITHUB_ACTION.CREATED) {
+        return NextResponse.json({ message: 'Event received' }, { status: 200 });
+      }
+
+      // Review memory feedback only consumes replies from other users, so
+      // top-level comments and Kilo bot comments skip logging and deferred
+      // dispatch. Runtime authorization is already recorded above, so route.ts
+      // can still hand the delivery to its chat adapter.
+      if (
+        !parseResult.data.comment.in_reply_to_id ||
+        isKiloGitHubBotLogin(parseResult.data.comment.user.login)
+      ) {
         return NextResponse.json({ message: 'Event received' }, { status: 200 });
       }
 

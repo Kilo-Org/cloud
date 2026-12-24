@@ -35,11 +35,13 @@ type ScreenState = {
   providers: { id: string; name: string }[];
   error: boolean;
   role: string | undefined;
+  isResolving: boolean;
   mutateAsync: Mock;
   dismissTo: Mock;
 };
 
 const ORG_ID = '6f1c2f9a-0d3b-4a55-9c1e-2b8f7c4d5e60';
+const ORG_NAME = 'Acme Robotics';
 const KEY_ID = '2b8f7c4d-5e60-4a55-9c1e-6f1c2f9a0d3b';
 
 const state = vi.hoisted((): ScreenState => ({
@@ -47,6 +49,7 @@ const state = vi.hoisted((): ScreenState => ({
   providers: [],
   error: false,
   role: 'owner',
+  isResolving: false,
   mutateAsync: vi.fn(),
   dismissTo: vi.fn(),
 }));
@@ -84,8 +87,11 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
     role: state.role,
     // The hook reads `org` from the same membership entry it reads the role
     // from, so a role is exactly what makes the organization resolve.
-    org: state.role === undefined ? undefined : { organizationId: ORG_ID, role: state.role },
-    isResolving: false,
+    org:
+      state.role === undefined
+        ? undefined
+        : { organizationId: ORG_ID, organizationName: ORG_NAME, role: state.role },
+    isResolving: state.isResolving,
   }),
 }));
 vi.mock('@/lib/trpc', () => ({
@@ -194,6 +200,7 @@ beforeEach(() => {
   state.providers = [{ id: 'anthropic', name: 'Anthropic' }];
   state.error = false;
   state.role = 'owner';
+  state.isResolving = false;
   state.mutateAsync.mockReset();
   state.mutateAsync.mockResolvedValue(undefined);
   state.dismissTo.mockClear();
@@ -215,7 +222,44 @@ describe('ProviderKeyNewScreen', () => {
     expect(
       root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
     ).not.toContain('Anthropic');
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).not.toContain(
+      'These keys are shared with everyone in the organization and billed to its provider accounts.'
+    );
     expect(apiKeyField(root).props.secureTextEntry).toBe(true);
+  });
+
+  it('attributes an organization-scoped key to its organization in the header and body', async () => {
+    state.params = { provider: 'anthropic', org: ORG_ID };
+    const root = await mount();
+
+    const [header] = root.findAll(node => Object.is(node.type, 'ScreenHeader'));
+    expect(header?.props.subtitle).toBe(`${ORG_NAME} · Anthropic`);
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).toContain(
+      'These keys are shared with everyone in the organization and billed to its provider accounts.'
+    );
+  });
+
+  it('names the organization on the organization permission refusal header', async () => {
+    state.params = { provider: 'anthropic', org: ORG_ID };
+    state.role = 'member';
+    const root = await mount();
+
+    const [header] = root.findAll(node => Object.is(node.type, 'ScreenHeader'));
+    expect(header?.props.subtitle).toBe(ORG_NAME);
+  });
+
+  it('reserves the organization subtitle while the boundary resolves', async () => {
+    state.params = { provider: 'anthropic', org: ORG_ID };
+    state.role = undefined;
+    state.isResolving = true;
+    const root = await mount();
+
+    const [boundary] = root.findAll(node => Object.is(node.type, 'OrganizationBoundary'));
+    expect(boundary?.props.reserveSubtitle).toBe(true);
   });
 
   it('sends the provider and the trimmed key once', async () => {

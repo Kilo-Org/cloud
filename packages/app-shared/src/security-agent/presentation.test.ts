@@ -10,6 +10,7 @@ import {
   getFindingLifecycleStatusPresentation,
   getFindingSeverityPresentation,
   getFindingSourceLabel,
+  getRemediationStatusKind,
   getRemediationStatusPresentation,
   getRemediationUnavailableCopy,
   getSecurityAnalysisDetailPresentation,
@@ -22,6 +23,7 @@ import {
   isSupersededFinding,
   remediationNeedsAnalysisRefresh,
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
+  SECURITY_REMEDIATION_ORIGINS,
   type SecurityFinding,
   type SecurityFindingAnalysis,
   type SecurityRemediationSignal,
@@ -777,6 +779,10 @@ describe('canonical remediation status groupings', () => {
 });
 
 describe('formatRemediationOrigin', () => {
+  it('classifies every canonical origin', () => {
+    expect(SECURITY_REMEDIATION_ORIGINS).toEqual(['auto_policy', 'bulk_existing', 'manual']);
+  });
+
   it.each<[string, string]>([
     ['auto_policy', 'Automatic policy'],
     ['bulk_existing', 'Include existing policy'],
@@ -784,6 +790,31 @@ describe('formatRemediationOrigin', () => {
     ['some_other_origin', 'some other origin'],
   ])('formats %s', (origin, label) => {
     expect(formatRemediationOrigin(origin)).toBe(label);
+  });
+});
+
+describe('getRemediationStatusKind', () => {
+  it.each<[string | null, string]>([
+    [null, 'not_started'],
+    ['queued', 'queued'],
+    ['launching', 'launching'],
+    ['running', 'running'],
+    ['pr_opened', 'pr_opened'],
+    ['blocked', 'blocked'],
+    ['failed', 'failed'],
+    ['no_changes_needed', 'no_changes_needed'],
+    ['cancelled', 'cancelled'],
+    ['surprise_status', 'unknown'],
+  ])('classifies %s as %s', (status, kind) => {
+    expect(getRemediationStatusKind(status)).toBe(kind);
+  });
+
+  it('distinguishes cancellation requests and draft PRs', () => {
+    expect(
+      getRemediationStatusKind('running', { cancellationRequestedAt: '2026-06-01T00:00:00Z' })
+    ).toBe('cancellation_requested');
+    expect(getRemediationStatusKind('pr_opened', { prDraft: true })).toBe('draft_pr_opened');
+    expect(getRemediationStatusKind('pr_opened', { prDraft: false })).toBe('pr_opened');
   });
 });
 
@@ -1009,5 +1040,9 @@ describe('formatValidationEvidenceEntry', () => {
     expect(formatValidationEvidenceEntry({ command: 'pnpm test', status: 'ok' }, 0)).toBe(
       'pnpm test: ok'
     );
+  });
+
+  it('uses a localized fallback label when no identifying field is present', () => {
+    expect(formatValidationEvidenceEntry({}, 2, 'Prüfung')).toBe('Prüfung');
   });
 });

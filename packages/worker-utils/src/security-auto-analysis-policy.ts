@@ -4,20 +4,21 @@ import {
   getSecuritySeverityThresholdRank,
   type SecuritySeverityRank,
 } from './security-severity';
-import type {
-  AnalysisMode,
-  AutoAnalysisMinSeverity,
-  AutoRemediationMinSeverity,
-  SecurityAgentConfig,
-} from './security-agent-config';
+import type { AutoAnalysisMinSeverity } from './security-agent-config';
 
 export {
+  ANALYSIS_MODES,
   AUTO_ANALYSIS_MAX_ATTEMPTS,
   AUTO_ANALYSIS_OWNER_CAP,
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  AnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema,
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  REPOSITORY_SELECTION_MODES,
+  RepositorySelectionModeSchema,
   SECURITY_AGENT_MODELS,
   SECURITY_ANALYSIS_OWNER_CAP,
   SecurityAgentConfigSchema,
@@ -30,9 +31,11 @@ export {
 export type {
   AnalysisMode,
   AutoAnalysisMinSeverity,
+  AutoDismissConfidenceThreshold,
   AutoRemediationMinSeverity,
+  RepositorySelectionMode,
   SecurityAgentConfig,
-};
+} from './security-agent-config';
 export {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
   MANUAL_ANALYSIS_START_ROUTE_PATH,

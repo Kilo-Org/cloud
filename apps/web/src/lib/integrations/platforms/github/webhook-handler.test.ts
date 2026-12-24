@@ -168,6 +168,8 @@ jest.mock('next/server', () => {
 });
 
 import { handleGitHubWebhook, handleGitHubWebhookWithContext } from './webhook-handler';
+import { PULL_REQUEST_UPSERT_ACTIONS } from './webhook-handlers/upsert-cli-session-pull-requests';
+import { PULL_REQUEST_CODE_REVIEW_ACTIONS } from './webhook-handlers/pull-request-handler';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { normalizeWatchPrEvent } from '@/lib/cloud-agent/watch-pr-events';
 
@@ -239,6 +241,7 @@ function reviewCommentPayload(overrides: Record<string, unknown> = {}) {
       line: 10,
       diff_hunk: '@@ -1 +1 @@',
       author_association: 'MEMBER',
+      in_reply_to_id: 123,
     },
     pull_request: {
       number: 42,
@@ -854,6 +857,133 @@ describe('handleGitHubWebhook', () => {
     expect(mockHandlePullRequest).not.toHaveBeenCalled();
   });
 
+  it.each(['labeled', 'unlabeled', 'review_requested', 'assigned'])(
+    'skips no-op pull_request %s deliveries without logging or dispatching',
+    async action => {
+      const payload = pullRequestPayload({ action });
+
+      const response = await handleGitHubWebhook(
+        signedGitHubRequest('pull_request', payload),
+        'standard'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Event received' });
+      expect(mockObserveWatchPrWebhook).toHaveBeenCalledWith({
+        eventType: 'pull_request',
+        payload,
+        deliveryId: 'delivery-pull_request',
+        appType: 'standard',
+      });
+      expect(mockObservePrWebhook).toHaveBeenCalledWith({
+        eventType: 'pull_request',
+        payload,
+        appType: 'standard',
+      });
+      expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandlePullRequest).not.toHaveBeenCalled();
+      expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still rejects malformed pull_request payloads without logging or dispatching', async () => {
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload({ pull_request: { number: 42 } })),
+      'standard'
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid payload' });
+    expect(mockObserveWatchPrWebhook).toHaveBeenCalledTimes(1);
+    expect(mockObservePrWebhook).toHaveBeenCalledTimes(1);
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+    expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+    expect(mockHandlePullRequest).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    expect(captureMessage).toHaveBeenCalledWith(
+      'Invalid GitHub webhook payload structure',
+      expect.objectContaining({
+        level: 'error',
+        tags: { source: 'github_webhook_validation', event: 'pull_request' },
+      })
+    );
+  });
+
+  it.each([
+    { action: 'edited', linksStack: true },
+    { action: 'converted_to_draft', linksStack: true },
+    { action: 'stacked', linksStack: true },
+    { action: 'closed', linksStack: false },
+  ])(
+    'runs only the deferred upsert for handled non-review pull_request $action',
+    async ({ action, linksStack }) => {
+      const payload = pullRequestPayload({
+        action,
+        ...(action === 'stacked' ? { stack: { number: 3, position: 2, size: 2 } } : {}),
+      });
+
+      const response = await handleGitHubWebhook(
+        signedGitHubRequest('pull_request', payload),
+        'standard'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Event received' });
+      await waitForAfterTask();
+      expect(mockLogWebhookEvent).toHaveBeenCalledTimes(1);
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandlePullRequest).not.toHaveBeenCalled();
+      expect(mockUpsertCliSessionPullRequestsFromWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({ action }),
+        { kind: 'organization', organizationId: 'org_1' }
+      );
+      if (linksStack) {
+        expect(mockLinkStackedPullRequestsFromWebhook).toHaveBeenCalledWith({
+          payload: expect.objectContaining({ action }),
+          owner: { kind: 'organization', organizationId: 'org_1' },
+          installationId: '98765',
+          appType: 'standard',
+        });
+      } else {
+        expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
+      }
+      expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
+        STORED_WEBHOOK_EVENT,
+        expect.objectContaining({
+          processed: true,
+          handlers_triggered: ['cli_session_pr_upsert'],
+          errors: null,
+        })
+      );
+    }
+  );
+
+  it.each(['edited', 'closed'])(
+    'skips logging and deferred dispatch for a secondary installation on pull_request %s',
+    async action => {
+      mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
+
+      const response = await handleGitHubWebhook(
+        signedGitHubRequest('pull_request', pullRequestPayload({ action })),
+        'standard'
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Event received' });
+      await waitForAfterTask();
+      expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+      expect(mockUpsertCliSessionPullRequestsFromWebhook).not.toHaveBeenCalled();
+      expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandlePullRequest).not.toHaveBeenCalled();
+      expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps pull_request webhooks on the code review path', async () => {
     const payload = pullRequestPayload();
     const response = await handleGitHubWebhook(
@@ -1164,6 +1294,56 @@ describe('handleGitHubWebhook', () => {
     expect(captureException).toHaveBeenNthCalledWith(2, expect.any(Error), {
       tags: { source: 'github_webhook_signature', app: 'standard' },
     });
+  });
+
+  it.each([
+    { name: 'top-level comment', in_reply_to_id: null },
+    { name: 'comment with no reply target', in_reply_to_id: undefined },
+  ])(
+    'skips logging and dispatch for a non-reply pull_request_review_comment ($name)',
+    async ({ in_reply_to_id }) => {
+      const base = reviewCommentPayload();
+      const payload = {
+        ...base,
+        comment: { ...base.comment, in_reply_to_id },
+      };
+
+      const result = await handleGitHubWebhookWithContext(
+        signedGitHubRequest('pull_request_review_comment', payload),
+        'standard'
+      );
+
+      expect(result.response.status).toBe(200);
+      expect(await result.response.json()).toEqual({ message: 'Event received' });
+      expect(result.runtimeAuthorization).toBe('authorized');
+      expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+      expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+      expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
+      expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips logging and dispatch for a Kilo bot pull_request_review_comment reply', async () => {
+    const base = reviewCommentPayload();
+    const payload = {
+      ...base,
+      comment: { ...base.comment, user: { login: 'kilo-code-bot[bot]' } },
+    };
+
+    const result = await handleGitHubWebhookWithContext(
+      signedGitHubRequest('pull_request_review_comment', payload),
+      'standard'
+    );
+
+    expect(result.response.status).toBe(200);
+    expect(await result.response.json()).toEqual({ message: 'Event received' });
+    expect(result.runtimeAuthorization).toBe('authorized');
+    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+    expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
+    expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('routes pull_request_review_comment created events to review memory feedback', async () => {
@@ -1866,5 +2046,11 @@ describe('handleGitHubWebhook', () => {
     expect(result.response.status).toBe(200);
     expect(result.installationId).toBe('98765');
     expect(result.runtimeAuthorization).toBe('unauthorized');
+  });
+
+  it('treats every code review action as a pull request upsert action', () => {
+    for (const action of PULL_REQUEST_CODE_REVIEW_ACTIONS) {
+      expect(PULL_REQUEST_UPSERT_ACTIONS.has(action)).toBe(true);
+    }
   });
 });

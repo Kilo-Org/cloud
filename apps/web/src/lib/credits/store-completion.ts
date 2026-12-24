@@ -14,6 +14,11 @@ import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issua
 
 import { STORE_PURCHASE_REFUNDED_MESSAGE } from '@kilocode/app-shared/commerce';
 
+import {
+  createStoreCreditPackAuditPayload,
+  STORE_CREDIT_PACK_PRODUCTION_ENVIRONMENT,
+  storeCreditPackAuditMatchesSql,
+} from './store-credit-contract';
 import { findEffectiveStoreCreditRefundEvent, lockStoreCreditPurchase } from './store-refund';
 import { StoreCreditPurchaseOwnedByAnotherAccountError } from './store-purchase-errors';
 import { storeCreditPaymentId } from './store-products';
@@ -215,7 +220,9 @@ export async function completeStoreCreditPurchase(params: {
                   eq(kilo_pass_audit_log.kilo_user_id, user.id),
                   eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StorePurchaseCompleted),
                   eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
-                  sql`${kilo_pass_audit_log.payload_json} @> '{"kind":"store_credit_pack","environment":"Production"}'::jsonb`
+                  storeCreditPackAuditMatchesSql(kilo_pass_audit_log.payload_json, {
+                    environment: STORE_CREDIT_PACK_PRODUCTION_ENVIRONMENT,
+                  })
                 )
               )
               .limit(1)
@@ -228,17 +235,15 @@ export async function completeStoreCreditPurchase(params: {
         result: KiloPassAuditLogResult.Success,
         kiloUserId: user.id,
         relatedCreditTransactionId: attemptedCreditTransactionId,
-        payload: {
-          kind: 'store_credit_pack',
+        payload: createStoreCreditPackAuditPayload({
           paymentProvider: purchase.paymentProvider,
           productId: purchase.productId,
           providerTransactionId: canonicalProviderTransactionId,
           environment: purchase.environment,
           amountUsd,
-          ...(purchase.environment === 'Production' && priorProductionGrant.length === 0
-            ? { firstCreditPackPurchase: true }
-            : {}),
-        },
+          firstCreditPackPurchase:
+            purchase.environment === 'Production' && priorProductionGrant.length === 0,
+        }),
       });
       await enqueueBouncerPurchase(tx, paymentId);
       return {

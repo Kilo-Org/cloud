@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as ZodModule from 'zod';
 import {
+  MAX_SESSION_MODEL_ID_LENGTH,
   SessionMetricsParamsSchema,
   type SessionMetricsParams,
   type TerminationReasons,
@@ -274,11 +275,11 @@ describe('computeSessionMetrics', () => {
     expect(result.totalTurns).toBe(1);
   });
 
-  it('extracts platform from kilo_meta', () => {
+  it('extracts platform from kilo_meta and ignores client-supplied orgId', () => {
     const items = [makeItem('kilo_meta', { platform: 'vscode', orgId: 'org-123' })];
     const result = computeSessionMetrics(items, 'completed');
     expect(result.platform).toBe('vscode');
-    expect(result.organizationId).toBe('org-123');
+    expect('organizationId' in result).toBe(false);
   });
 
   it('tracks errors by type from assistant messages', () => {
@@ -455,14 +456,14 @@ describe('computeSessionMetrics', () => {
     expect(result.timeToFirstResponseMs).toBeUndefined();
   });
 
-  it('uses last kilo_meta for platform and orgId', () => {
+  it('uses last kilo_meta for platform without trusting client orgId', () => {
     const items = [
       makeItem('kilo_meta', { platform: 'vscode', orgId: 'org-1' }),
       makeItem('kilo_meta', { platform: 'cli', orgId: 'org-2' }),
     ];
     const result = computeSessionMetrics(items, 'completed');
     expect(result.platform).toBe('cli');
-    expect(result.organizationId).toBe('org-2');
+    expect('organizationId' in result).toBe(false);
   });
 
   it('uses last session item for duration timestamps', () => {
@@ -1052,7 +1053,7 @@ describe('session metrics schema contract', () => {
       Omit<
         SessionMetricsParams,
         'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
-      > & { organizationId: string | undefined }
+      >
     > = true;
     expect(canonical).toBe(true);
   });
@@ -1071,5 +1072,26 @@ describe('session metrics schema contract', () => {
       expect(parsed.data.metricsBounded).toBe(false);
       expect(parsed.data.terminationReason).toBe('completed');
     }
+  });
+
+  it('rejects oversized model ids in SessionMetricsParamsSchema', () => {
+    const base = {
+      kiloUserId: 'user_123',
+      sessionId: 'session_123',
+      ingestVersion: 0,
+      ...computeSessionMetrics([], 'completed'),
+    };
+    expect(
+      SessionMetricsParamsSchema.safeParse({
+        ...base,
+        model: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      SessionMetricsParamsSchema.safeParse({
+        ...base,
+        model: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH + 1),
+      }).success
+    ).toBe(false);
   });
 });

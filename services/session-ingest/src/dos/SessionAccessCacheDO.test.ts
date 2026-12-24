@@ -64,20 +64,29 @@ function createKv() {
 }
 
 function makeDb() {
+  const insertedRows: unknown[] = [];
   return {
+    insertedRows,
     values: () => [],
     all: () => [],
     select: () => ({ from: () => ({ where: () => ({ get: () => undefined }) }) }),
     delete: () => ({ where: () => ({ run: () => undefined }) }),
     insert: () => ({
-      values: () => ({ onConflictDoUpdate: () => ({ run: () => undefined }) }),
+      values: (row: unknown) => ({
+        onConflictDoUpdate: () => ({
+          run: () => {
+            insertedRows.push(row);
+          },
+        }),
+      }),
     }),
   };
 }
 
 function makeDO() {
   const { kv, store, listCalls } = createKv();
-  cacheMocks.db = makeDb();
+  const db = makeDb();
+  cacheMocks.db = db;
   const state = {
     storage: { kv },
     blockConcurrencyWhile: (fn: () => Promise<unknown>) => {
@@ -85,7 +94,7 @@ function makeDO() {
     },
   };
   const instance = new SessionAccessCacheDO(state as never, {} as never);
-  return { instance, store, listCalls };
+  return { instance, store, listCalls, insertedRows: db.insertedRows };
 }
 
 beforeEach(() => {
@@ -215,4 +224,31 @@ describe('SessionAccessCacheDO lazy migration', () => {
     expect(cacheMocks.migrate).toHaveBeenCalledTimes(2);
     expect(store.get('cloudAgentScope/ses_retry_migration')).toBeDefined();
   });
+
+  it.each([
+    [
+      'invalidateOrganization',
+      (instance: SessionAccessCacheDO) => instance.invalidateOrganization('org_1'),
+    ],
+    ['invalidateAll', (instance: SessionAccessCacheDO) => instance.invalidateAll()],
+    ['remove', (instance: SessionAccessCacheDO) => instance.remove('ses_inflight')],
+  ] as const)(
+    'drops an in-flight putValidated when %s runs during migration',
+    async (_name, invalidate) => {
+      const { instance, insertedRows } = makeDO();
+      const pending = Promise.withResolvers<void>();
+      cacheMocks.migrate.mockImplementationOnce(() => pending.promise);
+
+      const write = instance.putValidated({
+        sessionId: 'ses_inflight',
+        organizationId: 'org_1',
+        cloudAgentSessionScopeId: null,
+      });
+      await invalidate(instance);
+      pending.resolve();
+      await write;
+
+      expect(insertedRows).toEqual([]);
+    }
+  );
 });

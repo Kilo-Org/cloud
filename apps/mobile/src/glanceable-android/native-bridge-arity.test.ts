@@ -117,6 +117,7 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('keeps every native Function within Expo’s eight-argument builder limit', () => {
     for (const name of [
       'isPromotionCapable',
+      'isDeviceLocked',
       'start',
       'update',
       'end',
@@ -136,6 +137,15 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
   it('passes exactly the arguments the native Function declares', () => {
     expect(bridgedArity('start')).toBe(declaredArity('start'));
     expect(bridgedArity('update')).toBe(declaredArity('update'));
+  });
+
+  it('exposes the device-lock read synchronously with no arguments', () => {
+    expect(declaredArity('isDeviceLocked')).toBe(0);
+    expect(bridgedArity('isDeviceLocked')).toBe(0);
+    const block = registration('isDeviceLocked');
+    expect(block).toContain('Function("isDeviceLocked") {');
+    expect(block).toContain('ApprovalGate.isDeviceLocked(context)');
+    expect(block).not.toContain('.runOnQueue(');
   });
 
   /**

@@ -17,7 +17,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
-import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
+import {
+  formatSecretCrudRefusal,
+  isPreClaimBlindWriteRefusal,
+  isPublicBrowserKey,
+} from '@/lib/admin-secrets/creation-guidance';
 import {
   APPROVAL_CONFIRMATION_EXPIRED_ERROR,
   STEP_UP_REQUIRED_ERROR,
@@ -1015,15 +1019,7 @@ function ProdTab({
         // Pre-claim refusals and `not_requester` leave the approval row unchanged, so keep the
         // form open (and preserve the typed draft) for retry or re-authentication.
         if (isStepUpRequired(error)) onReauthRequired();
-        const keepsForm =
-          message === 'reference_not_allowed' ||
-          message === 'slot_invalid' ||
-          message === STEP_UP_REQUIRED_ERROR ||
-          message === 'not_requester' ||
-          message === 'identity_rejected' ||
-          message === 'invalid_request' ||
-          message === 'approver_revoked' ||
-          message === 'operation_mismatch';
+        const keepsForm = isPreClaimBlindWriteRefusal(message);
         onChanged();
         if (!keepsForm) {
           // A late error from an older form must not close the form another request opened.

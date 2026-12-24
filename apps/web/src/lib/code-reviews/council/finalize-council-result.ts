@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHmac } from 'crypto';
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import type {
   CodeReviewAgentConfig,
@@ -17,6 +18,19 @@ import {
 import { getManualCodeReviewConfig } from '../manual-config';
 import { setCodeReviewCouncilResult } from '../db/code-reviews';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+
+/**
+ * Derives the deterministic per-review manifest nonce embedded in the coordinator prompt's
+ * marker header and required when parsing the completion callback. Uses HMAC-SHA256 keyed by
+ * the callback token secret; refuses to derive a nonce without a configured secret.
+ */
+export function deriveCouncilManifestNonce(reviewId: string, callbackTokenSecret: string): string {
+  if (!callbackTokenSecret) {
+    throw new Error('CALLBACK_TOKEN_SECRET is not configured');
+  }
+  const material = `code-review-council-manifest:v1:${reviewId}`;
+  return createHmac('sha256', callbackTokenSecret).update(material).digest('hex');
+}
 
 /**
  * Pure mapping: captures the council manifest from the final assistant message and joins each
@@ -41,12 +55,17 @@ export function buildCouncilResult(params: {
   baseModel: string | null;
   baseThinkingEffort: string | null;
   lastAssistantMessageText: string | null | undefined;
+  expectedNonce?: string | null;
 }): CodeReviewCouncilResult {
-  const { council, baseModel, baseThinkingEffort, lastAssistantMessageText } = params;
+  const { council, baseModel, baseThinkingEffort, lastAssistantMessageText, expectedNonce } =
+    params;
   const members = enabledSpecialists(council);
   const strategy = council.aggregation_strategy;
   const configuredIds = members.map(member => member.id);
-  const capture = parseCouncilResultManifest(lastAssistantMessageText);
+  const capture = parseCouncilResultManifest(
+    lastAssistantMessageText,
+    expectedNonce ? { expectedNonce } : undefined
+  );
 
   const reportedById =
     capture.status === 'captured'
@@ -97,7 +116,8 @@ export function buildCouncilResult(params: {
 /**
  * Pure: derives the council result for a completed review from its stored council config +
  * the final assistant message. Returns null when the review is not a council run or has no
- * council config (nothing to persist). No DB access, never throws (fails closed to `block`).
+ * council config (nothing to persist). No DB access. Requires a configured callback token
+ * secret so the manifest nonce is always keyed; throws when it is absent.
  */
 export function computeCouncilResultForReview(params: {
   review: CloudAgentCodeReview;
@@ -107,6 +127,7 @@ export function computeCouncilResultForReview(params: {
   // by the caller (the status callback) because this function is pure/DB-free and also runs inside
   // the analytics completion transaction. Absent → automated council reviews persist no result.
   orgAgentConfig?: CodeReviewAgentConfig | null;
+  callbackTokenSecret?: string | null;
 }): CodeReviewCouncilResult | null {
   const { review, lastAssistantMessageText } = params;
   if (review.review_type !== 'council') return null;
@@ -115,11 +136,14 @@ export function computeCouncilResultForReview(params: {
   const council = agentConfig?.council;
   if (!council) return null;
 
+  const expectedNonce = deriveCouncilManifestNonce(review.id, params.callbackTokenSecret ?? '');
+
   return buildCouncilResult({
     council,
     baseModel: agentConfig.model_slug ?? null,
     baseThinkingEffort: agentConfig.thinking_effort ?? null,
     lastAssistantMessageText,
+    expectedNonce,
   });
 }
 
@@ -130,8 +154,8 @@ export function computeCouncilResultForReview(params: {
  * Used only on the NON-analytics completion path — there this write runs BEFORE the review
  * is marked completed, so a thrown error fails the status callback and cloud-agent-next
  * redelivers it (retrying the write) rather than leaving a `completed` council run without a
- * result. `computeCouncilResultForReview` is pure and never throws, so the only failure here
- * is the DB write, which is exactly what we want to retry.
+ * result. `computeCouncilResultForReview` requires a configured callback token secret, and the
+ * only failure after that is the DB write, which is exactly what we want to retry.
  *
  * The ANALYTICS completion path does NOT use this — it marks the parent completed inside a
  * transaction, so it persists `council_result` in that SAME transaction (atomic) instead;
@@ -142,6 +166,7 @@ export async function finalizeCouncilResultForReview(params: {
   review: CloudAgentCodeReview;
   lastAssistantMessageText: string | null | undefined;
   orgAgentConfig?: CodeReviewAgentConfig | null;
+  callbackTokenSecret?: string | null;
 }): Promise<CodeReviewCouncilResult | null> {
   const councilResult = computeCouncilResultForReview(params);
   if (!councilResult) return null;

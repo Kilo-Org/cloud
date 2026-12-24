@@ -80,6 +80,12 @@ public final class TerminalEmulator {
     /** The number of parameter arguments. This name comes from the ANSI standard for terminal escape codes. */
     private static final int MAX_ESCAPE_PARAMETERS = 16;
 
+    /** Maximum numeric value accepted for a single CSI parameter to avoid overflow and unbounded loops. */
+    private static final int MAX_ESCAPE_PARAMETER_VALUE = 65535;
+
+    /** Maximum cumulative characters emitted by CSI REP within a single append() call. */
+    private static final int MAX_REP_EMISSIONS_PER_APPEND = 65536;
+
     /** Needs to be large enough to contain reasonable OSC 52 pastes. */
     private static final int MAX_OSC_STRING_LENGTH = 8192;
 
@@ -248,6 +254,7 @@ public final class TerminalEmulator {
     private byte mUtf8ToFollow, mUtf8Index;
     private final byte[] mUtf8InputBuffer = new byte[4];
     private int mLastEmittedCodePoint = -1;
+    private int mRepEmittedThisAppend;
 
     public final TerminalColors mColors = new TerminalColors();
 
@@ -473,6 +480,7 @@ public final class TerminalEmulator {
      * @param length the number of bytes in the array to process
      */
     public void append(byte[] buffer, int length) {
+        mRepEmittedThisAppend = 0;
         for (int i = 0; i < length; i++)
             processByte(buffer[i]);
     }
@@ -1555,7 +1563,8 @@ public final class TerminalEmulator {
             }
             break;
             case 'S': { // "${CSI}${N}S" - scroll up ${N} lines (default = 1) (SU).
-                final int linesToScroll = getArg0(1);
+                final int linesBetweenTopAndBottomMargins = Math.max(0, mBottomMargin - mTopMargin);
+                final int linesToScroll = Math.min(getArg0(1), linesBetweenTopAndBottomMargins);
                 for (int i = 0; i < linesToScroll; i++)
                     scrollDownOneLine();
                 break;
@@ -1603,7 +1612,11 @@ public final class TerminalEmulator {
                 break;
             case 'b': // Repeat the preceding graphic character Ps times (REP).
                 if (mLastEmittedCodePoint == -1) break;
-                final int numRepeat = getArg0(1);
+                final int screenCells = Math.max(0, mColumns * mRows);
+                final int perAppendBudget = Math.min(MAX_REP_EMISSIONS_PER_APPEND, screenCells * 2);
+                final int remainingBudget = Math.max(0, perAppendBudget - mRepEmittedThisAppend);
+                final int numRepeat = Math.min(getArg0(1), Math.min(screenCells, remainingBudget));
+                mRepEmittedThisAppend += numRepeat;
                 for (int i = 0; i < numRepeat; i++) emitCodePoint(mLastEmittedCodePoint);
                 break;
             case 'c': // Primary Device Attributes (http://www.vt100.net/docs/vt510-rm/DA1) if argument is missing or zero.
@@ -1986,19 +1999,21 @@ public final class TerminalEmulator {
                     mSession.onColorsChanged();
                 } else {
                     int lastIndex = 0;
-                    for (int charIndex = 0; ; charIndex++) {
+                    for (int charIndex = 0; charIndex <= textParameter.length(); charIndex++) {
                         boolean endOfInput = charIndex == textParameter.length();
                         if (endOfInput || textParameter.charAt(charIndex) == ';') {
-                            try {
-                                int colorToReset = Integer.parseInt(textParameter.substring(lastIndex, charIndex));
-                                mColors.reset(colorToReset);
-                                mSession.onColorsChanged();
-                                if (endOfInput) break;
-                                charIndex++;
-                                lastIndex = charIndex;
-                            } catch (NumberFormatException e) {
-                                // Ignore.
+                            if (charIndex > lastIndex) {
+                                try {
+                                    int colorToReset = Integer.parseInt(textParameter.substring(lastIndex, charIndex));
+                                    if (colorToReset >= 0 && colorToReset < TextStyle.NUM_INDEXED_COLORS) {
+                                        mColors.reset(colorToReset);
+                                        mSession.onColorsChanged();
+                                    }
+                                } catch (NumberFormatException e) {
+                                    break;
+                                }
                             }
+                            lastIndex = charIndex + 1;
                         }
                     }
                 }
@@ -2090,7 +2105,7 @@ public final class TerminalEmulator {
                 } else {
                     value = thisDigit;
                 }
-                mArgs[mArgIndex] = value;
+                mArgs[mArgIndex] = Math.min(value, MAX_ESCAPE_PARAMETER_VALUE);
             }
             continueSequence(mEscapeState);
         } else if (b == ';') {

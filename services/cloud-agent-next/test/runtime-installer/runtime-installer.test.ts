@@ -10,6 +10,10 @@ import { zstdCompressSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { fixtureRuntime } from './fixtures.js';
 import { renderRuntimeBootstrap } from '../../src/sandbox-control/runtime-bootstrap.js';
+import {
+  GIT_CREDENTIAL_HELPER,
+  GIT_SIGNING_HELPER,
+} from '../../src/shared/runtime-distribution.js';
 import { sha256, writeTarEntries, type PackagedRuntime } from '../../scripts/publish-runtime.js';
 
 const serviceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -889,4 +893,111 @@ void test('a first-install alias failure leaves a complete active target for ins
     (await fs.stat(path.join(control, 'usr/local/bin/kilocode-control-plane-wrapper.js'))).isFile(),
     true
   );
+});
+
+void test('the unprivileged workload identity can execute the installed runtime and helpers but cannot modify them', async () => {
+  const root = await setup();
+  const runtime = await fixtureRuntime('B', 'B', {
+    extraControl: [
+      {
+        path: GIT_CREDENTIAL_HELPER.realPath.slice(1),
+        mode: 0o777,
+        bytes: Buffer.from('#!/bin/sh\nprintf cred-ok\n'),
+      },
+      {
+        path: GIT_SIGNING_HELPER.realPath.slice(1),
+        mode: 0o775,
+        bytes: Buffer.from('#!/bin/sh\nprintf sign-ok\n'),
+      },
+      {
+        path: 'usr/local/bin/github-review-publish-mcp',
+        mode: 0o755,
+        bytes: Buffer.from('#!/bin/sh\nprintf publish-ok\n'),
+      },
+      {
+        path: 'usr/local/bin/bb',
+        mode: 0o755,
+        bytes: Buffer.from('#!/bin/sh\nprintf bb-ok\n'),
+      },
+    ],
+  });
+  const observed = await succeeds(root, runtime);
+  const cli = observed.env.KILO_RUNTIME_CLI_PATH as string;
+  const credentialAlias = '/opt/kilo-cloud/kilo-git-credential';
+  const signAlias = '/opt/kilo-cloud/kilo-git-sign';
+  const publishHelper = '/opt/kilo-cloud/active/control/usr/local/bin/github-review-publish-mcp';
+  const bbHelper = '/opt/kilo-cloud/active/control/usr/local/bin/bb';
+  const supervisor =
+    '/opt/kilo-cloud/active/control/usr/local/bin/kilocode-control-plane-supervisor.sh';
+
+  const asWorkload = (script: string, ...args: string[]) =>
+    spawnSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--platform',
+        'linux/amd64',
+        '--user',
+        '10001:10001',
+        '--mount',
+        `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
+        '--entrypoint',
+        '/bin/sh',
+        image,
+        '-c',
+        script,
+        'sh',
+        ...args,
+      ],
+      { encoding: 'utf8' }
+    );
+
+  const exec = asWorkload(
+    'printf "%s|%s|%s|%s|%s" "$("$1" serve)" "$("$2")" "$("$3")" "$("$4")" "$("$5")" && test -r "$6"',
+    cli,
+    credentialAlias,
+    signAlias,
+    publishHelper,
+    bbHelper,
+    supervisor
+  );
+  assert.equal(exec.status, 0, exec.stderr);
+  assert.equal(exec.stdout.trim(), 'B|cred-ok|sign-ok|publish-ok|bb-ok');
+
+  for (const target of [cli, path.dirname(path.dirname(path.dirname(cli))), supervisor]) {
+    const write = asWorkload(
+      'chmod 0777 "$1" 2>/dev/null || exit 3; : > "$1.probe" 2>/dev/null && exit 4; exit 0',
+      target
+    );
+    assert.equal(write.status, 3, `uid 10001 must not chmod ${target}`);
+  }
+  const touch = asWorkload(': >> "$1" 2>/dev/null', cli);
+  assert.notEqual(touch.status, 0, 'uid 10001 must not write the CLI');
+
+  const archiveRead = asWorkload(
+    'for f in /opt/kilo-cloud/archives/*.tar.zst; do test -r "$f" && exit 1; done; exit 0'
+  );
+  assert.equal(archiveRead.status, 0, 'uid 10001 must not read cached 0600 archives');
+
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const info = await fs.lstat(full);
+      assert.equal(info.uid, 0, full);
+      if (!entry.isSymbolicLink()) {
+        assert.equal(info.mode & 0o022, 0, `${full} must not be group/world-writable`);
+      }
+      if (entry.isDirectory()) await walk(full);
+    }
+  };
+  for (const sub of ['cli', 'control', 'releases']) {
+    await walk(path.join(root, 'platform', sub));
+  }
+  const hostCliDir = path.join(
+    root,
+    'platform',
+    path.relative('/opt/kilo-cloud', path.dirname(path.dirname(path.dirname(cli))))
+  );
+  assert.equal((await fs.stat(hostCliDir)).mode & 0o777, 0o755);
 });

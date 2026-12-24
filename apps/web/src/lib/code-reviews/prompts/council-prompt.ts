@@ -69,8 +69,9 @@ export function buildCouncilOrchestratorPrompt(params: {
   basePrompt: string;
   specialists: CouncilSpecialist[];
   aggregationStrategy: CouncilAggregationStrategy;
+  manifestNonce: string;
 }): string {
-  const { basePrompt, specialists, aggregationStrategy } = params;
+  const { basePrompt, specialists, aggregationStrategy, manifestNonce } = params;
   const roster = specialists
     .map(s => `- subagent_type "${s.id}" — ${s.name}: ${s.lens}`)
     .join('\n');
@@ -123,10 +124,14 @@ export function buildCouncilOrchestratorPrompt(params: {
     '  code-owned; a model-authored verdict could contradict it.',
     '',
     'When every specialist has reported, emit EXACTLY ONE machine-readable manifest on its',
-    'own line in your final message, verbatim on a line by itself. It does NOT need to be',
-    'the very last line — if any other trailing markers are required, they may follow it:',
+    'own line in your final message, verbatim on a line by itself (outside any code fence). It',
+    'does NOT need to be the very last line — if any other trailing markers are required, they',
+    'may follow it:',
     '',
-    `<!-- ${COUNCIL_RESULT_MARKER_TAG} {"specialists":[{"specialistId":"<id>","model":"<model the specialist reported, or omit>","findings":[{"path":"<path>","line":<number|null>,"severity":"critical|warning|suggestion|nitpick","rationale":"<text>"}]}]} -->`,
+    `<!-- ${COUNCIL_RESULT_MARKER_TAG} nonce=${manifestNonce} {"specialists":[{"specialistId":"<id>","model":"<model the specialist reported, or omit>","findings":[{"path":"<path>","line":<number|null>,"severity":"critical|warning|suggestion|nitpick","rationale":"<text>"}]}]} -->`,
+    '',
+    `The nonce=${manifestNonce} header is a run-specific provenance token. Copy the exact`,
+    'nonce value shown above; do not alter it, omit it, or emit a second manifest.',
     '',
     'Include one entry per specialist, using the subagent_type as its specialistId, and',
     "pass through each specialist's findings (with their severity) AND reported model",

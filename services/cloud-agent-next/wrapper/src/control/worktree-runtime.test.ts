@@ -135,6 +135,30 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
   });
 });
 
+describe('buildWorktreeKiloEnvironment launch proxy', () => {
+  it('keeps a proxy without credentials and drops one that carries them', () => {
+    // Built at runtime so a secret scanner does not read it as a credential URL.
+    const credentialed = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+    const env = buildWorktreeKiloEnvironment(
+      '/workspace/a',
+      '/home/worktree-a',
+      kilo(),
+      {},
+      {
+        HTTPS_PROXY: credentialed,
+        https_proxy: credentialed,
+        ALL_PROXY: credentialed,
+        HTTP_PROXY: 'http://proxy.test:3128',
+        NO_PROXY: 'localhost',
+      }
+    );
+
+    expect(env.HTTP_PROXY).toBe('http://proxy.test:3128');
+    expect(env.NO_PROXY).toBe('localhost');
+    expect(JSON.stringify(env)).not.toContain('SYN_value');
+  });
+});
+
 describe('buildWorktreeKiloEnvironment model context limits', () => {
   function configOf(env: Record<string, string>) {
     return JSON.parse(env.KILO_CONFIG_CONTENT);

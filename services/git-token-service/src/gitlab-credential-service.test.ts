@@ -654,6 +654,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
       ownerUserId: 'user-1',
       ownerOrgId: null,
     });
+    expect(fences[0]?.actor).toEqual({ userId: 'user-1' });
   });
 
   it('refuses when an enrollment or deselection commits before the last-use fence', async () => {

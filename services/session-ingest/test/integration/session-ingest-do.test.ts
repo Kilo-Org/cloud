@@ -5484,7 +5484,7 @@ describe('SessionIngestDO integration', () => {
         totalCost: storedCostUsd,
         // The anchors outside the read identify the session.
         platform: 'cli',
-        organizationId: 'org_metrics_budget',
+        organizationId: undefined,
         sessionDurationMs: 60_000,
       });
       expect(observed.emitted[0].timeToFirstResponseMs).toBeUndefined();
@@ -5567,7 +5567,7 @@ describe('SessionIngestDO integration', () => {
         metricsBounded: false,
         totalTurns: SESSION_METRICS_WINDOW_MAX_ROWS,
         platform: 'cli',
-        organizationId: 'org_metrics_exact',
+        organizationId: undefined,
         sessionDurationMs: 60_000,
       });
 

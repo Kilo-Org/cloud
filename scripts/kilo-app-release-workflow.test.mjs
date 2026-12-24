@@ -1281,6 +1281,15 @@ test('an app-local tooling or docs range does not release', () => {
     commit('Version line only');
     assert.equal(decide(), 'false', 'the version bump alone must not release');
     reset();
+
+    write('apps/mobile/app.config.ts', "export default {\n  version: '1.2.4', extra: true,\n};\n");
+    commit('Tampered version line');
+    assert.equal(
+      decide(),
+      'true',
+      'extra changes on the version line must not be treated as a pure version bump'
+    );
+    reset();
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -6,14 +6,17 @@
  * any runtime; `vercelIdentity` uses it.
  *
  * One request:
- * 1. The key is the SHA-256 of an empty prefix line, the base token's `owner_id`, `project_id`,
- *    `environment`, `custom_environment_id` and `deployment_id`
- *    (decoded, not verified), and the audience. Vercel renews the base token during a
+ * 1. The key is the SHA-256 of an empty prefix line, the team issuer (`https://oidc.vercel.com/<owner>`),
+ *    the base token's `owner_id`, `project_id`, `environment`, `custom_environment_id` and
+ *    `deployment_id`, and the audience. Vercel renews the base token during a
  *    deployment's life, even mid-wave (proof run 2: two `iat` values 33 s apart on one
  *    deployment), so the key leaves the token itself out: every instance of a deployment shares
  *    one key per region and audience whichever base token it holds, and a cached token is used
- *    until its own `exp` minus 60 s even when a newer base token has arrived. A base token
- *    missing one of those claims fails the request.
+ *    until its own `exp` minus 60 s even when a newer base token has arrived. A base token that is
+ *    not a compact JWS, lacks one of those claims or a finite `exp`, or does not match a Vercel
+ *    function base token's issuer (team or global), default audience and absent `act`, or does not
+ *    match `expectedDeployment` (pinned from the running Vercel container's system environment
+ *    variables), fails the request before touching memory, the cache or the exchange.
  * 2. A cached token is used only when it decodes to the same five claims, `aud` equal to the
  *    audience, `exp` equal to the entry's, and the issuer and `act` STS requires of an exchanged
  *    token (the team slug issuer of its `owner`, `act.aud` that team's default audience, nothing
@@ -73,7 +76,12 @@
  * 2b) makes no cache call.
  */
 
-import { isVercelCustomEnvironment, isVercelExchangedFunctionToken } from '@kilocode/sts-contracts';
+import {
+  VERCEL_DEFAULT_AUDIENCE_PREFIX,
+  VERCEL_ISSUER_PREFIX,
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
+} from '@kilocode/sts-contracts';
 
 /** The part of `getCache()` from `@vercel/functions` this uses. */
 export type SharedCache = {
@@ -146,6 +154,17 @@ export type Clock = {
   random(): number;
 };
 
+/**
+ * Deployment claims pinned from the running Vercel container's immutable system environment
+ * variables (`VERCEL_DEPLOYMENT_ID`, `VERCEL_PROJECT_ID`, `VERCEL_TARGET_ENV`/`VERCEL_ENV`). Any
+ * base or invalidated token whose claims differ is refused before reading or mutating cache state.
+ */
+export type ExpectedVercelDeployment = {
+  deploymentId?: string;
+  projectId?: string;
+  environment?: string;
+};
+
 /** A token with less left is never handed out nor kept: the caller's STS call and the clock skew need it. */
 const MIN_REMAINING_SECONDS = 60;
 
@@ -172,18 +191,35 @@ const SYSTEM_CLOCK: Clock = {
   random: () => Math.random(),
 };
 
-/** A JWT's claims, decoded without verifying it; `null` when it is not a JWT. */
-function claimsOf(token: string): Record<string, unknown> | null {
-  const part = token.split('.')[1];
-  if (part === undefined) return null;
+const BASE64URL_SEGMENT = /^[A-Za-z0-9_-]+$/;
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
+  if (!BASE64URL_SEGMENT.test(segment)) return null;
   try {
-    const claims: unknown = JSON.parse(atob(part.replaceAll('-', '+').replaceAll('_', '/')));
-    return typeof claims === 'object' && claims !== null && !Array.isArray(claims)
-      ? { ...claims }
+    const decoded: unknown = JSON.parse(atob(segment.replaceAll('-', '+').replaceAll('_', '/')));
+    return typeof decoded === 'object' && decoded !== null && !Array.isArray(decoded)
+      ? { ...decoded }
       : null;
   } catch {
     return null;
   }
+}
+
+/** A JWT's claims, decoded without verifying it; `null` when it is not a compact JWS. */
+function claimsOf(token: string): Record<string, unknown> | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [header, payload, signature] = parts;
+  if (
+    header === undefined ||
+    payload === undefined ||
+    signature === undefined ||
+    !BASE64URL_SEGMENT.test(signature)
+  ) {
+    return null;
+  }
+  if (decodeBase64UrlJson(header) === null) return null;
+  return decodeBase64UrlJson(payload);
 }
 
 /** The base-token claims that stay the same across renewals within one deployment. */
@@ -208,26 +244,69 @@ function deploymentOf(claims: Record<string, unknown> | null): string | null {
   return parts.join('\n');
 }
 
+const VERCEL_GLOBAL_ISSUER = 'https://oidc.vercel.com';
+
+/**
+ * The team-slug issuer (`https://oidc.vercel.com/<owner>`) expected after exchanging a Vercel
+ * function's own OIDC base token, or `null` when the base token does not carry a valid Vercel
+ * issuer (team or global mode), default team audience and absent `act`.
+ */
+function vercelBaseIssuerOf(claims: Record<string, unknown> | null): string | null {
+  if (claims === null) return null;
+  const owner = claims.owner;
+  if (typeof owner !== 'string' || owner === '' || owner.includes('/')) return null;
+  const expectedIssuer = `${VERCEL_ISSUER_PREFIX}${owner}`;
+  if (claims.iss !== expectedIssuer && claims.iss !== VERCEL_GLOBAL_ISSUER) return null;
+  if (claims.aud !== `${VERCEL_DEFAULT_AUDIENCE_PREFIX}${owner}`) return null;
+  if (claims.act !== undefined) return null;
+  return expectedIssuer;
+}
+
+function deploymentMismatchReason(
+  claims: Record<string, unknown>,
+  expected: ExpectedVercelDeployment | undefined
+): string | null {
+  if (expected === undefined) return null;
+  if (expected.deploymentId !== undefined && claims.deployment_id !== expected.deploymentId) {
+    return 'the base token deployment_id does not match this Vercel deployment';
+  }
+  if (expected.projectId !== undefined && claims.project_id !== expected.projectId) {
+    return 'the base token project_id does not match this Vercel project';
+  }
+  if (expected.environment !== undefined && claims.environment !== expected.environment) {
+    return 'the base token environment does not match this Vercel environment';
+  }
+  return null;
+}
+
 function asEntryFromClaims(
   token: string,
   claims: Record<string, unknown> | null,
   deployment: string,
-  audience: string
+  audience: string,
+  expectedIssuer?: string
 ): Entry | null {
   if (claims === null || claims.aud !== audience) return null;
-  if (typeof claims.exp !== 'number') return null;
+  if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return null;
   if (deploymentOf(claims) !== deployment) return null;
-  if (!isVercelExchangedFunctionToken(claims)) return null;
+  if (!isVercelExchangedFunctionToken(claims, expectedIssuer)) return null;
   return { token, exp: claims.exp };
 }
 
-function asEntry(value: unknown, deployment: string, audience: string): Entry | null {
+function asEntry(
+  value: unknown,
+  deployment: string,
+  audience: string,
+  expectedIssuer?: string
+): Entry | null {
   if (typeof value !== 'object' || value === null) return null;
   if (!('token' in value) || typeof value.token !== 'string') return null;
-  if (!('exp' in value) || typeof value.exp !== 'number') return null;
+  if (!('exp' in value) || typeof value.exp !== 'number' || !Number.isFinite(value.exp)) {
+    return null;
+  }
   const claims = claimsOf(value.token);
   if (claims === null || claims.exp !== value.exp) return null;
-  return asEntryFromClaims(value.token, claims, deployment, audience);
+  return asEntryFromClaims(value.token, claims, deployment, audience, expectedIssuer);
 }
 
 function isClaim(value: unknown): value is { owner: string; until?: unknown } {
@@ -259,13 +338,13 @@ export function deploymentIdentityOf(token: string): string | null {
 /** The `exp` claim of a JWT, read without verifying it (the token came from the exchange). */
 export function expOf(token: string): number | null {
   const exp = claimsOf(token)?.exp;
-  return typeof exp === 'number' ? exp : null;
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp : null;
 }
 
-async function cacheKey(deployment: string, audience: string): Promise<string> {
+async function cacheKey(issuer: string, deployment: string, audience: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(`\n${deployment}\n${audience}`)
+    new TextEncoder().encode(`\n${issuer}\n${deployment}\n${audience}`)
   );
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'));
   return `sts-exchange:${hex.join('')}`;
@@ -274,6 +353,8 @@ async function cacheKey(deployment: string, audience: string): Promise<string> {
 type BaseTokenIdentity = {
   claims: Record<string, unknown> | null;
   deployment: string | null;
+  issuer: string | null;
+  mismatch: string | null;
   memoryOnly: boolean;
 };
 
@@ -293,14 +374,20 @@ export class SharedExchangedToken {
   private readonly cache: SharedCache;
   private readonly settings: SharedTokenSettings;
   private readonly clock: Clock;
+  private readonly expectedDeployment: ExpectedVercelDeployment | undefined;
 
   constructor(
     cache: SharedCache,
-    options: { settings?: Partial<SharedTokenSettings>; clock?: Clock } = {}
+    options: {
+      settings?: Partial<SharedTokenSettings>;
+      clock?: Clock;
+      expectedDeployment?: ExpectedVercelDeployment;
+    } = {}
   ) {
     this.cache = cache;
     this.settings = { ...DEFAULT_SETTINGS, ...options.settings };
     this.clock = options.clock ?? SYSTEM_CLOCK;
+    this.expectedDeployment = options.expectedDeployment;
   }
 
   /** Shared tokens dropped on this instance; stops a delayed cache read from restoring one. */
@@ -327,29 +414,37 @@ export class SharedExchangedToken {
       this.baseTokenMemo.delete(baseToken);
     }
     const claims = claimsOf(baseToken);
+    const deployment = deploymentOf(claims);
+    const issuer = vercelBaseIssuerOf(claims);
+    const mismatch =
+      claims === null ? null : deploymentMismatchReason(claims, this.expectedDeployment);
     const value: BaseTokenIdentity = {
       claims,
-      deployment: deploymentOf(claims),
+      deployment,
+      issuer,
+      mismatch,
       memoryOnly: claims !== null && isVercelCustomEnvironment(claims),
     };
-    this.evictExpired(this.baseTokenMemo, now);
-    if (this.baseTokenMemo.size >= MEMO_MAX_ENTRIES) {
-      const oldest = this.baseTokenMemo.keys().next().value;
-      if (oldest !== undefined) this.baseTokenMemo.delete(oldest);
+    if (deployment !== null && issuer !== null && mismatch === null) {
+      this.evictExpired(this.baseTokenMemo, now);
+      if (this.baseTokenMemo.size >= MEMO_MAX_ENTRIES) {
+        const oldest = this.baseTokenMemo.keys().next().value;
+        if (oldest !== undefined) this.baseTokenMemo.delete(oldest);
+      }
+      this.baseTokenMemo.set(baseToken, { value, untilMs: now + MEMO_TTL_MS });
     }
-    this.baseTokenMemo.set(baseToken, { value, untilMs: now + MEMO_TTL_MS });
     return value;
   }
 
-  private async cacheKeyFor(deployment: string, audience: string): Promise<string> {
-    const plainKey = `${deployment}\n${audience}`;
+  private async cacheKeyFor(issuer: string, deployment: string, audience: string): Promise<string> {
+    const plainKey = `${issuer}\n${deployment}\n${audience}`;
     const now = this.clock.now();
     const cached = this.cacheKeyMemo.get(plainKey);
     if (cached !== undefined) {
       if (cached.untilMs > now) return cached.key;
       this.cacheKeyMemo.delete(plainKey);
     }
-    const key = await cacheKey(deployment, audience);
+    const key = await cacheKey(issuer, deployment, audience);
     const after = this.clock.now();
     this.evictExpired(this.cacheKeyMemo, after);
     if (this.cacheKeyMemo.size >= MEMO_MAX_ENTRIES) {
@@ -426,8 +521,17 @@ export class SharedExchangedToken {
     const claims = claimsOf(token);
     const deployment = deploymentOf(claims);
     const audience = claims?.aud;
-    if (deployment === null || typeof audience !== 'string') return false;
-    const plainKey = `${deployment}\n${audience}`;
+    const issuer =
+      claims !== null &&
+      typeof claims.iss === 'string' &&
+      isVercelExchangedFunctionToken(claims, claims.iss)
+        ? claims.iss
+        : null;
+    if (deployment === null || typeof audience !== 'string' || issuer === null) return false;
+    if (claims === null || deploymentMismatchReason(claims, this.expectedDeployment) !== null) {
+      return false;
+    }
+    const plainKey = `${issuer}\n${deployment}\n${audience}`;
     const memoryOnly = claims !== null && isVercelCustomEnvironment(claims);
     this.cacheKeyMemo.delete(plainKey);
     this.baseTokenMemo.clear();
@@ -436,7 +540,7 @@ export class SharedExchangedToken {
     this.pending.delete(plainKey);
     let cacheKeyName: string | undefined;
     const getKey = async (): Promise<string> =>
-      (cacheKeyName ??= await cacheKey(deployment, audience));
+      (cacheKeyName ??= await cacheKey(issuer, deployment, audience));
     const remembered = this.memory.get(plainKey);
     if (remembered === undefined) {
       // Another request already dropped this token and is deleting its cache entry. Its caller
@@ -494,7 +598,7 @@ export class SharedExchangedToken {
       bound.resolve();
     }, this.settings.deadlineMs);
     const deleteWork = (async () => {
-      const current = asEntry(await this.cache.get(key), deployment, audience);
+      const current = asEntry(await this.cache.get(key), deployment, audience, issuer);
       if (!timedOut && current?.token === token) {
         await this.cache.delete(key);
       }
@@ -520,9 +624,18 @@ export class SharedExchangedToken {
    * counts, and a cache read past the deadline counts as not held.
    */
   async peek(baseToken: string, audience: string): Promise<boolean> {
-    const { claims, deployment, memoryOnly } = this.baseIdentity(baseToken);
-    if (claims === null || deployment === null) return false;
-    const plainKey = `${deployment}\n${audience}`;
+    const { claims, deployment, issuer, mismatch, memoryOnly } = this.baseIdentity(baseToken);
+    if (
+      claims === null ||
+      deployment === null ||
+      issuer === null ||
+      mismatch !== null ||
+      typeof claims.exp !== 'number' ||
+      !Number.isFinite(claims.exp)
+    ) {
+      return false;
+    }
+    const plainKey = `${issuer}\n${deployment}\n${audience}`;
     const remembered = this.memory.get(plainKey);
     if (
       remembered !== undefined &&
@@ -533,7 +646,7 @@ export class SharedExchangedToken {
       return true;
     }
     if (memoryOnly || this.dropped.has(plainKey)) return false;
-    const key = await this.cacheKeyFor(deployment, audience);
+    const key = await this.cacheKeyFor(issuer, deployment, audience);
     const version = this.keyVersion.get(plainKey) ?? 0;
     const bound = Promise.withResolvers<unknown>();
     const timer = setTimeout(() => bound.resolve(null), this.settings.deadlineMs);
@@ -544,7 +657,7 @@ export class SharedExchangedToken {
       clearTimeout(timer);
     }
     if ((this.keyVersion.get(plainKey) ?? 0) !== version) return false;
-    const entry = asEntry(value, deployment, audience);
+    const entry = asEntry(value, deployment, audience, issuer);
     const expSeconds = Math.floor(this.clock.now() / 1000);
     if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= expSeconds) return false;
     if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(plainKey)?.token) {
@@ -571,9 +684,18 @@ export class SharedExchangedToken {
    * identity cannot key the map, so it goes straight to the acquisition, which refuses it.
    */
   get(baseToken: string, audience: string, exchange: Exchange): Promise<SharedTokenResult> {
-    const { deployment } = this.baseIdentity(baseToken);
-    if (deployment === null) return this.acquire(baseToken, audience, exchange);
-    const key = `${deployment}\n${audience}`;
+    const { claims, deployment, issuer, mismatch } = this.baseIdentity(baseToken);
+    if (
+      claims === null ||
+      deployment === null ||
+      issuer === null ||
+      mismatch !== null ||
+      typeof claims.exp !== 'number' ||
+      !Number.isFinite(claims.exp)
+    ) {
+      return this.acquire(baseToken, audience, exchange);
+    }
+    const key = `${issuer}\n${deployment}\n${audience}`;
     const running = this.pending.get(key);
     if (running !== undefined) return running;
     const remembered = this.memory.get(key);
@@ -691,11 +813,27 @@ export class SharedExchangedToken {
       }
     };
 
-    const { claims: baseClaims, deployment, memoryOnly } = this.baseIdentity(baseToken);
+    const {
+      claims: baseClaims,
+      deployment,
+      issuer: baseIssuer,
+      mismatch,
+      memoryOnly,
+    } = this.baseIdentity(baseToken);
     if (baseClaims === null || deployment === null) {
       return fail('the base token lacks a deployment claim');
     }
-    const plainKey = `${deployment}\n${audience}`;
+    if (baseIssuer === null) {
+      return fail('the base token is not a Vercel function token');
+    }
+    if (mismatch !== null) {
+      return fail(mismatch);
+    }
+    const baseExp = baseClaims.exp;
+    if (typeof baseExp !== 'number' || !Number.isFinite(baseExp)) {
+      return fail('the base token has no exp');
+    }
+    const plainKey = `${baseIssuer}\n${deployment}\n${audience}`;
     const isRefusedValue = (token: string): boolean =>
       this.refusedTokens.has(token) || token === this.dropped.get(plainKey)?.token;
 
@@ -730,7 +868,7 @@ export class SharedExchangedToken {
       if (typeof exp !== 'number') {
         return fail('the exchanged token is not one STS accepts for this deployment and audience');
       }
-      const exchanged = asEntryFromClaims(token, tokenClaims, deployment, audience);
+      const exchanged = asEntryFromClaims(token, tokenClaims, deployment, audience, baseIssuer);
       if (exchanged === null) {
         return fail('the exchanged token is not one STS accepts for this deployment and audience');
       }
@@ -741,7 +879,9 @@ export class SharedExchangedToken {
       if (ttl === null) return fail('the exchanged token expires within 60 seconds');
       this.remember(plainKey, exchanged, false);
       // The write ends at the deadline at the latest; the token in hand is valid either way.
-      if (!memoryOnly) await write(await this.cacheKeyFor(deployment, audience), exchanged, ttl);
+      if (!memoryOnly) {
+        await write(await this.cacheKeyFor(baseIssuer, deployment, audience), exchanged, ttl);
+      }
       // The awaited write may have consumed the last of the margin: answer a retryable identity
       // failure instead of presenting an attestation STS refuses, and drop the memory copy too, so
       // a read inside the final second before its deadline cannot serve it.
@@ -765,10 +905,10 @@ export class SharedExchangedToken {
     }
     let kept: SharedTokenResult | null = null;
     if (!memoryOnly) {
-      const key = await this.cacheKeyFor(deployment, audience);
+      const key = await this.cacheKeyFor(baseIssuer, deployment, audience);
       const readShared = async (): Promise<{ entry: Entry; version: number } | null> => {
         const version = this.keyVersion.get(plainKey) ?? 0;
-        const entry = asEntry(await read(key), deployment, audience);
+        const entry = asEntry(await read(key), deployment, audience, baseIssuer);
         if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
         return { entry, version };
       };
@@ -776,14 +916,12 @@ export class SharedExchangedToken {
         value: unknown,
         version: number
       ): { entry: Entry; version: number } | null => {
-        const entry = asEntry(value, deployment, audience);
+        const entry = asEntry(value, deployment, audience, baseIssuer);
         if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
         return { entry, version };
       };
       kept = keep('cache', await readShared());
       if (kept !== null) return kept;
-      const baseExp = baseClaims.exp;
-      if (typeof baseExp !== 'number') return fail('the base token has no exp');
       if (baseExp - MIN_REMAINING_SECONDS <= nowSeconds()) {
         return fail('the base token expires within 60 seconds');
       }
@@ -909,8 +1047,6 @@ export class SharedExchangedToken {
       }
       return fail('no token before the deadline');
     }
-    const baseExp = baseClaims.exp;
-    if (typeof baseExp !== 'number') return fail('the base token has no exp');
     if (baseExp - MIN_REMAINING_SECONDS <= nowSeconds()) {
       return fail('the base token expires within 60 seconds');
     }

@@ -21,7 +21,7 @@ import {
   initializeControlWorkload,
   readWorkloadStatsAsync,
 } from '../control/workload-cgroup.js';
-import { createSetupSpawn } from '../control/setup-cgroup.js';
+import { createSetupCgroup, createSetupSpawn } from '../control/setup-cgroup.js';
 import {
   createControlFileLogUploader,
   type ControlFileLogUploader,
@@ -34,11 +34,13 @@ import {
   type WrapperSentryReporter,
 } from '../sentry.js';
 import { createControlPlaneConnection, type ControlPlaneConnection } from './connection.js';
+import { networkEnvironment } from './sandbox-exec.js';
 import { createSandboxRuntime, type SandboxRuntime } from './sandbox-runtime.js';
 import {
   handOverWorkspace,
   protectWrapperState,
   resolveWorkloadIdentity,
+  withWrapperNetwork,
 } from './workload-identity.js';
 import {
   cleanupStaleKiloPidfiles,
@@ -530,6 +532,8 @@ async function main(
     projector,
   });
   const sandboxWorkload = resolveWorkloadIdentity(env);
+  // Runtime environments drop a proxy with credentials; the wrapper's own Git still needs it.
+  const wrapperNetwork = networkEnvironment(env).wrapper;
   const fileLogs = createControlFileLogUploader({
     uploadUrl,
     uploadGrant,
@@ -660,6 +664,7 @@ async function main(
       emit: frame => connection.send(frame),
       log: logToFile,
       ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
+      wrapperNetwork,
       onDiagnostic: diagnostics.onDiagnostic,
       onNativeDiagnostic: projector,
       flushArtifacts: () => {
@@ -788,6 +793,7 @@ async function main(
     wrapperId: connection.wrapperId,
     runtimes,
   });
+  const workloadCgroup = createSetupCgroup(workload);
   preparationRef.current = createPreparationManager({
     ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
@@ -825,11 +831,12 @@ async function main(
     readRecentHistory: request => historyRequests.readRecent(request),
     log: logToFile,
     inheritedEnv: env,
-    spawnSetup: createSetupSpawn(workload),
+    spawnSetup: createSetupSpawn(workload, workloadCgroup),
   });
   sandboxRef.current = createSandboxRuntime({
     preparation: preparationRef,
     workload: sandboxWorkload,
+    workloadCgroup,
     send: frame => connection.send(frame),
     log: logToFile,
     controlUrl: url,
@@ -837,7 +844,8 @@ async function main(
     ...(proxyUrl === undefined ? {} : { proxyUrl }),
   });
   // The runtime holds the exact prepared environment: per-worktree HOME, the
-  // pinned credential helper and the profile values. Never the raw wrapper env.
+  // pinned credential helper and the profile values. Never the raw wrapper env:
+  // Git that keeps the wrapper's identity adds only the launch proxy and trust.
   const preparedGitContext = (sessionId: string): PreparedGitContext | null => {
     const route = preparationRef.current?.preparedRoute(sessionId);
     if (route === undefined || route === null) return null;
@@ -846,7 +854,7 @@ async function main(
     const spec = turnsRef.current?.routeSpec(sessionId);
     return {
       directory: route.directory,
-      env: runtime.env,
+      env: withWrapperNetwork(runtime.env, wrapperNetwork, sandboxWorkload ?? undefined),
       ...(spec === undefined ? {} : { spec }),
     };
   };

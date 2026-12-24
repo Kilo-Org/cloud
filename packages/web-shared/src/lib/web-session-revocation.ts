@@ -227,6 +227,11 @@ export type WebSessionRevocationOptions = {
    * new confirmation names a new key and rotates again. Omitted, every call rotates.
    */
   attemptKey?: string;
+  /**
+   * Optional guard executed inside the revocation transaction before any receipt claim or pepper
+   * rotation. Throwing aborts the transaction cleanly.
+   */
+  beforeRevoke?: (tx: DrizzleConnection) => Promise<void>;
 };
 
 /** Rotates the pepper of an existing account; resolves null when no such user exists. */
@@ -318,8 +323,12 @@ async function deleteUnconsumedPasskeySignInTickets(
 async function revokeWebSessionsOnce(
   fromDb: DrizzleConnection,
   kiloUserId: User['id'],
-  attemptKey: string | undefined
+  attemptKey: string | undefined,
+  beforeRevoke?: (tx: DrizzleConnection) => Promise<void>
 ): Promise<WebSessionRevocation | null> {
+  if (beforeRevoke) {
+    await beforeRevoke(fromDb);
+  }
   const revocation =
     attemptKey === undefined
       ? await rotateWebSessionPepper(fromDb, kiloUserId)
@@ -345,15 +354,16 @@ export async function revokeWebSessions(
   options?: WebSessionRevocationOptions
 ): Promise<WebSessionRevocation | null> {
   const attemptKey = options?.attemptKey;
+  const beforeRevoke = options?.beforeRevoke;
   if (fromDb !== db) {
     // A caller's transaction is the unit of work: the receipt claim, the rotation, and the proof
     // revocation commit or roll back together. The transaction owner must call
     // `bumpBrowserSessionReadEpoch()` after its transaction commits.
-    return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey);
+    return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey, beforeRevoke);
   }
   if (attemptKey !== undefined || webAccountCopyEnabled()) {
     return withWebAuthorityWriter(async tx => {
-      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
+      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey, beforeRevoke);
       // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
       // version would throw, while the pepper rotation above already ends its web sessions.
       if (rotated && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
@@ -363,6 +373,9 @@ export async function revokeWebSessions(
     });
   }
   const revocation = await db.transaction(async tx => {
+    if (beforeRevoke) {
+      await beforeRevoke(tx);
+    }
     const rotated = await rotateWebSessionPepper(tx, kiloUserId);
     if (!rotated) return null;
     await deleteUnconsumedPasskeySignInTickets(tx, kiloUserId);

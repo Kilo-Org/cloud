@@ -60,6 +60,13 @@ import {
   retryFailedCodeReview,
 } from '@/lib/code-reviews/retry-review';
 
+export const PULL_REQUEST_CODE_REVIEW_ACTIONS: ReadonlySet<string> = new Set([
+  GITHUB_ACTION.OPENED,
+  GITHUB_ACTION.SYNCHRONIZE,
+  GITHUB_ACTION.REOPENED,
+  GITHUB_ACTION.READY_FOR_REVIEW,
+]);
+
 /**
  * Handles pull request events that trigger code review
  * (opened, synchronize, reopened)
@@ -1122,13 +1129,8 @@ export async function handlePullRequest(
 ) {
   const { action } = payload;
 
-  switch (action) {
-    case GITHUB_ACTION.OPENED:
-    case GITHUB_ACTION.SYNCHRONIZE:
-    case GITHUB_ACTION.REOPENED:
-    case GITHUB_ACTION.READY_FOR_REVIEW:
-      return handlePullRequestCodeReview(payload, integration);
-    default:
-      return NextResponse.json({ message: 'Event received' }, { status: 200 });
+  if (PULL_REQUEST_CODE_REVIEW_ACTIONS.has(action)) {
+    return handlePullRequestCodeReview(payload, integration);
   }
+  return NextResponse.json({ message: 'Event received' }, { status: 200 });
 }

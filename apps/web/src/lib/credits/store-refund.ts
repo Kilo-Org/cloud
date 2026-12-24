@@ -10,6 +10,10 @@ import {
   restoreCreditRefund,
 } from '@kilocode/web-shared/lib/creditAdjustments';
 
+import {
+  storeCreditRefundCategory,
+  storeCreditRefundReversalCategory,
+} from './store-credit-contract';
 import { storeCreditPaymentId } from './store-products';
 
 export type StoreCreditReversalResult = {
@@ -256,31 +260,6 @@ function creditPackRestorationDescription(provider: KiloPassPaymentProvider): st
   return provider === KiloPassPaymentProvider.AppStore
     ? 'App Store credit pack refund restoration'
     : 'Google Play credit pack refund restoration';
-}
-
-/**
- * The uniqueness key of a refund clawback on a store credit pack, scoped to the
- * purchase (`<provider>:<providerTransactionId>`), since one pack is one
- * purchase. A purchase the store refunds, reverses, and refunds again gets one
- * clawback per refund cycle, numbered from the first.
- */
-function storeCreditRefundCategory(params: {
-  paymentProvider: KiloPassPaymentProvider;
-  providerTransactionId: string;
-  cycle: number;
-}): string {
-  const base = `store-credit-refund:${params.paymentProvider}:${params.providerTransactionId}`;
-  return params.cycle <= 1 ? base : `${base}:${params.cycle}`;
-}
-
-/** The mirror key of the compensating grant that reinstates such a clawback. */
-function storeCreditRefundReversalCategory(params: {
-  paymentProvider: KiloPassPaymentProvider;
-  providerTransactionId: string;
-  cycle: number;
-}): string {
-  const base = `store-credit-refund-reversal:${params.paymentProvider}:${params.providerTransactionId}`;
-  return params.cycle <= 1 ? base : `${base}:${params.cycle}`;
 }
 
 type StoreCreditRefundCycle = {

@@ -680,6 +680,7 @@ async function secretProxy(overrides: Partial<AwsStackProxyGrant>) {
     ...f,
     upstream,
     post,
+    port,
     close() {
       proxy.close();
       upstream.close();
@@ -715,6 +716,341 @@ describe('network secrets at the stack proxy', () => {
       expect(f.upstream.received).toEqual([]);
     } finally {
       f.close();
+    }
+  });
+
+  it('records substituted network secret metadata in egress audit', async () => {
+    const f = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    try {
+      expect(await f.post('api.example.com', '{}')).toContain('upstream-ok');
+      const requestAudits = f.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'POST',
+        hostname: 'api.example.com',
+        decision: 'allowed',
+        credentialKey: 'API_TOKEN',
+        credentialDecision: 'substituted',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('records denied network secret metadata in egress audit for host mismatch and unknown alias', async () => {
+    const mismatch = await secretProxy({ allowlist: ['other.example.com'] });
+    try {
+      const response = await mismatch.post('other.example.com', '{}');
+      expect(response).toMatch(/^HTTP\/1\.1 403/);
+      const requestAudits = mismatch.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'POST',
+        hostname: 'other.example.com',
+        decision: 'denied',
+        credentialKey: 'API_TOKEN',
+        credentialDecision: 'denied_host_mismatch',
+      });
+    } finally {
+      mismatch.close();
+    }
+
+    const unknown = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    unknown.control.resolveSecret.mockResolvedValue(null);
+    try {
+      const response = await unknown.post('api.example.com', '{}');
+      expect(response).toMatch(/^HTTP\/1\.1 403/);
+      expect(response).toContain('network_secret_unknown');
+      const requestAudits = unknown.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'POST',
+        hostname: 'api.example.com',
+        decision: 'denied',
+        credentialDecision: 'denied_unknown',
+      });
+      expect(requestAudits[0].credentialKey).toBeUndefined();
+      expect(unknown.upstream.received).toEqual([]);
+    } finally {
+      unknown.close();
+    }
+  });
+
+  it('fails closed when auditing a substituted network secret fails', async () => {
+    const f = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    f.control.audit
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('audit unavailable'));
+    try {
+      const response = await f.post('api.example.com', '{}');
+      expect(response).toMatch(/^HTTP\/1\.1 503/);
+      expect(f.upstream.received).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('records denied_location in egress audit when a WebSocket upgrade carries a network secret alias', async () => {
+    const f = await secretProxy({ networkSecretHosts: ['api.example.com'] });
+    const socket = connectTls({
+      host: '127.0.0.1',
+      port: f.port,
+      servername: 'api.example.com',
+      ca: certificates.authority,
+      checkServerIdentity: () => undefined,
+    });
+    socket.on('error', () => {});
+    try {
+      await once(socket, 'secureConnect');
+      const key = Buffer.alloc(16, 7).toString('base64');
+      const closed = once(socket, 'close');
+      socket.write(
+        `GET /ws HTTP/1.1\r\nHost: api.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Authorization: Bearer ${alias}\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+      );
+      await closed;
+      const requestAudits = f.control.audit.mock.calls
+        .map(([, row]) => row)
+        .filter(row => row.scope !== 'connection');
+      expect(requestAudits).toHaveLength(1);
+      expect(requestAudits[0]).toMatchObject({
+        method: 'GET',
+        hostname: 'api.example.com',
+        decision: 'denied',
+        credentialDecision: 'denied_location',
+      });
+      expect(f.upstream.received).toEqual([]);
+    } finally {
+      socket.destroy();
+      f.close();
+    }
+  });
+
+  it('delivers an early 413 response to the sandbox while its request upload is still open', async () => {
+    const f = fixture({ allowlist: ['api.example.com'] });
+    const material = await certificates.certificate('api.example.com');
+    const upstream = createHttpsServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, response) => {
+        incoming.once('data', () => {
+          response.writeHead(413, { 'content-type': 'text/plain' });
+          response.end('entity too large');
+        });
+      }
+    );
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamAddress = upstream.address();
+    if (!upstreamAddress || typeof upstreamAddress === 'string')
+      throw new Error('Missing upstream address');
+    const send: HttpsRequestFactory = options =>
+      httpsRequest({
+        ...options,
+        hostname: '127.0.0.1',
+        port: upstreamAddress.port,
+        ca: certificates.authority,
+        checkServerIdentity: () => undefined,
+      });
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      send,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const listening = proxy.server.address();
+    if (!listening || typeof listening === 'string') throw new Error('Missing proxy address');
+    const socket = connectTls({
+      host: '127.0.0.1',
+      port: listening.port,
+      servername: 'api.example.com',
+      ca: certificates.authority,
+      checkServerIdentity: () => undefined,
+    });
+    socket.on('error', () => {});
+    try {
+      await once(socket, 'secureConnect');
+      // Send headers + partial body without terminating the chunked upload; the sandbox must still
+      // receive the full 413 error response rather than a reset socket.
+      socket.write(
+        'POST /v1/upload HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\n\r\n' +
+          '5\r\nhello\r\n'
+      );
+      const chunks: Buffer[] = [];
+      for await (const chunk of socket) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks).toString();
+      expect(raw).toMatch(/^HTTP\/1\.1 413/);
+      expect(raw.toLowerCase()).toContain('connection: close');
+      expect(raw).toContain('entity too large');
+    } finally {
+      socket.destroy();
+      proxy.close();
+      upstream.close();
+      f.leases.close();
+    }
+  });
+
+  it('delivers a large early 413 response completely while the client keeps uploading and delays reading', async () => {
+    const largeErrorBody = `err:${'E'.repeat(64 * 1024)}:end`;
+    const responseSent = Promise.withResolvers<void>();
+    const f = fixture({ allowlist: ['api.example.com'] });
+    const material = await certificates.certificate('api.example.com');
+    const upstream = createHttpsServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, response) => {
+        incoming.once('data', () => {
+          response.writeHead(413, {
+            'content-type': 'text/plain',
+            'content-length': String(Buffer.byteLength(largeErrorBody)),
+          });
+          response.end(largeErrorBody, () => responseSent.resolve());
+        });
+      }
+    );
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamAddress = upstream.address();
+    if (!upstreamAddress || typeof upstreamAddress === 'string')
+      throw new Error('Missing upstream address');
+    const send: HttpsRequestFactory = options =>
+      httpsRequest({
+        ...options,
+        hostname: '127.0.0.1',
+        port: upstreamAddress.port,
+        ca: certificates.authority,
+        checkServerIdentity: () => undefined,
+      });
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      send,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const listening = proxy.server.address();
+    if (!listening || typeof listening === 'string') throw new Error('Missing proxy address');
+    const socket = connectTls({
+      host: '127.0.0.1',
+      port: listening.port,
+      servername: 'api.example.com',
+      ca: certificates.authority,
+      checkServerIdentity: () => undefined,
+    });
+    socket.on('error', () => {});
+    try {
+      await once(socket, 'secureConnect');
+      // Delay reading the response while continuing to write upload chunks so unread bytes sit on
+      // the proxy socket when the 413 response flushes.
+      socket.pause();
+      const extraChunk = 'u'.repeat(16 * 1024);
+      socket.write(
+        'POST /v1/upload HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\n\r\n' +
+          '5\r\nhello\r\n'
+      );
+      await responseSent.promise;
+      socket.write(`${extraChunk.length.toString(16)}\r\n${extraChunk}\r\n`);
+      socket.write(`${extraChunk.length.toString(16)}\r\n${extraChunk}\r\n`);
+      socket.end();
+
+      const chunks: Buffer[] = [];
+      for await (const chunk of socket) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks).toString();
+      expect(raw).toMatch(/^HTTP\/1\.1 413/);
+      expect(raw.toLowerCase()).toContain('connection: close');
+      expect(raw).toContain(largeErrorBody);
+    } finally {
+      socket.destroy();
+      proxy.close();
+      upstream.close();
+      f.leases.close();
+    }
+  });
+
+  it('does not pause or cut off an early 200 full-duplex upload exceeding the 256 KiB drain cap', async () => {
+    const f = fixture({ allowlist: ['api.example.com'] });
+    let upstreamBodyBytes = 0;
+    const headersSent = Promise.withResolvers<void>();
+    const material = await certificates.certificate('api.example.com');
+    const upstream = createHttpsServer(
+      { key: material.privateKey, cert: material.certificate },
+      (incoming, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.flushHeaders();
+        headersSent.resolve();
+        incoming.on('data', (chunk: Buffer) => {
+          upstreamBodyBytes += chunk.length;
+        });
+        incoming.on('end', () => {
+          res.end(`received:${upstreamBodyBytes}`);
+        });
+      }
+    );
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamAddress = upstream.address();
+    if (!upstreamAddress || typeof upstreamAddress === 'string')
+      throw new Error('Missing upstream');
+
+    const send: HttpsRequestFactory = options =>
+      httpsRequest({
+        ...options,
+        hostname: '127.0.0.1',
+        port: upstreamAddress.port,
+        ca: certificates.authority,
+        checkServerIdentity: () => undefined,
+      });
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      send,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const listening = proxy.server.address();
+    if (!listening || typeof listening === 'string') throw new Error('Missing proxy address');
+
+    const socket = connectTls({
+      host: '127.0.0.1',
+      port: listening.port,
+      servername: 'api.example.com',
+      ca: certificates.authority,
+      checkServerIdentity: () => undefined,
+    });
+    try {
+      await once(socket, 'secureConnect');
+      const initialChunk = 'hello';
+      const remainingBytes = 512 * 1024;
+      const totalBytes = initialChunk.length + remainingBytes;
+      const chunk = 'b'.repeat(32 * 1024);
+      socket.write(
+        'POST /v1/duplex HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n' +
+          `${initialChunk.length.toString(16)}\r\n${initialChunk}\r\n`
+      );
+      await headersSent.promise;
+      for (let written = 0; written < remainingBytes; written += chunk.length) {
+        socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`);
+      }
+      socket.write('0\r\n\r\n');
+      const chunks: Buffer[] = [];
+      for await (const data of socket) chunks.push(Buffer.from(data));
+      const raw = Buffer.concat(chunks).toString();
+      expect(raw).toMatch(/^HTTP\/1\.1 200/);
+      expect(raw).toContain(`received:${totalBytes}`);
+      expect(upstreamBodyBytes).toBe(totalBytes);
+    } finally {
+      socket.destroy();
+      proxy.close();
+      upstream.close();
+      f.leases.close();
     }
   });
 });

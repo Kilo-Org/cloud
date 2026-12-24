@@ -1,0 +1,271 @@
+import {
+  MANAGER_LOGIN_ALGORITHM,
+  ManagerPrivateJwkSchema,
+  ManagerPublicJwkSchema,
+  toManagerJwk,
+  type ManagerPrivateJwk,
+  type ManagerPublicJwk,
+} from '@kilocode/sts-contracts';
+import { calculateJwkThumbprint, decodeProtectedHeader, exportJWK, generateKeyPair } from 'jose';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as rpcAuth from '../../src/dos/rpc-auth';
+import type { Env } from '../../src/env';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+vi.mock('cloudflare:durable-objects', () => ({
+  retryable: () => undefined,
+}));
+
+vi.mock('../../src/dos/rpc-auth', async importOriginal => {
+  const actual = await importOriginal<typeof rpcAuth>();
+  return {
+    ...actual,
+    verifyDoRpcAuth: (async () => ({ mode: 'verified' as const })) as typeof actual.verifyDoRpcAuth,
+  };
+});
+
+const { UtsManagerAuthDO } = await import('../../src/dos/UtsManagerAuthDO');
+
+const LOGIN_KEY_NAME = 'manager-login-key';
+const MANAGER_AUTH_ID = 'production:manager-auth';
+
+type StoredLoginKey = {
+  kid: string;
+  privateJwk: ManagerPrivateJwk;
+  publicJwk: ManagerPublicJwk;
+};
+
+function objectId(name: string, jurisdiction: 'eu' | 'none' = 'eu') {
+  return {
+    name,
+    jurisdiction,
+    equals: (other: unknown) => {
+      const candidate = other as { name?: string; jurisdiction?: string } | undefined;
+      return (
+        candidate?.name === name && (candidate.jurisdiction ?? 'none') === (jurisdiction ?? 'none')
+      );
+    },
+    toString: () => name,
+  };
+}
+
+class FakeStorage {
+  readonly data = new Map<string, unknown>();
+  readonly getCalls: string[] = [];
+  readonly putCalls: Array<{ key: string; value: unknown }> = [];
+  beforeGet: (() => Promise<void>) | null = null;
+  readonly #getFaults = new Map<string, Error[]>();
+
+  failNextGet(key: string, times = 1, message = `storage.get(${key}) failed`): void {
+    const queue = this.#getFaults.get(key) ?? [];
+    for (let index = 0; index < times; index += 1) queue.push(new Error(message));
+    this.#getFaults.set(key, queue);
+  }
+
+  async get(key: string): Promise<unknown> {
+    this.getCalls.push(key);
+    await Promise.resolve();
+    if (this.beforeGet !== null) await this.beforeGet();
+    const fault = this.#getFaults.get(key)?.shift();
+    if (fault !== undefined) throw fault;
+    const value = this.data.get(key);
+    await Promise.resolve();
+    return value;
+  }
+
+  async put(key: string, value: unknown): Promise<void> {
+    this.data.set(key, value);
+    this.putCalls.push({ key, value });
+    await Promise.resolve();
+  }
+}
+
+function makeEnv(): Env {
+  return {
+    UTS_ENVIRONMENT: 'production',
+    DO_JURISDICTION: 'eu',
+    PAT_LOOKUP_CONNECTIONS: '10',
+    WEBAUTHN_RP_ID: 'example.com',
+    WEBAUTHN_ORIGINS: 'https://example.com',
+    UTS_MANAGER_AUTH_DO: {
+      idFromName: (name: string) => objectId(name),
+      jurisdiction: (_jurisdiction: string) => ({
+        idFromName: (name: string) => objectId(name),
+      }),
+    },
+  } as unknown as Env;
+}
+
+async function start(
+  storage: FakeStorage,
+  id = objectId(MANAGER_AUTH_ID)
+): Promise<InstanceType<typeof UtsManagerAuthDO>> {
+  let loaded: Promise<void> = Promise.resolve();
+  const ctx = {
+    id,
+    storage,
+    blockConcurrencyWhile: (fn: () => Promise<void>) => {
+      loaded = fn();
+      return loaded;
+    },
+  };
+  const instance = new UtsManagerAuthDO(ctx as unknown as DurableObjectState, makeEnv());
+  await loaded;
+  return instance;
+}
+
+async function createStoredKey(): Promise<StoredLoginKey> {
+  const pair = await generateKeyPair(MANAGER_LOGIN_ALGORITHM, { extractable: true });
+  const publicJwk = ManagerPublicJwkSchema.parse(await exportJWK(pair.publicKey));
+  return {
+    kid: await calculateJwkThumbprint(publicJwk),
+    privateJwk: ManagerPrivateJwkSchema.parse(await exportJWK(pair.privateKey)),
+    publicJwk,
+  };
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('UtsManagerAuthDO cold-start resilience', () => {
+  it('stays unloaded through transient storage failures and recovers the stored key without re-keying', async () => {
+    const stored = await createStoredKey();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    storage.failNextGet(LOGIN_KEY_NAME, 3);
+    const instance = await start(storage);
+    expect(storage.getCalls).toHaveLength(1);
+
+    await expect(instance.jwks()).resolves.toEqual({ status: 'unavailable' });
+    await expect(instance.signLoginJwt()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getCalls).toHaveLength(3);
+
+    await expect(instance.jwks()).resolves.toEqual({
+      status: 'ok',
+      jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+    });
+    const signed = await instance.signLoginJwt();
+    expect(signed.status).toBe('signed');
+    if (signed.status !== 'signed') throw new Error(`unexpected status ${signed.status}`);
+    expect(decodeProtectedHeader(signed.jwt).kid).toBe(stored.kid);
+    expect(storage.putCalls).toEqual([]);
+    expect(storage.data.get(LOGIN_KEY_NAME)).toBe(stored);
+  });
+
+  it('recovers an empty key store and creates the key once on the first login', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(LOGIN_KEY_NAME, 2);
+    const instance = await start(storage);
+
+    await expect(instance.jwks()).resolves.toEqual({ status: 'unavailable' });
+    await expect(instance.jwks()).resolves.toEqual({ status: 'ok', jwks: { keys: [] } });
+
+    const signed = await instance.signLoginJwt();
+    expect(signed.status).toBe('signed');
+    if (signed.status !== 'signed') throw new Error(`unexpected status ${signed.status}`);
+    expect(storage.putCalls).toHaveLength(1);
+    const stored = storage.data.get(LOGIN_KEY_NAME) as StoredLoginKey;
+    expect(decodeProtectedHeader(signed.jwt).kid).toBe(stored.kid);
+    await expect(instance.jwks()).resolves.toEqual({
+      status: 'ok',
+      jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+    });
+    expect(storage.putCalls).toHaveLength(1);
+  });
+
+  it('coalesces concurrent cold-start calls into one retry load attempt', async () => {
+    const stored = await createStoredKey();
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    storage.failNextGet(LOGIN_KEY_NAME, 1);
+    const instance = await start(storage);
+    expect(storage.getCalls).toHaveLength(1);
+    expect(storage.data.has(LOGIN_KEY_NAME)).toBe(true);
+
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => {
+      entered.resolve();
+      await gate.promise;
+    };
+    const calls = Promise.all([
+      instance.jwks(),
+      instance.jwks(),
+      instance.signLoginJwt(),
+      instance.signLoginJwt(),
+    ]);
+    await entered.promise;
+    await Promise.resolve();
+
+    expect(storage.getCalls).toHaveLength(2);
+    gate.resolve();
+    const [firstJwks, secondJwks, firstSign, secondSign] = await calls;
+    expect(firstJwks).toEqual({
+      status: 'ok',
+      jwks: { keys: [toManagerJwk(stored.publicJwk, stored.kid)] },
+    });
+    expect(secondJwks).toEqual(firstJwks);
+    expect(firstSign.status).toBe('signed');
+    expect(secondSign.status).toBe('signed');
+    expect(storage.getCalls).toHaveLength(2);
+    expect(storage.putCalls).toEqual([]);
+  });
+
+  it.each([
+    ['name', objectId('production:manager-auth-other')],
+    ['jurisdiction', objectId(MANAGER_AUTH_ID, 'none')],
+  ])(
+    'permanently refuses an object with the wrong %s without reading storage',
+    async (_label, id) => {
+      const storage = new FakeStorage();
+      const instance = await start(storage, id);
+      const refused = {
+        status: 'misconfigured',
+        reason: 'manager auth object was not created by its name in this environment',
+      } as const;
+
+      await expect(instance.jwks()).resolves.toEqual(refused);
+      await expect(instance.signLoginJwt()).resolves.toEqual(refused);
+      expect(storage.getCalls).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['an unparseable stored key', { not: 'a login key' }],
+    [
+      'an unimportable private JWK',
+      {
+        kid: 'bad-key',
+        privateJwk: { kty: 'EC', crv: 'P-256', x: 'AA', y: 'AA', d: 'AA' },
+        publicJwk: { kty: 'EC', crv: 'P-256', x: 'AA', y: 'AA' },
+      },
+    ],
+  ])('permanently refuses %s and stops rereading storage', async (_label, stored) => {
+    const storage = new FakeStorage();
+    storage.data.set(LOGIN_KEY_NAME, stored);
+    const instance = await start(storage);
+    const refused = { status: 'misconfigured', reason: 'load failed' } as const;
+
+    await expect(instance.jwks()).resolves.toEqual(refused);
+    await expect(instance.signLoginJwt()).resolves.toEqual(refused);
+    expect(storage.getCalls).toHaveLength(1);
+    await expect(instance.jwks()).resolves.toEqual(refused);
+    expect(storage.getCalls).toHaveLength(1);
+  });
+});

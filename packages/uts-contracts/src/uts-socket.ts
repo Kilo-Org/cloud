@@ -6,6 +6,7 @@ export const UTS_SOCKET_SUB_HEADER = 'x-kilo-uts-sub';
 export const UTS_SOCKET_ISSUED_AT_HEADER = 'x-kilo-uts-issued-at';
 export const UTS_SOCKET_EXPIRES_AT_HEADER = 'x-kilo-uts-expires-at';
 export const UTS_SOCKET_KID_HEADER = 'x-kilo-uts-kid';
+export const UTS_SOCKET_ORG_HEADER = 'x-kilo-uts-org';
 
 /** How often an open UTS socket rechecks its grant against the feed. */
 export const UTS_SOCKET_RECHECK_INTERVAL_MS = 30_000;
@@ -31,6 +32,7 @@ const SocketSidSchema = z.string().regex(UUID_PATTERN);
 const SocketIssuedAtSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const SocketExpiresAtSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const SocketKidSchema = z.string().min(1).max(255);
+const SocketOrgSchema = z.string().min(1).max(255);
 
 /** The redeemed grant record forwarded between services on internal headers. */
 export const utsSocketRecordSchema = z.object({
@@ -39,6 +41,7 @@ export const utsSocketRecordSchema = z.object({
   issuedAt: SocketIssuedAtSchema,
   expiresAt: SocketExpiresAtSchema.optional(),
   kid: SocketKidSchema.optional(),
+  org: SocketOrgSchema.optional(),
 });
 
 export type UtsSocketRecord = z.infer<typeof utsSocketRecordSchema>;
@@ -50,6 +53,7 @@ export const utsSessionSchema = z.object({
   issuedAt: SocketIssuedAtSchema,
   expiresAt: SocketExpiresAtSchema,
   kid: SocketKidSchema.optional(),
+  org: SocketOrgSchema.optional(),
 });
 
 export type UtsSession = z.infer<typeof utsSessionSchema>;
@@ -61,6 +65,7 @@ export function setUtsSocketHeaders(headers: Headers, record?: UtsSocketRecord):
   headers.delete(UTS_SOCKET_ISSUED_AT_HEADER);
   headers.delete(UTS_SOCKET_EXPIRES_AT_HEADER);
   headers.delete(UTS_SOCKET_KID_HEADER);
+  headers.delete(UTS_SOCKET_ORG_HEADER);
   if (!record) return;
   headers.set(UTS_SOCKET_SID_HEADER, record.sid);
   headers.set(UTS_SOCKET_SUB_HEADER, record.sub);
@@ -69,6 +74,7 @@ export function setUtsSocketHeaders(headers: Headers, record?: UtsSocketRecord):
     headers.set(UTS_SOCKET_EXPIRES_AT_HEADER, String(record.expiresAt));
   }
   if (record.kid !== undefined) headers.set(UTS_SOCKET_KID_HEADER, record.kid);
+  if (record.org !== undefined) headers.set(UTS_SOCKET_ORG_HEADER, record.org);
 }
 
 function parsePositiveInteger(raw: string | null): number | null {
@@ -93,7 +99,8 @@ export function utsSocketHeaderState(headers: Headers): UtsSocketHeaderState {
     headers.has(UTS_SOCKET_SUB_HEADER) ||
     headers.has(UTS_SOCKET_ISSUED_AT_HEADER) ||
     headers.has(UTS_SOCKET_EXPIRES_AT_HEADER) ||
-    headers.has(UTS_SOCKET_KID_HEADER);
+    headers.has(UTS_SOCKET_KID_HEADER) ||
+    headers.has(UTS_SOCKET_ORG_HEADER);
   if (!present) return { kind: 'none' };
 
   const parsed = utsSocketRecordSchema.safeParse({
@@ -104,6 +111,7 @@ export function utsSocketHeaderState(headers: Headers): UtsSocketHeaderState {
       ? { expiresAt: parsePositiveInteger(headers.get(UTS_SOCKET_EXPIRES_AT_HEADER)) }
       : {}),
     ...(headers.has(UTS_SOCKET_KID_HEADER) ? { kid: headers.get(UTS_SOCKET_KID_HEADER) } : {}),
+    ...(headers.has(UTS_SOCKET_ORG_HEADER) ? { org: headers.get(UTS_SOCKET_ORG_HEADER) } : {}),
   });
   return parsed.success ? { kind: 'valid', record: parsed.data } : { kind: 'invalid' };
 }
@@ -128,6 +136,7 @@ export const utsSocketLivenessSchema = z.object({
   utsIssuedAt: SocketIssuedAtSchema.optional(),
   utsExpiresAt: SocketExpiresAtSchema.optional(),
   utsKid: SocketKidSchema.optional(),
+  utsOrg: SocketOrgSchema.optional(),
   utsAuthorizedAt: z.number().int().nonnegative().optional(),
   utsRevocationCheckedAt: z.number().int().nonnegative().optional(),
 });
@@ -145,6 +154,7 @@ export function utsSocketLiveness(
     utsIssuedAt: record.issuedAt,
     ...(record.expiresAt !== undefined ? { utsExpiresAt: record.expiresAt } : {}),
     ...(record.kid !== undefined ? { utsKid: record.kid } : {}),
+    ...(record.org !== undefined ? { utsOrg: record.org } : {}),
     utsAuthorizedAt: now,
     utsRevocationCheckedAt: now,
   };

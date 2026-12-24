@@ -62,6 +62,15 @@ function makeRequest(pathWithQuery: string) {
   return new NextRequest(`http://localhost:3000${pathWithQuery}`);
 }
 
+function serializeTelemetry(value: unknown): string {
+  return JSON.stringify(value, (_key, entry) => {
+    if (entry instanceof Error) {
+      return { name: entry.name, message: entry.message, stack: entry.stack };
+    }
+    return entry;
+  });
+}
+
 function expectRedirectLocation(response: Response, expectedPathWithQuery: string) {
   const location = response.headers.get('location');
   expect(location).toBeTruthy();
@@ -627,5 +636,108 @@ describe('GET /api/integrations/google/callback', () => {
 
     expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
     expect(mockedGetInstanceById).not.toHaveBeenCalled();
+  });
+
+  test('does not forward provider error canaries into Sentry telemetry', async () => {
+    const PROVIDER_ERROR_CANARY = 'canary-email@example.invalid';
+    const DESCRIPTION_CANARY = 'CANARY_ERROR_DESCRIPTION_MARKER';
+    const STATE_CANARY = 'CANARY_OAUTH_STATE_MARKER';
+
+    mockedVerifyGoogleOAuthState.mockResolvedValue(null);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/google/callback?error=${encodeURIComponent(PROVIDER_ERROR_CANARY)}&error_description=${encodeURIComponent(DESCRIPTION_CANARY)}&state=${STATE_CANARY}`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    const serializedTelemetry = serializeTelemetry(mockedCaptureMessage.mock.calls);
+    expect(serializedTelemetry).not.toContain(PROVIDER_ERROR_CANARY);
+    expect(serializedTelemetry).not.toContain(DESCRIPTION_CANARY);
+    expect(serializedTelemetry).not.toContain(STATE_CANARY);
+
+    const call = mockedCaptureMessage.mock.calls.find(
+      ([message]) => message === 'Google callback invalid or tampered state'
+    );
+    const payload = call?.[1] as { extra?: Record<string, unknown> } | undefined;
+    expect(payload?.extra).toEqual({
+      hasCode: false,
+      hasState: true,
+      stateHash: expect.any(String),
+      error: null,
+      hasErrorDescription: true,
+    });
+  });
+
+  test('does not forward unrecognized lowercase provider error codes into Sentry telemetry', async () => {
+    const ERROR_CANARY = 'canary_provider_error_123';
+    const STATE_CANARY = 'CANARY_OAUTH_STATE_MARKER';
+
+    mockedVerifyGoogleOAuthState.mockResolvedValue(null);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/google/callback?error=${encodeURIComponent(ERROR_CANARY)}&state=${STATE_CANARY}`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    const serializedTelemetry = serializeTelemetry(mockedCaptureMessage.mock.calls);
+    expect(serializedTelemetry).not.toContain(ERROR_CANARY);
+    expect(serializedTelemetry).not.toContain(STATE_CANARY);
+
+    const call = mockedCaptureMessage.mock.calls.find(
+      ([message]) => message === 'Google callback invalid or tampered state'
+    );
+    const payload = call?.[1] as { extra?: Record<string, unknown> } | undefined;
+    expect(payload?.extra).toEqual({
+      hasCode: false,
+      hasState: true,
+      stateHash: expect.any(String),
+      error: null,
+      hasErrorDescription: false,
+    });
+  });
+
+  test('does not log or capture raw caught errors containing PII or token canaries', async () => {
+    const EMAIL_CANARY = 'CANARY_EMAIL_MARKER';
+    const TOKEN_CANARY = 'CANARY_REFRESH_TOKEN_MARKER';
+    const STATE_CANARY = 'CANARY_STATE_MARKER';
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      mockedGetInstanceById.mockRejectedValue(
+        new Error(
+          `insert failed accountEmail=${EMAIL_CANARY} refreshToken=${TOKEN_CANARY} state=${STATE_CANARY}`
+        )
+      );
+
+      const { GET } = await import('./route');
+      const response = await GET(
+        makeRequest(`/api/integrations/google/callback?code=abc&state=${STATE_CANARY}`) as never
+      );
+
+      expect(response.status).toBe(307);
+      expectRedirectLocation(response, '/claw/settings?error=connection_failed');
+
+      const consoleOutput = serializeTelemetry(consoleErrorSpy.mock.calls);
+      expect(consoleOutput).not.toContain(EMAIL_CANARY);
+      expect(consoleOutput).not.toContain(TOKEN_CANARY);
+      expect(consoleOutput).not.toContain(STATE_CANARY);
+
+      const sentryOutput = serializeTelemetry(mockedCaptureException.mock.calls);
+      expect(sentryOutput).not.toContain(EMAIL_CANARY);
+      expect(sentryOutput).not.toContain(TOKEN_CANARY);
+      expect(sentryOutput).not.toContain(STATE_CANARY);
+
+      const capturedError = mockedCaptureException.mock.calls[0]?.[0];
+      expect(capturedError).toBeInstanceOf(Error);
+      expect((capturedError as Error).message).toBe('Google OAuth callback failed');
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

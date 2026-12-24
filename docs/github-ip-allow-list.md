@@ -96,7 +96,9 @@ that need an allow-listed sandbox address.
    See [Deploy the GitHub egress stack](../services/github-egress/deploy/aws/README.md).
 2. Add both addresses to the IP allow list of both GitHub Apps, `kiloconnect` and
    `kiloconnect-lite`. If one app's list is missing an address, organizations that
-   installed that app are refused.
+   installed that app are refused. Each GitHub App has its own list, so a workload that
+   calls GitHub with another App, such as Factory with `kilo-factory`, needs both
+   addresses on that App's list too.
 3. Set `GITHUB_EGRESS_ORIGIN` in every workload that makes GitHub installation-token
    calls: the web application, `git-token-service`, `cloud-agent-next`, Cloudflare
    Security Sync, and Security Auto Analysis. A call for an organization with the
@@ -154,7 +156,7 @@ that GitHub did not accept the caller's source address. Check these items in ord
 - User-token flows stay direct and need a manual entry, as described above.
 - Cloudflare container Git stays direct and is not supported under an allow list in v1.
 - If an egress stack replacement creates new addresses, Kilo must add the new addresses to
-  both GitHub Apps. Update `githubEgressIps` in
+  every GitHub App that uses the egress. Update `githubEgressIps` in
   [OrganizationGitHubInstallations.tsx](../apps/web/src/components/integrations/OrganizationGitHubInstallations.tsx)
   to match the stack outputs and verify the new pair in the web app. To reuse the earlier addresses, follow the
   [retained address import procedure](../services/github-egress/deploy/aws/README.md#retained-addresses).

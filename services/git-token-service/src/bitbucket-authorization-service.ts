@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
   organization_memberships,
+  organizations,
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
@@ -133,11 +134,67 @@ function hasRequiredStoredScopes(scopes: string[] | null): boolean {
 
 function ownerCondition(owner: BitbucketAuthorizationOwner) {
   return owner.orgId
-    ? eq(platform_integrations.owned_by_organization_id, owner.orgId)
+    ? and(
+        eq(platform_integrations.owned_by_organization_id, owner.orgId),
+        isNull(platform_integrations.owned_by_user_id)
+      )
     : and(
         eq(platform_integrations.owned_by_user_id, owner.userId),
         isNull(platform_integrations.owned_by_organization_id)
       );
+}
+
+export function buildLiveBitbucketOAuthParentCondition(
+  db: WorkerDb | WorkerTransaction,
+  owner: BitbucketAuthorizationOwner,
+  integrationId: string
+) {
+  const baseConditions = [
+    eq(platform_integrations.id, integrationId),
+    ownerCondition(owner),
+    eq(platform_integrations.platform, BITBUCKET_PLATFORM),
+    eq(platform_integrations.integration_status, 'active'),
+    isNull(platform_integrations.suspended_at),
+    isNull(platform_integrations.auth_invalid_at),
+  ];
+
+  if (owner.orgId) {
+    return exists(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .innerJoin(
+          kilocode_users,
+          and(eq(kilocode_users.id, owner.userId), availableAccountCondition())
+        )
+        .innerJoin(
+          organizations,
+          eq(organizations.id, platform_integrations.owned_by_organization_id)
+        )
+        .innerJoin(
+          organization_memberships,
+          and(
+            eq(
+              organization_memberships.organization_id,
+              platform_integrations.owned_by_organization_id
+            ),
+            eq(organization_memberships.kilo_user_id, owner.userId)
+          )
+        )
+        .where(and(...baseConditions, isNull(organizations.deleted_at)))
+    );
+  }
+
+  return exists(
+    db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .innerJoin(
+        kilocode_users,
+        and(eq(kilocode_users.id, owner.userId), availableAccountCondition())
+      )
+      .where(and(...baseConditions))
+  );
 }
 
 export function buildBitbucketAuthorizationQuery(
@@ -149,10 +206,12 @@ export function buildBitbucketAuthorizationQuery(
         db
           .select({ id: organization_memberships.id })
           .from(organization_memberships)
+          .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
           .where(
             and(
               eq(organization_memberships.organization_id, owner.orgId),
-              eq(organization_memberships.kilo_user_id, owner.userId)
+              eq(organization_memberships.kilo_user_id, owner.userId),
+              isNull(organizations.deleted_at)
             )
           )
       )
@@ -163,6 +222,8 @@ export function buildBitbucketAuthorizationQuery(
       credential: platform_oauth_credentials,
       integrationId: platform_integrations.id,
       integrationStatus: platform_integrations.integration_status,
+      suspendedAt: platform_integrations.suspended_at,
+      authInvalidAt: platform_integrations.auth_invalid_at,
       installationId: platform_integrations.platform_installation_id,
       accountId: platform_integrations.platform_account_id,
       accountLogin: platform_integrations.platform_account_login,
@@ -205,6 +266,8 @@ function credentialAad(
   });
 }
 
+class BitbucketRefreshParentInvalidatedError extends Error {}
+
 export class BitbucketAuthorizationService {
   constructor(
     private env: BitbucketAuthorizationEnv,
@@ -235,10 +298,31 @@ export class BitbucketAuthorizationService {
       return { status: 'reconnect_required' };
     }
     const token = decrypted.token;
-    await db
+    const liveParent = buildLiveBitbucketOAuthParentCondition(
+      db,
+      owner,
+      authorization.integrationId
+    );
+    const [marked] = await db
       .update(platform_oauth_credentials)
       .set({ last_used_at: new Date().toISOString() })
-      .where(eq(platform_oauth_credentials.id, authorization.credential.id));
+      .where(
+        and(
+          eq(platform_oauth_credentials.id, authorization.credential.id),
+          eq(platform_oauth_credentials.platform_integration_id, authorization.integrationId),
+          eq(
+            platform_oauth_credentials.credential_version,
+            authorization.credential.credential_version
+          ),
+          isNull(platform_oauth_credentials.revoked_at),
+          liveParent
+        )
+      )
+      .returning({ id: platform_oauth_credentials.id });
+    if (!marked) {
+      const reloaded = await this.loadAuthorization(db, owner);
+      return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
+    }
     return {
       status: 'available',
       token,
@@ -272,6 +356,8 @@ export class BitbucketAuthorizationService {
     }
     if (
       row.integrationStatus !== 'active' ||
+      row.suspendedAt != null ||
+      row.authInvalidAt != null ||
       metadata.data.state !== 'active' ||
       row.installationId !== metadata.data.workspace.uuid ||
       row.accountId !== metadata.data.workspace.uuid ||
@@ -313,9 +399,17 @@ export class BitbucketAuthorizationService {
       );
       if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestRefreshToken(decision.inputs);
-      return await db.transaction(tx =>
-        this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId, writer)
-      );
+      try {
+        return await db.transaction(tx =>
+          this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId, writer)
+        );
+      } catch (error) {
+        if (error instanceof BitbucketRefreshParentInvalidatedError) {
+          const reloaded = await this.loadAuthorization(db, candidate.owner);
+          return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
+        }
+        throw error;
+      }
     } finally {
       writer.wipe();
     }
@@ -495,6 +589,12 @@ export class BitbucketAuthorizationService {
       return current;
     }
 
+    const liveParent = buildLiveBitbucketOAuthParentCondition(
+      tx,
+      authorization.owner,
+      authorization.integrationId
+    );
+
     if (refreshed.status === 'invalid_grant') {
       await tx
         .update(platform_oauth_credentials)
@@ -505,13 +605,16 @@ export class BitbucketAuthorizationService {
         .where(
           and(
             eq(platform_oauth_credentials.id, authorization.credential.id),
+            eq(platform_oauth_credentials.platform_integration_id, authorization.integrationId),
             eq(
               platform_oauth_credentials.credential_version,
               authorization.credential.credential_version
             ),
-            isNull(platform_oauth_credentials.revoked_at)
+            isNull(platform_oauth_credentials.revoked_at),
+            liveParent
           )
-        );
+        )
+        .returning({ id: platform_oauth_credentials.id });
       return { status: 'reconnect_required' };
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
@@ -546,11 +649,13 @@ export class BitbucketAuthorizationService {
       .where(
         and(
           eq(platform_oauth_credentials.id, authorization.credential.id),
+          eq(platform_oauth_credentials.platform_integration_id, authorization.integrationId),
           eq(
             platform_oauth_credentials.credential_version,
             authorization.credential.credential_version
           ),
-          isNull(platform_oauth_credentials.revoked_at)
+          isNull(platform_oauth_credentials.revoked_at),
+          liveParent
         )
       )
       .returning();
@@ -558,10 +663,14 @@ export class BitbucketAuthorizationService {
     const credential = BitbucketOAuthCredentialRowSchema.safeParse(updated);
     if (!credential.success) return { status: 'reconnect_required' };
 
-    await tx
+    const [updatedIntegration] = await tx
       .update(platform_integrations)
       .set({ scopes: refreshed.scopes, updated_at: new Date().toISOString() })
-      .where(eq(platform_integrations.id, authorization.integrationId));
+      .where(and(eq(platform_integrations.id, authorization.integrationId), liveParent))
+      .returning({ id: platform_integrations.id });
+    if (!updatedIntegration) {
+      throw new BitbucketRefreshParentInvalidatedError();
+    }
     return {
       status: 'available',
       authorization: { ...authorization, credential: credential.data, scopes: refreshed.scopes },

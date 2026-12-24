@@ -39,6 +39,40 @@ export type StytchStatusResult = {
   isFirstValidation: boolean;
 };
 
+type StytchErrorClassification = {
+  statusCode?: number;
+  errorType?: string;
+};
+
+function classifyStytchError(error: unknown): StytchErrorClassification {
+  if (typeof error !== 'object' || error === null) return {};
+  const candidate = error as { status_code?: unknown; error_type?: unknown };
+  const statusCode =
+    typeof candidate.status_code === 'number' && Number.isFinite(candidate.status_code)
+      ? candidate.status_code
+      : undefined;
+  const errorType =
+    typeof candidate.error_type === 'string' && /^[a-z0-9_]{1,64}$/i.test(candidate.error_type)
+      ? candidate.error_type
+      : undefined;
+  return { statusCode, errorType };
+}
+
+/**
+ * Raw SDK errors can echo request metadata (emails, telemetry IDs, headers), so
+ * telemetry receives a fresh error carrying only non-identifying classification.
+ */
+function sanitizeErrorForTelemetry(error: unknown, context: string): Error {
+  const { statusCode, errorType } = classifyStytchError(error);
+  const details = [
+    statusCode !== undefined ? `status_code=${statusCode}` : undefined,
+    errorType !== undefined ? `error_type=${errorType}` : undefined,
+  ].filter((detail): detail is string => detail !== undefined);
+  return new Error(
+    details.length > 0 ? `${context} failed (${details.join(', ')})` : `${context} failed`
+  );
+}
+
 export const getStytchStatus = async (
   user: User,
   telemetryId: string | null,
@@ -57,12 +91,14 @@ export const getStytchStatus = async (
       external_metadata: { external_id: user.google_user_email },
     })
     .catch(err => {
-      captureException(err, {
+      const { statusCode, errorType } = classifyStytchError(err);
+      const tags: Record<string, string> = { source: 'stytch_fingerprint_lookup' };
+      if (statusCode !== undefined) tags.status_code = String(statusCode);
+      if (errorType !== undefined) tags.error_type = errorType;
+      captureException(sanitizeErrorForTelemetry(err, 'Stytch fingerprint lookup'), {
         //missing telemetry_id just means hacker or adblocker: expected non-problematic error
-        level:
-          err.status_code === 404 && err.error_type === 'telemetry_id_not_found' ? 'info' : 'error',
-        tags: { source: 'stytch_fingerprint_lookup' },
-        extra: { userId: user.id },
+        level: statusCode === 404 && errorType === 'telemetry_id_not_found' ? 'info' : 'error',
+        tags,
       });
       return null;
     });
@@ -109,8 +145,7 @@ export async function isKnownFingerprintOfOtherUser(
   if (existingFingerprints.length > 0 && fingerprintsOfOtherUsers.length > 0) {
     if (process.env.NODE_ENV !== 'test')
       console.log('SECURITY: fingerprint found for other users:', {
-        kiloUserId,
-        fingerprintsOfOtherUsers: fingerprintsOfOtherUsers.map(fp => fp.kilo_user_id).join(', '),
+        otherUserMatchCount: fingerprintsOfOtherUsers.length,
       });
     return true;
   }
@@ -141,9 +176,9 @@ export async function saveFingerprints(
     user.google_user_email.toLowerCase().includes('stytchfail');
 
   if (inDevModeAndStytchPassEmail) {
-    console.log(`SECURITY: Auto-approving Stytch validation for ${user.id} in dev mode`);
+    console.log('SECURITY: Auto-approving Stytch validation in dev mode', { userId: user.id });
   } else if (inDevModeAndStytchFailEmail) {
-    console.log(`SECURITY: Auto-failing Stytch validation for ${user.id} in dev mode`);
+    console.log('SECURITY: Auto-failing Stytch validation in dev mode', { userId: user.id });
   }
 
   // Evaluate non-fingerprint eligibility rules before taking the advisory
@@ -180,13 +215,14 @@ export async function saveFingerprints(
       fingerprint_data: fingerprintData,
       kilo_free_tier_allowed,
     };
-    // The row holds the address, location, and device fingerprints; the log names
-    // only the account and the decision.
-    console.log('SECURITY: saving fingerprint:', {
-      kiloUserId: user.id,
-      verdictAction: verdict.action,
-      kiloFreeTierAllowed: kilo_free_tier_allowed,
-    });
+    if (process.env.NODE_ENV !== 'test')
+      console.log('SECURITY: saving fingerprint:', {
+        verdict_action: stytchFingerprint.verdict_action,
+        detected_device_type: stytchFingerprint.detected_device_type,
+        is_authentic_device: stytchFingerprint.is_authentic_device,
+        reasons: stytchFingerprint.reasons,
+        kilo_free_tier_allowed: stytchFingerprint.kilo_free_tier_allowed,
+      });
     await tx.insert(stytch_fingerprints).values(stytchFingerprint);
 
     return { kilo_free_tier_allowed, stytchFingerprint };
@@ -231,7 +267,7 @@ export async function saveFingerprints(
       },
     });
   } catch (error) {
-    captureException(error, {
+    captureException(sanitizeErrorForTelemetry(error, 'PostHog stytch_created_db capture'), {
       tags: { source: 'posthog_capture_stytch_created_db' },
     });
   }
@@ -269,7 +305,7 @@ export async function handleSignupPromotion(
         counts_as_selfservice: false,
       });
     } catch (error) {
-      captureException(error, {
+      captureException(sanitizeErrorForTelemetry(error, 'OpenClaw signup bonus credit grant'), {
         tags: {
           source: 'signup_promotion_credit_grant',
           credit_category: 'openclaw-security-advisor-signup-bonus',

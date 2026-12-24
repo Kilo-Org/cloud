@@ -4,7 +4,7 @@ import { useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { extractRepoName, parseCsv, type CsvRow, type SkippedRow } from './csv';
+import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -1130,9 +1130,11 @@ function ManualEntrySection() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
+    const normalizedGithubUrl = normalizeGithubUrl(githubUrl);
+    if (!normalizedGithubUrl) return;
     processOssCsvMutation.mutate([
       {
-        githubUrl: githubUrl.match(/^https?:\/\//) ? githubUrl : `https://${githubUrl}`,
+        githubUrl: normalizedGithubUrl,
         email,
         creditsDollars,
         tier,

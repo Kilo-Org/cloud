@@ -1,13 +1,16 @@
 import { and, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { isSafeOssGitHubUrl } from '@/lib/oss-sponsorship/constants';
 import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
 import { organizations } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
 export const ossSponsorsSchema = z.array(
   z.object({
-    githubUrl: z.string().min(1),
+    githubUrl: z.string().url().refine(isSafeOssGitHubUrl, {
+      message: 'GitHub URL must be an https://github.com URL',
+    }),
     tier: z.number(),
   })
 );
@@ -32,7 +35,7 @@ async function loadOssSponsors(): Promise<OssSponsor[]> {
   for (const org of ossOrgs) {
     const tier = org.settings.oss_sponsorship_tier;
     const githubUrl = org.settings.oss_github_url;
-    if (tier != null && githubUrl) {
+    if (tier != null && githubUrl && isSafeOssGitHubUrl(githubUrl)) {
       sponsors.push({ githubUrl, tier });
     }
   }

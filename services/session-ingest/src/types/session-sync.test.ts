@@ -7,6 +7,7 @@ import {
   MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES,
   MAX_SESSION_STATUS_LENGTH,
 } from '@kilocode/session-ingest-contracts';
+import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 
 import { SessionItemSchema, sessionCloseReasonSchema } from './session-sync';
 
@@ -526,6 +527,23 @@ describe('SessionItemSchema session_close validation', () => {
   it('rejects a close reason the producer cannot report', () => {
     expect(
       SessionItemSchema.safeParse({ type: 'session_close', data: { reason: 'cancelled' } }).success
+    ).toBe(false);
+  });
+});
+
+describe('SessionItemSchema model validation', () => {
+  it('accepts a model id up to MAX_SESSION_MODEL_ID_LENGTH and rejects longer ids', () => {
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'model',
+        data: [{ id: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH) }],
+      }).success
+    ).toBe(true);
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'model',
+        data: [{ id: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH + 1) }],
+      }).success
     ).toBe(false);
   });
 });

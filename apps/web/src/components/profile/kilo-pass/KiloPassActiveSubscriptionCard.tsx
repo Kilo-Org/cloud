@@ -2,7 +2,6 @@
 
 import { Calendar, ExternalLink, Info, Settings } from 'lucide-react';
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { SubscriptionStatusBadge } from '@/components/subscriptions/SubscriptionStatusBadge';
@@ -13,7 +12,6 @@ import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/util
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
-import { useTRPC } from '@/lib/trpc/utils';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
@@ -62,20 +60,13 @@ export function KiloPassActiveSubscriptionCard(props: { subscription: KiloPassSu
 
 function RenewInfoRow() {
   const { subscription, view } = useKiloPassSubscriptionInfo();
-  const trpc = useTRPC();
-  const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: providerManagement.canUseScheduledChanges,
-  });
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange;
 
   const rows = computeRenewInfoRowModel({
     subscription,
     isPendingCancellation: Boolean(view.pendingCancellation),
     isPaused: subscription.status === 'paused',
     resumesAtIso: subscription.resumesAt,
-    scheduledChange: scheduledChange ?? null,
+    scheduledChange: subscription.scheduledChange,
   });
 
   if (rows.length === 0) return null;
@@ -311,13 +302,7 @@ function UsageProgressOrBonusUnlocked() {
 
 function NextBillingDateRow() {
   const { subscription, view } = useKiloPassSubscriptionInfo();
-  const trpc = useTRPC();
-  const providerManagement = getKiloPassProviderManagementModel(subscription.paymentProvider);
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: providerManagement.canUseScheduledChanges,
-  });
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange;
+  const scheduledChange = subscription.scheduledChange;
   const nextBillingDateLabel = view.dates.nextBillingDateLabel;
 
   if (subscription.cadence !== KiloPassCadence.Yearly || !nextBillingDateLabel) return null;
@@ -351,7 +336,7 @@ function NextBillingDateRow() {
     isPendingCancellation: Boolean(view.pendingCancellation),
     nextBillingDateLabel,
     subscriptionTier: subscription.tier,
-    scheduledChange: scheduledChange ?? null,
+    scheduledChange,
   });
   const dateLabel =
     dateLabelIso && dayjs(dateLabelIso).utc().isValid()

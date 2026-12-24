@@ -10,6 +10,7 @@ import {
   LIVE_TOKENLESS_PATHS,
   analyzeNewSecretKey,
   formatSecretCrudRefusal,
+  isPreClaimBlindWriteRefusal,
   isPublicBrowserKey,
 } from './creation-guidance';
 
@@ -348,5 +349,11 @@ describe('formatSecretCrudRefusal', () => {
     const notStaff = formatSecretCrudRefusal('not_staff', '/shared');
     expect(notStaff).toContain('Every Kilo admin can list, reveal, and export dev secrets');
     expect(notStaff).toContain('secret-CRUD staff allowlist');
+  });
+
+  it('treats decision_binding_mismatch as a pre-claim blind-write refusal that keeps the form open', () => {
+    expect(isPreClaimBlindWriteRefusal('decision_binding_mismatch')).toBe(true);
+    expect(isPreClaimBlindWriteRefusal('operation_mismatch')).toBe(true);
+    expect(isPreClaimBlindWriteRefusal('request_already_claimed')).toBe(false);
   });
 });

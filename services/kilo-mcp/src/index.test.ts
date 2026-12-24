@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearKiloSessionTokenCache } from './auth';
 import worker, {
+  MAX_MCP_REQUEST_BODY_BYTES,
   apiHandler,
   canUseProtectedActions,
   canUseSendFeedback,
@@ -537,6 +538,59 @@ describe('routing and transport', () => {
       { jsonrpc: '2.0', id: 2, method: 'ping' },
     ]);
     expect(((await batch.json()) as { error: { code: number } }).error.code).toBe(-32600);
+  });
+
+  it('returns 413 for oversized POST /mcp bodies by declared Content-Length and chunked stream before JSON.parse', async () => {
+    const handler = makeHandler();
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      let declaredPulled = false;
+      const declaredStream = new ReadableStream<Uint8Array>({
+        pull() {
+          declaredPulled = true;
+        },
+      });
+      const declaredOversized = await handler(
+        new Request('https://kilo-mcp.test/mcp', {
+          method: 'POST',
+          headers: {
+            ...JSON_HEADERS,
+            'Content-Length': String(MAX_MCP_REQUEST_BODY_BYTES + 1),
+          },
+          body: declaredStream,
+          duplex: 'half',
+        } as RequestInit & { duplex: 'half' }),
+        AUTH
+      );
+      expect(declaredOversized.status).toBe(413);
+      expect(declaredPulled).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      let cancelled = false;
+      const chunk = new Uint8Array(64 * 1024).fill(0x61);
+      const chunkedStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const chunkedOversized = await handler(
+        new Request('https://kilo-mcp.test/mcp', {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: chunkedStream,
+          duplex: 'half',
+        } as RequestInit & { duplex: 'half' }),
+        AUTH
+      );
+      expect(chunkedOversized.status).toBe(413);
+      expect(cancelled).toBe(true);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it('answers notifications with 202 and no body', async () => {

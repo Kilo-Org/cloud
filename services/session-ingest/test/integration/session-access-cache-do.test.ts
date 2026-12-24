@@ -589,4 +589,50 @@ describe('SessionAccessCacheDO integration', () => {
     await expect(stub.getAccess(sessionId)).resolves.toBeNull();
     await expect(stub.getScopedChildAccess(sessionId)).resolves.toEqual(scopedChild);
   });
+
+  it('rejects a stale cache write whose epoch predates invalidation', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const stub = getStub('usr_invalidation_epoch');
+
+    const miss = await stub.getAccessWithEpoch(sessionId);
+    expect(miss.access).toBeNull();
+    await stub.invalidateOrganization(organizationId);
+
+    // In-flight validation from before invalidation cannot undo it.
+    await stub.putValidated(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      miss.epoch
+    );
+    await expect(stub.getAccess(sessionId)).resolves.toBeNull();
+
+    // Same guard for scoped child cache writes across invalidateAll / remove.
+    const childMiss = await stub.getScopedChildAccessWithEpoch(sessionId);
+    expect(childMiss.access).toBeNull();
+    await stub.invalidateAll();
+    await stub.putScopedChildValidated(
+      {
+        sessionId,
+        organizationId,
+        cloudAgentSessionScopeId: 'workspace_root',
+        cloudAgentWorktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+        memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+      childMiss.epoch
+    );
+    await expect(stub.getScopedChildAccess(sessionId)).resolves.toBeNull();
+
+    // A fresh validation that starts after invalidation observes the new epoch and caches cleanly.
+    const freshMiss = await stub.getAccessWithEpoch(sessionId);
+    expect(freshMiss.epoch).toBeGreaterThan(miss.epoch);
+    await stub.putValidated(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      freshMiss.epoch
+    );
+    await expect(stub.getAccess(sessionId)).resolves.toEqual({
+      sessionId,
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+  });
 });

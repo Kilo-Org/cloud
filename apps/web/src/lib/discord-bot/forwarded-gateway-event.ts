@@ -2,9 +2,6 @@ import { isDiscordSnowflake } from '@/lib/discord-bot/discord-id';
 
 export type ForwardedGatewayMention = {
   id: string;
-  username?: string;
-  global_name?: string;
-  member?: { nick?: string };
 };
 
 export type ForwardedGatewayEvent = {
@@ -81,17 +78,7 @@ export function parseForwardedGatewayMessageEvent(value: unknown): ForwardedGate
       if (!isRecord(mention) || typeof mention.id !== 'string' || !isDiscordSnowflake(mention.id)) {
         return null;
       }
-      const validatedMention: ForwardedGatewayMention = { id: mention.id };
-      if (typeof mention.username === 'string') {
-        validatedMention.username = mention.username;
-      }
-      if (typeof mention.global_name === 'string') {
-        validatedMention.global_name = mention.global_name;
-      }
-      if (isRecord(mention.member) && typeof mention.member.nick === 'string') {
-        validatedMention.member = { nick: mention.member.nick };
-      }
-      nextMentions.push(validatedMention);
+      nextMentions.push({ id: mention.id });
     }
     validatedMentions = nextMentions;
   }

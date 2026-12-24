@@ -215,6 +215,7 @@ export function buildEnableAutoMergeVariables(input: {
   method: AutoMergeMethod;
   commitTitle?: string;
   commitMessage?: string;
+  expectedHeadOid?: string;
 }) {
   return {
     input: {
@@ -222,6 +223,7 @@ export function buildEnableAutoMergeVariables(input: {
       mergeMethod: input.method,
       ...(input.commitTitle !== undefined ? { commitHeadline: input.commitTitle } : {}),
       ...(input.commitMessage !== undefined ? { commitBody: input.commitMessage } : {}),
+      ...(input.expectedHeadOid !== undefined ? { expectedHeadOid: input.expectedHeadOid } : {}),
     },
   };
 }

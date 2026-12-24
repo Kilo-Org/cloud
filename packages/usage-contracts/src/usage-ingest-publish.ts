@@ -3,6 +3,11 @@
  * route table, auth workload map and sibling-URL builder derives its paths from these constants.
  */
 export const USAGE_INGEST_USAGE_PATH = '/usage';
+
+/** The full publish target URL for a given usage-ingest origin and path. */
+export function usageIngestPublishUrl(origin: string): string {
+  return `${origin}${USAGE_INGEST_USAGE_PATH}`;
+}
 export const USAGE_INGEST_ENKRYPT_USAGE_PATH = '/enkrypt-usage';
 export const USAGE_INGEST_EXA_USAGE_PATH = '/exa-usage';
 

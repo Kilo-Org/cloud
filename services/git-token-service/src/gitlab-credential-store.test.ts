@@ -1,19 +1,147 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDrizzleClient } from '@kilocode/db/client';
+import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import {
   agent_configs,
   kilocode_users,
   platform_access_token_credentials,
   platform_integrations,
+  platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
-import { DrizzleGitLabCredentialStore } from './gitlab-credential-store.js';
+import { and, eq } from 'drizzle-orm';
+import {
+  DrizzleGitLabCredentialStore,
+  buildGitLabAccessTokenFenceConditions,
+  buildGitLabOAuthFenceConditions,
+} from './gitlab-credential-store.js';
 import type { GitLabCredentialFence } from './gitlab-credential-service.js';
 
 const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
 const now = '2026-07-13T12:00:00.000Z';
 const staleBefore = '2026-07-13T11:55:00.000Z';
+
+describe('GitLab credential fence SQL guards', () => {
+  const db = getWorkerDb('postgres://query-builder');
+  const orgId = '123e4567-e89b-12d3-a456-426614174030';
+  const integrationId = '123e4567-e89b-12d3-a456-426614174031';
+  const credentialId = '123e4567-e89b-12d3-a456-426614174032';
+  const configId = '123e4567-e89b-12d3-a456-426614174033';
+  const grantId = '123e4567-e89b-12d3-a456-426614174034';
+
+  it('fences OAuth verifyFence and markUsed against revoked credentials, blocked users, and deleted orgs', () => {
+    const orgQuery = db
+      .select({ id: platform_oauth_credentials.id })
+      .from(platform_oauth_credentials)
+      .where(
+        and(
+          ...buildGitLabOAuthFenceConditions(db, {
+            credentialTable: 'oauth',
+            integrationId,
+            credentialId,
+            credentialVersion: 2,
+            actor: { userId: 'member-1', orgId },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(orgQuery.sql).toContain('"platform_oauth_credentials"."revoked_at" is null');
+    expect(orgQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(orgQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(orgQuery.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(orgQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(orgQuery.sql).toContain('"organization_memberships"');
+    expect(orgQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(orgQuery.params).toContain('member-1');
+    expect(orgQuery.params).toContain(orgId);
+  });
+
+  it('fences non-workflow PAT and unenrolled fallback credentials against blocked users, deleted orgs, and dual-owned rows', () => {
+    const patQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'member-1', orgId },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(patQuery.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(patQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(patQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(patQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(patQuery.sql).toContain('"organization_memberships"');
+    expect(patQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(patQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+
+    const unenrolledOrgQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'member-1', orgId },
+            unenrolledFallback: { projectId: '42', ownerUserId: null, ownerOrgId: orgId },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(unenrolledOrgQuery.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(unenrolledOrgQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(unenrolledOrgQuery.sql).toContain('"organization_memberships"');
+    expect(unenrolledOrgQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(unenrolledOrgQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+
+    const workflowPersonalQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            workflow: {
+              ciphertext: 'enc',
+              binding: {
+                grant_id: grantId,
+                subject_user_id: 'user-1',
+                organization_id: null,
+                provider_account_id: '77',
+                config_id: configId,
+                config_revision: 1,
+                projects: {},
+              },
+            },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(workflowPersonalQuery.sql).toContain(
+      '"platform_integrations"."owned_by_organization_id" is null'
+    );
+    expect(workflowPersonalQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(workflowPersonalQuery.sql).toContain(
+      '"platform_integrations"."auth_invalid_at" is null'
+    );
+  });
+});
 
 /*
  * The last-use fence of an unenrolled GitLab release: the final conditional update must still see
@@ -34,6 +162,7 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
       integrationId,
       credentialId,
       credentialVersion: 1,
+      actor: { userId: ownerId },
       unenrolledFallback: { projectId, ownerUserId: ownerId, ownerOrgId: null },
     };
   }

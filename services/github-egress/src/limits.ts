@@ -25,9 +25,18 @@ class WindowCounter {
   take(key: string, now: number): LimitDecision {
     const current = this.windows.get(key);
     if (current === undefined || now - current.start >= WINDOW_MS) {
-      if (current === undefined && this.windows.size >= MAX_KEYS) {
-        const oldest = this.windows.keys().next();
-        if (!oldest.done) this.windows.delete(oldest.value);
+      if (current !== undefined) {
+        this.windows.delete(key);
+      } else if (this.windows.size >= MAX_KEYS) {
+        // Insertion order tracks window start, so expired windows sit at the front.
+        for (const [candidate, entry] of this.windows) {
+          if (now - entry.start < WINDOW_MS) break;
+          this.windows.delete(candidate);
+        }
+        if (this.windows.size >= MAX_KEYS) {
+          const oldest = this.windows.keys().next();
+          if (!oldest.done) this.windows.delete(oldest.value);
+        }
       }
       this.windows.set(key, { start: now, count: 1 });
       return { allowed: true };

@@ -594,11 +594,13 @@ describe('saveSecurityAgentConfigWithRevision', () => {
       .select({
         id: security_agent_commands.id,
         command_type: security_agent_commands.command_type,
+        result_metadata: security_agent_commands.result_metadata,
       })
       .from(security_agent_commands)
       .where(eq(security_agent_commands.owned_by_user_id, user.id));
     expect(commands).toHaveLength(1);
     expect(commands[0]?.command_type).toBe('apply_auto_remediation');
+    expect(commands[0]?.result_metadata).toEqual({ actorUserId: user.id });
   });
 });
 

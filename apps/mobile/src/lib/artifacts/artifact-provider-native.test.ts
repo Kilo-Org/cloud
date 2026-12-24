@@ -23,6 +23,12 @@ describe('artifact provider native bridge', () => {
     expect(() => {
       bridge.registerArtifactsProviderDomain();
     }).not.toThrow();
+    expect(() => {
+      bridge.setArtifactsProviderLock(true, 300_000);
+    }).not.toThrow();
+    expect(() => {
+      bridge.setArtifactsProviderVisible(true);
+    }).not.toThrow();
   });
 
   it('delegates to the module and tolerates a platform without the iOS domain entry point', async () => {
@@ -50,5 +56,22 @@ describe('artifact provider native bridge', () => {
     bridge.registerArtifactsProviderDomain();
 
     expect(registerArtifactsProviderDomain).toHaveBeenCalledOnce();
+  });
+
+  it('forwards the app lock terms and unlock visibility to the module', async () => {
+    const setArtifactsLock = vi.fn<(enabled: boolean, intervalMs: number) => void>();
+    const setArtifactsVisible = vi.fn<(visible: boolean) => void>();
+    native.requireOptionalNativeModule.mockReturnValue({
+      notifyArtifactsChanged: vi.fn<() => void>(),
+      setArtifactsLock,
+      setArtifactsVisible,
+    });
+    const bridge = await import('@/lib/artifacts/artifact-provider-native');
+
+    bridge.setArtifactsProviderLock(true, 300_000);
+    bridge.setArtifactsProviderVisible(false);
+
+    expect(setArtifactsLock).toHaveBeenCalledExactlyOnceWith(true, 300_000);
+    expect(setArtifactsVisible).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

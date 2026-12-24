@@ -55,9 +55,18 @@ const user = vi.hoisted(() => ({
   },
 }));
 
+const unlock = vi.hoisted(() => ({
+  value: {
+    enabled: false,
+    status: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
   MIRROR_SYNC_MIN_INTERVAL_MS: 5 * 60 * 1000,
   registerArtifactsProviderDomain: vi.fn(),
+  setArtifactsProviderLock: vi.fn(),
+  setArtifactsProviderVisible: vi.fn(),
   syncArtifactMirror: vi.fn(),
 }));
 
@@ -68,6 +77,12 @@ vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
   registerArtifactsProviderDomain: mocks.registerArtifactsProviderDomain,
+  setArtifactsProviderLock: mocks.setArtifactsProviderLock,
+  setArtifactsProviderVisible: mocks.setArtifactsProviderVisible,
+}));
+vi.mock('@/lib/app-unlock-context', () => ({
+  BACKGROUND_LOCK_MS: 300_000,
+  useAppUnlock: () => unlock.value,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth.value }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => user.value }));
@@ -120,6 +135,7 @@ beforeEach(() => {
     token: 'token-1',
   };
   user.value = { isError: false, isLoading: false, userId: 'user-1' };
+  unlock.value = { enabled: false, status: 'unlocked' };
 });
 
 afterEach(() => {
@@ -213,5 +229,23 @@ describe('ArtifactMirrorSyncMount', () => {
     unmountAll();
 
     expect(appState.count()).toBe(0);
+  });
+
+  it('mirrors unlock visibility and the lock terms into the provider', async () => {
+    unlock.value = { enabled: true, status: 'unlocked' };
+
+    await mount();
+
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledWith(true);
+    expect(mocks.setArtifactsProviderLock).toHaveBeenCalledWith(true, 300_000);
+  });
+
+  it('does not overwrite a persisted lock while the preference is loading', async () => {
+    unlock.value = { enabled: false, status: 'preference-loading' };
+
+    await mount();
+
+    expect(mocks.setArtifactsProviderLock).not.toHaveBeenCalled();
+    expect(mocks.setArtifactsProviderVisible).toHaveBeenCalledWith(false);
   });
 });

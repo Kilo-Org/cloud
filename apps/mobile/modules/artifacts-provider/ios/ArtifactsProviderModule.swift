@@ -1,5 +1,8 @@
 import ExpoModulesCore
 import FileProvider
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /**
  JS bridge that owns the iOS File Provider domain serving the artifact mirror.
@@ -20,6 +23,25 @@ public final class ArtifactsProviderModule: Module {
   /** The location's name in the Files app. */
   private static let domainDisplayName = "Kilo"
 
+  /** App group shared with the extension; must match its entitlement. */
+  private static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+
+  /**
+   The Biometric App Lock terms this process mirrors into the shared app
+   group. `ArtifactsFileProviderExtension` reads the same keys from the same
+   suite, so a rename has to move both together.
+   */
+  private static let lockEnabledKey = "artifacts-provider-lock-enabled"
+  private static let lockIntervalKey = "artifacts-provider-lock-interval"
+  private static let lockBackgroundedAtKey = "artifacts-provider-backgrounded-at"
+  private static let lockVisibleKey = "artifacts-provider-lock-visible"
+
+  private var observers: [NSObjectProtocol] = []
+
+  private static var sharedDefaults: UserDefaults? {
+    UserDefaults(suiteName: appGroupIdentifier)
+  }
+
   public func definition() -> ModuleDefinition {
     Name("ArtifactsProvider")
 
@@ -32,6 +54,142 @@ public final class ArtifactsProviderModule: Module {
     // the iOS entry point does anything here.
     Function("notifyArtifactsChanged") {
       self.notifyArtifactsChanged()
+    }
+
+    Function("setArtifactsLock") { (enabled: Bool, intervalMs: Double) in
+      self.setLock(enabled: enabled, intervalMs: intervalMs)
+    }
+
+    Function("setArtifactsVisible") { (visible: Bool) in
+      self.setVisible(visible)
+    }
+
+    OnCreate {
+      self.installLifecycleObservers()
+      // A fresh process does not know it is showing unlocked content until the
+      // app says so, matching the extension's fail-closed cold start.
+      self.setVisible(false)
+    }
+
+    OnDestroy {
+      let center = NotificationCenter.default
+      self.observers.forEach { center.removeObserver($0) }
+      self.observers.removeAll()
+    }
+  }
+
+  // MARK: - Biometric App Lock state
+
+  /**
+   Mirrors the app lock's switch and background interval into the shared app
+   group so the extension can withhold the mirror without JavaScript running.
+   */
+  private func setLock(enabled: Bool, intervalMs: Double) {
+    guard let defaults = Self.sharedDefaults else {
+      return
+    }
+    let previousEnabled = defaults.bool(forKey: Self.lockEnabledKey)
+    let previousInterval = defaults.object(forKey: Self.lockIntervalKey) as? Double
+    let interval = intervalMs / 1000
+    defaults.set(enabled, forKey: Self.lockEnabledKey)
+    defaults.set(interval, forKey: Self.lockIntervalKey)
+    if !enabled {
+      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+    }
+    if previousEnabled != enabled || previousInterval != interval {
+      notifyArtifactsChanged()
+    }
+  }
+
+  /**
+   Records whether this launch is showing unlocked content. The persisted value
+   starts closed on each process, and a true visibility clears any background
+   window because the app is back in use.
+   */
+  private func setVisible(_ visible: Bool) {
+    guard let defaults = Self.sharedDefaults else {
+      return
+    }
+    let previous = defaults.object(forKey: Self.lockVisibleKey) as? Bool
+    defaults.set(visible, forKey: Self.lockVisibleKey)
+    if visible {
+      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+    }
+    if previous != visible {
+      notifyArtifactsChanged()
+    }
+  }
+
+  /** Starts following the app lifecycle once this module is created. */
+  private func installLifecycleObservers() {
+    guard observers.isEmpty else {
+      return
+    }
+    #if canImport(UIKit)
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: nil
+      ) { [weak self] _ in
+        self?.recordBackgroundedAt()
+      },
+      center.addObserver(
+        forName: UIApplication.didBecomeActiveNotification,
+        object: nil,
+        queue: nil
+      ) { [weak self] _ in
+        self?.handleDidBecomeActive()
+      },
+      center.addObserver(
+        forName: UIApplication.willTerminateNotification,
+        object: nil,
+        queue: nil
+      ) { [weak self] _ in
+        self?.setVisible(false)
+      },
+    ]
+    #endif
+  }
+
+  /** Writes the instant the app left the foreground while the lock is on. */
+  private func recordBackgroundedAt(now: Date = Date()) {
+    guard let defaults = Self.sharedDefaults,
+      defaults.bool(forKey: Self.lockEnabledKey)
+    else {
+      return
+    }
+    defaults.set(now.timeIntervalSince1970, forKey: Self.lockBackgroundedAtKey)
+  }
+
+  /**
+   Reconciles foreground return: an unexpired window clears its timestamp so
+   staying in the foreground does not later expire; an expired or backwards
+   window closes visibility until the app confirms it is unlocked.
+   */
+  private func handleDidBecomeActive(now: Date = Date()) {
+    guard let defaults = Self.sharedDefaults else {
+      return
+    }
+    guard defaults.bool(forKey: Self.lockEnabledKey) else {
+      if defaults.object(forKey: Self.lockBackgroundedAtKey) != nil {
+        defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+        notifyArtifactsChanged()
+      }
+      return
+    }
+    guard let backgroundedAt = defaults.object(forKey: Self.lockBackgroundedAtKey) as? Double else {
+      return
+    }
+    let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
+    let elapsed = now.timeIntervalSince1970 - backgroundedAt
+    if elapsed >= 0 && elapsed < interval {
+      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+      notifyArtifactsChanged()
+    } else if defaults.bool(forKey: Self.lockVisibleKey) {
+      defaults.set(false, forKey: Self.lockVisibleKey)
+      notifyArtifactsChanged()
     }
   }
 

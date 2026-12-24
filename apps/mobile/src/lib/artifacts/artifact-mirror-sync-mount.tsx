@@ -5,7 +5,12 @@ import {
   MIRROR_SYNC_MIN_INTERVAL_MS,
   syncArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror-sync';
-import { registerArtifactsProviderDomain } from '@/lib/artifacts/artifact-provider-native';
+import {
+  registerArtifactsProviderDomain,
+  setArtifactsProviderLock,
+  setArtifactsProviderVisible,
+} from '@/lib/artifacts/artifact-provider-native';
+import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -100,6 +105,7 @@ export function shouldSyncOnForeground({
 }
 
 function useArtifactMirrorSync(): void {
+  const { status: unlockStatus, enabled: lockEnabled } = useAppUnlock();
   const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
   const { userId, isLoading: isUserIdLoading, isError: isUserIdError } = useCurrentUserId();
   const lastRunAt = useRef<number | null>(null);
@@ -127,6 +133,24 @@ function useArtifactMirrorSync(): void {
   // foreground listener is registered on the same settled edge, because it only
   // reacts to a later transition.
   const launchSettled = useAfterLaunchSettle();
+
+  // Mirror unlock visibility into the shared app group so the File Provider
+  // extension withholds mirrored titles and artifact bytes while the lock
+  // surface stands. The native module starts closed on each launch, so a
+  // failed push can only withhold, never expose.
+  useEffect(() => {
+    setArtifactsProviderVisible(unlockStatus === 'unlocked');
+  }, [unlockStatus]);
+
+  // The lock's switch and background interval reach the shared app group once
+  // the preference read settles: writing this process's not-yet-read `false`
+  // would clobber a persisted enabled lock during a cold launch.
+  useEffect(() => {
+    if (unlockStatus === 'preference-loading') {
+      return;
+    }
+    setArtifactsProviderLock(lockEnabled, BACKGROUND_LOCK_MS);
+  }, [lockEnabled, unlockStatus]);
 
   useEffect(() => {
     if (!launchSettled) {

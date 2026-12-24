@@ -324,6 +324,57 @@ describe('artifacts File Provider extension contract', () => {
       expect(extensionSource).not.toContain(capability);
     }
   });
+
+  it('withholds the mirror while Biometric App Lock is active', () => {
+    // The extension runs in its own process behind the app's lock surface, so
+    // every lookup funnels through `manifest()` and the lock guard sits before
+    // any URL lookup or read: while locked the cache is cleared and the mirror
+    // reads as absent, leaving item, fetch and enumeration paths with nothing
+    // to expose.
+    expect(manifestBody).toContain('if Self.isAppLocked() {');
+    const guardIndex = manifestBody.indexOf('if Self.isAppLocked() {');
+    const urlIndex = manifestBody.indexOf('Self.manifestURL()');
+    expect(guardIndex).toBeGreaterThan(-1);
+    expect(urlIndex).toBeGreaterThan(guardIndex);
+    const lockBranch = manifestBody.slice(guardIndex, urlIndex);
+    expect(lockBranch).toContain('cachedManifest = nil');
+    expect(lockBranch).toContain('cachedStamp = nil');
+    expect(lockBranch).toContain('return nil');
+    expect(extensionSource).toContain(
+      'private static func isAppLocked(now: Date = Date()) -> Bool {'
+    );
+    expect(extensionSource).toContain('UserDefaults(suiteName: appGroupIdentifier)');
+    expect(extensionSource).toContain('guard defaults.bool(forKey: lockEnabledKey) else');
+    expect(extensionSource).toContain('guard defaults.bool(forKey: lockVisibleKey) else');
+    expect(extensionSource).toContain(
+      'let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0'
+    );
+    expect(extensionSource).toContain('return elapsed < 0 || elapsed >= interval');
+  });
+
+  it('shares the app lock keys and lifecycle with the app-side module', () => {
+    for (const key of [
+      'artifacts-provider-lock-enabled',
+      'artifacts-provider-lock-interval',
+      'artifacts-provider-backgrounded-at',
+      'artifacts-provider-lock-visible',
+    ]) {
+      expect(extensionSource).toContain(`"${key}"`);
+      expect(providerModuleSource).toContain(`"${key}"`);
+    }
+    expect(providerModuleSource).toContain(
+      'private static let appGroupIdentifier = "group.com.kilocode.kiloapp"'
+    );
+    expect(providerModuleSource).toContain('UserDefaults(suiteName: appGroupIdentifier)');
+    expect(providerModuleSource).toContain('UIApplication.didEnterBackgroundNotification');
+    expect(providerModuleSource).toContain('UIApplication.didBecomeActiveNotification');
+    expect(providerModuleSource).toContain('UIApplication.willTerminateNotification');
+    expect(providerModuleSource).toContain('Function("setArtifactsLock")');
+    expect(providerModuleSource).toContain('Function("setArtifactsVisible")');
+    expect(providerModuleSource).toContain('notifyArtifactsChanged()');
+    expect(providerBridgeSource).toContain('setArtifactsProviderLock');
+    expect(providerBridgeSource).toContain('setArtifactsProviderVisible');
+  });
 });
 
 describe('artifacts File Provider target plugin contract', () => {
@@ -649,8 +700,8 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(manifestBody).toContain(
       'if let cached = cachedManifest, let stamp, cachedStamp == stamp'
     );
-    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(2);
-    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(2);
+    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(3);
+    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(3);
     expect(manifestBody).toMatch(
       /guard let url = Self\.manifestURL\(\) else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
     );

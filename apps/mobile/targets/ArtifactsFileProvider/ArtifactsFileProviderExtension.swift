@@ -483,6 +483,16 @@ final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
 final class ArtifactMirror: @unchecked Sendable {
   /** App group shared with the app; must match the entitlement. */
   static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+  /**
+   The Biometric App Lock terms the app process mirrors into the shared app
+   group (`modules/artifacts-provider/ios/ArtifactsProviderModule.swift`).
+   The keys are one contract with the app process, so a rename has to move both
+   together.
+   */
+  static let lockEnabledKey = "artifacts-provider-lock-enabled"
+  static let lockIntervalKey = "artifacts-provider-lock-interval"
+  static let lockBackgroundedAtKey = "artifacts-provider-backgrounded-at"
+  static let lockVisibleKey = "artifacts-provider-lock-visible"
   static let directoryName = "artifacts"
   static let sessionsDirectoryName = "sessions"
   static let manifestFileName = "manifest.json"
@@ -519,6 +529,11 @@ final class ArtifactMirror: @unchecked Sendable {
   func manifest() -> ArtifactManifest? {
     lock.lock()
     defer { lock.unlock() }
+    if Self.isAppLocked() {
+      cachedManifest = nil
+      cachedStamp = nil
+      return nil
+    }
     guard let url = Self.manifestURL() else {
       cachedManifest = nil
       cachedStamp = nil
@@ -608,6 +623,33 @@ final class ArtifactMirror: @unchecked Sendable {
       return nil
     }
     return (values.fileSize, values.contentModificationDate)
+  }
+
+  /**
+   Whether Biometric App Lock keeps the mirror from this extension.
+
+   With the lock off nothing is withheld. With it on, the mirror is served only
+   while this launch has been told it is unlocked and the app has not sat in
+   the background past the lock's interval (a backwards clock counts as
+   elapsed). A missing visibility value reads as closed, so a cold start is
+   locked until the app says it is showing unlocked content.
+   */
+  private static func isAppLocked(now: Date = Date()) -> Bool {
+    guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {
+      return false
+    }
+    guard defaults.bool(forKey: lockEnabledKey) else {
+      return false
+    }
+    guard defaults.bool(forKey: lockVisibleKey) else {
+      return true
+    }
+    guard let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double else {
+      return false
+    }
+    let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
+    let elapsed = now.timeIntervalSince1970 - backgroundedAt
+    return elapsed < 0 || elapsed >= interval
   }
 
   private static func rootURL() -> URL? {

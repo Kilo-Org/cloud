@@ -57,7 +57,7 @@ import {
   type TokenKey,
 } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
-import { ensureSchemaVersion, errorName } from './common';
+import { AlarmRuns, ensureSchemaVersion, errorName } from './common';
 import { getTokenKeySetStub, getTokenSignerId, tokenSignerObjectName } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
@@ -382,7 +382,13 @@ export class TokenSignerDO extends DurableObject<Env> {
     return { keys: publishedKeys(this.#ring) };
   }
 
-  async alarm(): Promise<void> {
+  readonly #alarmRuns = new AlarmRuns();
+
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     let relayFailed = false;
     this.#servicingAlarm = true;

@@ -7,6 +7,23 @@ export function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
 }
 
+/**
+ * Coalesces one object's `alarm()` calls. `alarm()` takes no capability, because the runtime calls
+ * it, so any stub can call it too: calls that arrive during a run join that run.
+ */
+export class AlarmRuns {
+  #running: Promise<void> | null = null;
+
+  run(work: () => Promise<void>): Promise<void> {
+    if (this.#running !== null) return this.#running;
+    const running = work().finally(() => {
+      this.#running = null;
+    });
+    this.#running = running;
+    return running;
+  }
+}
+
 /** A `Retry-After` hint in whole seconds, between 1 and an hour. */
 export function retryAfterSeconds(ms: number): number {
   return Math.min(3600, Math.max(1, Math.ceil(ms / 1000)));

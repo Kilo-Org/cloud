@@ -27,7 +27,7 @@ import {
   checkZeroPolicyRefs,
 } from '../secret-crud/gates';
 import { doCapabilityRefused } from './capability-auth';
-import { errorName } from './common';
+import { AlarmRuns, errorName } from './common';
 import {
   applyApproval,
   applyClaimDelete,
@@ -478,8 +478,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     await this.#commitAudit([record], undefined, idempotencyKey);
   }
 
+  readonly #alarmRuns = new AlarmRuns();
+
   /** Relays the audit stream to AUDIT_QUEUE and prunes rows past retention. */
-  async alarm(): Promise<void> {
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     let relayFailed = false;
     try {
       await this.#audit.relay(this.#stream);

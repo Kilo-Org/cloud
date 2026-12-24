@@ -40,6 +40,7 @@ import {
   USER_DELETION_CONTINUE_DELAY_MS,
   USER_DELETION_MAX_ORDINARY_ATTEMPTS,
   USER_DELETION_RATE_LIMIT_ATTENTION_MS,
+  USER_DELETION_RATE_LIMIT_FALLBACK_MS,
   USER_DELETION_RETRY_BASE_MS,
   USER_DELETION_RETRY_CAP_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -427,7 +428,7 @@ async function persistTaskDispositionTx(
       break;
     }
     case 'rate_limited': {
-      const retryMs = Math.max(60_000, outcome.retryAfterMs);
+      const retryMs = Math.max(USER_DELETION_RATE_LIMIT_FALLBACK_MS, outcome.retryAfterMs);
       const horizonMs = USER_DELETION_RATE_LIMIT_ATTENTION_MS;
       const rateLimitedSince = step.rate_limited_since
         ? new Date(step.rate_limited_since).getTime()

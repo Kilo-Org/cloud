@@ -32,8 +32,12 @@ const kvMock = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
+const currentUser = vi.hoisted(() => ({
+  userId: 'u1' as string | undefined,
+  isLoading: false,
+}));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
-  useCurrentUserId: () => ({ userId: 'u1' }),
+  useCurrentUserId: () => currentUser,
 }));
 vi.mock('@sentry/react-native', () => ({
   captureException: vi.fn(),
@@ -59,6 +63,8 @@ beforeEach(() => {
   kvStore.clear();
   nextUpdatedAt = 1;
   resetDraftTimersForTests();
+  currentUser.userId = 'u1';
+  currentUser.isLoading = false;
   kvMock.getItem.mockImplementation(
     async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
   );
@@ -149,6 +155,37 @@ async function flushAsync(): Promise<void> {
     await new Promise(resolve => {
       setTimeout(resolve, 0);
     });
+  });
+}
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolveValue: (value: T) => void = () => undefined;
+  const promise = new Promise<T>(resolve => {
+    resolveValue = resolve;
+  });
+  return { promise, resolve: resolveValue };
+}
+
+async function settleDeferred<T>(deferredValue: Deferred<T>, value: T): Promise<void> {
+  await act(async () => {
+    deferredValue.resolve(value);
+    await deferredValue.promise;
+  });
+  await flushAsync();
+}
+
+function storedDraft(comment: string): string {
+  return JSON.stringify({
+    reason: 'not_used',
+    comment,
+    lastError: null,
+    lastErrorKey: null,
+    retryable: null,
   });
 }
 
@@ -258,6 +295,293 @@ describe('useSecurityDismissDraft remount', () => {
     await waitForHydrated();
 
     expect(latest?.draft).toBeNull();
+  });
+});
+
+describe('useSecurityDismissDraft identity isolation', () => {
+  it('clears the previous scope draft synchronously and hydrates the new scope', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: 'personal note',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      })
+    );
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:org-1:f1',
+      JSON.stringify({
+        reason: 'spam',
+        comment: 'org note',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      })
+    );
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+    expect(latest?.draft?.comment).toBe('personal note');
+
+    act(() => {
+      holder.current?.update(createElement(Probe, { scope: 'org-1', findingId: 'f1' }));
+    });
+
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+    await waitForHydrated();
+    expect(latest?.draft?.comment).toBe('org note');
+  });
+
+  it('replaces the previous account draft when the signed-in account changes', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: 'account one',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      })
+    );
+    seedStoredValue(
+      'draft:u2',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'spam',
+        comment: 'account two',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      })
+    );
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+    expect(latest?.draft?.comment).toBe('account one');
+
+    currentUser.userId = 'u2';
+    act(() => {
+      holder.current?.update(createElement(Probe, { scope: 'personal', findingId: 'f1' }));
+    });
+
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+    await waitForHydrated();
+    expect(latest?.draft?.comment).toBe('account two');
+  });
+
+  it.each([
+    {
+      label: 'scope',
+      from: { scope: 'personal', findingId: 'f1' },
+      to: { scope: 'org-1', findingId: 'f1' },
+    },
+    {
+      label: 'finding',
+      from: { scope: 'personal', findingId: 'f1' },
+      to: { scope: 'personal', findingId: 'f2' },
+    },
+  ])('ignores a delayed read started before the $label changed', async ({ from, to }) => {
+    const oldRead = deferred<string | null>();
+    const newRead = deferred<string | null>();
+    const oldKey = `security-dismiss:${from.scope}:${from.findingId}`;
+    const newKey = `security-dismiss:${to.scope}:${to.findingId}`;
+    kvMock.getItem.mockImplementation((_scope, k) => {
+      if (k === oldKey) {
+        return oldRead.promise;
+      }
+      if (k === newKey) {
+        return newRead.promise;
+      }
+      return Promise.resolve(null);
+    });
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(Probe, from));
+    });
+    act(() => {
+      holder.current?.update(createElement(Probe, to));
+    });
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+
+    await settleDeferred(oldRead, storedDraft('stale previous target'));
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+
+    await settleDeferred(newRead, storedDraft('fresh current target'));
+    expect(latest?.draft?.comment).toBe('fresh current target');
+    expect(latest?.hydrated).toBe(true);
+  });
+
+  it('ignores a delayed read started before the signed-in account changed', async () => {
+    const oldRead = deferred<string | null>();
+    const newRead = deferred<string | null>();
+    kvMock.getItem.mockImplementation(scope => {
+      if (scope === 'draft:u1') {
+        return oldRead.promise;
+      }
+      if (scope === 'draft:u2') {
+        return newRead.promise;
+      }
+      return Promise.resolve(null);
+    });
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    currentUser.userId = 'u2';
+    act(() => {
+      holder.current?.update(createElement(Probe, { scope: 'personal', findingId: 'f1' }));
+    });
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+
+    await settleDeferred(oldRead, storedDraft('stale previous account'));
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+
+    await settleDeferred(newRead, storedDraft('fresh new account'));
+    expect(latest?.draft?.comment).toBe('fresh new account');
+    expect(latest?.hydrated).toBe(true);
+  });
+
+  it('keeps an edit and hydrates when persist supersedes a pending read', async () => {
+    const pendingRead = deferred<string | null>();
+    kvMock.getItem.mockImplementation(() => pendingRead.promise);
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    expect(latest?.hydrated).toBe(false);
+
+    act(() => {
+      latest?.persist({
+        reason: 'not_used',
+        comment: 'typed over pending read',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      });
+    });
+    expect(latest?.draft?.comment).toBe('typed over pending read');
+    expect(latest?.hydrated).toBe(true);
+
+    await settleDeferred(pendingRead, storedDraft('stale stored read'));
+    expect(latest?.draft?.comment).toBe('typed over pending read');
+    expect(latest?.hydrated).toBe(true);
+  });
+
+  it('keeps the draft empty and hydrates when clear supersedes a pending read', async () => {
+    const storedFailure = JSON.stringify({
+      reason: 'not_used',
+      comment: 'stale stored read',
+      lastError: null,
+      lastErrorKey: null,
+      retryable: null,
+    });
+    const pendingRead = deferred<string | null>();
+    kvMock.getItem.mockImplementation(() => pendingRead.promise);
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    expect(latest?.hydrated).toBe(false);
+
+    act(() => {
+      latest?.clear();
+    });
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(true);
+
+    await settleDeferred(pendingRead, storedFailure);
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(true);
+  });
+
+  it('stays unhydrated while identity is loading and clears when signed out', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: 'account note',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      })
+    );
+    currentUser.userId = undefined;
+    currentUser.isLoading = true;
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await flushAsync();
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
+
+    currentUser.isLoading = false;
+    act(() => {
+      holder.current?.update(createElement(Probe, { scope: 'personal', findingId: 'f1' }));
+    });
+    await waitForHydrated();
+    expect(latest?.draft).toBeNull();
+  });
+
+  it('clears the draft on sign-out even when the identity read is still loading', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: 'account note',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      })
+    );
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+    expect(latest?.draft?.comment).toBe('account note');
+
+    currentUser.userId = undefined;
+    currentUser.isLoading = true;
+    act(() => {
+      holder.current?.update(createElement(Probe, { scope: 'personal', findingId: 'f1' }));
+    });
+
+    expect(latest?.draft).toBeNull();
+    expect(latest?.hydrated).toBe(false);
   });
 });
 
@@ -401,6 +725,148 @@ describe('useSecurityDismissFailures refresh', () => {
     expect(securityDismissFailureCopy(failure, false)).toBe(
       i18n.t('securityAgent.mutations.syncInProgress')
     );
+  });
+
+  it('clears the previous scope failures while the new scope read is pending', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: '',
+        lastError: 'personal boom',
+        retryable: true,
+      })
+    );
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:org-1:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'org boom', retryable: true })
+    );
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+    await waitFor(() => latestFailures?.failures.length === 1);
+    expect(latestFailures?.failures[0]?.lastError).toBe('personal boom');
+
+    act(() => {
+      holder.current?.update(createElement(ProbeFailures, { scope: 'org-1' }));
+    });
+
+    expect(latestFailures?.failures).toEqual([]);
+    await waitFor(() => latestFailures?.failures[0]?.lastError === 'org boom');
+    expect(latestFailures?.failures[0]?.lastError).toBe('org boom');
+  });
+
+  it('resets failures on account change and sign-out, and ignores stale account reads', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'u1 boom', retryable: true })
+    );
+    seedStoredValue(
+      'draft:u2',
+      'security-dismiss:personal:f2',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'u2 boom', retryable: true })
+    );
+    const u1Entries = deferred<{ k: string; updatedAt: number }[]>();
+    const u2Entries = deferred<{ k: string; updatedAt: number }[]>();
+    kvMock.listEntries.mockImplementationOnce(() => u1Entries.promise);
+    kvMock.listEntries.mockImplementationOnce(() => u2Entries.promise);
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+
+    currentUser.userId = 'u2';
+    act(() => {
+      holder.current?.update(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+    expect(latestFailures?.failures).toEqual([]);
+
+    await settleDeferred(u1Entries, [{ k: 'security-dismiss:personal:f1', updatedAt: 1 }]);
+    expect(latestFailures?.failures).toEqual([]);
+
+    await settleDeferred(u2Entries, [{ k: 'security-dismiss:personal:f2', updatedAt: 2 }]);
+    await waitFor(() => latestFailures?.failures[0]?.lastError === 'u2 boom');
+    expect(latestFailures?.failures).toEqual([
+      { findingId: 'f2', lastError: 'u2 boom', lastErrorKey: null, retryable: true },
+    ]);
+
+    currentUser.userId = undefined;
+    act(() => {
+      holder.current?.update(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+    expect(latestFailures?.failures).toEqual([]);
+  });
+
+  it('ignores a stale failure read that resolves after clear', async () => {
+    const storedFailure = JSON.stringify({
+      reason: 'not_used',
+      comment: '',
+      lastError: 'stale boom',
+      retryable: true,
+    });
+    seedStoredValue('draft:u1', 'security-dismiss:personal:f1', storedFailure);
+    kvMock.getItem.mockImplementation(() => Promise.resolve(storedFailure));
+
+    const firstEntries = deferred<{ k: string; updatedAt: number }[]>();
+    kvMock.listEntries.mockImplementationOnce(() => firstEntries.promise);
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+
+    act(() => {
+      latestFailures?.clear('f1');
+    });
+    expect(latestFailures?.failures).toEqual([]);
+
+    await settleDeferred(firstEntries, [{ k: 'security-dismiss:personal:f1', updatedAt: 1 }]);
+    expect(latestFailures?.failures).toEqual([]);
+  });
+
+  it('ignores a stale scope read that resolves after the scope changes', async () => {
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({
+        reason: 'not_used',
+        comment: '',
+        lastError: 'personal boom',
+        retryable: true,
+      })
+    );
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:org-1:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'org boom', retryable: true })
+    );
+    const personalEntries = deferred<{ k: string; updatedAt: number }[]>();
+    const orgEntries = deferred<{ k: string; updatedAt: number }[]>();
+    kvMock.listEntries.mockImplementationOnce(() => personalEntries.promise);
+    kvMock.listEntries.mockImplementationOnce(() => orgEntries.promise);
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+    act(() => {
+      holder.current?.update(createElement(ProbeFailures, { scope: 'org-1' }));
+    });
+    expect(latestFailures?.failures).toEqual([]);
+
+    await settleDeferred(personalEntries, [{ k: 'security-dismiss:personal:f1', updatedAt: 1 }]);
+    expect(latestFailures?.failures).toEqual([]);
+
+    await settleDeferred(orgEntries, [{ k: 'security-dismiss:org-1:f1', updatedAt: 2 }]);
+    await waitFor(() => latestFailures?.failures[0]?.lastError === 'org boom');
+    expect(latestFailures?.failures).toEqual([
+      { findingId: 'f1', lastError: 'org boom', lastErrorKey: null, retryable: true },
+    ]);
   });
 });
 

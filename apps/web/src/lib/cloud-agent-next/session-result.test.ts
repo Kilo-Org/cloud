@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SessionSnapshot } from '@/lib/session-ingest-client';
-import { extractLastAssistantMessage } from './analysis-service';
+import { extractLastAssistantText } from './session-result';
 
 function makeSnapshot(
   messages: Array<{
@@ -21,14 +21,14 @@ function makeSnapshot(
   };
 }
 
-describe('extractLastAssistantMessage', () => {
+describe('extractLastAssistantText', () => {
   it('returns null for empty messages', () => {
-    expect(extractLastAssistantMessage(makeSnapshot([]))).toBeNull();
+    expect(extractLastAssistantText(makeSnapshot([]))).toBeNull();
   });
 
   it('returns null when no assistant messages exist', () => {
     const snapshot = makeSnapshot([{ role: 'user', parts: [{ type: 'text', text: 'hello' }] }]);
-    expect(extractLastAssistantMessage(snapshot)).toBeNull();
+    expect(extractLastAssistantText(snapshot)).toBeNull();
   });
 
   it('extracts text from a single assistant message', () => {
@@ -36,7 +36,7 @@ describe('extractLastAssistantMessage', () => {
       { role: 'user', parts: [{ type: 'text', text: 'analyze this' }] },
       { role: 'assistant', parts: [{ type: 'text', text: 'The analysis shows...' }] },
     ]);
-    expect(extractLastAssistantMessage(snapshot)).toBe('The analysis shows...');
+    expect(extractLastAssistantText(snapshot)).toBe('The analysis shows...');
   });
 
   it('returns the last assistant message when multiple exist', () => {
@@ -46,7 +46,7 @@ describe('extractLastAssistantMessage', () => {
       { role: 'user', parts: [{ type: 'text', text: 'second question' }] },
       { role: 'assistant', parts: [{ type: 'text', text: 'second answer' }] },
     ]);
-    expect(extractLastAssistantMessage(snapshot)).toBe('second answer');
+    expect(extractLastAssistantText(snapshot)).toBe('second answer');
   });
 
   it('concatenates multiple text parts', () => {
@@ -59,7 +59,7 @@ describe('extractLastAssistantMessage', () => {
         ],
       },
     ]);
-    expect(extractLastAssistantMessage(snapshot)).toBe('Part one. Part two.');
+    expect(extractLastAssistantText(snapshot)).toBe('Part one. Part two.');
   });
 
   it('skips non-text parts (tool calls, step-finish, etc.)', () => {
@@ -73,7 +73,7 @@ describe('extractLastAssistantMessage', () => {
         ],
       },
     ]);
-    expect(extractLastAssistantMessage(snapshot)).toBe('The result is clear.');
+    expect(extractLastAssistantText(snapshot)).toBe('The result is clear.');
   });
 
   it('skips assistant messages with empty text and returns earlier one', () => {
@@ -82,7 +82,7 @@ describe('extractLastAssistantMessage', () => {
       { role: 'user', parts: [{ type: 'text', text: 'followup' }] },
       { role: 'assistant', parts: [{ type: 'tool' }] },
     ]);
-    expect(extractLastAssistantMessage(snapshot)).toBe('Earlier answer with content.');
+    expect(extractLastAssistantText(snapshot)).toBe('Earlier answer with content.');
   });
 
   it('skips parts where text is not a string', () => {
@@ -98,6 +98,6 @@ describe('extractLastAssistantMessage', () => {
         },
       ],
     };
-    expect(extractLastAssistantMessage(snapshot)).toBe('valid text');
+    expect(extractLastAssistantText(snapshot)).toBe('valid text');
   });
 });

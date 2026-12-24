@@ -775,9 +775,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_UPDATE = stsScope('cloud-agent-next', 
  * Deletes a Cloud Agent session's runtime resources through the internal `cleanupSession` tRPC
  * procedure (`services/cloud-agent-next/src/router/handlers/session-management.ts`). Only the
  * `web` workload may send it, through `CloudAgentNextClient.cleanupSession` after a failed
- * initiate: from `apps/web/src/lib/bot/tools/spawn-cloud-agent-session.ts`,
- * `apps/web/src/lib/cloud-agent-next/run-session.ts` and
- * `apps/web/src/lib/security-agent/services/analysis-service.ts`.
+ * initiate: from `apps/web/src/lib/bot/tools/spawn-cloud-agent-session.ts` and
+ * `apps/web/src/lib/cloud-agent-next/run-session.ts`.
  */
 export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = stsScope('cloud-agent-next', 'session.cleanup');
 

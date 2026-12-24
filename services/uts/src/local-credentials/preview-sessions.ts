@@ -13,6 +13,12 @@ import {
 import { z } from 'zod';
 import { byteaParameter } from '../bff/session-queries';
 import { withIdentityStore } from '../db/client';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { jsonResponse } from '../responses';
 import { previewSessionAuthorityTarget, ticketAuthorityTarget } from '../sso-authority/prefetch';
 import {
@@ -43,6 +49,53 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
   );
   if (read instanceof Response) return read;
   const { body, connectionString } = read;
+  const personalMode = resolvePersonalDomainSsoMode(deps.config.personalDomainSsoMode);
+  const resolveTargetAuthority = async (
+    target: {
+      accountId: string;
+      orgId: string | null;
+      connection: string | null;
+      primaryEmail?: string | null;
+      sessionId?: string | null;
+    } | null
+  ): Promise<{
+    authority: OrgAuthorityAnswer | null;
+    sessionSso: OrgAuthority | null | undefined;
+    personal: PersonalGrantSso;
+  }> => {
+    if (target === null) {
+      return {
+        authority: null,
+        sessionSso: undefined,
+        personal: await resolvePersonalGrantSso(deps.ports, null, personalMode),
+      };
+    }
+    if (target.orgId === null) {
+      if (target.sessionId === null) {
+        return { authority: null, sessionSso: undefined, personal: noPersonalGrantSso };
+      }
+      const personal = await resolvePersonalGrantSso(
+        deps.ports,
+        {
+          accountId: target.accountId,
+          orgId: null,
+          ssoConnectionId: target.connection,
+          primaryEmail: target.primaryEmail ?? null,
+        },
+        personalMode
+      );
+      return { authority: null, sessionSso: personal.sessionSso, personal };
+    }
+    const [authority, sessionSso] = await Promise.all([
+      resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
+      target.sessionId === null
+        ? Promise.resolve(undefined)
+        : target.connection === null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(deps.ports.sso, target.connection),
+    ]);
+    return { authority, sessionSso, personal: noPersonalGrantSso };
+  };
   try {
     if (issue) {
       const parsed = z
@@ -54,18 +107,9 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
         const resource = previewTicketResource(parsed.data.target);
         const owner = await withIdentityStore(connectionString, deps.context, async store => {
           const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
-          let authority: OrgAuthorityAnswer | null = null;
-          let sessionSso: OrgAuthority | null | undefined;
-          if (target !== null) {
-            [authority, sessionSso] = await Promise.all([
-              resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
-              target.connection === null
-                ? Promise.resolve(null)
-                : ssoAuthorityForConnection(deps.ports.sso, target.connection),
-            ]);
-          }
+          const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
           return store.transaction(tx =>
-            inspectPreviewEntry(tx, ticketHash, resource, authority, sessionSso)
+            inspectPreviewEntry(tx, ticketHash, resource, authority, sessionSso, personal)
           );
         });
         return owner ? jsonResponse(owner, 200) : localCredentialRefused();
@@ -75,16 +119,7 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
       const credentialHash = byteaParameter(await sha256(credential));
       const expiresAt = await withIdentityStore(connectionString, deps.context, async store => {
         const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
-        let authority: OrgAuthorityAnswer | null = null;
-        let sessionSso: OrgAuthority | null | undefined;
-        if (target !== null) {
-          [authority, sessionSso] = await Promise.all([
-            resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
-            target.connection === null
-              ? Promise.resolve(null)
-              : ssoAuthorityForConnection(deps.ports.sso, target.connection),
-          ]);
-        }
+        const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
         return store.transaction(tx =>
           issuePreviewSession(
             tx,
@@ -93,7 +128,8 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
             credentialHash,
             binding,
             authority,
-            sessionSso
+            sessionSso,
+            personal
           )
         );
       });
@@ -107,20 +143,9 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
     const claims = await withIdentityStore(connectionString, deps.context, async store => {
       const target = await store.drizzle(db => previewSessionAuthorityTarget(db, hash));
       const binding = target === null ? null : { accountId: target.accountId, orgId: target.orgId };
-      let authority: OrgAuthorityAnswer | null = null;
-      let sessionSso: OrgAuthority | null | undefined;
-      if (target !== null) {
-        [authority, sessionSso] = await Promise.all([
-          resolveOrgAuthorityOrNull(deps.ports, target.accountId, target.orgId),
-          target.sessionId === null
-            ? Promise.resolve(undefined)
-            : target.connection === null
-              ? Promise.resolve(null)
-              : ssoAuthorityForConnection(deps.ports.sso, target.connection),
-        ]);
-      }
+      const { authority, sessionSso, personal } = await resolveTargetAuthority(target);
       return store.transaction(tx =>
-        verifyPreviewSession(tx, hash, host, authority, binding, sessionSso)
+        verifyPreviewSession(tx, hash, host, authority, binding, sessionSso, personal)
       );
     });
     if (!claims) return localCredentialRefused();

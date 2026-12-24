@@ -1031,27 +1031,117 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   return probe('classify', '', this);
 }`;
 
+const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
+  'ARTICLE',
+  'ASIDE',
+  'BLOCKQUOTE',
+  'BODY',
+  'DIV',
+  'FOOTER',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'HEADER',
+  'MAIN',
+  'NAV',
+  'P',
+  'SECTION',
+  'SPAN',
+]);
+
 /**
- * Reads focus through readable frame documents and classifies the focused
- * element in the same isolated-world evaluation. A frame the page cannot read
- * stays a node handle so its owner can be identified.
+ * Reads focus through readable frame documents and shadow roots, classifying
+ * the deepest focused element in the same isolated-world evaluation. A frame
+ * the page cannot read (or a focusable built-in element that may host a closed
+ * shadow root) stays a node handle for `DOM.describeNode`, while an unreadable
+ * custom element or non-focusable closed shadow host fails closed directly.
  */
 const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
   var htmlName = function (element) {
     return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   };
+  var shadowHostable = {
+    article: true, aside: true, blockquote: true, body: true, div: true, footer: true,
+    h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
+    header: true, main: true, nav: true, p: true, section: true, span: true
+  };
+  var closedReadFailed = false;
+  var readOpenOrClosed = function (element) {
+    try {
+      return element.openOrClosedShadowRoot || null;
+    } catch (error) {
+      closedReadFailed = true;
+      return null;
+    }
+  };
+  var shadowRootOf = function (element) {
+    var openOrClosed = readOpenOrClosed(element);
+    if (openOrClosed) { return openOrClosed; }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    if (chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function') {
+      try {
+        var root = chromeDom.openOrClosedShadowRoot(element);
+        if (root) { return root; }
+      } catch (error) {
+        closedReadFailed = true;
+      }
+    }
+    return element.shadowRoot || null;
+  };
+  var closedRootsReadable = function () {
+    if (closedReadFailed) { return false; }
+    var root = document.documentElement;
+    if (root && 'openOrClosedShadowRoot' in root) {
+      readOpenOrClosed(root);
+      return !closedReadFailed;
+    }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    return Boolean(chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function');
+  };
+  var isEditable = function (element) {
+    if (element.isContentEditable === true) { return true; }
+    var attr = element.getAttribute ? element.getAttribute('contenteditable') : null;
+    return attr === '' || attr === 'true' || attr === 'plaintext-only';
+  };
   var doc = document;
   var element = doc.activeElement;
   while (element) {
     var name = htmlName(element);
-    if (name !== 'iframe' && name !== 'frame') {
+    if (name === 'iframe' || name === 'frame') {
+      var child = null;
+      try { child = element.contentDocument; } catch (error) { child = null; }
+      if (!child) { return element; }
+      doc = child;
+      element = doc.activeElement;
+      continue;
+    }
+    var shadow = shadowRootOf(element);
+    if (shadow) {
+      var inner = shadow.activeElement;
+      if (inner && inner !== element) {
+        element = inner;
+        continue;
+      }
       return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
     }
-    var child = null;
-    try { child = element.contentDocument; } catch (error) { child = null; }
-    if (!child) { return element; }
-    doc = child;
-    element = doc.activeElement;
+    if (!closedRootsReadable()) {
+      if (name.indexOf('-') !== -1) {
+        return null;
+      }
+      if (shadowHostable[name] === true) {
+        if (name === 'body') {
+          return element;
+        }
+        if (!isEditable(element) && !element.hasAttribute('tabindex')) {
+          return null;
+        }
+        return element;
+      }
+    }
+    return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
   }
   return null;
 })()`;
@@ -1247,6 +1337,7 @@ const classifyObject = async (
 
 interface FocusedNodeDescription {
   readonly backendNodeId?: number | undefined;
+  readonly hasClosedShadowRoot?: boolean | undefined;
   readonly nodeName?: string | undefined;
 }
 
@@ -1265,7 +1356,7 @@ const focusedNodeOf = (response: unknown): FocusedNodeDescription | undefined =>
     return;
   }
 
-  const { backendNodeId, nodeName } = node;
+  const { backendNodeId, nodeName, shadowRoots } = node;
 
   if (backendNodeId !== undefined && !isNumber(backendNodeId)) {
     return;
@@ -1275,10 +1366,14 @@ const focusedNodeOf = (response: unknown): FocusedNodeDescription | undefined =>
     return;
   }
 
-  return { backendNodeId, nodeName };
+  const hasClosedShadowRoot =
+    Array.isArray(shadowRoots) &&
+    shadowRoots.some(root => isRecord(root) && root['shadowRootType'] === 'closed');
+
+  return { backendNodeId, hasClosedShadowRoot, nodeName };
 };
 
-/** Classifies a focused frame's node handle and releases it after its last use. */
+/** Classifies a focused frame or potential closed-shadow host handle and releases it after use. */
 const classifyFocusedHandle = async (
   session: ProbeSession,
   objectId: string,
@@ -1289,23 +1384,30 @@ const classifyFocusedHandle = async (
       return { cause: 'the focused element could not be read', kind: 'unknown' };
     }
 
-    // Only a frame the page cannot read stays a node handle; anything else held as an object is not the focused element's probe result.
     const node = focusedNodeOf(await session.send('DOM.describeNode', { objectId }));
     const nodeName = node?.nodeName?.toUpperCase();
 
-    if (nodeName !== 'IFRAME' && nodeName !== 'FRAME') {
-      return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
+    if (nodeName === 'IFRAME' || nodeName === 'FRAME') {
+      if (node === undefined || node.backendNodeId === undefined) {
+        return { cause: 'the focused frame has no owner node', kind: 'unknown' };
+      }
+
+      return {
+        frameBackendNodeId: node.backendNodeId,
+        kind: 'sensitive',
+        reason: 'typing into a field inside a frame the page cannot read',
+      };
     }
 
-    if (node === undefined || node.backendNodeId === undefined) {
-      return { cause: 'the focused frame has no owner node', kind: 'unknown' };
+    if (node?.hasClosedShadowRoot === true) {
+      return { cause: 'the focused element hosts a closed shadow root', kind: 'unknown' };
     }
 
-    return {
-      frameBackendNodeId: node.backendNodeId,
-      kind: 'sensitive',
-      reason: 'typing into a field inside a frame the page cannot read',
-    };
+    if (nodeName !== undefined && SHADOW_HOSTABLE_NODE_NAMES.has(nodeName)) {
+      return await classifyObject(session, objectId);
+    }
+
+    return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
   } finally {
     await releaseObject(session, objectId);
   }

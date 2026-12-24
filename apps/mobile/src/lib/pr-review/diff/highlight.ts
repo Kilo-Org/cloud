@@ -351,12 +351,20 @@ function runHighlight(text: string, language: string): HighlightToken[] {
 }
 
 /**
+ * Drop every cached highlighted line at an account boundary so one account's
+ * private diff text cannot be served to the next account.
+ */
+export function clearHighlightCache(): void {
+  highlightCache.clear();
+  highlightCacheWeight = 0;
+}
+
+/**
  * For tests: clear the per-line cache so a test that swaps the
  * singleton (e.g. to register a custom grammar) gets a fresh state.
  */
 export function clearHighlightCacheForTests(): void {
-  highlightCache.clear();
-  highlightCacheWeight = 0;
+  clearHighlightCache();
   lowlightInstance = null;
 }
 

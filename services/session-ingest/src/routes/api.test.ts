@@ -152,6 +152,7 @@ function makeApiApp(options?: {
   internalAssertion?: boolean;
   userBearer?: 'uts';
   deviceSessionId?: string;
+  runtimeSession?: { rootSessionId: string; organizationId: string | null };
   reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
@@ -162,6 +163,7 @@ function makeApiApp(options?: {
       internalAssertion?: boolean;
       userBearer?: 'uts';
       device_session_id?: string;
+      runtimeSession?: { rootSessionId: string; organizationId: string | null };
     };
   }>();
   app.use('*', async (c, next) => {
@@ -170,6 +172,7 @@ function makeApiApp(options?: {
     c.set('deletionAudience', options?.deletionAudience === true);
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
+    if (options?.runtimeSession) c.set('runtimeSession', options.runtimeSession);
     await next();
   });
   app.route('/', api);
@@ -544,6 +547,7 @@ describe('api routes', () => {
 
     const sessionCache = {
       getAccess: vi.fn(async () => null),
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
     };
@@ -625,6 +629,56 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('POST /session enforces the parent retirement fence on child creation', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const parentSessionId = 'ses_11111111111111111111111111';
+    const childSessionId = 'ses_22222222222222222222222222';
+    // First lookup checks the child ID (not retired); second checks the parent ID (retired).
+    fns.retirementResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ sessionId: parentSessionId }]);
+    const probe = vi.fn(async () => false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe } as never);
+
+    const app = makeApiApp({ userBearer: 'uts' });
+    const res = await app.fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: childSessionId, parentSessionId }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
+    expect(fns.retirementResult).toHaveBeenCalledTimes(2);
+    expect(fns.insert).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('POST /session rejects oversized JSON bodies with 413 before opening a database handle', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: 'ses_12345678901234567890123456',
+          padding: 'x'.repeat(3000),
+        }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(413);
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.insert).not.toHaveBeenCalled();
+  });
+
   it('POST /session emits created only for newly inserted rows', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -647,6 +701,7 @@ describe('api routes', () => {
 
     const sessionCache = {
       getAccess: vi.fn(async () => null),
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
     };
@@ -684,6 +739,7 @@ describe('api routes', () => {
 
     const sessionCache = {
       getAccess: vi.fn(async () => null),
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
     };
@@ -731,7 +787,10 @@ describe('api routes', () => {
       isDeleted: tombstone,
       isRetired: tombstone,
     } as never);
-    const sessionCache = { putValidated: vi.fn(async () => undefined) };
+    const sessionCache = {
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated: vi.fn(async () => undefined),
+    };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
 
     const res = await makeApiApp().fetch(
@@ -844,6 +903,7 @@ describe('api routes', () => {
       if (inconclusive) isDeleted.mockRejectedValueOnce(new Error('transient DO outage'));
       vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
       vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        getInvalidationEpoch: vi.fn(async () => 0),
         putValidated: vi.fn(async () => undefined),
       } as never);
 
@@ -889,6 +949,7 @@ describe('api routes', () => {
     ]);
     vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: vi.fn(async () => false) } as never);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
     } as never);
 
@@ -1059,6 +1120,7 @@ describe('api routes', () => {
     ]);
 
     const sessionCache = {
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
     };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(
@@ -1077,11 +1139,14 @@ describe('api routes', () => {
 
     expect(res.status).toBe(200);
     expect(fns.insert).toHaveBeenCalled();
-    expect(sessionCache.putValidated).toHaveBeenCalledWith({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: null,
-      cloudAgentSessionScopeId: null,
-    });
+    expect(sessionCache.putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      },
+      0
+    );
 
     const json = await res.json();
     expect(json).toEqual({
@@ -1111,7 +1176,10 @@ describe('api routes', () => {
     ]);
     const putDeferred = Promise.withResolvers<void>();
     const putValidated = vi.fn(() => putDeferred.promise);
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
     const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
 
     const res = await makeApiApp().fetch(
@@ -1165,7 +1233,10 @@ describe('api routes', () => {
     const putValidated = vi.fn(async () => {
       throw new Error('The RPC receiver does not implement "putValidated".');
     });
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -1184,10 +1255,172 @@ describe('api routes', () => {
     consoleError.mockRestore();
   });
 
+  it('POST /session fences org-scoped cache warm-up with pre-create invalidation epoch and skips on epoch read failure', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const created = {
+      session_id: sessionId,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      title: null,
+      created_on_platform: null,
+      organization_id: organizationId,
+      git_url: null,
+      git_branch: null,
+      parent_session_id: null,
+      status: null,
+      status_updated_at: null,
+    };
+
+    const runCreate = async (cacheStub: {
+      getInvalidationEpoch: () => Promise<number>;
+      putValidated: ReturnType<typeof vi.fn>;
+    }) => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([created]);
+      fns.executeResult.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+        rows: [
+          {
+            revision: 'rev-1',
+            organizationId,
+            cloudAgentSessionId: null,
+            cloudAgentSessionScopeId: null,
+            cloudAgentWorktreeId: null,
+            authorized: true,
+          },
+        ],
+      });
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue(cacheStub as never);
+      const pending: Promise<unknown>[] = [];
+      const res = await makeApiApp({
+        runtimeSession: { rootSessionId: sessionId, organizationId },
+      }).fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        }),
+        makeTestEnv(),
+        { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+      );
+      await Promise.all(pending);
+      return { res, transactionOrder: fns.transaction.mock.invocationCallOrder[0] };
+    };
+
+    // Revocation between create and warm-up bumps epoch so stale warm-up is rejected.
+    let liveEpoch = 4;
+    const stored = new Map<string, unknown>();
+    const getInvalidationEpoch = vi.fn(async () => liveEpoch);
+    const putValidated = vi.fn(async (entry: { sessionId: string }, expectedEpoch?: number) => {
+      if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+      stored.set(entry.sessionId, entry);
+    });
+    const first = await runCreate({
+      getInvalidationEpoch: async () => {
+        const epoch = await getInvalidationEpoch();
+        liveEpoch += 1;
+        return epoch;
+      },
+      putValidated,
+    });
+    expect(first.res.status).toBe(200);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(first.transactionOrder);
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      4
+    );
+    expect(stored.has(sessionId)).toBe(false);
+
+    // If reading the epoch fails, org-scoped warm-up is skipped completely.
+    const skippedPut = vi.fn(async () => undefined);
+    const second = await runCreate({
+      getInvalidationEpoch: async () => {
+        throw new Error('cache DO unavailable');
+      },
+      putValidated: skippedPut,
+    });
+    expect(second.res.status).toBe(200);
+    expect(skippedPut).not.toHaveBeenCalled();
+  });
+
+  it('POST /session fences personal cache warm-up against a remove() between create and waitUntil warm-up', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+
+    let liveEpoch = 2;
+    const stored = new Map<string, unknown>();
+    const warmGate = Promise.withResolvers<void>();
+    const getInvalidationEpoch = vi.fn(async () => liveEpoch);
+    const remove = vi.fn(async (id: string) => {
+      liveEpoch += 1;
+      stored.delete(id);
+    });
+    const putValidated = vi.fn(async (entry: { sessionId: string }, expectedEpoch?: number) => {
+      await warmGate.promise;
+      if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+      stored.set(entry.sessionId, entry);
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+      remove,
+    } as never);
+
+    const pending: Promise<unknown>[] = [];
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv(),
+      { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+    );
+
+    expect(res.status).toBe(200);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      fns.transaction.mock.invocationCallOrder[0]
+    );
+    // Simulate a delete/remove invalidating the session before the waitUntil warm-up lands.
+    await remove(sessionId);
+    warmGate.resolve();
+    await Promise.all(pending);
+
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId: null, cloudAgentSessionScopeId: null },
+      2
+    );
+    expect(stored.has(sessionId)).toBe(false);
+  });
+
   it('POST /session returns 403 and does not insert when blocked_reason is set', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_reason: 'tos' }]);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const res = await makeApiApp().fetch(
       new Request('http://local/session', {
@@ -1201,7 +1434,7 @@ describe('api routes', () => {
     expect(res.status).toBe(403);
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
   });
 
   it('POST /session returns 403 and does not insert when the block timestamp is set', async () => {
@@ -1229,6 +1462,11 @@ describe('api routes', () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([]);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const res = await makeApiApp().fetch(
       new Request('http://local/session', {
@@ -1242,7 +1480,7 @@ describe('api routes', () => {
     expect(res.status).toBe(403);
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
   });
 
   it('POST /session/:sessionId/ingest streams to R2 after access is resolved', async () => {
@@ -4824,6 +5062,10 @@ describe('api routes', () => {
     >();
     const sessionCache = {
       getAccess: vi.fn(async (id: string) => cachedSessions.get(id) ?? null),
+      getAccessWithEpoch: vi.fn(async (id: string) => ({
+        access: cachedSessions.get(id) ?? null,
+        epoch: 0,
+      })),
       putValidated: vi.fn(
         async (entry: {
           sessionId: string;
@@ -6109,6 +6351,59 @@ describe('api routes', () => {
     expect(fns.updateSet).toHaveBeenCalled();
     expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('retired-generation');
     expect(fns.selectFor).toHaveBeenCalledWith('update');
+  });
+
+  it('POST /session/:sessionId/unshare re-checks live organization membership inside the transaction', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    // Stale/cached admission passed resolveAccessibleKiloSession, but live membership is gone.
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: 'org-generation', organizationId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ directRole: null, inheritedRole: null }]);
+
+    const denied = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(denied.status).toBe(404);
+    expect(fns.update).not.toHaveBeenCalled();
+    expect(ingestStub.deleteShareInfo).not.toHaveBeenCalled();
+
+    // With active organization membership, unshare mutates both tables and clears the snapshot.
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: 'org-generation', organizationId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ directRole: 'member', inheritedRole: null }]);
+
+    const allowed = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(allowed.status).toBe(200);
+    expect(fns.updateSet).toHaveBeenCalled();
+    expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('org-generation');
   });
 
   it('keeps the committed unshare success and warns without identifiers when snapshot cleanup fails', async () => {

@@ -54,7 +54,7 @@ describe('permissionToolLabel', () => {
     expect(permissionToolLabel(id)).toBe(label);
   });
 
-  it('returns an unknown id unchanged instead of capitalizing it', () => {
+  it('isolates an unknown id instead of capitalizing it', () => {
     expect(permissionToolLabel('some_future_tool')).toBe(isolated('some_future_tool'));
     // A config-only id the CLI never asks about stays a raw fallback.
     expect(permissionToolLabel('markdown_source')).toBe(isolated('markdown_source'));

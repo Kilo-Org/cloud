@@ -135,9 +135,9 @@ function clearAccountPreferences(): void {
 const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
 
 /**
- * Clears the session-scoped state and waits for the device-wide deletes, so the
- * next account is published over an empty device. The wait is bounded: a native
- * clear that never answers must not hold the sign-in screen.
+ * Clears the session-scoped state and waits for its device-wide and durable
+ * deletes, so the next account is published over an empty device. The wait is
+ * bounded: a native clear that never answers must not hold the sign-in screen.
  */
 async function clearSessionScopedStateBounded(): Promise<void> {
   const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
@@ -331,6 +331,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
         };
+        const parked: { launchUrl: string | null } = { launchUrl: null };
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           // Blank the prior account's glanceable surface before any credential
@@ -341,6 +342,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountBoundMetadata();
           await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          // A Quick Action tapped while the app was signed out parks its launch
+          // URL natively. The clear below drops that slot, so it is read first.
+          parked.launchUrl = takeAccountIndependentLaunchUrl();
+          // Clear the previous account's local state and wait for its durable
+          // deletes to settle before the new grant is written, so a process
+          // killed around the account switch cannot restore the new session over
+          // the previous account's stored state.
+          clearAccountPreferences();
+          await clearSessionScopedStateBounded();
         });
         // Close admission before publishing the pending generation.
         setSignOutActive(true);
@@ -358,13 +368,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setSessionEnded(false);
         trackEvent('login');
         resetPurchaseErrorToastDedup();
-        // A Quick Action tapped while the app was signed out parks its launch
-        // URL natively, and the signed-in launcher mount is its only reader.
-        const parkedLaunchUrl = takeAccountIndependentLaunchUrl();
-        // The previous account's local state goes before this account is
-        // published, so no screen of this account can read it.
-        clearAccountPreferences();
-        await clearSessionScopedStateBounded();
         queryClient.clear();
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
@@ -375,7 +378,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setSignOutActive(false);
         restoreUtsFences = undefined;
         const parkedLaunchHref =
-          parkedLaunchUrl === null ? null : resolveIncomingUrl(parkedLaunchUrl);
+          parked.launchUrl === null ? null : resolveIncomingUrl(parked.launchUrl);
         if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }

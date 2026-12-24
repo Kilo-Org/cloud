@@ -235,16 +235,30 @@ function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
 }
 
 const identityDigests = new WeakMap<Policy, string>();
+const mintIdentityDigests = new WeakMap<Policy, string>();
 
 export async function policyIdentityDigest(policy: Policy): Promise<string> {
   const cached = identityDigests.get(policy);
   if (cached !== undefined) return cached;
-  const digest = await sha256Base64Url(canonicalIdentity(policy));
+  const digest = await sha256Base64Url(canonicalIdentity(policy, false));
   identityDigests.set(policy, digest);
   return digest;
 }
 
-function canonicalIdentity(policy: Policy): string {
+/**
+ * Service-token mint-fence digest: includes `requireRefProtected` so tightening protected-ref
+ * enforcement immediately fences draining HTTP isolates on `TokenSignerDO.mint`, while leaving
+ * `policyIdentityDigest` stable for live deploy-token / GitHub-app sweeps.
+ */
+export async function mintPolicyIdentityDigest(policy: Policy): Promise<string> {
+  const cached = mintIdentityDigests.get(policy);
+  if (cached !== undefined) return cached;
+  const digest = await sha256Base64Url(canonicalIdentity(policy, true));
+  mintIdentityDigests.set(policy, digest);
+  return digest;
+}
+
+function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): string {
   const identity = policy.identity;
   switch (identity.kind) {
     case 'worker-binding':
@@ -269,9 +283,12 @@ function canonicalIdentity(policy: Policy): string {
         identity.callerWorkflowRefs === undefined
           ? ''
           : `|caller-workflows:${sortedList(identity.callerWorkflowRefs)}`;
-      // `requireRefProtected` is left out: it only narrows new attestations, and a digest change
-      // would revoke every live deploy token minted under the policy (DeployTokenDO's sweep).
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callerWorkflowRefs}${overrides}`;
+      // `requireRefProtected` is omitted from `policyIdentityDigest` so tightening it does not
+      // revoke live deploy tokens on DeployTokenDO's sweep, but included in `mintPolicyIdentityDigest`
+      // so TokenSignerDO fences draining isolates against a protected-ref tightening.
+      const refProtected =
+        includeRequireRefProtected && identity.requireRefProtected === true ? '|ref-protected' : '';
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments)}`;

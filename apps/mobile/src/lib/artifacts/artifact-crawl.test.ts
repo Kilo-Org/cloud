@@ -412,6 +412,142 @@ describe('materializeArtifact', () => {
     expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
+  it('rejects a stream that overflows the cap without writing the extra chunk', async () => {
+    let cancelled = false;
+    const downloadSignals: AbortSignal[] = [];
+    // A live oversized body still has bytes queued when the cap is crossed, so
+    // only cancelling the reader ends it; a stream that ends itself would make
+    // the cancel observation vacuous.
+    const chunks = [new Uint8Array(MAX_ARTIFACT_BYTES), new Uint8Array(1), new Uint8Array(1)];
+    let index = 0;
+    probeFetch.mockImplementation(async (_url, init) => {
+      if (init?.headers !== undefined) {
+        return new Response(null, { status: 200 });
+      }
+      if (init?.signal) {
+        downloadSignals.push(init.signal);
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => {
+            const chunk = chunks[index];
+            index += 1;
+            if (chunk) {
+              controller.enqueue(chunk);
+            } else {
+              controller.close();
+            }
+          },
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 200 }
+      );
+    });
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({
+      ok: false,
+      reason: { cause: 'too-large', kind: 'terminal', status: null },
+    });
+    expect(tracked.streamed).toBe(MAX_ARTIFACT_BYTES);
+    expect(tracked.size).toBe(MAX_ARTIFACT_BYTES);
+    expect(tracked.deleted).toBe(true);
+    expect(tracked.aborted).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(downloadSignals[0]?.aborted).toBe(true);
+  });
+
+  it('streams a multi-chunk artifact of exactly the cap', async () => {
+    let cancelled = false;
+    const downloadSignals: AbortSignal[] = [];
+    const chunks = [new Uint8Array(MAX_ARTIFACT_BYTES - 1), new Uint8Array(1)];
+    let index = 0;
+    probeFetch.mockImplementation(async (_url, init) => {
+      if (init?.headers !== undefined) {
+        return new Response('x', {
+          status: 206,
+          headers: {
+            'content-length': '1',
+            'content-range': `bytes 0-0/${MAX_ARTIFACT_BYTES}`,
+          },
+        });
+      }
+      if (init?.signal) {
+        downloadSignals.push(init.signal);
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => {
+            const chunk = chunks[index];
+            index += 1;
+            if (chunk) {
+              controller.enqueue(chunk);
+            } else {
+              controller.close();
+            }
+          },
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { 'content-length': String(MAX_ARTIFACT_BYTES) } }
+      );
+    });
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({ ok: true, size: MAX_ARTIFACT_BYTES });
+    expect(tracked.created).toBe(true);
+    expect(tracked.streamed).toBe(MAX_ARTIFACT_BYTES);
+    expect(tracked.deleted).toBe(false);
+    expect(tracked.aborted).toBe(false);
+    expect(cancelled).toBe(false);
+    expect(downloadSignals[0]?.aborted).toBe(false);
+  });
+
+  it('rejects an oversized GET Content-Length before creating the target', async () => {
+    let cancelled = false;
+    const downloadSignals: AbortSignal[] = [];
+    probeFetch.mockImplementation(async (_url, init) => {
+      if (init?.headers !== undefined) {
+        return new Response(null, { status: 200 });
+      }
+      if (init?.signal) {
+        downloadSignals.push(init.signal);
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => {
+            controller.enqueue(new Uint8Array(1));
+            controller.close();
+          },
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { 'content-length': String(MAX_ARTIFACT_BYTES + 1) } }
+      );
+    });
+    const { file, tracked } = target();
+
+    await expect(
+      materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).resolves.toEqual({
+      ok: false,
+      reason: { cause: 'too-large', kind: 'terminal', status: null },
+    });
+    expect(tracked.created).toBe(false);
+    expect(tracked.streamed).toBe(0);
+    expect(tracked.writes).toEqual([]);
+    expect(cancelled).toBe(true);
+    expect(downloadSignals[0]?.aborted).toBe(true);
+  });
+
   it.each<ResponseInit>([
     { status: 206, headers: { 'content-length': '1' } },
     { status: 206, headers: { 'content-range': 'bytes 0-0/*' } },

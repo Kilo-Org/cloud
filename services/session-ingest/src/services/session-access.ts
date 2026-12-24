@@ -119,11 +119,11 @@ export async function resolveAccessibleKiloSession(
     (error: unknown) => ({ ok: false as const, error })
   );
   try {
-    const cached = await getSessionAccessCacheDO(env, {
+    const cache = getSessionAccessCacheDO(env, {
       kiloUserId: params.kiloUserId,
-    })
-      .getAccess(params.kiloSessionId)
-      .catch(() => null);
+    });
+    const lookup = await cache.getAccessWithEpoch(params.kiloSessionId).catch(() => null);
+    const cached = lookup?.access ?? null;
     if (
       cached &&
       (params.expectedCloudAgentSessionScopeId === undefined ||
@@ -152,14 +152,19 @@ export async function resolveAccessibleKiloSession(
       cloudAgentSessionScopeId: session.cloudAgentSessionScopeId ?? null,
     };
 
-    try {
-      await getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }).putValidated({
-        sessionId: normalizedSession.kiloSessionId,
-        organizationId: normalizedSession.organizationId,
-        cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
-      });
-    } catch {
-      // A failed cache write does not invalidate the authoritative database result.
+    if (lookup !== null) {
+      try {
+        await cache.putValidated(
+          {
+            sessionId: normalizedSession.kiloSessionId,
+            organizationId: normalizedSession.organizationId,
+            cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
+          },
+          lookup.epoch
+        );
+      } catch {
+        // A failed cache write does not invalidate the authoritative database result.
+      }
     }
 
     return normalizedSession;

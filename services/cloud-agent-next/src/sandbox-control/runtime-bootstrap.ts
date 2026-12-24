@@ -240,11 +240,12 @@ async function extract(artifact) {
   const namespace = path.join(C.root, artifact.role, artifact.sha256);
   realDirectory(namespace);
   const staging = fs.mkdtempSync(path.join(namespace, '.staging-'));
+  fs.chmodSync(staging, 0o755);
   for (const file of scan.files) {
     deadline();
     const target = safePath(staging, file.path);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, file.bytes, { flag: 'wx', mode: file.mode & 0o777 });
+    fs.writeFileSync(target, file.bytes, { flag: 'wx', mode: file.mode & 0o755 });
   }
   const target = path.join(namespace, randomUUID());
   fs.renameSync(staging, target);
@@ -322,7 +323,11 @@ async function install() {
   const namespace = path.join(C.root, 'releases', releaseId);
   realDirectory(namespace);
   const staging = fs.mkdtempSync(path.join(namespace, '.staging-'));
-  fs.writeFileSync(path.join(staging, 'descriptor.json'), JSON.stringify(C.descriptor), { flag: 'wx' });
+  fs.chmodSync(staging, 0o755);
+  fs.writeFileSync(path.join(staging, 'descriptor.json'), JSON.stringify(C.descriptor), {
+    flag: 'wx',
+    mode: 0o644,
+  });
   fs.symlinkSync(cli, path.join(staging, 'cli'));
   fs.symlinkSync(control, path.join(staging, 'control'));
   const release = path.join(namespace, randomUUID());

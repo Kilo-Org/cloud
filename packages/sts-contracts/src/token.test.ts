@@ -390,6 +390,7 @@ describe('STS scope registry', () => {
           'github-egress-rest:web',
           'github-egress-rest:cloudflare-security-sync',
           'github-egress-rest:security-auto-analysis',
+          'github-egress-rest:factory',
         ],
       },
       'github-egress-git': {

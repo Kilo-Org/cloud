@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { materializePromptAttachments } from './session-bootstrap';
+import { ensureAttachmentRoot, materializePromptAttachments } from './session-bootstrap';
 import type {
   WrapperPromptRequest,
   WrapperSessionReadyRequest,
@@ -573,7 +573,7 @@ describe('materializePromptAttachments', () => {
     expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
   });
 
-  it('falls back to a buffered read when the streaming read fails mid-transfer', async () => {
+  it('fetches the attachment again when the streaming read fails mid-transfer', async () => {
     const localPath = path.join(tmpDir, 'fallback.png');
     const prompt: WrapperPromptRequest = {
       message: {
@@ -632,17 +632,17 @@ describe('materializePromptAttachments', () => {
     expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
   });
 
-  it('falls back to the bounded streaming read when a buffered retry has no content-length', async () => {
-    const localPath = path.join(tmpDir, 'no-content-length.png');
+  it('stops a retried download at the cap when its content-length understates the body', async () => {
+    const localPath = path.join(tmpDir, 'understated.png');
     const prompt: WrapperPromptRequest = {
       message: {
-        id: 'msg_no_content_length',
+        id: 'msg_understated',
         prompt: 'Look at this image',
         attachments: [
           {
-            filename: 'no-content-length.png',
+            filename: 'understated.png',
             mime: 'image/png',
-            signedUrl: 'https://r2.example.com/no-content-length.png',
+            signedUrl: 'https://r2.example.com/understated.png',
             localPath,
           },
         ],
@@ -656,7 +656,10 @@ describe('materializePromptAttachments', () => {
       },
     };
 
+    const bodyChunks = 40;
+    const chunk = new Uint8Array(1024 * 1024);
     let attempts = 0;
+    let produced = 0;
     const result = await materializePromptAttachments(prompt, {
       attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
@@ -664,9 +667,17 @@ describe('materializePromptAttachments', () => {
         if (attempts === 1) {
           throw new Error('socket hang up');
         }
-        const response = new Response('png-bytes', { status: 200 });
-        response.headers.delete('content-length');
-        return response;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (produced === bodyChunks) {
+              controller.close();
+              return;
+            }
+            produced += 1;
+            controller.enqueue(chunk);
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-length': '9' } });
       }),
     });
 
@@ -674,13 +685,13 @@ describe('materializePromptAttachments', () => {
     expect(result.message.parts).toEqual([
       { type: 'text', text: 'Look at this image' },
       {
-        type: 'file',
-        mime: 'image/png',
-        url: `file://${localPath}`,
-        filename: 'no-content-length.png',
+        type: 'text',
+        text: 'attachment understated.png could not be retrieved (Attachment too large: bytes exceeded the 20 MiB cap)',
       },
     ]);
-    expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
+    // The cap ends the read; the rest of the body never enters the wrapper.
+    expect(produced).toBeLessThan(bodyChunks);
+    expect(fs.existsSync(localPath)).toBe(false);
   });
 
   it('retries a 500 then succeeds, and reports a 400 without retrying', async () => {
@@ -1421,5 +1432,77 @@ describe('runtime credential proxy ready request validation', () => {
         },
       })
     ).toBe(false);
+  });
+
+  it('grants root:workloadGid 0750/0640 read access on attachment root, session dir, and materialized files', async () => {
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'attach-gid-'));
+    const attachmentRoot = path.join(tmpRoot, 'attachments');
+    const localPath = path.join(attachmentRoot, 'sess_1', 'note.txt');
+
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const chownCalls: Array<[number, number]> = [];
+    const chmodCalls: number[] = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((_fd, uid, gid) => {
+      chownCalls.push([uid, gid]);
+    });
+    const fchmodSpy = spyOn(fs, 'fchmodSync').mockImplementation((_fd, mode) => {
+      if (Number(mode) !== 0o700) chmodCalls.push(Number(mode));
+    });
+
+    try {
+      expect(ensureAttachmentRoot(attachmentRoot, 10002)).toBe(true);
+      expect(chownCalls).toEqual([[0, 10002]]);
+      expect(chmodCalls).toEqual([0o750]);
+
+      chownCalls.length = 0;
+      chmodCalls.length = 0;
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_1',
+          prompt: 'read this',
+          attachments: [
+            {
+              filename: 'note.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://example.test/note.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      const materialized = await materializePromptAttachments(prompt, {
+        attachmentRoot,
+        workloadGid: 10002,
+        fetch: (async () =>
+          new Response('hello attachment', {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          })) as unknown as typeof fetch,
+      });
+
+      expect(materialized.message.parts?.some(part => part.type === 'file')).toBe(true);
+      // attachmentRoot (0750), sess_1 dir (0750), and note.txt file (0640) all owned by root:10002
+      expect(chownCalls).toEqual([
+        [0, 10002],
+        [0, 10002],
+        [0, 10002],
+      ]);
+      // openTrustedFileAt creates note.txt 0600 first, then grantAttachmentGroupAccess sets 0640
+      expect(chmodCalls).toEqual([0o750, 0o750, 0o600, 0o640]);
+    } finally {
+      getuidSpy.mockRestore();
+      fchownSpy.mockRestore();
+      fchmodSpy.mockRestore();
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

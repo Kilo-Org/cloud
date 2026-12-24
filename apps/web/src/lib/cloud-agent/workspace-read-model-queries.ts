@@ -23,7 +23,16 @@ import {
   latestRunFailureKindSqlCase,
   type LatestRunFailureKind,
 } from '@kilocode/session-ingest-contracts';
-import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
+import {
+  isActiveWorkspaceSessionStatus,
+  isWorkspaceOpenRunStatus,
+  isWorkspaceTimestampFresh,
+  WORKSPACE_ACTIVE_STATUSES,
+  WORKSPACE_ATTENTION_STATUSES,
+  WORKSPACE_OPEN_RUN_STATUSES,
+  workspaceStaleStatusCutoffIso,
+  workspaceStatusInSql,
+} from './workspace-activity';
 import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
 import {
   readLatestSessionRuns,
@@ -333,9 +342,10 @@ export function workspaceDirectoryQuery(
       LEFT JOIN LATERAL (${latestRun}) run ON true
       WHERE s.kilo_user_id = w.kilo_user_id AND s.cloud_agent_worktree_id = w.worktree_id
         AND s.organization_id IS NOT DISTINCT FROM w.organization_id
-        AND s.parent_session_id IS NULL AND s.status IN ('question', 'permission', 'busy', 'retry')
-        AND (s.status IN ('question', 'permission')
-          OR coalesce(s.status_updated_at, s.updated_at) > ${new Date(Date.now() - WORKSPACE_STALE_STATUS_MS).toISOString()}::timestamptz)
+        AND s.parent_session_id IS NULL
+          AND s.status IN (${sql.raw(workspaceStatusInSql(WORKSPACE_ACTIVE_STATUSES))})
+        AND (s.status IN (${sql.raw(workspaceStatusInSql(WORKSPACE_ATTENTION_STATUSES))})
+          OR coalesce(s.status_updated_at, s.updated_at) > ${workspaceStaleStatusCutoffIso()}::timestamptz)
     ) active ON true
     LEFT JOIN LATERAL (${workspacePrQuery(workspacePrFields)}) pr ON true
     WHERE ${platformCondition(options.createdOnPlatform)}
@@ -439,8 +449,8 @@ export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktr
         AND ${scope.organizationId === null ? sql`s.organization_id IS NULL` : sql`s.organization_id = ${scope.organizationId}::uuid`}
         AND s.cloud_agent_worktree_id = ANY(${sql.param(worktreeIds)}::text[])
         AND s.parent_session_id IS NULL AND ${visibleChat}
-        AND open_run.status IN ('queued', 'accepted')
-        AND open_run.queued_at > ${new Date(Date.now() - WORKSPACE_STALE_STATUS_MS).toISOString()}::timestamptz
+        AND open_run.status IN (${sql.raw(workspaceStatusInSql(WORKSPACE_OPEN_RUN_STATUSES))})
+        AND open_run.queued_at > ${workspaceStaleStatusCutoffIso()}::timestamptz
         AND NOT EXISTS (
           SELECT 1 FROM cloud_agent_session_runs newer
           WHERE newer.cloud_agent_session_id = open_run.cloud_agent_session_id
@@ -619,12 +629,12 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function hasRecentOpenRun(run: SessionRunOutcome | undefined): boolean {
+function hasRecentOpenRun(run: SessionRunOutcome | undefined, now = Date.now()): boolean {
   return (
     run !== undefined &&
-    (run.latestRunStatus === 'queued' || run.latestRunStatus === 'accepted') &&
+    isWorkspaceOpenRunStatus(run.latestRunStatus) &&
     run.queuedAt !== null &&
-    Date.parse(run.queuedAt) > Date.now() - WORKSPACE_STALE_STATUS_MS
+    isWorkspaceTimestampFresh(run.queuedAt, now)
   );
 }
 
@@ -1157,18 +1167,14 @@ function filterManifestChats(
   return chats.filter(chat => chatMatchesPlatform(chat, platforms));
 }
 
-function isRecentStatus(chat: ManifestChat, now: number): boolean {
-  if (chat.sessionStatus === 'question' || chat.sessionStatus === 'permission') return true;
-  const observed = new Date(chat.sessionStatusUpdatedAt ?? chat.updatedAt).getTime();
-  return observed > now - WORKSPACE_STALE_STATUS_MS;
-}
-
 function manifestActiveChats(chats: readonly ManifestChat[], now: number): ManifestChat[] {
-  return chats.filter(
-    chat =>
-      chat.sessionStatus !== null &&
-      ['question', 'permission', 'busy', 'retry'].includes(chat.sessionStatus) &&
-      isRecentStatus(chat, now)
+  return chats.filter(chat =>
+    isActiveWorkspaceSessionStatus(
+      chat.sessionStatus,
+      chat.sessionStatusUpdatedAt,
+      chat.updatedAt,
+      now
+    )
   );
 }
 

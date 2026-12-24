@@ -17,4 +17,6 @@ export default {
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),
   models: cachedDirectByokModelList(id),
+  // Chat Completions only; Ergo models otherwise classify as OpenAI and use Responses.
+  getAiSdkProvider: () => ({ aiSdkProvider: undefined }),
 } satisfies DirectByokProvider;

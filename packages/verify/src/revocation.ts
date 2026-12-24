@@ -28,6 +28,7 @@ export {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  orgMembershipRevocationKey,
 } from '@kilocode/sts-contracts';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */

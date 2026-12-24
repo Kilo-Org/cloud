@@ -1372,6 +1372,24 @@ test('parseConfigVersion and isVersionBumpCommit follow the workflow contracts',
     ),
     false
   );
+  // Reject extra properties, expressions, comments, or non-version lines riding on the version line.
+  for (const badDiff of [
+    "-  version: '1.0.11',\n+  version: '1.0.12', extra: true,\n",
+    "-  version: '1.0.11',\n+  version: '1.0.12', // injected\n",
+    "-  version: '1.0.11',\n+  version: '1.0.12' + evil(),\n",
+    "-  version: '1.0.11',\n+  version: 'not-a-semver',\n",
+    "-  version: '1.0.11',\n+  version: '1.0.12',\n++evil()\n",
+    "@@ -1 +1,2 @@\n-  version: '1.0.11',\n+  version: '1.0.12',\n+++ evil()\n",
+    '',
+    "+  version: '1.0.12',\n",
+    "-  version: '1.0.11',\n",
+  ]) {
+    assert.equal(
+      isVersionBumpCommit(['apps/mobile/app.config.ts'], badDiff),
+      false,
+      `must reject tampered app.config.ts diff: ${JSON.stringify(badDiff)}`
+    );
+  }
 });
 
 test('body drops the squashed version-bump merge that carries the changelog', () => {
@@ -2134,6 +2152,57 @@ test('write --land refuses a branch whose version line is not the only config ch
       git(seed, ['show', 'FETCH_HEAD:apps/mobile/CHANGELOG.pending.md']),
       '## 1.0.13 (build 43)\n\n- new (#91)\n\n'
     );
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('write --land refuses a branch with extra changes appended on the version line', () => {
+  const root = tempDir('kilo-notes-verify-inline-');
+  try {
+    const remote = join(root, 'remote.git');
+    git(root, ['init', '-q', '--bare', remote]);
+    const seed = join(root, 'seed');
+    git(root, ['clone', '-q', remote, seed]);
+    git(seed, ['config', 'user.name', 'Kilo Test']);
+    git(seed, ['config', 'user.email', 'test@kilo.ai']);
+    git(seed, ['config', 'commit.gpgsign', 'false']);
+
+    writeFixture(seed, 'apps/mobile/CHANGELOG.md', '# Kilo App Changelog\n\nprose\n');
+    writeFixture(seed, 'apps/mobile/app.config.ts', "  version: '1.0.12',\n");
+    git(seed, ['add', '-A']);
+    git(seed, ['commit', '-q', '-m', 'chore: seed']);
+    git(seed, ['branch', '-M', 'main']);
+    git(seed, ['push', '-q', 'origin', 'main']);
+    git(seed, ['checkout', '-q', '-b', 'bump']);
+    writeFixture(seed, 'apps/mobile/app.config.ts', "  version: '1.0.13', extra: true,\n");
+    git(seed, ['add', '-A']);
+    git(seed, ['commit', '-q', '-m', 'chore(kilo-app): tampered version line']);
+    git(seed, ['push', '-q', 'origin', 'bump']);
+    const before = git(seed, ['ls-remote', 'origin', 'refs/heads/bump']);
+
+    writeFixture(seed, 'notes.md', '- new (#91)\n');
+    const result = runScript(
+      NOTES,
+      [
+        'write',
+        '--version',
+        '1.0.13',
+        '--ios-build',
+        '43',
+        '--body-file',
+        'notes.md',
+        '--land',
+        'origin:bump',
+      ],
+      { cwd: seed }
+    );
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /its apps\/mobile\/app\.config\.ts diff changes more than the version line/
+    );
+    assert.equal(git(seed, ['ls-remote', 'origin', 'refs/heads/bump']), before);
   } finally {
     cleanup(root);
   }

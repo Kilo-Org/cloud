@@ -24,6 +24,9 @@ let lastData: HomeWidgetData | null = null;
 let details: HomeWidgetDetails = emptyHomeWidgetDetails();
 let confirmedAt: number | null = null;
 let epoch = 0;
+// True once this process wrote or cleared the record itself, so a stale
+// persisted mirror cannot resurrect private details afterwards.
+let writtenInProcess = false;
 let writes: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
@@ -73,6 +76,7 @@ export function subscribeHomeWidgetData(listener: () => void): () => void {
 }
 
 export function clearHomeWidgetData(): void {
+  writtenInProcess = true;
   epoch += 1;
   lastData = null;
   details = emptyHomeWidgetDetails();
@@ -85,6 +89,7 @@ export function clearHomeWidgetData(): void {
 export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   const snapshot = data.snapshot;
   if (isTerminalGlanceableStatus(snapshot.status)) {
+    writtenInProcess = true;
     epoch += 1;
     details = emptyHomeWidgetDetails();
     lastData = { snapshot, details };
@@ -101,6 +106,7 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   ) {
     return false;
   }
+  writtenInProcess = true;
   epoch += 1;
   lastData = data;
   details = data.details;
@@ -168,7 +174,12 @@ function parseStoredHomeWidgetData(raw: string): HomeWidgetData | null {
 
 /** A scope fence and live-write epoch prevent restores from resurrecting private data. */
 export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
-  if (scopeKey === null || scopeKey.startsWith('terminal:') || lastData !== null) {
+  if (
+    writtenInProcess ||
+    scopeKey === null ||
+    scopeKey.startsWith('terminal:') ||
+    lastData !== null
+  ) {
     return;
   }
   const startedAtEpoch = epoch;
@@ -221,6 +232,7 @@ export async function _flushHomeWidgetMirrorForTests(): Promise<void> {
 
 export function _resetHomeWidgetDataForTests(): void {
   epoch += 1;
+  writtenInProcess = false;
   lastData = null;
   details = emptyHomeWidgetDetails();
   confirmedAt = null;

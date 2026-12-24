@@ -41,7 +41,7 @@ import {
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, policyMembershipSets, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, policyMembershipSets, type PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -265,7 +265,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       if (
         policy === null ||
         input.policyIdentityDigest === undefined ||
-        input.policyIdentityDigest !== (await policyIdentityDigest(policy))
+        input.policyIdentityDigest !== (await mintPolicyIdentityDigest(policy))
       ) {
         return { status: 'unavailable' };
       }

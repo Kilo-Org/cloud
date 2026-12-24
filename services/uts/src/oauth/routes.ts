@@ -479,7 +479,9 @@ export function oauthService(
       web: {
         config,
         keys: () => webClientKeys(env),
-        sessions: webSessionAccess(binding.connectionString, ctx, ports),
+        sessions: webSessionAccess(binding.connectionString, ctx, ports, {
+          personalDomainSsoMode,
+        }),
         sign: signer,
         scopes,
         publish,
@@ -513,7 +515,9 @@ export function oauthService(
               now: Date.now,
               get work() {
                 return {
-                  store: workSources(binding.connectionString, ctx, ports),
+                  store: workSources(binding.connectionString, ctx, ports, {
+                    personalDomainSsoMode,
+                  }),
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx, () =>
                     brokerProofFromEnv(env, 'uts', config.environment)
                   ),

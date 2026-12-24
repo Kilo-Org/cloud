@@ -1,5 +1,19 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  chownSync,
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
@@ -58,6 +72,14 @@ export type PreparedKiloServerSpawnEnv = {
 export type PrepareKiloServerSpawnEnvDeps = {
   /** Removes the prepared script directory; returns whether removal succeeded. */
   removeDirectory?: (directory: string) => boolean;
+  /**
+   * Unprivileged identity that will run `kilo serve`. Places startup scripts in
+   * a wrapper-owned parent directory (never the workload-owned `XDG_RUNTIME_DIR`)
+   * and grants read-only group access when running as root.
+   */
+  owner?: { uid: number; gid: number };
+  /** Overrides the wrapper-owned parent directory when `owner` is set (tests). */
+  wrapperRuntimeRoot?: string;
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
@@ -337,6 +359,27 @@ function serverRuntimeDirectory(env: Readonly<Record<string, string>>): string {
   return usableRuntimeRoot(temporary) ?? '/tmp';
 }
 
+function wrapperServerRuntimeDirectory(override: string | undefined): string {
+  const candidate =
+    usableRuntimeRoot(override) ??
+    (process.platform === 'linux' && process.getuid?.() === 0 && existsSync('/run')
+      ? '/run/kilo-wrapper-env'
+      : join(usableRuntimeRoot(tmpdir()) ?? '/tmp', 'kilo-wrapper-env'));
+  mkdirSync(candidate, { recursive: true, mode: 0o755 });
+  const fd = openSync(candidate, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd);
+    const currentUid = process.getuid?.();
+    if (currentUid !== undefined && stat.uid !== currentUid) {
+      throw new Error(`Refusing untrusted wrapper runtime directory ${candidate}`);
+    }
+    fchmodSync(fd, 0o755);
+  } finally {
+    closeSync(fd);
+  }
+  return candidate;
+}
+
 function removeScriptDirectory(directory: string): boolean {
   try {
     rmSync(directory, { recursive: true, force: true });
@@ -368,9 +411,17 @@ export function prepareKiloServerSpawnEnv(
   deps: PrepareKiloServerSpawnEnvDeps = {}
 ): PreparedKiloServerSpawnEnv {
   const removeDirectory = deps.removeDirectory ?? removeScriptDirectory;
-  const runtimeRoot = serverRuntimeDirectory(env);
-  const rootExisted = existsSync(runtimeRoot);
-  mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+  const isolatedForWorkload = deps.owner !== undefined;
+  const runtimeRoot = isolatedForWorkload
+    ? wrapperServerRuntimeDirectory(deps.wrapperRuntimeRoot)
+    : serverRuntimeDirectory(env);
+  // Keep the shared wrapper-owned parent directory across concurrent server lifecycles.
+  const rootExisted = isolatedForWorkload ? true : existsSync(runtimeRoot);
+  if (!isolatedForWorkload) mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+  const workloadOwner =
+    deps.owner !== undefined && deps.owner.uid !== 0 && process.getuid?.() === 0
+      ? deps.owner
+      : undefined;
   let directory: string;
   try {
     directory = mkdtempSync(join(runtimeRoot, 'kilo-server-env-'));
@@ -387,6 +438,14 @@ export function prepareKiloServerSpawnEnv(
     writeFileSync(bashEnvPath, scrubScript('BASH_ENV', originals), { mode: 0o600 });
     writeFileSync(envPath, scrubScript('ENV', originals), { mode: 0o600 });
     writeFileSync(preloadPath, preloadScript(preloadOption), { mode: 0o600 });
+    if (workloadOwner !== undefined) {
+      chownSync(directory, 0, workloadOwner.gid);
+      chmodSync(directory, 0o750);
+      for (const scriptPath of [bashEnvPath, envPath, preloadPath]) {
+        chownSync(scriptPath, 0, workloadOwner.gid);
+        chmodSync(scriptPath, 0o640);
+      }
+    }
   } catch (error) {
     try {
       if (removeDirectory(directory)) removeRuntimeRootIfCreated(runtimeRoot, rootExisted);

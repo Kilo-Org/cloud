@@ -287,11 +287,11 @@ function createHarness(
       state.readOnlyWrites.push(query.text);
     }
     if (
-      normalized.startsWith(
-        'select "account_id", "sso_connection_id", "sso_organization_id" from "uts"."browser_sessions"'
-      )
+      normalized.includes('"browser_sessions"."account_id"') &&
+      normalized.includes('"browser_sessions"."sso_connection_id"') &&
+      normalized.includes('"accounts"."primary_email"')
     ) {
-      return [[ACCOUNT_ID, null, null]];
+      return [[ACCOUNT_ID, null, null, null]];
     }
     if (normalized.includes('with state as')) {
       const writeSnapshot = normalized.includes('insert into uts.dpop_proofs');
@@ -597,7 +597,7 @@ describe('secret-CRUD approve mint signer fault resilience', () => {
 
 describe('secret-CRUD approve mint read-only preflight refusals', () => {
   it.each([
-    ['invalid code', (h: Harness) => ({ confirmationCode: 'wrong-code-fixture' })],
+    ['invalid code', (_h: Harness) => ({ confirmationCode: 'wrong-code-fixture' })],
     [
       'expired confirmation',
       (h: Harness) => {

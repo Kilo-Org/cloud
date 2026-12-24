@@ -35,7 +35,19 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
   private var terminalView: SshTerminalView!
   private var sourceId: String?
   private var source: TerminalByteSource?
+  private var boundSink: BoundTerminalSink?
   private var listenerToken: UUID?
+  private lazy var outputQueue: BoundedOutputQueue = BoundedOutputQueue(
+    scheduleDrain: { block in
+      DispatchQueue.main.async(execute: block)
+    },
+    deliverData: { [weak self] bytes in
+      self?.terminalView.feed(byteArray: ArraySlice(bytes))
+    },
+    deliverClosed: { [weak self] exitStatus, error in
+      self?.closeTransport(exitStatus: exitStatus, error: error)
+    }
+  )
   private var theme = TerminalTheme.default
   private var fontFamily: String?
   private var fontSize = defaultFontSize
@@ -63,6 +75,7 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
         self.listenerToken = nil
       }
       source?.setSink(nil)
+      boundSink = nil
       source = nil
       terminalView.acceptsFocus = false
       _ = terminalView.resignFirstResponder()
@@ -160,15 +173,19 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
   }
 
   public func onData(_ bytes: Data) {
-    DispatchQueue.main.async { [weak self] in
-      self?.terminalView.feed(byteArray: ArraySlice(bytes))
-    }
+    outputQueue.enqueue(bytes)
   }
 
   public func onClosed(exitStatus: Int?, error: String?) {
-    DispatchQueue.main.async { [weak self] in
-      self?.closeTransport(exitStatus: exitStatus, error: error)
-    }
+    outputQueue.enqueueClose(exitStatus: exitStatus, error: error)
+  }
+
+  fileprivate func enqueueBoundData(_ bytes: Data, generation: UInt64) {
+    outputQueue.enqueue(bytes, expectedGeneration: generation)
+  }
+
+  fileprivate func enqueueBoundClose(exitStatus: Int?, error: String?, generation: UInt64) {
+    outputQueue.enqueueClose(exitStatus: exitStatus, error: error, expectedGeneration: generation)
   }
 
   public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -262,10 +279,14 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
 
     var line = ""
     line.reserveCapacity(cols)
+    var utf16Offset = 0
     for index in 0..<cols {
+      if index == column {
+        utf16Offset = line.utf16.count
+      }
       line.append(terminal.getCharacter(col: index, row: row) ?? " ")
     }
-    return UrlDetector.find(line, column: column)
+    return UrlDetector.find(line, column: utf16Offset)
   }
 
   private func write(_ bytes: Data) {
@@ -371,8 +392,17 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
     }
 
     source?.setSink(nil)
+    boundSink = nil
     source = next
-    next?.setSink(self)
+    // Only reset queued output when binding a replacement source. When a
+    // finished shell unregisters (`next == nil`), its remaining tail output
+    // and queued `onClosed` must finish draining to the terminal view.
+    if let next {
+      let token = outputQueue.reset()
+      let sink = BoundTerminalSink(owner: self, generation: token)
+      boundSink = sink
+      next.setSink(sink)
+    }
 
     if next != nil, transportClosed {
       transportClosed = false
@@ -407,6 +437,24 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
       return
     }
     _ = terminalView.becomeFirstResponder()
+  }
+}
+
+private final class BoundTerminalSink: TerminalSink {
+  private weak var owner: ReactNativeSshTerminalView?
+  private let generation: UInt64
+
+  init(owner: ReactNativeSshTerminalView, generation: UInt64) {
+    self.owner = owner
+    self.generation = generation
+  }
+
+  func onData(_ bytes: Data) {
+    owner?.enqueueBoundData(bytes, generation: generation)
+  }
+
+  func onClosed(exitStatus: Int?, error: String?) {
+    owner?.enqueueBoundClose(exitStatus: exitStatus, error: error, generation: generation)
   }
 }
 

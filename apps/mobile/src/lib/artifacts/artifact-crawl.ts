@@ -419,7 +419,7 @@ async function pumpArtifactBody(
       if (received > MAX_ARTIFACT_BYTES) {
         throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
       }
-      // eslint-disable-next-line no-await-in-loop -- each chunk is written before the next is read, so the body never sits in memory whole
+      // eslint-disable-next-line no-await-in-loop -- a chunk is written only after it fits the cap, so an oversized body never reaches disk
       await raceAgainstAbort(writer.write(value), signal, 'Artifact download timed out');
     }
     await raceAgainstAbort(writer.close(), signal, 'Artifact download timed out');
@@ -495,6 +495,13 @@ async function downloadAllowedArtifact(url: string, target: File): Promise<File>
     }
     const body = response.body ?? new Blob([]).stream();
     unattachedBody = body;
+    const declaredHeader = response.headers.get('content-length');
+    if (declaredHeader !== null && /^\d+$/.test(declaredHeader)) {
+      const declared = Number(declaredHeader);
+      if (Number.isSafeInteger(declared) && declared > MAX_ARTIFACT_BYTES) {
+        throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
+      }
+    }
     // `writableStream()` opens a write-only handle: iOS throws when the file does
     // not exist, and neither platform truncates there. Creating it first makes
     // the staging path a fresh empty file, so a leftover of the same name cannot
@@ -514,6 +521,7 @@ async function downloadAllowedArtifact(url: string, target: File): Promise<File>
     if (unattachedBody !== null) {
       releaseQuietly(unattachedBody.cancel());
     }
+    controller.abort();
     deleteQuietly(target);
     throw error;
   } finally {

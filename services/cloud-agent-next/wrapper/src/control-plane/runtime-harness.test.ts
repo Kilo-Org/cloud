@@ -322,4 +322,50 @@ describe('runtime harness selection', () => {
     for await (const frame of readKilo2Sse(body, new AbortController().signal)) frames.push(frame);
     expect(frames).toEqual([': heartbeat', 'data: {"type":"server.connected"}']);
   });
+
+  it('refuses a symlinked profile.json instead of exfiltrating external JSON into cloud-agent-v2.json', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo2-symlink-profile-'));
+    try {
+      const home = path.join(root, 'home');
+      const configDir = path.join(home, '.config', 'kilo');
+      const externalSecret = path.join(root, 'secret.json');
+      await fs.mkdir(configDir, { recursive: true });
+      await fs.writeFile(externalSecret, JSON.stringify({ secretToken: 'root-only-secret' }));
+      const symlinkProfile = path.join(configDir, 'profile.json');
+      await fs.symlink(externalSecret, symlinkProfile);
+
+      const result = await prepareKilo2RuntimeEnvironment({
+        HOME: home,
+        KILO_CONFIG: symlinkProfile,
+      });
+
+      const written = JSON.parse(await fs.readFile(result.KILO2_CONFIG, 'utf8'));
+      expect(written).toEqual({ websearch: { provider: 'exa' } });
+      expect(written.secretToken).toBeUndefined();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses writing cloud-agent-v2.json through a symlinked config directory', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo2-symlink-dir-'));
+    try {
+      const home = path.join(root, 'home');
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(path.join(home, '.config'), { recursive: true });
+      await fs.mkdir(outside, { recursive: true });
+      await fs.symlink(outside, path.join(home, '.config', 'kilo'), 'dir');
+
+      let threw = false;
+      try {
+        await prepareKilo2RuntimeEnvironment({ HOME: home });
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

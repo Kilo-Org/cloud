@@ -1,5 +1,8 @@
 import { createServer, type Socket } from 'node:net';
-import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import {
+  buildEgressAuditRequest,
+  type EgressCredentialAudit,
+} from '@kilocode/worker-utils/egress-audit';
 import {
   isNetworkSecretAlias,
   networkSecretAliases,
@@ -29,6 +32,7 @@ import {
   type EgressPolicy,
 } from './egress-lease.js';
 import { acceptAuthorizedTls, acceptScmTls } from './scm-intercept.js';
+import { isIncomingMessageBody, markIncomingMessageBody } from './http-message.js';
 import { readTlsClientHello } from './tls-client-hello.js';
 import { openTransparentTunnel, type TunnelConnect } from './tunnel.js';
 import { openWebSocketAtAddress } from './websocket-at-address.js';
@@ -221,20 +225,69 @@ function acceptRestrictedTls(
   tls: HostTlsMaterial
 ) {
   const { lease, signal, diagnostics } = connection;
+  async function auditRequest(
+    policy: EgressPolicy,
+    method: string,
+    url: URL,
+    decision: 'allowed' | 'denied',
+    credentials: readonly EgressCredentialAudit[]
+  ) {
+    if (policy.audit) {
+      try {
+        await lease.audit(
+          buildEgressAuditRequest({
+            requestId: crypto.randomUUID(),
+            allocationRef: policy.allocationRef,
+            timestamp: new Date().toISOString(),
+            method,
+            url,
+            decision,
+            credentials,
+          }),
+          signal
+        );
+      } catch (error) {
+        recordLeaseFailure(error, signal, diagnostics, connection.hostname, 'https');
+        throw error;
+      }
+    }
+    try {
+      lease.policy();
+    } catch (error) {
+      recordLeaseFailure(error, signal, diagnostics, connection.hostname, 'https');
+      throw error;
+    }
+  }
   acceptAuthorizedTls(
     { ...connection, tls },
     {
       strictTls: false,
       authorized: policy => terminated(policy, connection.hostname),
-      forward: async request => {
+      forward: async (request, policy) => {
         const routing = await substituteNetworkSecrets(request, {
           // The Worker owns which aliases exist; the proxy only rejects malformed ones early.
           classify: alias => (isNetworkSecretAlias(alias) ? 'runtime' : null),
           resolve: alias => lease.resolveSecret(alias, request, signal),
         });
+        const credentials = routing.type === 'unmanaged' ? [] : routing.audit;
+        try {
+          await auditRequest(
+            policy,
+            request.method,
+            new URL(request.url),
+            routing.type === 'denied' ? 'denied' : 'allowed',
+            credentials
+          );
+        } catch (error) {
+          if (routing.type === 'denied') await request.body?.cancel();
+          throw error;
+        }
         if (routing.type === 'denied') {
           await request.body?.cancel();
           return routing.response;
+        }
+        if (routing.type === 'rewritten' && isIncomingMessageBody(request.body)) {
+          markIncomingMessageBody(routing.request.body);
         }
         return fetchAtAddress(
           routing.type === 'rewritten' ? routing.request : request,
@@ -242,9 +295,23 @@ function acceptRestrictedTls(
           send
         );
       },
-      upgrade: (request, target, socket, head) => {
+      upgrade: async (request, target, policy, socket, head) => {
         // A WebSocket handshake cannot carry a secret: its frames are not inspected after it.
-        if (networkSecretAliases(request.rawHeaders.join(' ') + ' ' + target.href).length > 0) {
+        const carriesSecret =
+          networkSecretAliases(request.rawHeaders.join(' ') + ' ' + target.href).length > 0;
+        try {
+          await auditRequest(
+            policy,
+            request.method ?? 'GET',
+            target,
+            carriesSecret ? 'denied' : 'allowed',
+            carriesSecret ? [{ credentialDecision: 'denied_location' }] : []
+          );
+        } catch {
+          socket.destroy();
+          return;
+        }
+        if (carriesSecret || signal.aborted || socket.destroyed) {
           socket.destroy();
           return;
         }

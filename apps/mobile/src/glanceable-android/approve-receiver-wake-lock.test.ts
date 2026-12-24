@@ -38,4 +38,11 @@ describe('ActiveAgentsApproveReceiver', () => {
     expect(catchIndex).toBeGreaterThan(tryIndex);
     expect(handler.slice(catchIndex)).toMatch(/\breturn\b/);
   });
+
+  it('refuses headless approval while the device is locked', () => {
+    const lockCheck = RECEIVER_SOURCE.indexOf('ApprovalGate.isDeviceLocked(context)');
+    const start = RECEIVER_SOURCE.indexOf('startService(');
+    expect(lockCheck).toBeGreaterThan(-1);
+    expect(lockCheck).toBeLessThan(start);
+  });
 });

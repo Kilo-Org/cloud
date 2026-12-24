@@ -52,7 +52,7 @@ import { policyIndex } from '../policy';
 import {
   groupedBundlePolicyHashPrefix,
   hasBundlePolicyPrefix,
-  policyIdentityDigest,
+  mintPolicyIdentityDigest,
   taggedGroupBundlePolicyHash,
   type PolicyIndex,
 } from '../policy/load';
@@ -522,7 +522,10 @@ export class BundleDO extends DurableObject<Env> {
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
     }
-    if (identityDigest !== undefined && identityDigest !== (await policyIdentityDigest(policy))) {
+    if (
+      identityDigest !== undefined &&
+      identityDigest !== (await mintPolicyIdentityDigest(policy))
+    ) {
       return {
         status: 'unavailable',
         reason: 'internal',

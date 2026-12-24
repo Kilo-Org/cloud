@@ -1442,4 +1442,57 @@ describe('runtime profile trusted staging', () => {
       await fs.rm(home, { recursive: true, force: true });
     }
   });
+
+  it('assigns trustedOwner to rematerialized skills, instructions, manifest, and profile config without following symlinks', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-owner-'));
+    const uid = typeof process.geteuid === 'function' ? process.geteuid() : 0;
+    const gid = typeof process.getegid === 'function' ? process.getegid() : 0;
+    const trustedOwner = { uid, gid };
+    const libc = requireLibc();
+    const fchownSpy = spyOn(fsSync, 'fchownSync');
+    const fchownatSpy = spyOn(libc, 'fchownat');
+    try {
+      await materializeRuntimeProfile(
+        home,
+        {
+          runtimeSkills: [
+            {
+              name: 'my-skill',
+              rawMarkdown: '# Skill\nBody\n',
+            },
+          ],
+          runtimeInstructions: [{ name: 'team-rules', content: '# Team rules\n' }],
+          kiloCommands: [{ name: 'review', template: 'Review' }],
+        },
+        { trustedUid: uid, trustedOwner }
+      );
+
+      expect(fchownSpy.mock.calls.length).toBeGreaterThan(0);
+      for (const [, calledUid, calledGid] of fchownSpy.mock.calls) {
+        expect(calledUid).toBe(uid);
+        expect(calledGid).toBe(gid);
+      }
+      const chownedNames = fchownatSpy.mock.calls.map(([, name]) => cName(name));
+      expect(chownedNames).toContain('SKILL.md');
+      expect(chownedNames).toContain('profile.json');
+      expect(await fs.readFile(path.join(home, '.kilocode/skills/my-skill/SKILL.md'), 'utf8')).toBe(
+        '# Skill\nBody\n'
+      );
+      expect(await fs.readFile(path.join(home, '.kilocode/rules/team-rules.md'), 'utf8')).toBe(
+        '# Team rules\n'
+      );
+      expect(
+        JSON.parse(
+          await fs.readFile(path.join(home, '.kilocode/profile-instructions.json'), 'utf8')
+        )
+      ).toEqual(['team-rules.md']);
+      expect(JSON.parse(await fs.readFile(profileConfigPath(home), 'utf8'))).toMatchObject({
+        command: { review: { template: 'Review' } },
+      });
+    } finally {
+      fchownSpy.mockRestore();
+      fchownatSpy.mockRestore();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
 });

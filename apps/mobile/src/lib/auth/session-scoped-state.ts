@@ -1,5 +1,8 @@
+import * as Notifications from 'expo-notifications';
+
 import { clearFilePartCache } from '@/components/agents/file-part-cache';
 import { clearMarkdownImageConfirmMemory } from '@/components/agents/markdown-image-confirm';
+import { resetSelectedBranchOverrides } from '@/components/agents/new-session-repository-state';
 import { clearSessionAutoApprove } from '@/components/agents/session-auto-approve';
 import { clearUserSessionTitles } from '@/components/agents/session-detail-rename-state';
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
@@ -11,33 +14,61 @@ import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
 import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
-import { clearChatBackends } from '@/lib/chat/backend-store';
+import { clearChatBackends, waitForChatBackendsClear } from '@/lib/chat/backend-store';
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
-import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
-import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
-import { clearScopeNames } from '@/lib/code-reviewer-scope-name';
+import { clearRemoteMcpServers, waitForRemoteMcpServersClear } from '@/lib/chat/remote-mcp-store';
+import {
+  clearSettingsToolsEnabled,
+  waitForSettingsToolsClear,
+} from '@/lib/chat/settings-tools-switch';
+import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
-import { clearTrustedImageHosts } from '@/lib/hooks/use-trusted-image-hosts';
-import { clearTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
-import { clearLastOpenedSession } from '@/lib/last-opened-session';
-import { clearLastRoute } from '@/lib/last-route';
+import {
+  clearTrustedImageHosts,
+  waitForTrustedImageHostsClear,
+} from '@/lib/hooks/use-trusted-image-hosts';
+import { clearTrustedHosts, waitForTrustedHostsClear } from '@/lib/hooks/use-trusted-hosts';
+import { clearLastOpenedSession, waitForLastOpenedSessionClear } from '@/lib/last-opened-session';
+import { clearLastRoute, waitForLastRouteClear } from '@/lib/last-route';
 import { noteLauncherSurfacesCleared } from '@/lib/launcher-surfaces-publish';
 import { clearLauncherSurfaces } from '@/lib/native-launcher-surfaces';
 import { clearSystemSearchIndex } from '@/lib/native-system-search';
+import { clearNeedsInputPresentationState } from '@/lib/needs-input-presentation';
+import { clearAllNeedsInputReplyDrafts } from '@/lib/needs-input-reply-draft';
 import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
+import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
 import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
+import { clearAllRouteSlots } from '@/lib/route-registry';
 import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
+import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
+
+/**
+ * Dismiss every delivered OS notification. The call starts at once and never
+ * rejects: a failure is reported through telemetry and retried on the next
+ * signed-out launch.
+ */
+async function dismissDeliveredNotificationsBestEffort(): Promise<void> {
+  try {
+    await Notifications.dismissAllNotificationsAsync();
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
+    });
+  }
+}
 
 /**
  * Clear the OS search index. The call starts at once and never rejects: a
@@ -61,12 +92,13 @@ async function clearSearchIndexBestEffort(): Promise<void> {
  *
  * The members here are the ones the account boundary clears that a signed-out
  * launch can still observe: the OS search index, the App Intents catalog, the
- * on-disk artifact mirror, the device-global PR recents and viewed files, and
- * the OS launcher surfaces. The boundary's clear of any of them can be lost to a process killed
- * during sign-out's awaited teardown, or to an OS call the platform refused, so
- * a launch that positively restored no session repeats them. The rest of the
- * boundary's in-process members start empty in a fresh process, and the durable
- * preferences it clears are not re-run here.
+ * on-disk artifact mirror, the device-global PR recents and viewed files, the OS
+ * launcher surfaces, delivered OS notifications, and the durable SecureStore
+ * preferences and records. The boundary's clear of any of them can be lost to a
+ * process killed during sign-out's awaited teardown, or to an OS or keychain call
+ * the platform refused, so a launch that positively restored no session repeats
+ * them. The rest of the boundary's in-process members start empty in a fresh
+ * process.
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   void runClears([
@@ -78,8 +110,20 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     async () => {
       await trackDeviceClear(clearSessionCatalogBestEffort());
     },
+    dismissDeliveredNotificationsBestEffort,
     clearArtifactMirror,
     notifyArtifactsChanged,
+    // Durable preferences and records are idempotent clears: a delete interrupted
+    // by process death or a locked keychain converges on the next signed-out
+    // launch instead of surviving for the whole signed-out window.
+    clearTrustedHosts,
+    clearTrustedImageHosts,
+    clearRemoteMcpServers,
+    clearChatBackends,
+    clearSettingsToolsEnabled,
+    clearLastOpenedSession,
+    clearLastRoute,
+    clearScopeNames,
     // The launcher shortcuts, quick-settings tile and Quick Actions are
     // device-wide and their labels come from the signed-in account's sessions, so
     // a launch with no stored session must not keep offering the previous
@@ -124,27 +168,29 @@ async function clearRecentPrsBestEffort(): Promise<void> {
 
 /**
  * Clear the session-scoped local state that must not leak across an account
- * boundary: trusted hosts, trusted image hosts, confirmed markdown images, media
+ * boundary: delivered OS notifications and in-memory needs-input presentation
+ * tracking, trusted hosts, trusted image hosts, confirmed markdown images, media
  * caches, typed profile form drafts, per-session auto-approve and goal-disclosure
  * flags, the remote MCP
  * connection and the stored servers behind it, the app-settings-tools group
  * switch, the debounced repository-selection send state, the browsable
- * artifact mirror, app-owned temp copies, the stored PR recents and viewed
- * files, the typed PR link, the merge-result banners, the retained PR
- * discussion conversation, the open session preview, the staged share
- * deliveries, the phone's own
- * search index, the OS launcher shortcuts and tile, the per-organization code
- * reviewer analytics platform and period selection, the durable
- * last-opened-session and last-route records, and the remembered Code Reviewer
- * scope names, and live SSH sessions, port forwards, SFTP transfers, key
- * unlock state, and SSH session ownership. Every member is
+ * artifact mirror, app-owned temp copies, the stored PR recents and viewed files,
+ * the retained PR discussion conversation, highlighted private PR diff text, the
+ * typed PR link, the merge-result banners, inline needs-input reply drafts, the
+ * open session preview, new-session repo/branch metadata and route picker slots,
+ * the staged share deliveries, the phone's own search index, the OS launcher
+ * shortcuts and tile, the per-organization code reviewer analytics platform and
+ * period selection, the durable last-opened-session and last-route records, the
+ * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
+ * SFTP transfers, key unlock state, and SSH session ownership. Every member is
  * best-effort; one member's throw falls through to the members after it, and to
  * the caller's own sign-in/sign-out state reset. Every in-memory member is
  * cleared before the call returns, and the promise resolves once the device-wide
- * deletes (search index, session catalog, PR recents, viewed files) settle, so a
- * boundary awaits it before it publishes the next account. A rejection is
- * reported through telemetry, and the signed-out-launch re-clear retries the
- * device-wide members.
+ * clears and the durable deletes settle, so a boundary awaits it before the next
+ * grant is stored: a process killed around the switch cannot restore the next
+ * session over the previous account's state. A rejection is reported through
+ * telemetry, and the signed-out-launch re-clear retries the device-wide and
+ * durable members.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear
  * that only the sign-out path ran would let a direct switch hand the next
@@ -152,11 +198,17 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  */
 export async function clearSessionScopedState(): Promise<void> {
   await runClears([
+    // The OS notification shade is device-wide, so delivered notifications from
+    // the previous account must be dismissed rather than left actionable.
+    dismissDeliveredNotificationsBestEffort,
+    // In-memory presentation tracking would otherwise suppress the next account's
+    // raises or retire a notification that belongs to the previous account.
+    clearNeedsInputPresentationState,
     // The link allowlist and the separate image-host trust are both SecureStore
     // preferences. An account boundary must drop both, or a host trusted by the
     // previous account keeps auto-loading its images for the next one.
-    clearTrustedHosts,
-    clearTrustedImageHosts,
+    durableClear(clearTrustedHosts, waitForTrustedHostsClear),
+    durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
     clearMarkdownImageConfirmMemory,
     clearToolCardImageCache,
     clearFilePartCache,
@@ -175,12 +227,18 @@ export async function clearSessionScopedState(): Promise<void> {
     // by nothing at all, so the next account would read the previous one's.
     clearAllMergePartialSuccess,
     clearPrLinkDraft,
+    // Highlighted private diff lines, typed replies, and the repository, branch
+    // and picker values a route holds are account-scoped memory.
+    clearHighlightCache,
+    clearAllNeedsInputReplyDrafts,
+    resetSelectedBranchOverrides,
+    clearAllRouteSlots,
     clearSessionAutoApprove,
     clearSessionPreviewStore,
     forgetRemoteMcp,
-    clearRemoteMcpServers,
-    clearChatBackends,
-    clearSettingsToolsEnabled,
+    durableClear(clearRemoteMcpServers, waitForRemoteMcpServersClear),
+    durableClear(clearChatBackends, waitForChatBackendsClear),
+    durableClear(clearSettingsToolsEnabled, waitForSettingsToolsClear),
     // The debounced repository selection keeps a pending toggle, its timer, and
     // the server baseline it diffs against, so the account boundary drops them
     // with the other account-scoped members.
@@ -247,17 +305,17 @@ export async function clearSessionScopedState(): Promise<void> {
     // launcher surfaces and the relaunch restore derive from. The account
     // boundary deletes both with the other account-bound records, so both belong
     // to the account that is signed in.
-    clearLastOpenedSession,
-    clearLastRoute,
+    durableClear(clearLastOpenedSession, waitForLastOpenedSessionClear),
+    durableClear(clearLastRoute, waitForLastRouteClear),
     // The remembered scope names title a header by organization id, and an
     // organization the next account does not belong to must never keep painting
     // the previous account's name, so they go with the other account-bound
     // records.
-    clearScopeNames,
+    durableClear(clearScopeNames, waitForScopeNamesClear),
     // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
     // biometric key unlock state, and native sockets belong to one authenticated
     // account and must never survive sign-out or be adopted by the next user.
-    clearSshSessionsBestEffort,
+    durableClear(clearSshSessionsBestEffort, waitForSshClear),
   ]);
 }
 
@@ -275,4 +333,15 @@ async function runClears(clears: readonly (() => void | Promise<void>)[]): Promi
       }
     })
   );
+}
+
+/** A clear that schedules its own durable delete, settling when that delete has. */
+function durableClear(clear: () => void, whenCleared: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    try {
+      clear();
+    } finally {
+      await whenCleared();
+    }
+  };
 }

@@ -1224,7 +1224,7 @@ describe('device code exchange store', () => {
     });
   });
 
-  it('revokes an approved grant when the code is consumed under the same key before the locked read', async () => {
+  it('revokes an approved grant when the code is consumed under the same key before the locked read with a fresh DPoP proof', async () => {
     const { db, queries } = database(query => {
       if (isDevicePoll(query))
         return pollRows({
@@ -1240,6 +1240,7 @@ describe('device code exchange store', () => {
           jkt: Buffer.from(JKT),
           grantId: 'grant-1',
         });
+      if (isProofInsert(query)) return [['proof-1']];
       if (isRefreshGrantSelect(query)) return [[null]];
       if (isGrantUpdate(query)) return [];
       return undefined;
@@ -1248,11 +1249,11 @@ describe('device code exchange store', () => {
       outcome: 'invalid_grant',
       feedEntries: [],
     });
-    expect(queries.some(isProofInsert)).toBe(false);
+    expect(queries.some(isProofInsert)).toBe(true);
     expect(queries.some(isGrantUpdate)).toBe(true);
   });
 
-  it('falls back to the locked path when an early poll proof conflicts with a consumed code', async () => {
+  it('returns dpop_replay without revoking when an early poll proof conflicts with a consumed code', async () => {
     const { db, queries } = database(query => {
       if (isDevicePoll(query)) return pollRows({ early: true, proofSpent: true });
       if (isDeviceSelect(query))
@@ -1273,7 +1274,7 @@ describe('device code exchange store', () => {
       return undefined;
     });
     await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).resolves.toEqual({
-      outcome: 'invalid_grant',
+      outcome: 'dpop_replay',
       feedEntries: [],
     });
     expect(queries.filter(isDevicePoll)).toHaveLength(1);

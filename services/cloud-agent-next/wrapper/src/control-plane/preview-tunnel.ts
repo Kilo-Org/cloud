@@ -93,7 +93,8 @@ class TunnelConnection {
   private readonly port: TunnelStreamPort = {
     send: frame => this.send(frame),
     bufferedBytes: () => this.socket.bufferedAmount,
-    reserveDownstream: bytes => reserveDownstream(this.streams.values(), bytes),
+    reserveDownstream: (bytes, requester) =>
+      reserveDownstream(this.streams.values(), bytes, requester),
     finish: id => this.forget(id),
   };
 

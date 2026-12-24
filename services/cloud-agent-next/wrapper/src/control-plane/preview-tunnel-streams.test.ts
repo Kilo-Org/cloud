@@ -55,7 +55,8 @@ async function openStream(streams = new Map<number, WebSocketWrapperStream>(), i
         return true;
       },
       bufferedBytes: () => tunnel.bufferedBytes,
-      reserveDownstream: bytes => reserveDownstream(streams.values(), bytes),
+      reserveDownstream: (bytes, requester) =>
+        reserveDownstream(streams.values(), bytes, requester),
       finish: ended => {
         streams.delete(ended);
         finished.push(ended);
@@ -181,6 +182,20 @@ describe('preview WebSocket stream', () => {
     expect(slowest.socket.closeCode).toBe(1013);
     expect(slowest.socket.terminated).toBe(true);
     expect(others.flatMap(other => other.finished)).toEqual([]);
+  });
+
+  it('does not close healthy peers when closing the requesting stream already frees enough budget', async () => {
+    const streams = new Map<number, WebSocketWrapperStream>();
+    const halfLimit = Math.floor(PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES / 2);
+    const peer = await openStream(streams, STREAM + 1);
+    const requester = await openStream(streams, STREAM + 2);
+    peer.socket.bufferedAmount = halfLimit;
+    requester.socket.bufferedAmount = halfLimit;
+
+    // Requester is at the cap; closing it drops both its buffer and the pending message bytes.
+    requester.stream.onFrame({ type: 'ws_text', stream: STREAM + 2, text: '12345678' });
+    expect(requester.finished).toEqual([STREAM + 2]);
+    expect(peer.finished).toEqual([]);
   });
 
   it('closes the stream when the tunnel does not drain', async () => {

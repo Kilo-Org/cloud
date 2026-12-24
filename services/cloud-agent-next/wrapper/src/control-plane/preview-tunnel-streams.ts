@@ -54,7 +54,7 @@ export type TunnelStreamPort = {
   /** Bytes accepted by `send` that the tunnel socket has not written out yet. */
   bufferedBytes(): number;
   /** Makes room for `bytes` more to a dev server socket; it can close slow streams. */
-  reserveDownstream(bytes: number): void;
+  reserveDownstream(bytes: number, requester?: WebSocketWrapperStream): void;
   /** The stream is over; the tunnel forgets its id. */
   finish(id: number): void;
 };
@@ -211,7 +211,11 @@ export class HttpWrapperStream implements WrapperTunnelStream {
  * Closes the slowest dev server streams until `bytes` more fit the bound of the
  * tunnel, so stuck dev servers never cost a stream that keeps up.
  */
-export function reserveDownstream(streams: Iterable<WrapperTunnelStream>, bytes: number): void {
+export function reserveDownstream(
+  streams: Iterable<WrapperTunnelStream>,
+  bytes: number,
+  requester?: WebSocketWrapperStream
+): void {
   const slow: WebSocketWrapperStream[] = [];
   let total = bytes;
   for (const stream of streams) {
@@ -226,6 +230,9 @@ export function reserveDownstream(streams: Iterable<WrapperTunnelStream>, bytes:
   for (const stream of slow) {
     if (total <= PREVIEW_TUNNEL_MAX_DOWNSTREAM_BUFFERED_BYTES) return;
     total -= stream.downstreamBufferedBytes;
+    if (stream === requester) {
+      total -= bytes;
+    }
     stream.closeSlowServer();
   }
 }
@@ -330,7 +337,7 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
       this.closeSlowServer();
       return;
     }
-    this.port.reserveDownstream(bytes);
+    this.port.reserveDownstream(bytes, this);
     if (this.done) return;
     try {
       socket.send(data);

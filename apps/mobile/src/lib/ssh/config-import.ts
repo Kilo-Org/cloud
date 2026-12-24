@@ -3,7 +3,7 @@ import { type SSH_AUTH_METHODS } from '@/lib/persist/schema';
 import { type SshDatabase } from './database';
 import { createForward } from './forwards';
 import { createHost, getHost, type SshHost, updateHost } from './hosts';
-import { MAX_IMPORT_ROWS } from './import-limits';
+import { jumpChainsEnd, MAX_IMPORT_ROWS } from './import-limits';
 import {
   forwardsOf,
   isRepeatableDirective,
@@ -200,6 +200,30 @@ function withResolvedJumps(drafts: readonly SshConfigHostDraft[]): SshConfigHost
 }
 
 /**
+ * Whether every draft's route ends inside the depth a stored host may have. A
+ * route can leave the config for a host already stored, so that host's own jumps
+ * count too.
+ */
+function draftRoutesEnd(
+  drafts: readonly SshConfigHostDraft[],
+  existing: readonly SshHost[]
+): boolean {
+  const drafted = new Set(drafts.map(draft => draft.alias.toLowerCase()));
+  const jumps = new Map(existing.map(host => [host.id, host.jumpHostId]));
+  const starts: string[] = [];
+  for (const draft of drafts) {
+    const target = draft.jumpTarget?.toLowerCase();
+    const start = `draft:${draft.alias.toLowerCase()}`;
+    starts.push(start);
+    jumps.set(
+      start,
+      target !== undefined && drafted.has(target) ? `draft:${target}` : draft.jumpHostId
+    );
+  }
+  return jumpChainsEnd(jumps, starts);
+}
+
+/**
  * The hosts a config file describes, in file order, with everything the
  * preview needs to explain what it will and will not import.
  *
@@ -267,12 +291,17 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
     throw new SshConfigTooLargeError();
   }
 
+  const hosts = withResolvedJumps(drafts);
+  if (!draftRoutesEnd(hosts, existing)) {
+    throw new SshConfigTooLargeError();
+  }
+
   let startSortOrder = 0;
   for (const host of existing) {
     startSortOrder = Math.max(startSortOrder, host.sortOrder + 1);
   }
 
-  return { hosts: withResolvedJumps(drafts), skipped, startSortOrder };
+  return { hosts, skipped, startSortOrder };
 }
 
 export type SshConfigImportResult = Readonly<{ hosts: SshHost[]; forwardCount: number }>;

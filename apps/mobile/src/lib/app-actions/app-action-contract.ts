@@ -18,10 +18,10 @@ import { z } from 'zod';
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { hasVisibleComposerText } from '@/lib/composer-text';
+import { namesStoredSession } from '@/lib/deep-link-destination';
 import { parseProviderPrUrl } from '@/lib/pr-review/provider-pr-url';
 import { providerPrRoutePath } from '@/lib/pr-review/provider-pr-ref';
 import { type SessionAttentionHydration, shouldShowNeedsInput } from '@/lib/session-attention';
-import { isAddressableStoredSessionId } from '@/lib/session-id-shape';
 
 /** The four actions, in the order the OS surfaces list them. */
 export const APP_ACTION_IDS = [
@@ -447,8 +447,8 @@ function requestFromPayload(payload: AppActionPayload): AppActionRequest | null 
     fields.pullRequest = payload.pullRequest;
   }
   const request = buildRequest(id, field => fields[field]);
-  if (request?.action === 'OpenSession' && !isAddressableStoredSessionId(request.sessionId)) {
-    // The id becomes a route segment, so only a value a session can have opens.
+  if (request?.action === 'OpenSession' && !namesStoredSession(request.sessionId)) {
+    // The id becomes a route segment, so only a value that names a session opens.
     // An action URL is refused by its handler instead, which still consumes it.
     return null;
   }

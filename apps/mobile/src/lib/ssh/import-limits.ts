@@ -8,11 +8,15 @@ export const MAX_JUMP_DEPTH = 32;
  * Whether every host reaches one that jumps nowhere, inside
  * {@link MAX_JUMP_DEPTH}. `jumps` holds each host's jump host, or null for a
  * direct one; a jump to a host the map does not hold is a broken chain. Each host
- * is walked once, because the depth of a finished chain is kept.
+ * is walked once, because the depth of a finished chain is kept. `starts` limits
+ * the check to the chains of those hosts, so an import answers for its own.
  */
-export function jumpChainsEnd(jumps: ReadonlyMap<string, string | null>): boolean {
+export function jumpChainsEnd(
+  jumps: ReadonlyMap<string, string | null>,
+  starts: Iterable<string> = jumps.keys()
+): boolean {
   const depths = new Map<string, number>();
-  for (const start of jumps.keys()) {
+  for (const start of starts) {
     const path = new Set<string>();
     let current: string | null = start;
     while (current !== null && !depths.has(current)) {

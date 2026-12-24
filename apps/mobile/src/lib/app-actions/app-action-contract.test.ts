@@ -132,7 +132,14 @@ describe('parseAppActionPayload', () => {
   it('rejects an unknown action, blank other required fields and non-objects', () => {
     expect(parseAppActionPayload({ action: 'Nope' })).toBeNull();
     expect(parseAppActionPayload({ action: 'open-session', sessionId: ' ' })).toBeNull();
-    for (const sessionId of ['../settings', 'ses_1?organizationId=org_2', 'ses_1/x', 'ses 1']) {
+    for (const sessionId of [
+      '../settings',
+      'ses_1?organizationId=org_2',
+      'ses_1/x',
+      'ses 1',
+      'new',
+      'model-picker',
+    ]) {
       expect(parseAppActionPayload({ action: 'open-session', sessionId })).toBeNull();
     }
     expect(parseAppActionPayload('not json')).toBeNull();

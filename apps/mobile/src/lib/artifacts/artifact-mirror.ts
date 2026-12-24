@@ -110,8 +110,11 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     repaired = ensureDirectory(sessionsDirectory) || repaired;
 
+    // The index lists exactly the folders below, so a reader never finds a session
+    // whose id could not name one.
+    const sessions = manifest.sessions.filter(({ id }) => isMirrorEntryName(id));
     const liveSessionIds = new Set<string>();
-    for (const session of manifest.sessions.filter(({ id }) => isMirrorEntryName(id))) {
+    for (const session of sessions) {
       const sessionDirectory = new Directory(sessionsDirectory, session.id);
       repaired = ensureDirectory(sessionDirectory) || repaired;
       liveSessionIds.add(session.id);
@@ -123,7 +126,7 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
     }
 
     repaired = pruneStaleEntries(sessionsDirectory, liveSessionIds) || repaired;
-    writeManifest(root, manifest);
+    writeManifest(root, { ...manifest, sessions });
     return repaired;
   } catch {
     // Derived data: the next sync rebuilds it. Never throw into the caller, and

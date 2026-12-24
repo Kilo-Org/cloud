@@ -10,6 +10,7 @@ import { shareLocalFile } from '@/lib/share-remote-file';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
+import { PREVIEW_TOO_LARGE } from './error-copy';
 import { joinRemotePath, previewByteLimit, previewKindOf } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
@@ -181,9 +182,13 @@ export function useFileActions({
       }
     } catch (error) {
       const nativeCode = nativeErrorCode(error);
-      const code = overLimit.signal.aborted ? 'TooLarge' : (nativeCode ?? 'Protocol');
+      const code = overLimit.signal.aborted ? PREVIEW_TOO_LARGE : (nativeCode ?? 'Protocol');
       if (!downloaded) {
-        trackSshSftpTransfer('download', 'failed', code);
+        trackSshSftpTransfer(
+          'download',
+          'failed',
+          code === PREVIEW_TOO_LARGE ? 'OutputLimit' : code
+        );
       }
       cache?.release();
       if (request === previewRequest.current) {

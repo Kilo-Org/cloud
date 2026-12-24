@@ -10,6 +10,7 @@ import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
+import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
 import { clearChatBackends } from '@/lib/chat/backend-store';
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
 import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
@@ -69,8 +70,14 @@ async function clearSearchIndexBestEffort(): Promise<void> {
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   void runClears([
-    clearSearchIndexBestEffort,
-    clearSessionCatalogBestEffort,
+    // The writers of these two stores wait for the clear, so a late one cannot
+    // wipe what the next account published.
+    async () => {
+      await trackDeviceClear(clearSearchIndexBestEffort());
+    },
+    async () => {
+      await trackDeviceClear(clearSessionCatalogBestEffort());
+    },
     clearArtifactMirror,
     notifyArtifactsChanged,
     // The launcher shortcuts, quick-settings tile and Quick Actions are
@@ -217,13 +224,17 @@ export async function clearSessionScopedState(): Promise<void> {
     // session, so without this the previous account's session, pull-request and
     // security titles stay searchable in Spotlight and Android app search after a
     // sign-out or an account switch.
-    clearSearchIndexBestEffort,
+    async () => {
+      await trackDeviceClear(clearSearchIndexBestEffort());
+    },
     // The App Intents session catalog is device-wide for the same reason, and it
     // is the same titles in another place: without this, Shortcuts and Siri would
     // keep offering the previous account's sessions after a sign-out or an
     // account switch, and the next sync would republish them from the cache that
     // has not been cleared yet.
-    clearSessionCatalogBestEffort,
+    async () => {
+      await trackDeviceClear(clearSessionCatalogBestEffort());
+    },
     // The OS launcher surfaces are device-wide too, and their labels come from the
     // signed-in account's sessions: the Android dynamic shortcuts and
     // quick-settings tile, and the home-screen quick actions. The account

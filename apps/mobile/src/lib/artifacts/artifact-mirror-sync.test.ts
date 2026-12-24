@@ -788,6 +788,27 @@ describe('syncArtifactMirror crawling', () => {
     expect(sessionFiles(manifest, 'older')).toEqual([]);
   });
 
+  it('never downloads past the byte budget of one run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const full = MIRROR_BYTE_BUDGET / MAX_ARTIFACT_BYTES;
+    setFiles(
+      h,
+      's1',
+      Array.from({ length: full + 1 }, (_, index) => ({
+        id: `f${index}`,
+        size: index === 0 ? 1 : MAX_ARTIFACT_BYTES,
+        url: `${STORAGE_ORIGIN}/f${index}`,
+      }))
+    );
+
+    await syncArtifactMirror({ deps: h.deps });
+
+    // One byte and nine full artifacts; the tenth would pass the budget.
+    expect(h.downloadFile).toHaveBeenCalledTimes(full);
+    expect(storedSession(h.store, 's1')).toMatchObject({ done: false });
+  });
+
   it('discards a run that resolves after a sign-out and writes nothing', async () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });

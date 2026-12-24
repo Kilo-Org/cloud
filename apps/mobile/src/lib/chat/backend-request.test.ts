@@ -131,6 +131,18 @@ describe('remote backend requests', () => {
     expect(sent).toBeLessThanOrEqual(MAX_MODEL_LIST_BYTES + 2 * chunk.byteLength);
   });
 
+  it('counts the bytes of a list that arrives without a stream', async () => {
+    const note = 'é'.repeat(MAX_MODEL_LIST_BYTES / 2);
+    await expectProblem(
+      discoverBackendModels(
+        profile,
+        new AbortController().signal,
+        discoveryAnswering(JSON.stringify({ data: [{ id: 'found' }], note }))
+      ),
+      'invalidResponse'
+    );
+  });
+
   it('refuses a list with more models than an endpoint may offer', async () => {
     const data = Array.from({ length: MAX_LISTED_MODELS + 1 }, (_, index) => ({ id: `m${index}` }));
     await expectProblem(

@@ -63,6 +63,19 @@ export const SESSION_ROUTE_SIBLINGS: readonly string[] = [
   'repo-picker',
 ];
 
+/**
+ * Whether an id another process supplied names a session and nothing else under
+ * the session route: the store can address it, and it is not the composer or a
+ * sibling screen, whose static route wins over the session's.
+ */
+export function namesStoredSession(id: string): boolean {
+  return (
+    id !== NEW_SESSION_CAPTURE &&
+    !SESSION_ROUTE_SIBLINGS.includes(id) &&
+    isAddressableStoredSessionId(id)
+  );
+}
+
 /** The session family's group-stripped prefix, as an indexed link carries it. */
 const SESSION_FAMILY_PREFIX = deeplinkPathFromHref(SESSION_HREF_PREFIX);
 

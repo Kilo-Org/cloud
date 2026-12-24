@@ -561,31 +561,30 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
   return destination.uri;
 }
 
-/** The file's bytes on disk; the size the sharing app declares is only its claim. */
+/** The file's bytes on disk, or the size the sharing app declares when it cannot be measured. */
 function sharedFileSize(file: { path: string; size?: number | null }): number {
   const declared = file.size ?? 0;
   try {
     const measured = new File(file.path).size;
-    // A source the file system cannot measure compares as not larger.
-    return measured > declared ? measured : declared;
+    return measured > 0 ? measured : declared;
   } catch {
     return declared;
   }
 }
 
 /** Whether the composer can attach the file, so its copy counts toward the file limit. */
-function isAttachable(candidate: AgentAttachmentCandidate): boolean {
-  // A size nobody reported is not a refusal; the gate measures the copy.
-  return classifyAttachment({ name: candidate.name, size: candidate.size ?? 1 }).ok;
+function isAttachable(name: string, size: number): boolean {
+  // A size nobody knows is not a refusal; the gate measures the copy.
+  return classifyAttachment({ name, size: size > 0 ? size : 1 }).ok;
 }
 
 /**
  * Turns one share into a payload, copying its files into the cache one at a time.
  *
  * Another app picks the files, so the copies are bounded: at most
- * {@link SHARE_MAX_COPIES} files and {@link SHARE_MAX_COPY_BYTES} bytes. One copy
- * past the attachment limit lets the gate say that only the first files attach. A
- * file that is refused here for any other reason is named in `failedFiles`.
+ * {@link SHARE_MAX_COPIES} attempts, failed ones included, and
+ * {@link SHARE_MAX_COPY_BYTES} bytes. One copy past the attachment limit lets the
+ * gate say that only the first files attach. A file that is refused here for any other reason is named in `failedFiles`.
  */
 export async function normalizeShareIntent(
   shareIntent: ShareIntentLike,
@@ -596,15 +595,18 @@ export async function normalizeShareIntent(
   const failedFiles: string[] = [];
   const pastCopyLimit: string[] = [];
   let bytesLeft = SHARE_MAX_COPY_BYTES;
+  let attempts = 0;
+  let attachable = 0;
   for (const file of shareIntent.files ?? []) {
     const name = file.fileName || 'shared-file';
     const size = sharedFileSize(file);
-    if (files.length >= SHARE_MAX_COPIES) {
+    if (attempts >= SHARE_MAX_COPIES) {
       pastCopyLimit.push(name);
     } else if (size > bytesLeft) {
       failedFiles.push(name);
     } else {
       bytesLeft -= size;
+      attempts += 1;
       try {
         // eslint-disable-next-line no-await-in-loop -- one copy at a time bounds the disk and memory a share takes at once
         const uri = await copyToCache({ from: file.path, fileName: name });
@@ -616,6 +618,9 @@ export async function normalizeShareIntent(
           candidate.size = file.size;
         }
         files.push(candidate);
+        if (isAttachable(name, size)) {
+          attachable += 1;
+        }
       } catch {
         // Drop only this file; text and other successful copies still count.
         // Name is kept so the gate preview can surface the silent loss.
@@ -625,7 +630,7 @@ export async function normalizeShareIntent(
   }
   // The gate already says that only the first files attach when enough of the
   // copies can. Otherwise the rest would disappear without a word.
-  if (files.filter(candidate => isAttachable(candidate)).length <= AGENT_ATTACHMENT_MAX_FILES) {
+  if (attachable <= AGENT_ATTACHMENT_MAX_FILES) {
     failedFiles.push(...pastCopyLimit);
   }
 

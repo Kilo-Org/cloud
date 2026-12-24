@@ -157,6 +157,9 @@ export function isAllowedArtifactUrl(url: string): boolean {
   return R2_ACCOUNT_LABEL.test(accountLabel);
 }
 
+/** A code point that draws nothing, such as a soft hyphen or a zero-width space. */
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
 const PRIVATE_HOSTNAMES = ['localhost', 'local', 'internal', 'localdomain', 'home.arpa'];
 
 /** Every IPv4 block that is not public: its network address and prefix length. */
@@ -245,6 +248,10 @@ export function isPublicHttpsUrl(url: string): boolean {
   }
   if (authority.hostname.startsWith('[')) {
     return isPublicIpv6(authority.hostname);
+  }
+  // A client drops these code points before it connects, and no real name needs one.
+  if (DEFAULT_IGNORABLE.test(authority.hostname)) {
+    return false;
   }
   // A client folds full-width digits and dots before it connects, so the host is
   // checked in the folded form.

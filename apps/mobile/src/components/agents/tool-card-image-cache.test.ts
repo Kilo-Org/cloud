@@ -34,12 +34,14 @@ const fileInstances: FileInstance[] = [];
 const expoFileSystemMock = vi.hoisted(() => {
   const directoryCreate = vi.fn();
   const directoryDelete = vi.fn();
+  const directoryList = vi.fn<() => object[]>(() => []);
   const Directory = vi.fn(function DirectoryMock(_base: unknown, name: string) {
     return {
       name,
       create: directoryCreate,
       exists: true,
       delete: directoryDelete,
+      list: directoryList,
     };
   });
   const File = vi.fn(function FileMock(
@@ -68,6 +70,7 @@ const expoFileSystemMock = vi.hoisted(() => {
     Paths: { cache: 'file:///cache' },
     directoryCreate,
     directoryDelete,
+    directoryList,
   };
 });
 
@@ -447,6 +450,7 @@ describe('clearToolCardImageCache', () => {
         create: expoFileSystemMock.directoryCreate,
         exists: false,
         delete: expoFileSystemMock.directoryDelete,
+        list: expoFileSystemMock.directoryList,
       };
     });
 
@@ -469,6 +473,35 @@ describe('cacheToolAttachment bounds', () => {
     expect(fileInstances).toEqual([]);
     expect(getToolCardImageUri('part-huge')).toBeUndefined();
     expect(isToolCardImagePending('part-huge')).toBe(false);
+
+    // Nothing is remembered about it, so the part is not locked out.
+    cacheToolCardImage('part-huge', 'image/png', 'data:image/png;base64,AAA');
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-huge')).toBeDefined();
+    });
+  });
+
+  it('keeps the files of this process when a failed write opens the directory again', async () => {
+    cacheToolCardImage('part-live', 'image/png', 'data:image/png;base64,AAA');
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-live')).toBeDefined();
+    });
+    mockTempWrite(() => Promise.reject(new Error('disk full')));
+    cacheToolCardImage('part-bad', 'image/png', 'data:image/png;base64,AAA');
+    await vi.waitFor(() => {
+      expect(isToolCardImagePending('part-bad')).toBe(false);
+    });
+    const crowded = Object.create(expoFileSystemMock.File.prototype as object) as object;
+    Object.defineProperty(crowded, 'size', { value: 201 * 1024 * 1024 });
+    expoFileSystemMock.directoryList.mockReturnValueOnce([crowded]);
+
+    cacheToolCardImage('part-next', 'image/png', 'data:image/png;base64,AAA');
+    await vi.waitFor(() => {
+      expect(getToolCardImageUri('part-next')).toBeDefined();
+    });
+
+    expect(expoFileSystemMock.directoryDelete).not.toHaveBeenCalled();
+    expect(getToolCardImageUri('part-live')).toBeDefined();
   });
 
   it('drops the oldest file once the cache holds its maximum', async () => {

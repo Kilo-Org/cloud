@@ -48,53 +48,79 @@ function htmlAttribute(tag: string, name: 'alt' | 'src'): string {
   return match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
 }
 
+/** The uses of one tag in source order, true where it is HTML and false in code. */
+type TagUses = { inOrder: boolean[]; hasHtml: boolean };
+
 /**
- * Every distinct HTML image tag `marked` reads as HTML, so none that is code.
- * `marked` ends a table cell at a `|` inside a tag and reads the halves as text,
- * while another parser can read the tag whole, so such a tag counts too.
+ * How `marked` reads every `<img>` it meets, by the tag's own text. `marked` ends
+ * a table cell at a `|` inside a tag and reads the halves as text, while another
+ * parser can read the tag whole, so such a tag counts as HTML too.
  */
-function htmlImageTags(value: string): Set<string> {
-  const tags = new Set<string>();
+function htmlImageTagUses(value: string): Map<string, TagUses> {
+  const uses = new Map<string, TagUses>();
+  const note = (tag: string, isHtml: boolean): void => {
+    const known = uses.get(tag) ?? { inOrder: [], hasHtml: false };
+    known.inOrder.push(isHtml);
+    known.hasHtml ||= isHtml;
+    uses.set(tag, known);
+  };
   void marked.walkTokens(lexMarkdown(value), token => {
-    if (token.type === 'html') {
+    if (token.type === 'html' || token.type === 'code' || token.type === 'codespan') {
       for (const [tag] of token.raw.matchAll(HTML_IMAGE_TAG)) {
-        tags.add(tag);
+        note(tag, token.type === 'html');
       }
     }
     if (token.type === 'table') {
       for (const [tag] of token.raw.matchAll(TABLE_IMAGE_TAG)) {
         if (tag.includes('|')) {
-          tags.add(tag);
+          note(tag, true);
         }
       }
     }
   });
-  return tags;
+  return uses;
+}
+
+/** The markdown image an HTML tag names, or its alt text without a plain HTTPS source. */
+function markdownForHtmlImage(tag: string): string {
+  // A `|` would end a table cell here too, so the alt text goes without it.
+  const alt = escapeMarkdownText(htmlAttribute(tag, 'alt').replaceAll('|', ' '));
+  const src = htmlAttribute(tag, 'src');
+  return PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt;
 }
 
 /**
  * Rewrites the HTML images left in a markdown run as markdown images, so the
  * gate below sees them. A table or a plain list keeps its HTML on this path, and
  * the native view gets no chance to fetch an image the reader never allowed. An
- * image with no plain HTTPS source leaves its alt text, and a tag that cannot be
- * located in the source is escaped.
+ * image with no plain HTTPS source leaves its alt text. A copy in code stays as
+ * it is, and when an image cannot be told from its copies or cannot be located in
+ * the source, every tag is rewritten or escaped.
  */
 export function htmlImagesToMarkdown(value: string): string {
   if (!/<img\b/i.test(value)) {
     return value;
   }
-  let rewritten = value;
-  for (const tag of htmlImageTags(value)) {
-    // A `|` would end a table cell here too, so the alt text goes without it.
-    const alt = escapeMarkdownText(htmlAttribute(tag, 'alt').replaceAll('|', ' '));
-    const src = htmlAttribute(tag, 'src');
-    rewritten = rewritten.replaceAll(tag, () =>
-      PLAIN_HTTPS_URL.test(src) ? `![${alt}](${src})` : alt
-    );
+  const uses = htmlImageTagUses(value);
+  const copies = new Map<string, number>();
+  for (const [tag] of value.matchAll(HTML_IMAGE_TAG)) {
+    copies.set(tag, (copies.get(tag) ?? 0) + 1);
   }
-  return htmlImageTags(rewritten).size === 0
-    ? rewritten
-    : rewritten.replaceAll(/<(?=img\b)/gi, '&lt;');
+  const seen = new Map<string, number>();
+  // One pass over the source, however many tags it holds.
+  const rewritten = value.replaceAll(HTML_IMAGE_TAG, tag => {
+    const use = uses.get(tag);
+    if (use?.hasHtml !== true) {
+      return tag;
+    }
+    const index = seen.get(tag) ?? 0;
+    seen.set(tag, index + 1);
+    const isCode = copies.get(tag) === use.inOrder.length && use.inOrder[index] === false;
+    return isCode ? tag : markdownForHtmlImage(tag);
+  });
+  return [...htmlImageTagUses(rewritten).values()].some(use => use.hasHtml)
+    ? rewritten.replaceAll(/<(?=img\b)/gi, '&lt;')
+    : rewritten;
 }
 
 function collectImages(tokens: TokensList): MarkdownImageRef[] {

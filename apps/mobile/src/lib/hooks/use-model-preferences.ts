@@ -79,17 +79,28 @@ export function useModelPreferences(
   );
 
   const rollbackFavorites = useCallback(
-    (
-      error: { message: string },
-      context: { previous?: ModelPreferences; generation: number } | undefined
-    ) => {
+    (error: unknown, context: { previous?: ModelPreferences; generation: number } | undefined) => {
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       if (context?.previous && isLatestMutationGeneration(hashKey(queryKey), context.generation)) {
         queryClient.setQueryData(queryKey, context.previous);
       }
-      setFavoritesError(error.message || i18n.t('models.couldNotUpdateFavorites'));
+      if (error instanceof AccountChangedError) {
+        // The person who tapped has left, and the next account asked for nothing.
+        return;
+      }
+      const message = error instanceof Error ? error.message : '';
+      setFavoritesError(message || i18n.t('models.couldNotUpdateFavorites'));
     },
     [queryClient, trpc.modelPreferences.get, input]
+  );
+
+  const settleFavorites = useCallback(
+    async (_data: unknown, error: unknown) => {
+      if (!(error instanceof AccountChangedError)) {
+        await invalidate();
+      }
+    },
+    [invalidate]
   );
 
   // Reopened forms resolve the server preference before the local saved pick,
@@ -167,7 +178,7 @@ export function useModelPreferences(
     onError: (error, _input, context) => {
       rollbackFavorites(error, context);
     },
-    onSettled: invalidate,
+    onSettled: settleFavorites,
   });
 
   const removeFavorite = useMutation({
@@ -182,7 +193,7 @@ export function useModelPreferences(
     onError: (error, _input, context) => {
       rollbackFavorites(error, context);
     },
-    onSettled: invalidate,
+    onSettled: settleFavorites,
   });
 
   const setFavorites = useMutation(

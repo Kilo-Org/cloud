@@ -253,6 +253,32 @@ describe('normalizeShareIntent bounds', () => {
     expect(payload.failedFiles).toEqual(['notes.txt']);
   });
 
+  it('stops after the copy limit when every copy fails, and names the rest', async () => {
+    const files = Array.from({ length: 20 }, (_, index) => sharedFile(`${index}.txt`, null));
+    let attempts = 0;
+
+    const payload = await normalizeShareIntent(share(files), async () => {
+      attempts += 1;
+      await Promise.resolve();
+      throw new Error('copy failed');
+    });
+
+    expect(attempts).toBe(AGENT_ATTACHMENT_MAX_FILES + 1);
+    expect(payload.failedFiles).toHaveLength(files.length);
+  });
+
+  it('counts a file by its size on disk, not by the size it declares', async () => {
+    const files = Array.from({ length: AGENT_ATTACHMENT_MAX_FILES + 2 }, (_, index) => {
+      expoFileSystemMock.sizes.set(`file:///share/${index}.txt`, 1);
+      return sharedFile(`${index}.txt`, AGENT_ATTACHMENT_MAX_BYTES + 1);
+    });
+
+    const payload = await normalizeShareIntent(share(files), copyToCache);
+
+    expect(payload.files).toHaveLength(AGENT_ATTACHMENT_MAX_FILES + 1);
+    expect(payload.failedFiles).toEqual([]);
+  });
+
   it('refuses a file larger than the whole share may copy, whatever size it declares', async () => {
     const budget = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
     expoFileSystemMock.sizes.set('file:///share/huge.bin', budget + 1);

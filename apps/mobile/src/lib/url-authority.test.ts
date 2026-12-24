@@ -55,7 +55,13 @@ describe('isPublicHttpsUrl', () => {
     'https://[2001:db8::1]/a',
     'https://[fd00::1]/a',
     'https://[fe80::1]/a',
-  ])('refuses %s', url => {
+    'https://127.0.0.\u00AD1/a',
+    'https://127.0.0.1\u00AD/a',
+    'https://127.0.0.\u200B1/a',
+    'https://nas.local\u2060/a',
+    'https://nas.lo\uFE0Fcal/a',
+    'https://nas.lo\u{E0001}cal/a',
+  ])('refuses %j', url => {
     expect(isPublicHttpsUrl(url)).toBe(false);
   });
 });

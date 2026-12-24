@@ -307,6 +307,8 @@ describe('mirror entry names', () => {
 
     expect(fakeFs.snapshot().filter(entry => entry.includes('escaped|'))).toEqual([]);
     expect(fakeFs.has(`${SESSIONS_DIR}/s1`)).toBe(true);
+    // The index names only the folder that exists.
+    expect(readArtifactMirror()).toEqual(snapshotOf([{ id: 's1' }]));
   });
 });
 

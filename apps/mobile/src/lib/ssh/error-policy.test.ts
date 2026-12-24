@@ -5,7 +5,7 @@ import { SSH_ERROR_CODES } from '../../../modules/kilo-ssh/src/ReactNativeSsh.ty
 import en from '@/i18n/locales/en.json';
 
 import { SSH_ERROR_POLICY } from './error-policy';
-import { forwardErrorMessage, transferErrorMessage } from './files/error-copy';
+import { forwardErrorMessage, PREVIEW_TOO_LARGE, transferErrorMessage } from './files/error-copy';
 import { closeReasonMessage } from './session/phase-copy';
 import { isRetryableReason } from './session/types';
 
@@ -31,5 +31,11 @@ describe('SSH error policy', () => {
     expect(transferErrorMessage(i18n.t, 'OutputLimit')).toBe(copy);
     expect(forwardErrorMessage(i18n.t, 'OutputLimit')).toBe(copy);
     expect(isRetryableReason('OutputLimit')).toBe(false);
+  });
+
+  it('says that a file is too large for a preview, not that the transfer broke', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    expect(transferErrorMessage(i18n.t, PREVIEW_TOO_LARGE)).toBe('Too large');
   });
 });

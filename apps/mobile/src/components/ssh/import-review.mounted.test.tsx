@@ -11,7 +11,10 @@ import { ImportPreviewRow } from './import-preview-row';
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { label?: string }) =>
+      values?.label === undefined ? key : `${key} ${values.label}`,
+  }),
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'id-fixture' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -115,6 +118,40 @@ describe('SshBackupAdditions', () => {
     // The route, not the label the backup gave it.
     expect(text).toContain('0.0.0.0:9000 → localhost:22');
     expect(text).toContain('ssh.forwards.autoStartShort');
+  });
+
+  it('spells out control characters in a host label wherever a row names the host', () => {
+    const label = 'web\ntrusted \u202Eevil';
+    const [host] = additions.hosts;
+    if (host === undefined) {
+      throw new Error('Missing fixture host');
+    }
+    const snippets: SshBackup['snippets'] = [];
+    for (const snippet of additions.snippets) {
+      snippets.push({ ...snippet, hostId: 'h1' });
+    }
+    const incoming: SshBackup = {
+      ...additions,
+      hosts: [
+        { ...host, label },
+        { ...host, id: 'h2', label: 'inner', jumpHostId: 'h1' },
+      ],
+      snippets,
+    };
+    const drawn: string[] = [];
+    act(() => {
+      mounted = TestRenderer.create(
+        <SshBackupAdditions plan={{ incoming, additions: incoming, conflicts: [] }} />
+      );
+    });
+    for (const text of mounted?.root.findAllByType('Text') ?? []) {
+      drawn.push(String(text.props.children));
+    }
+
+    const spelled = String.raw`web\ntrusted \u202eevil`;
+    // The host's own row, the jump through it, its snippet's note and its forward's title.
+    expect(drawn.filter(text => text.includes(spelled))).toHaveLength(4);
+    expect(drawn.join('')).not.toMatch(/[\n\u202E]/u);
   });
 
   it('prints nothing for a plan that adds nothing', () => {

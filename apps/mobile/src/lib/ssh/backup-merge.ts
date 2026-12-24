@@ -108,23 +108,25 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
     }),
   };
   const incomingById = new Map(incoming.hosts.map(host => [host.id, host]));
-  const keptIdentities = new Set(existing.hosts.map(host => hostIdentity(host)));
   // The chain runs through identities, because two rows with one identity become
-  // one stored host. A host already on this device ends it.
-  const jumps = new Map(
-    additions.hosts.map(host => {
-      if (host.jumpHostId === null) {
-        return [hostIdentity(host), null] as const;
-      }
+  // one stored host. A host already on this device is named by its id, and its own
+  // jumps count toward the depth.
+  const keptIds = new Map(existing.hosts.map(host => [hostIdentity(host), host.id]));
+  const jumps = new Map(existing.hosts.map(host => [host.id, host.jumpHostId]));
+  const added = additions.hosts.map(host => hostIdentity(host));
+  for (const host of additions.hosts) {
+    if (host.jumpHostId === null) {
+      jumps.set(hostIdentity(host), null);
+    } else {
       const next = incomingById.get(host.jumpHostId);
       if (next === undefined) {
         throw new InvalidSshExportError();
       }
       const nextIdentity = hostIdentity(next);
-      return [hostIdentity(host), keptIdentities.has(nextIdentity) ? null : nextIdentity] as const;
-    })
-  );
-  if (!jumpChainsEnd(jumps)) {
+      jumps.set(hostIdentity(host), keptIds.get(nextIdentity) ?? nextIdentity);
+    }
+  }
+  if (!jumpChainsEnd(jumps, added)) {
     throw new InvalidSshExportError();
   }
   return { incoming, additions, conflicts };

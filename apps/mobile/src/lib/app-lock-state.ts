@@ -1,12 +1,13 @@
 /**
  * The app's own privacy lock, as code outside React sees it.
  *
- * Three readers, none a React component: the catalog publish checks the gate
- * immediately before it writes, the launch clear runs from the one place that
- * observes the status, and an externally requested agent start waits for it. A module-level value is what lets them work without
- * a render. It carries no imports on purpose — the unlock provider is above
- * everything, and every module it reached would load the native bridge and the
- * whole Expo runtime into the provider's own tests.
+ * Two readers, neither a React component: the catalog publish checks the gate
+ * immediately before it writes, and an externally requested agent start waits for
+ * it. A module-level value is what lets them work without a render, and
+ * `AppLockStatusPublisher` sets it from the app root. It carries no imports on
+ * purpose: the unlock provider is above everything, and every module it reached
+ * would load the native bridge and the whole Expo runtime into the provider's own
+ * tests.
  *
  * The value is the provider's status, not a boolean, because "not yet known" is
  * a third state: `AppUnlockScene` hides the tree for every status except

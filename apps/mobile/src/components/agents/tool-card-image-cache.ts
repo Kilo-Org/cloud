@@ -35,6 +35,8 @@ const subscriptions = createPartSubscriptions();
 let cacheGeneration = 0;
 
 let cacheDirectory: Directory | undefined = undefined;
+/** Whether this process has looked for files an earlier one left behind. */
+let leftoversChecked = false;
 
 /**
  * The external-store snapshot of one part, encoded as a string so React can
@@ -64,7 +66,11 @@ function ensureCacheDirectory(): Directory {
   if (!cacheDirectory) {
     const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
     directory.create({ idempotent: true, intermediates: true });
-    dropOversizedLeftovers(directory);
+    // Once, before the first write: a later sweep would take this process's files.
+    if (!leftoversChecked) {
+      leftoversChecked = true;
+      dropOversizedLeftovers(directory);
+    }
     // Assign only after create() returns: a directory whose creation threw must
     // not be memoized, or every later attachment would inherit the failure.
     cacheDirectory = directory;
@@ -272,8 +278,6 @@ export function cacheToolAttachment(
   }
   const expectedBytes = base64DecodedByteLength(payload);
   if (expectedBytes > MAX_ATTACHMENT_BYTES) {
-    // Its size never changes, so it is latched like a failed write.
-    failedPartIds.add(partId);
     inFlightOrDone.delete(partId);
     return;
   }
@@ -431,6 +435,7 @@ export function clearToolCardImageCache(): void {
   cachedFiles.clear();
   cachedBytes = 0;
   cacheDirectory = undefined;
+  leftoversChecked = false;
   subscriptions.notifyAll();
 }
 
@@ -444,5 +449,6 @@ export function __resetToolCardImageCacheForTests(): void {
   cachedFiles.clear();
   cachedBytes = 0;
   cacheDirectory = undefined;
+  leftoversChecked = false;
   subscriptions.notifyAll();
 }

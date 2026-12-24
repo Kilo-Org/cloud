@@ -4,6 +4,8 @@ import { Effect, Schedule, Stream } from 'effect';
 import { fetch as nativeFetch } from 'expo/fetch';
 import { z } from 'zod';
 
+import { utf8ByteLength } from '@/lib/utf8-utils';
+
 import { remoteChatFetch } from './fetch';
 import { assertBackendTransport } from './backend-transport';
 import {
@@ -96,7 +98,7 @@ async function readModelList(
   }
   if (!body) {
     const text = await response.text();
-    if (text.length > MAX_MODEL_LIST_BYTES) {
+    if (utf8ByteLength(text) > MAX_MODEL_LIST_BYTES) {
       throw new BackendRequestError('invalidResponse');
     }
     return text;

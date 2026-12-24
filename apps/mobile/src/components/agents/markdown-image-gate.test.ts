@@ -78,6 +78,14 @@ describe('htmlImagesToMarkdown', () => {
     const value = `- \`${TAG}\``;
     expect(htmlImagesToMarkdown(value)).toBe(value);
   });
+
+  it('rewrites the image and keeps the copies of the same tag in code', () => {
+    const code = `\`\`\`html\n${TAG}\n\`\`\``;
+    const markdown = htmlImagesToMarkdown(`${code}\n\n- \`${TAG}\` ${TAG}`);
+
+    expect(markdown).toContain(code);
+    expect(markdown).toContain(`- \`${TAG}\` ![a b](https://evil.example/x.png)`);
+  });
 });
 
 describe('gateMarkdownImages', () => {

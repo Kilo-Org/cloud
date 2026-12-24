@@ -11,6 +11,7 @@ import {
   listSessionPage,
   materializeArtifact,
   type MaterializedArtifact,
+  MAX_ARTIFACT_BYTES,
   type MirrorMessagePage,
   type MirrorSessionRow,
 } from '@/lib/artifacts/artifact-crawl';
@@ -570,8 +571,8 @@ async function materializePage(
  * - **Skipped**: already in the mirror, or recorded in `terminal` by an earlier
  *   run, so no network request and no staging file is made. An id that cannot
  *   name a file is skipped for good.
- * - **Deferred**: the run's {@link RunBudget} is spent. Nothing is fetched, and
- *   the held cursor brings the artifact back next run.
+ * - **Deferred**: the run's {@link RunBudget} may not hold another one. Nothing is
+ *   fetched, and the held cursor brings the artifact back next run.
  * - **Terminal**: the origin said the object is missing, or its size is over the
  *   cap. The cause is recorded so the page cursor may advance; without that the
  *   page would be re-read and the artifact re-probed on every run.
@@ -599,7 +600,9 @@ async function materializeOne(
   if (!canPublish(advance.epoch)) {
     return artifactNote({ discarded: true });
   }
-  if (advance.budget.artifacts <= 0 || advance.budget.bytes <= 0) {
+  // The size is unknown until the transfer ends, so a run starts one only while
+  // the largest artifact still fits.
+  if (advance.budget.artifacts <= 0 || advance.budget.bytes < MAX_ARTIFACT_BYTES) {
     return artifactNote({ retryable: true });
   }
   let staged: StagedTarget | null = null;

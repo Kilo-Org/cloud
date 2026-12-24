@@ -18,17 +18,22 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
 }));
 
 let stored: string | null;
+let expiresAt: number;
 const mockRedis = {
-  set: jest.fn(async (_key: string, token: string) => {
-    const previous = stored;
+  set: jest.fn(async (_key: string, token: string, { ex }: { ex: number }) => {
+    const previous = Date.now() < expiresAt ? stored : null;
     stored = token;
+    expiresAt = Date.now() + ex * 1000;
     return previous;
   }),
-  eval: jest.fn(async (_script: string, _keys: string[], [expected, next]: string[]) => {
-    if (expected !== (stored ?? '')) return 0;
-    stored = next;
-    return 1;
-  }),
+  eval: jest.fn(
+    async (_script: string, _keys: string[], [expected, next, ttlMs]: [string, string, number]) => {
+      if (expected !== (stored ?? '')) return 0;
+      stored = next;
+      expiresAt = Date.now() + ttlMs;
+      return 1;
+    }
+  ),
 };
 const start = Date.UTC(2026, 1, 1);
 const healthy = { recentSuccesses: 1, estimatedSuccesses: 990, rejected: 0, failed: 0 };
@@ -51,6 +56,7 @@ async function probe(seconds: number, backlog = 0, writer = healthy, skew = 0, b
 
 beforeEach(async () => {
   stored = null;
+  expiresAt = 0;
   expect(await probe(0)).toBe('ingest_recovering');
   expect(await probe(60)).toBeNull();
   expect(await probe(120)).toBeNull();
@@ -131,6 +137,16 @@ test.each([210, 226, 239.999])(
     );
   }
 );
+
+test('history survives observation lag without extending the live deadline', async () => {
+  const observedAtMs = start + 239_999;
+  query
+    .mockResolvedValueOnce({ observedAtMs, backlog: 0 })
+    .mockResolvedValueOnce({ observedAtMs, writer: healthy });
+  const now = observedAtMs + 89_999;
+  jest.spyOn(Date, 'now').mockReturnValue(now);
+  expect(await ingestSafety(telemetry, now + 50_000)).toEqual({ stop: null, expiresAt: now + 1 });
+});
 
 test('skipping a UTC minute restarts recovery even less than 90 seconds apart', async () => {
   expect(await probe(239.999)).toBeNull();

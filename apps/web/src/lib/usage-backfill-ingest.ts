@@ -15,6 +15,8 @@ import type { BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 const MINUTE = 60_000;
 const MAX_AGE = 90_000;
+// The last sample in the next UTC minute can arrive up to MAX_AGE later.
+const HISTORY_TTL_MS = 2 * MINUTE + MAX_AGE;
 const STOP_BACKLOG = 10_000;
 const RECOVERY_BACKLOG = 5_000;
 const PROBE_BUDGET_MS = 8_000;
@@ -198,7 +200,7 @@ async function observe(
 // The cron lock is best effort. Only the latest probe can publish a decision.
 const SAVE = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', 120)
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 return 1`;
 
 export async function ingestSafety(telemetry: BackfillTelemetry, runDeadline: number) {
@@ -217,7 +219,11 @@ export async function ingestSafety(telemetry: BackfillTelemetry, runDeadline: nu
     health = await observe(previous, deadline, telemetry);
     const save = async (expected: string, next: Health) => {
       const value = JSON.stringify(next);
-      const saved = await redis.eval(SAVE, [USAGE_BACKFILL_HEALTH_KEY], [expected, value]);
+      const saved = await redis.eval(
+        SAVE,
+        [USAGE_BACKFILL_HEALTH_KEY],
+        [expected, value, HISTORY_TTL_MS]
+      );
       if (Number(saved) !== 1) throw new Error('Concurrent usage health update');
       return value;
     };

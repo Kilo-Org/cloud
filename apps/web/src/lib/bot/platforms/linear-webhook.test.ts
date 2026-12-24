@@ -299,20 +299,24 @@ describe('createLinearWebhookHandler OAuthApp revoked handling', () => {
   });
 
   test.each([
-    { label: 'cleans up', reconnectedMsAgo: null, cleanups: 1 },
-    { label: 'cleans up an older connection', reconnectedMsAgo: 2 * 60 * 60 * 1000, cleanups: 1 },
-    { label: 'keeps a newer connection', reconnectedMsAgo: 60 * 1000, cleanups: 0 },
-  ])('$label on a redelivery an hour after the revocation', async testCase => {
-    const { reconnectedMsAgo, cleanups } = testCase;
+    { label: 'cleans up', sentSecondsAgo: 3600, connectedSecondsAgo: null, cleanups: 1 },
+    { label: 'cleans up an older row', sentSecondsAgo: 3600, connectedSecondsAgo: 7200, cleanups: 1 },
+    { label: 'keeps a newer row', sentSecondsAgo: 3600, connectedSecondsAgo: 60, cleanups: 0 },
+    { label: 'cleans up an older row', sentSecondsAgo: 30, connectedSecondsAgo: 7200, cleanups: 1 },
+    { label: 'keeps a newer row', sentSecondsAgo: 30, connectedSecondsAgo: 10, cleanups: 0 },
+  ])('$label for a revocation sent $sentSecondsAgo seconds ago', async testCase => {
+    const { sentSecondsAgo, connectedSecondsAgo, cleanups } = testCase;
     jest.mocked(getInstallationByOrganizationId).mockResolvedValueOnce(
-      reconnectedMsAgo === null
+      connectedSecondsAgo === null
         ? null
         : ({
-            updated_at: new Date(Date.now() - reconnectedMsAgo).toISOString(),
+            updated_at: new Date(Date.now() - connectedSecondsAgo * 1000).toISOString(),
           } as PlatformIntegration)
     );
 
-    const response = await handler(makeRevokedRequest('org-late', Date.now() - 60 * 60 * 1000));
+    const response = await handler(
+      makeRevokedRequest('org-late', Date.now() - sentSecondsAgo * 1000)
+    );
 
     expect(response.status).toBe(200);
     expect(linearAdapter.deleteInstallation).toHaveBeenCalledTimes(cleanups);

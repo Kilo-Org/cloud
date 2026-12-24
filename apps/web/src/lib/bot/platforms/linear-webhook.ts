@@ -192,8 +192,8 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
 
       if (isLinearOAuthAppRevokedPayload(payload)) {
         try {
-          // A late redelivery must not remove a connection made after the revocation.
-          if (!isLateRevocation || !(await isReconnectedSince(payload.organizationId, sentAt))) {
+          // A revocation must not remove a connection made after it, however soon it arrives.
+          if (!(await isReconnectedSince(payload.organizationId, sentAt))) {
             await handleLinearOAuthAppRevoked(payload.organizationId, chat, linearAdapter);
           }
         } catch (error) {

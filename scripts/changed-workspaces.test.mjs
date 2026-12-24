@@ -200,6 +200,38 @@ test('excludes and the test-script and test-file requirements decide the rows', 
   assert.equal(sorted(every.map(row => row.dir)).includes('packages/no-test-file'), false);
 });
 
+test('a workspace whose tests use the .mjs extension is a row', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  const base = fixture.head();
+  for (const [name, file] of [
+    ['esm-test', 'test'],
+    ['esm-spec', 'spec'],
+  ]) {
+    const pkgDir = join(fixture.dir, 'packages', name);
+    mkdirSync(join(pkgDir, 'src'), { recursive: true });
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name, scripts: { test: 'node --test src/*.mjs' } }, null, 2)}\n`
+    );
+    writeFileSync(join(pkgDir, 'src', `index.${file}.mjs`), 'export {};\n');
+  }
+
+  assert.deepEqual(
+    rows(
+      JSON.parse(
+        runMatrix(fixture, base, [
+          '--include',
+          'packages/esm-test',
+          '--include',
+          'packages/esm-spec',
+        ]).stdout
+      )
+    ),
+    ['esm-spec packages/esm-spec', 'esm-test packages/esm-test']
+  );
+});
+
 test('without a base revision the matrix covers every workspace with tests', t => {
   const fixture = createFixture();
   t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));

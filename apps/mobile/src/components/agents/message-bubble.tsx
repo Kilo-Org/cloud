@@ -10,6 +10,7 @@ import { Bubble } from '@/components/ui/bubble';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { type AddCreditsDestination, addCreditsProps } from '@/lib/credits/add-credits-destination';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -55,6 +56,13 @@ type MessageBubbleProps = {
   modelOptions?: SessionModelOption[];
   defaultReasoningExpanded?: boolean;
   onOpenChildSession?: OpenChildSession;
+  /**
+   * Resolves the MCP Apps view a discovered remote tool carries. Supplied only
+   * by surfaces, like Quick Chat, whose transcript belongs to the server the
+   * view was discovered from; omitted elsewhere so a foreign transcript cannot
+   * mount a credentialed view for a matching tool name.
+   */
+  resolveRemoteMcpView?: (toolName: string) => RemoteMcpToolView | undefined;
   /**
    * What the turn's delivery did, as the SDK recorded it or as the chat states
    * it (`MessageDeliveryStatement`). v1 surfaces only a "Queued" badge.
@@ -127,6 +135,7 @@ function MessageBubbleImpl({
   modelOptions,
   defaultReasoningExpanded,
   onOpenChildSession,
+  resolveRemoteMcpView,
   deliveryState,
   onLongPressDetails,
   holdQueuedSlot,
@@ -487,6 +496,7 @@ function MessageBubbleImpl({
       defaultReasoningExpanded={defaultReasoningExpanded}
       onOpenChildSession={onOpenChildSession}
       modelOptions={modelOptions}
+      resolveRemoteMcpView={resolveRemoteMcpView}
     />
   );
 

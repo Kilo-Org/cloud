@@ -18,6 +18,7 @@ import {
 import {
   applyArtifactSnapshot,
   isMirrorEntryName,
+  isSafeMirrorPathSegment,
   mirrorSessionDir,
   readArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror';
@@ -313,20 +314,21 @@ async function runSyncOnce(
     // Reconcile only once the run is going ahead: the probe stats the mirror, and
     // a run the interval gate skips must not pay for that on the JS thread.
     const page = await listSessionPage({}, deps);
+    const rows = page.sessions.filter(row => isSafeMirrorPathSegment(row.id));
     const run: SyncRun = {
       budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
       deps,
       epoch,
       generation,
       now,
-      states: nextSessionStates(page.sessions, reconcileWithDisk(stored, deps).sessions),
+      states: nextSessionStates(rows, reconcileWithDisk(stored, deps).sessions),
     };
-    const advanced = await advanceSessions(page.sessions, run);
+    const advanced = await advanceSessions(rows, run);
     if (advanced.discarded || !canPublish(epoch)) {
       return { status: 'discarded' };
     }
 
-    const snapshot = applyByteBudget(page.sessions, run.states);
+    const snapshot = applyByteBudget(rows, run.states);
     // The index already on disk, read once: comparing against it is what lets an
     // unchanged tree keep its bytes (and its `updatedAt`) instead of being
     // rewritten and re-announced every run.
@@ -374,7 +376,7 @@ async function runSyncOnce(
     }
     return {
       status: 'synced',
-      sessions: page.sessions.length,
+      sessions: rows.length,
       files: advanced.files,
       failed: advanced.failed,
     };
@@ -591,6 +593,9 @@ async function materializeOne(
   artifact: CrawledArtifact,
   advance: SessionAdvance
 ): Promise<ArtifactNote> {
+  if (!isSafeMirrorPathSegment(artifact.id)) {
+    return artifactNote({ failed: 1 });
+  }
   if (advance.known.has(artifact.id) || advance.state.terminal[artifact.id] !== undefined) {
     return artifactNote();
   }
@@ -672,6 +677,9 @@ function mirrorStagedTarget(
   artifact: CrawledArtifact,
   advance: SessionAdvance
 ): StagedTarget | null {
+  if (!isSafeMirrorPathSegment(sessionId) || !isSafeMirrorPathSegment(artifact.id)) {
+    return null;
+  }
   const directory = advance.deps.mirrorSessionDir(sessionId);
   if (directory === null) {
     return null;
@@ -711,12 +719,14 @@ function promote(staging: File, canonical: File): boolean {
 function cloneSessions(sessions: Record<string, MirrorSyncSessionState>) {
   const copy: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(sessions)) {
-    copy[sessionId] = {
-      ...session,
-      files: [...session.files],
-      terminal: { ...session.terminal },
-      attempts: { ...session.attempts },
-    };
+    if (isSafeMirrorPathSegment(sessionId)) {
+      copy[sessionId] = {
+        ...session,
+        files: session.files.filter(file => isSafeMirrorPathSegment(file.id)),
+        terminal: { ...session.terminal },
+        attempts: { ...session.attempts },
+      };
+    }
   }
   return copy;
 }
@@ -852,7 +862,9 @@ function canPublish(epoch: number): boolean {
 function reconcileWithDisk(state: MirrorSyncState, deps: ArtifactMirrorSyncDeps): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
   for (const [sessionId, session] of Object.entries(state.sessions)) {
-    sessions[sessionId] = reconcileSession(sessionId, session, deps);
+    if (isSafeMirrorPathSegment(sessionId)) {
+      sessions[sessionId] = reconcileSession(sessionId, session, deps);
+    }
   }
   return { lastRunAt: state.lastRunAt, sessions };
 }
@@ -871,14 +883,15 @@ function reconcileSession(
   session: MirrorSyncSessionState,
   deps: ArtifactMirrorSyncDeps
 ): MirrorSyncSessionState {
+  const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
   try {
     const directory = deps.mirrorSessionDir(sessionId);
     // No browsable container means nothing was ever materialized there, so the
     // state is kept as it is.
     const present =
       directory === null
-        ? session.files
-        : session.files.filter(file => new File(directory, file.id).exists);
+        ? safeFiles
+        : safeFiles.filter(file => new File(directory, file.id).exists);
     return present.length === session.files.length
       ? session
       : {
@@ -891,7 +904,17 @@ function reconcileSession(
           lastAdvancedAt: session.lastAdvancedAt,
         };
   } catch {
-    return session;
+    return safeFiles.length === session.files.length
+      ? session
+      : {
+          cursor: null,
+          done: false,
+          files: safeFiles,
+          terminal: permanentTerminalCauses(session.terminal),
+          attempts: {},
+          updatedAt: session.updatedAt,
+          lastAdvancedAt: session.lastAdvancedAt,
+        };
   }
 }
 

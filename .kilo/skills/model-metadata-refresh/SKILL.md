@@ -21,7 +21,6 @@ Paths without a prefix are under `packages/web-shared/src/lib/ai-gateway/`.
 | Reasoning options of static models | `reasoning_options` in `providers/direct-byok/byteplus-coding.ts`, `kimi-coding.ts` | Official plan docs, models.dev and `reasoning` in OpenRouter's `/models` |
 | Model name classification | `providers/model-settings.ts` and the `is*Model` helpers | Synced lists in `direct_byok_model_lists` |
 | Coding plan key checks | `apps/web/src/lib/coding-plans/inventory-validation.ts` | Official plan docs; `.specs/coding-plans.md` fixes the BytePlus model |
-| Security agent models | `packages/worker-utils/src/security-agent-config.ts` | OpenRouter list and usage |
 | Family logos | `modelFamily.ts` and `ModelFamilyIcon.tsx` in `apps/web/src/components/organizations/providers-and-models/`, `apps/web/public/logos/models/` | Model authors with the most usage |
 | Latest aliases | `ai_gateway_config.latest_alias_targets` (synced, do not hardcode) | Requested and served models in `usage_daily` |
 
@@ -31,15 +30,13 @@ benchmark captures and historical mappings such as `enkrypt-identity.ts` and
 
 ## Workflow
 
-1. Compare the embedding and security agent models with OpenRouter's public lists. In the first
-   diff, `<` is no longer listed and `>` has no metadata yet. The second command prints security
-   agent models that are no longer listed:
+1. Compare the embedding models with OpenRouter's public list. In the diff, `<` is no longer
+   listed and `>` has no metadata yet:
 
    ```sh
    ids() { grep -oE "(id: |KILO_DEFAULT_EMBEDDING_MODEL = )'[^']+'" "$1" | cut -d"'" -f2 | sort -u; }
    live() { curl -fsS "https://openrouter.ai/api/v1/$1" | jq -r '.data[].id' | sort -u; }
    diff <(ids packages/web-shared/src/lib/ai-gateway/embeddings/kilo-embedding-models.ts) <(live embeddings/models)
-   comm -23 <(ids packages/worker-utils/src/security-agent-config.ts | grep -v '^kilo-auto/') <(live models)
    ```
 
 2. Query production usage, read-only (see below).
@@ -117,7 +114,6 @@ group by 1, 2, 3, 4, 5;
 
 ```sh
 pnpm --filter web exec jest direct-byok embeddings modelFamily inject-direct-byok
-pnpm --filter @kilocode/worker-utils test security-agent-config
 scripts/typecheck-all.sh --changes-only
 ```
 

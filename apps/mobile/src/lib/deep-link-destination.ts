@@ -130,6 +130,9 @@ function pathnameOf(path: string): string | null {
  * forms and its param must name a screen either way.
  */
 export function opensAppRoutePath(path: string): boolean {
+  if (!__DEV__) {
+    return false;
+  }
   const pathname = pathnameOf(path);
   if (pathname === null) {
     return false;
@@ -179,6 +182,9 @@ function appHref(path: string): string | null {
  * group-stripped system-search link belongs to the slot the search tap filled.
  */
 export function shellRouteHref(path: string): string | null {
+  if (!__DEV__) {
+    return null;
+  }
   const href = appHref(path);
   if (href === null) {
     return null;

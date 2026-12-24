@@ -5,6 +5,7 @@ import {
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
+import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
@@ -56,6 +57,8 @@ export type GlanceableApproveResult =
    * session is still waiting and must keep counting as needs-input.
    */
   | { kind: 'gone'; replaced?: true }
+  /** Biometric App Lock is enabled: the approval must authenticate in the app. */
+  | { kind: 'locked' }
   | { kind: 'none' };
 
 /** Permission answers must not be batched into a composed request. */
@@ -207,6 +210,17 @@ function classifyUnauthorized(): Promise<GlanceableApproveResult> {
 export async function runGlanceableApprove(
   options: { now?: () => number; target?: GlanceableApproveTarget } = {}
 ): Promise<GlanceableApproveResult> {
+  // Biometric App Lock runs outside the mounted app tree on the Live Activity
+  // and Live Update paths, so approve must refuse in place and let the app
+  // authenticate. A preference the keychain cannot confirm leaves the approval
+  // unanswered rather than approving blind.
+  const appUnlock = await readAppUnlockPreference();
+  if (appUnlock === 'enabled') {
+    return { kind: 'locked' };
+  }
+  if (appUnlock === 'unreadable') {
+    return { kind: 'retryable' };
+  }
   if (options.target !== undefined) {
     // A session card names its own session and request; the recorded ask is
     // the aggregate card's and stays as it is. A card's Approve answers a

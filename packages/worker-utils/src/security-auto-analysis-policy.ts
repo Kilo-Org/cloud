@@ -19,7 +19,6 @@ export {
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
   REPOSITORY_SELECTION_MODES,
   RepositorySelectionModeSchema,
-  SECURITY_AGENT_MODELS,
   SECURITY_ANALYSIS_OWNER_CAP,
   SecurityAgentConfigSchema,
   getSlaForSeverity,

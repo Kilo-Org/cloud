@@ -25,10 +25,30 @@ import type { PersistenceEnv } from './persistence/types.js';
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
 const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
+const MODEL_VALIDATION_RETRY_WAIT_BUDGET_MS = 2_000;
+const MODEL_VALIDATION_RETRY_AFTER_MAX_MS = 30_000;
 const MODEL_VALIDATION_CACHE_TTL_MS = 60_000;
 const MODEL_VALIDATION_CACHE_MAX_ENTRIES = 500;
+const MODEL_VALIDATION_COOLDOWN_MAX_ENTRIES = 500;
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
 const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
+const RETRY_AFTER_DELTA_SECONDS_RE = /^\d+$/;
+const RETRY_AFTER_HTTP_DATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RETRY_AFTER_MONTH_INDEX: Readonly<Record<string, number | undefined>> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+};
 
 type ModelValidationEnv = Pick<
   PersistenceEnv,
@@ -84,9 +104,46 @@ type CachedModelValidationResult = {
 };
 
 const modelValidationCache = new Map<string, CachedModelValidationResult>();
+const modelValidationRateLimitCooldowns = new Map<string, number>();
 
 export function clearModelValidationCache(): void {
   modelValidationCache.clear();
+  modelValidationRateLimitCooldowns.clear();
+}
+
+function pruneExpiredRateLimitCooldowns(now: number): void {
+  for (const [url, cooldownUntil] of modelValidationRateLimitCooldowns) {
+    if (cooldownUntil <= now) {
+      modelValidationRateLimitCooldowns.delete(url);
+    }
+  }
+}
+
+function activeRateLimitCooldownUntil(url: string, now: number): number {
+  const cooldownUntil = modelValidationRateLimitCooldowns.get(url);
+  if (cooldownUntil === undefined) return 0;
+  if (cooldownUntil <= now) {
+    modelValidationRateLimitCooldowns.delete(url);
+    return 0;
+  }
+  return cooldownUntil;
+}
+
+function recordRateLimitCooldown(url: string, cooldownMs: number, now: number): void {
+  pruneExpiredRateLimitCooldowns(now);
+  const existingCooldownUntil = modelValidationRateLimitCooldowns.get(url);
+  const proposedCooldownUntil = now + cooldownMs;
+  const cooldownUntil =
+    existingCooldownUntil !== undefined && existingCooldownUntil > proposedCooldownUntil
+      ? existingCooldownUntil
+      : proposedCooldownUntil;
+  modelValidationRateLimitCooldowns.delete(url);
+  while (modelValidationRateLimitCooldowns.size >= MODEL_VALIDATION_COOLDOWN_MAX_ENTRIES) {
+    const oldestKey = modelValidationRateLimitCooldowns.keys().next().value;
+    if (oldestKey === undefined) break;
+    modelValidationRateLimitCooldowns.delete(oldestKey);
+  }
+  modelValidationRateLimitCooldowns.set(url, cooldownUntil);
 }
 
 function sha256Hex(value: string): string {
@@ -184,20 +241,104 @@ function isTransientValidationStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
-async function waitBeforeValidationRetry(attempt: number): Promise<void> {
-  const delayMs = MODEL_VALIDATION_RETRY_BASE_DELAY_MS * 2 ** attempt;
+function parseRetryAfterHttpDateMs(value: string): number | undefined {
+  const match = RETRY_AFTER_HTTP_DATE_RE.exec(value);
+  if (!match) return undefined;
+  const [, dayText, monthText, yearText, hourText, minuteText, secondText] = match;
+  if (
+    dayText === undefined ||
+    monthText === undefined ||
+    yearText === undefined ||
+    hourText === undefined ||
+    minuteText === undefined ||
+    secondText === undefined
+  ) {
+    return undefined;
+  }
+  const month = RETRY_AFTER_MONTH_INDEX[monthText];
+  if (month === undefined) return undefined;
+  const year = Number(yearText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  if (day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return undefined;
+  }
+  const retryAt = Date.UTC(year, month, day, hour, minute, second);
+  const parsed = new Date(retryAt);
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month ||
+    parsed.getUTCDate() !== day ||
+    parsed.getUTCHours() !== hour ||
+    parsed.getUTCMinutes() !== minute ||
+    parsed.getUTCSeconds() !== second
+  ) {
+    return undefined;
+  }
+  return retryAt;
+}
+
+function parseRetryAfterMs(value: string | null, now: number): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  if (RETRY_AFTER_DELTA_SECONDS_RE.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1_000, MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
+  }
+  const retryAt = parseRetryAfterHttpDateMs(trimmed);
+  if (retryAt === undefined) return undefined;
+  return Math.min(Math.max(0, retryAt - now), MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
+}
+
+function boundedJitteredBackoffMs(attempt: number): number {
+  const ceilingMs = MODEL_VALIDATION_RETRY_BASE_DELAY_MS * 2 ** attempt;
+  const floorMs = ceilingMs / 2;
+  return Math.round(floorMs + Math.random() * (ceilingMs - floorMs));
+}
+
+function boundedPositiveJitterMs(): number {
+  return 1 + Math.floor(Math.random() * MODEL_VALIDATION_RETRY_BASE_DELAY_MS);
+}
+
+async function waitBeforeValidationRetry(delayMs: number): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, delayMs));
 }
 
 async function validateEndpoint(url: string, init: RequestInit): Promise<EndpointValidationResult> {
+  let ownCooldownUntil = 0;
+  let remainingWaitBudgetMs = MODEL_VALIDATION_RETRY_WAIT_BUDGET_MS;
+
+  const recordCooldown = (cooldownMs: number, now: number): void => {
+    recordRateLimitCooldown(url, cooldownMs, now);
+    ownCooldownUntil = Math.max(ownCooldownUntil, now + cooldownMs);
+  };
+
+  const waitForRetry = async (delayMs: number): Promise<void> => {
+    remainingWaitBudgetMs = Math.max(0, remainingWaitBudgetMs - delayMs);
+    await waitBeforeValidationRetry(delayMs);
+  };
+
   for (let attempt = 0; attempt < MODEL_VALIDATION_MAX_ATTEMPTS; attempt += 1) {
+    const now = Date.now();
+    const cooldownUntil = activeRateLimitCooldownUntil(url, now);
+    if (cooldownUntil > ownCooldownUntil) {
+      return { type: 'unavailable' };
+    }
+
     const response = await fetchWithTimeout(url, init);
     if (!response) {
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-        await waitBeforeValidationRetry(attempt);
+        await waitForRetry(boundedJitteredBackoffMs(attempt));
       }
       continue;
     }
+
+    const responseNow = Date.now();
+    const retryAfterHeader =
+      response.status === 429 || response.status === 503
+        ? response.headers.get('retry-after')
+        : null;
 
     if (!response.ok) {
       try {
@@ -208,9 +349,48 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
       if (!isTransientValidationStatus(response.status)) {
         return { type: 'http-error', status: response.status };
       }
-      if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-        await waitBeforeValidationRetry(attempt);
+
+      const retryAfterMs =
+        response.status === 429 || response.status === 503
+          ? parseRetryAfterMs(retryAfterHeader, responseNow)
+          : undefined;
+      let cooldownMs: number | undefined;
+      let delayMs: number | undefined;
+
+      if (response.status === 429) {
+        if (retryAfterMs !== undefined) {
+          cooldownMs = retryAfterMs;
+          if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
+            if (retryAfterMs > remainingWaitBudgetMs) {
+              recordCooldown(cooldownMs, responseNow);
+              return { type: 'unavailable' };
+            }
+            delayMs = retryAfterMs + boundedPositiveJitterMs();
+          }
+        } else {
+          delayMs = boundedJitteredBackoffMs(attempt);
+          cooldownMs = delayMs;
+        }
+      } else if (response.status === 503 && retryAfterMs !== undefined) {
+        cooldownMs = retryAfterMs;
+        if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
+          if (retryAfterMs > remainingWaitBudgetMs) {
+            recordCooldown(cooldownMs, responseNow);
+            return { type: 'unavailable' };
+          }
+          delayMs = retryAfterMs + boundedPositiveJitterMs();
+        }
+      } else if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
+        delayMs = boundedJitteredBackoffMs(attempt);
       }
+
+      if (cooldownMs !== undefined) {
+        recordCooldown(cooldownMs, responseNow);
+      }
+      if (attempt >= MODEL_VALIDATION_MAX_ATTEMPTS - 1 || delayMs === undefined) {
+        continue;
+      }
+      await waitForRetry(delayMs);
       continue;
     }
 
@@ -219,7 +399,7 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
       body = await response.json();
     } catch {
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-        await waitBeforeValidationRetry(attempt);
+        await waitForRetry(boundedJitteredBackoffMs(attempt));
       }
       continue;
     }
@@ -229,7 +409,7 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
       return { type: 'validated', valid: parsed.data.valid };
     }
     if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-      await waitBeforeValidationRetry(attempt);
+      await waitForRetry(boundedJitteredBackoffMs(attempt));
     }
   }
 

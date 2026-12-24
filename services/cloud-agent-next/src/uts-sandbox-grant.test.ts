@@ -80,6 +80,19 @@ function memory(): Memory {
   };
 }
 
+function retiringBinding(index: number) {
+  return {
+    sessionKey: `session-1:${index}`,
+    sub: 'user-1',
+    org: null,
+    authorizationId: authorization().id,
+    allocationId: `alloc-${index}`,
+    attemptId: 'attempt-1',
+    grantId: GRANT,
+    expiresAt: EXPIRES * 1000,
+  };
+}
+
 /** Admits for the current route attempt `attempt-1`, as the session's route makes it current. */
 async function admit(storage: Memory, allocationId: string, auth = authorization()) {
   await recordSandboxAttempt(storage, 'attempt-1');
@@ -452,17 +465,123 @@ describe('retireSandboxGrants', () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
-    for (const refusal of [
+    const delays = [60_000, 120_000, 240_000, 480_000];
+    for (const [index, refusal] of [
       { error: 'insufficient_scope', description: null },
       { error: null, description: null },
       { error: 'access_denied', description: null },
       { error: 'access_denied', description: 'session_conflict' },
-    ]) {
+    ].entries()) {
       request.mockResolvedValueOnce({ status: 'denied', ...refusal });
-      expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(NOW + 60_000);
+      expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(
+        NOW + delays[index]
+      );
     }
     request.mockResolvedValueOnce({ status: 'ok', body: null });
     expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBeNull();
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
+  });
+
+  it('keeps an earlier refused end when a later end is confirmed in the same pass', async () => {
+    const storage = memory();
+    const bindings = [0, 1].map(retiringBinding);
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 2,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockReset();
+    request
+      .mockResolvedValueOnce({
+        status: 'denied',
+        error: 'access_denied',
+        description: 'session_conflict',
+      })
+      .mockResolvedValueOnce({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(NOW + 60_000);
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [bindings[0]],
+      retryAt: NOW + 60_000,
+      retryFailures: 0,
+    });
+    request.mockReset();
+    request.mockResolvedValueOnce({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW + 60_000 })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
+  });
+
+  it('keeps an earlier refused end in the checkpoint before a mid-loop crash', async () => {
+    const storage = memory();
+    const bindings = [0, 1, 2].map(retiringBinding);
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 3,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockReset();
+    request
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null })
+      .mockResolvedValueOnce({ status: 'ok', body: null })
+      .mockRejectedValueOnce(new Error('simulated Durable Object crash'));
+    await expect(retireSandboxGrants({ env, storage, all: false, now: NOW })).rejects.toThrow(
+      'simulated Durable Object crash'
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [bindings[0], bindings[2]],
+      retryAt: NOW + 60_000,
+      retryFailures: 0,
+    });
+    request.mockReset();
+    request.mockResolvedValue({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW + 60_000 })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
+  });
+
+  it('bounds fractional Retry-After delays to an integer retry time', async () => {
+    const storage = memory();
+    const bindings = [retiringBinding(0)];
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 1,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockReset();
+    request.mockResolvedValueOnce({
+      status: 'unavailable',
+      dispatched: true,
+      retryAfterMs: 90_000.25,
+    });
+    const retryAt = await retireSandboxGrants({ env, storage, all: false, now: NOW });
+    expect(retryAt).toBe(NOW + 90_001);
+    expect(Number.isInteger(retryAt)).toBe(true);
+    await expect(sandboxGrantRetryAt(storage)).resolves.toBe(NOW + 90_001);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: bindings,
+      retryAt: NOW + 90_001,
+      retryFailures: 1,
+    });
   });
 
   it('bounds total retirement work and preserves unattempted and unconfirmed ends', async () => {
@@ -522,5 +641,171 @@ describe('retireSandboxGrants', () => {
   it('does nothing without a grant', async () => {
     expect(await retireSandboxGrants({ env: {}, storage: memory(), all: true })).toBeNull();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('reads a persisted grant state written before retryFailures existed', async () => {
+    const storage = memory();
+    const bindings = [retiringBinding(0)];
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 1,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(NOW + 60_000);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: bindings,
+      retryAt: NOW + 60_000,
+      retryFailures: 1,
+    });
+  });
+
+  const outages: [string, { status: 'unavailable'; dispatched: true; retryAfterMs?: number }][] = [
+    ['a 429 outage', { status: 'unavailable', dispatched: true, retryAfterMs: 90_000 }],
+    ['a 502 outage', { status: 'unavailable', dispatched: true, retryAfterMs: 5_000 }],
+    ['a timed-out request', { status: 'unavailable', dispatched: true }],
+  ];
+  it.each(outages)(
+    'breaks the retirement pass on %s and keeps every binding',
+    async (_, failure) => {
+      const storage = memory();
+      const bindings = [0, 1, 2].map(retiringBinding);
+      await storage.put(UTS_SANDBOX_GRANT_KEY, {
+        generation: 3,
+        attempt: 'attempt-1',
+        current: null,
+        retiring: bindings,
+        retryAt: NOW,
+      });
+      request.mockReset();
+      request.mockResolvedValueOnce(failure).mockResolvedValue({ status: 'ok', body: null });
+      const expectedDelay = Math.max(60_000, failure.retryAfterMs ?? 0);
+      expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(
+        NOW + expectedDelay
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+        retiring: bindings,
+        retryAt: NOW + expectedDelay,
+        retryFailures: 1,
+      });
+    }
+  );
+
+  it('treats Retry-After as a bounded floor over the scheduled retry', async () => {
+    const storage = memory();
+    const bindings = [retiringBinding(0)];
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 1,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockReset();
+    request.mockResolvedValueOnce({
+      status: 'unavailable',
+      dispatched: true,
+      retryAfterMs: 90_000,
+    });
+    const firstRetryAt = NOW + 90_000;
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(firstRetryAt);
+    request.mockResolvedValueOnce({
+      status: 'unavailable',
+      dispatched: true,
+      retryAfterMs: 24 * 60 * 60_000,
+    });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: firstRetryAt })).toBe(
+      firstRetryAt + 3_600_000
+    );
+  });
+
+  it('backs off exponentially without progress, then resets and clears on progress', async () => {
+    const storage = memory();
+    const bindings = [0, 1, 2].map(retiringBinding);
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 3,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockReset();
+    request.mockResolvedValue({ status: 'unavailable', dispatched: true });
+    let at = NOW;
+    let passes = 0;
+    for (const delay of [60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000]) {
+      passes += 1;
+      expect(await retireSandboxGrants({ env, storage, all: false, now: at })).toBe(at + delay);
+      at += delay;
+      expect(request).toHaveBeenCalledTimes(passes);
+      expect(await sandboxGrantRetryAt(storage)).toBe(at);
+    }
+    request.mockReset();
+    request
+      .mockResolvedValueOnce({ status: 'ok', body: null })
+      .mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: at })).toBe(at + 60_000);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [bindings[1], bindings[2]],
+      retryAt: at + 60_000,
+      retryFailures: 0,
+    });
+    request.mockReset();
+    request.mockResolvedValue({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: at + 60_000 })).toBeNull();
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
+  });
+
+  it('checkpoints each confirmed end so a mid-loop crash never replays it', async () => {
+    const storage = memory();
+    const bindings = [0, 1, 2].map(retiringBinding);
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 3,
+      attempt: 'attempt-1',
+      current: null,
+      retiring: bindings,
+      retryAt: NOW,
+    });
+    request.mockReset();
+    request
+      .mockResolvedValueOnce({ status: 'ok', body: null })
+      .mockRejectedValueOnce(new Error('simulated Durable Object crash'));
+    await expect(retireSandboxGrants({ env, storage, all: false, now: NOW })).rejects.toThrow(
+      'simulated Durable Object crash'
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [bindings[1], bindings[2]],
+      retryAt: NOW + 60_000,
+      retryFailures: 0,
+    });
+    request.mockClear();
+    request.mockResolvedValue({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW + 60_000 })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.map(call => call[3])).toEqual([
+      {
+        session_id: 'session-1:1',
+        authorization_id: authorization().id,
+        allocation_id: 'alloc-1',
+      },
+      {
+        session_id: 'session-1:2',
+        authorization_id: authorization().id,
+        allocation_id: 'alloc-2',
+      },
+    ]);
+    await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
   });
 });

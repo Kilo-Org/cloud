@@ -424,6 +424,39 @@ describe('applyArtifactSnapshot', () => {
     ]);
   });
 
+  it('keeps malformed session and file ids out of the folder tree and index', () => {
+    const malformed = [
+      '',
+      '.',
+      '..',
+      '../outside',
+      '../../manifest.json',
+      'a/b',
+      String.raw`a\b`,
+      'a\0b',
+      '%2e%2e%2f',
+      '..?x',
+      '..#x',
+    ];
+    const snapshot = snapshotOf([
+      { id: 's1', files: ['keep', ...malformed] },
+      ...malformed.map(id => ({ id, files: ['f1'] })),
+    ]);
+
+    expect(applyArtifactSnapshot(snapshot)).toBe(true);
+
+    expect(readArtifactMirror()).toEqual(snapshotOf([{ id: 's1', files: ['keep'] }]));
+    expect(fakeFs.has(`${SESSIONS_DIR}/s1`)).toBe(true);
+    expect(
+      fakeFs.operations.some(operation => operation.includes('..') || operation.includes('%2e'))
+    ).toBe(false);
+    expect(
+      fakeFs
+        .snapshot()
+        .some(entry => entry.includes('..') || entry.includes('a/b') || entry.includes('%2e'))
+    ).toBe(false);
+  });
+
   it('is idempotent: a second identical snapshot touches nothing', () => {
     const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }, { id: 's2' }]);
     expect(applyArtifactSnapshot(snapshot)).toBe(true);
@@ -498,6 +531,24 @@ describe('mirrorSessionDir', () => {
     fakeFs.setAppGroup(false);
 
     expect(mirrorSessionDir('s1')).toBeNull();
+  });
+
+  it('returns null for ids that are not safe single path segments', () => {
+    for (const id of [
+      '',
+      '.',
+      '..',
+      '../outside',
+      '../../manifest.json',
+      'a/b',
+      String.raw`a\b`,
+      'a\0b',
+      '%2e%2e%2f',
+      '..?x',
+      '..#x',
+    ]) {
+      expect(mirrorSessionDir(id)).toBeNull();
+    }
   });
 });
 

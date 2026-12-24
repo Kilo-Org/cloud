@@ -2143,6 +2143,130 @@ describe('db migration lease drop ambiguity and audit', () => {
     ]);
   });
 
+  it('does not give up on a lease whose drop is confirmed while the alarm awaits another pending drop', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const pendingIssued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889320' })
+    );
+    if (pendingIssued.body.status !== 'ok') throw new Error('expected an issued lease');
+    const pendingLeaseId = pendingIssued.body.leaseId;
+    const owedIssued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889321' })
+    );
+    if (owedIssued.body.status !== 'ok') throw new Error('expected an issued lease');
+    const owedLeaseId = owedIssued.body.leaseId;
+
+    const giveUpAt = start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS;
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE db_migration_lease SET state = 'unconfirmed', drop_cause = NULL, drop_attempts = 1, drop_retry_at = ?, pending_drop = ? WHERE lease_id = ?",
+        giveUpAt,
+        JSON.stringify({
+          result: 'gone',
+          caller: directCaller('889320'),
+          cause: 'caller',
+        }),
+        pendingLeaseId
+      );
+      state.storage.sql.exec(
+        "UPDATE db_migration_lease SET state = 'active', drop_cause = 'expired', drop_attempts = 1, drop_retry_at = ?, expires_at = ? WHERE lease_id = ?",
+        start + 301_000,
+        start + 301_000,
+        owedLeaseId
+      );
+    });
+    vi.setSystemTime(giveUpAt);
+
+    // The alarm's first pending-drop audit is held so a revoke can confirm the other lease's drop
+    // and fail to commit its audit row while the alarm still holds the pre-loop snapshot.
+    const originalPrepare = AuditLog.prototype.prepareAppend;
+    const firstAuditEntered = Promise.withResolvers<void>();
+    const firstAuditRelease = Promise.withResolvers<void>();
+    let auditCalls = 0;
+    const prepareAppend = vi
+      .spyOn(AuditLog.prototype, 'prepareAppend')
+      .mockImplementation(async function (
+        this: AuditLog,
+        stream: string,
+        events: Parameters<AuditLog['prepareAppend']>[1]
+      ) {
+        const call = (auditCalls += 1);
+        if (call === 1) {
+          firstAuditEntered.resolve();
+          await firstAuditRelease.promise;
+        }
+        if (call === 2) throw new Error('queue down');
+        return await originalPrepare.call(this, stream, events);
+      });
+
+    let revoked: Awaited<ReturnType<DbMigrationLeaseDO['revoke']>> | undefined;
+    try {
+      revoked = await runInDurableObject(getDbMigrationLeaseStub(env, config), async instance => {
+        const alarm = instance.alarm();
+        await firstAuditEntered.promise;
+        const result = await instance.revoke({
+          environment: config.environment,
+          caller: directCaller('889321'),
+          leaseId: owedLeaseId,
+        });
+        firstAuditRelease.resolve();
+        await alarm;
+        return result;
+      });
+    } finally {
+      firstAuditRelease.resolve();
+      prepareAppend.mockRestore();
+    }
+    expect(revoked).toMatchObject({ status: 'unavailable' });
+
+    const target = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            state: string;
+            drop_cause: string | null;
+            drop_retry_at: number | null;
+            drop_attempts: number;
+            pending_drop: string | null;
+          }>(
+            'SELECT state, drop_cause, drop_retry_at, drop_attempts, pending_drop FROM db_migration_lease WHERE lease_id = ?',
+            owedLeaseId
+          )
+          .one()
+    );
+    expect(target).toMatchObject({
+      state: 'active',
+      drop_cause: 'expired',
+      drop_attempts: 2,
+    });
+    expect(target.drop_retry_at).toBe(giveUpAt + 60_000);
+    expect(target.pending_drop).not.toBeNull();
+    expect(await droppedEvents()).toEqual(['success:caller']);
+
+    // Its next retry commits the confirmed drop with its audit row instead of giving up on it.
+    vi.setSystemTime(giveUpAt + 60_001);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    const dropped = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ state: string; drop_cause: string | null; pending_drop: string | null }>(
+            'SELECT state, drop_cause, pending_drop FROM db_migration_lease WHERE lease_id = ?',
+            owedLeaseId
+          )
+          .one()
+    );
+    expect(dropped).toEqual({ state: 'dropped', drop_cause: null, pending_drop: null });
+    expect(await droppedEvents()).toEqual(['success:caller', 'success:expired']);
+  });
+
   it('lazily imports a pre-deploy KV pending drop into the lease row on alarm', async () => {
     const start = Date.now();
     vi.useFakeTimers();
@@ -2697,6 +2821,34 @@ describe('db migration lease alarm and prune indexes', () => {
         'db_migration_lease_prune',
       ])
     );
+  });
+
+  it('creates the pending-drop partial index once per schema version, not on every cold start', async () => {
+    expect(await leaseIndexes()).toContain('db_migration_lease_pending_drop_retry');
+
+    const schemaVersion = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) => {
+        state.storage.sql.exec('DROP INDEX db_migration_lease_pending_drop_retry');
+        return state.storage.kv.get<number>('schema-version');
+      }
+    );
+    expect(typeof schemaVersion).toBe('number');
+
+    // A cold start while schema-version is current skips the migration callback and executes no DDL.
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.abort('test restart')
+    ).catch(() => undefined);
+    expect(await leaseIndexes()).not.toContain('db_migration_lease_pending_drop_retry');
+
+    // Lowering schema-version commits before restart, then the next cold start recreates the index.
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      state.storage.kv.put('schema-version', (schemaVersion as number) - 1);
+    });
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.abort('test migrate restart')
+    ).catch(() => undefined);
+    expect(await leaseIndexes()).toContain('db_migration_lease_pending_drop_retry');
   });
 
   it('uses index range scans for alarm expiry updates and scheduling', async () => {

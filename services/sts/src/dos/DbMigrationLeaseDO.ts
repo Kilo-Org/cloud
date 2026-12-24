@@ -357,13 +357,14 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       signManagerAssertion(env, config, 'minting')
     );
     void ctx.blockConcurrencyWhile(async () => {
-      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
-        migrate(this.#db, migrations)
-      );
-      // SQLite has no CONCURRENTLY; the partial retry index is created idempotently with the migration.
-      ctx.storage.sql.exec(
-        'CREATE INDEX IF NOT EXISTS `db_migration_lease_pending_drop_retry` ON `db_migration_lease` (`drop_retry_at`,`slot`) WHERE "db_migration_lease"."pending_drop" IS NOT NULL'
-      );
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, async () => {
+        await migrate(this.#db, migrations);
+        // SQLite has no CONCURRENTLY; create the partial retry index once with migration 0002
+        // inside the schema-version callback rather than on every cold start.
+        ctx.storage.sql.exec(
+          'CREATE INDEX IF NOT EXISTS `db_migration_lease_pending_drop_retry` ON `db_migration_lease` (`drop_retry_at`,`slot`) WHERE "db_migration_lease"."pending_drop" IS NOT NULL'
+        );
+      });
     });
   }
 
@@ -653,27 +654,30 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       // `unconfirmed` lease clears its schedule after that attempt without repeating the
       // `unconfirmed` audit event.
       if (now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS && row.dropAttempts > 0) {
-        if (row.state === 'unconfirmed') {
-          if (this.#dropping.has(row.leaseId)) continue;
+        // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
+        // drop, with no confirmed drop awaiting its audit commit, and that no drop in flight
+        // owns, may be given up on.
+        if (this.#dropping.has(row.leaseId)) continue;
+        const current = this.#rowForSlot(row.slot);
+        if (current === undefined || current.dropCause === null || current.pendingDrop !== null) {
+          continue;
+        }
+        if (current.state === 'unconfirmed') {
           this.#db
             .update(schema.dbMigrationLease)
             .set({ dropCause: null, dropRetryAt: null })
             .where(
               and(
-                eq(schema.dbMigrationLease.slot, row.slot),
-                isNotNull(schema.dbMigrationLease.dropCause)
+                eq(schema.dbMigrationLease.slot, current.slot),
+                isNotNull(schema.dbMigrationLease.dropCause),
+                isNull(schema.dbMigrationLease.pendingDrop)
               )
             )
             .run();
-          this.#clearRevoker(row.slot);
-          this.#clearGrantSnapshot(row.slot);
+          this.#clearRevoker(current.slot);
+          this.#clearGrantSnapshot(current.slot);
           continue;
         }
-        // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
-        // drop, and that no drop in flight owns, may be given up on.
-        if (this.#dropping.has(row.leaseId)) continue;
-        const current = this.#rowForSlot(row.slot);
-        if (current === undefined || current.dropCause === null) continue;
         const caller = this.#dropCaller(current);
         if (!(await this.#markUnconfirmed(current, caller, now))) continue;
         console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {

@@ -3,6 +3,11 @@ import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
+import {
+  SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
+  securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
+} from '@kilocode/app-shared/security-agent';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -77,6 +82,9 @@ import {
   normalizeOrganizationBrowserOrigin,
   SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedActionSchema,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
   SecurityFindingAnalysisSchema,
   SecurityFindingSandboxAnalysisSchema,
   SecurityFindingTriageSchema,
@@ -98,6 +106,48 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('security finding notification kind contract', () => {
+  it('re-exports the canonical kind object, tuple and schema by reference', () => {
+    expect(SecurityFindingNotificationKind).toBe(APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND);
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS
+    );
+    expect(securityFindingNotificationKindSchema).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+  });
+
+  it('preserves the stored kind keys, values and ordering', () => {
+    expect(SecurityFindingNotificationKind).toEqual({
+      NewFinding: 'new_finding',
+      SlaWarning: 'sla_warning',
+      SlaBreach: 'sla_breach',
+    });
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toEqual([
+      'new_finding',
+      'sla_warning',
+      'sla_breach',
+    ]);
+  });
+
+  it('accepts exactly the kinds rendered by the database check', () => {
+    const config = getTableConfig(schema.security_finding_notifications);
+    const constraint = config.checks.find(
+      check => check.name === 'security_finding_notifications_kind_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    for (const kind of SECURITY_FINDING_NOTIFICATION_KINDS) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(true);
+      expect(rendered).toContain(`'${kind}'`);
+    }
+    for (const kind of ['unknown', 'NewFinding', '']) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(false);
+    }
   });
 });
 

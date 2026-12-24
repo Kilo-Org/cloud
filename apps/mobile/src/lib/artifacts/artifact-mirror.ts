@@ -1,4 +1,5 @@
 import { Directory, File } from 'expo-file-system';
+import { z } from 'zod';
 
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
@@ -34,6 +35,20 @@ export const ARTIFACT_MIRROR_SESSIONS_DIR_NAME = 'sessions';
 const MANIFEST_PART_FILE_NAME = `${ARTIFACT_MIRROR_MANIFEST_FILE_NAME}.part`;
 
 /**
+ * One path segment the mirror may create: no separator, no dot segment, and
+ * short enough to leave room for a staging suffix.
+ */
+const mirrorEntryNameSchema = z.string().regex(/^(?!\.{1,2}$)[\w.-]{1,240}$/u);
+
+/**
+ * Whether a session or artifact id can name an entry of the mirror. Both ids
+ * come from stored history, so one that could leave its folder names nothing.
+ */
+export function isMirrorEntryName(id: string): boolean {
+  return mirrorEntryNameSchema.safeParse(id).success;
+}
+
+/**
  * The mirror's index, or `null` when there is none (or it cannot be read).
  */
 export function readArtifactMirror(): ArtifactMirrorManifest | null {
@@ -54,11 +69,12 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
 
 /**
  * The folder the mirror keeps for `sessionId`, whether or not it exists yet.
- * `null` when this platform has no browsable container.
+ * `null` when this platform has no browsable container, or the id cannot name a
+ * folder.
  */
 export function mirrorSessionDir(sessionId: string): Directory | null {
   const root = artifactMirrorRoot();
-  if (root === null) {
+  if (root === null || !isMirrorEntryName(sessionId)) {
     return null;
   }
   return new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME, sessionId);
@@ -95,7 +111,7 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
     repaired = ensureDirectory(sessionsDirectory) || repaired;
 
     const liveSessionIds = new Set<string>();
-    for (const session of manifest.sessions) {
+    for (const session of manifest.sessions.filter(({ id }) => isMirrorEntryName(id))) {
       const sessionDirectory = new Directory(sessionsDirectory, session.id);
       repaired = ensureDirectory(sessionDirectory) || repaired;
       liveSessionIds.add(session.id);

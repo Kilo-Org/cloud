@@ -392,6 +392,9 @@ function releaseQuietly(release: Promise<unknown>): void {
  * deadline open, so the teardown promises are started and their rejections
  * swallowed. Both locks are dropped afterwards, so a later attempt can reuse the
  * streams and no release outlives the transfer.
+ *
+ * The declared length is the origin's claim, so the received bytes are counted
+ * here: the chunk that passes {@link MAX_ARTIFACT_BYTES} is never written.
  */
 async function pumpArtifactBody(
   body: ReadableStream<Uint8Array>,
@@ -400,6 +403,7 @@ async function pumpArtifactBody(
 ): Promise<void> {
   const reader = body.getReader();
   const writer = destination.getWriter();
+  let received = 0;
   try {
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
@@ -410,6 +414,10 @@ async function pumpArtifactBody(
       );
       if (done) {
         break;
+      }
+      received += value.byteLength;
+      if (received > MAX_ARTIFACT_BYTES) {
+        throw new ArtifactFetchFailure({ cause: 'too-large', kind: 'terminal', status: null });
       }
       // eslint-disable-next-line no-await-in-loop -- each chunk is written before the next is read, so the body never sits in memory whole
       await raceAgainstAbort(writer.write(value), signal, 'Artifact download timed out');

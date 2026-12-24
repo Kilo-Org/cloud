@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ArtifactMirrorSyncDeps,
   MAX_ARTIFACT_ATTEMPTS,
+  MAX_ARTIFACTS_PER_RUN,
   MAX_SESSIONS_PER_RUN,
   MIRROR_BYTE_BUDGET,
   MIRROR_SESSION_LIMIT,
@@ -476,6 +477,42 @@ describe('syncArtifactMirror crawling', () => {
     });
     expect(sessionFiles(h.lastManifest(), 's1').toSorted()).toEqual(['f1', 'f2']);
     expect(h.getSessionMessagesPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops a page at the per-run artifact cap and finishes it on the next run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = Array.from({ length: MAX_ARTIFACTS_PER_RUN + 1 }, (_, index) => ({
+      id: `f${index}`,
+      size: 1,
+      url: `${STORAGE_ORIGIN}/f${index}`,
+    }));
+    setFiles(h, 's1', files);
+
+    await syncArtifactMirror({ deps: h.deps, force: true });
+
+    expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
+    expect(storedSession(h.store, 's1').done).toBe(false);
+
+    await syncArtifactMirror({ deps: h.deps, force: true });
+
+    expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN + 1);
+    expect(storedSession(h.store, 's1').done).toBe(true);
+    expect(sessionFiles(h.lastManifest(), 's1')).toHaveLength(MAX_ARTIFACTS_PER_RUN + 1);
+  });
+
+  it('never downloads an artifact whose id is a path', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: '../../manifest.json', size: 1, url: `${STORAGE_ORIGIN}/escape` },
+      { id: 'f1', size: 1, url: `${STORAGE_ORIGIN}/f1` },
+    ]);
+
+    await syncArtifactMirror({ deps: h.deps, force: true });
+
+    expect(h.downloadFile.mock.calls.map(([url]) => url)).toEqual([`${STORAGE_ORIGIN}/f1`]);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
   });
 
   it('does not re-fetch a session whose crawl is done', async () => {

@@ -16,6 +16,7 @@ import {
 } from '@/lib/artifacts/artifact-crawl';
 import {
   applyArtifactSnapshot,
+  isMirrorEntryName,
   mirrorSessionDir,
   readArtifactMirror,
 } from '@/lib/artifacts/artifact-mirror';
@@ -72,8 +73,15 @@ export const MAX_SESSIONS_PER_RUN = 3;
 /** Temporary failures one artifact gets before it is written off for this session revision. */
 export const MAX_ARTIFACT_ATTEMPTS = 3;
 
-/** Total materialized bytes the mirror keeps; oldest session files go first. */
+/**
+ * Total materialized bytes the mirror keeps; oldest session files go first. One
+ * run also downloads at most this much, so a page of stored history cannot fill
+ * the device before the eviction runs.
+ */
 export const MIRROR_BYTE_BUDGET = 250 * 1024 * 1024;
+
+/** Artifacts one run fetches at most; the rest of a page waits for the next run. */
+export const MAX_ARTIFACTS_PER_RUN = 200;
 
 // The persisted run state, validated at the KV boundary: the store is
 // encrypted but still untrusted storage after a restore, so a malformed row
@@ -187,8 +195,12 @@ const DEFAULT_DEPS: ArtifactMirrorSyncDeps = {
 };
 /* eslint-enable @typescript-eslint/promise-function-async */
 
+/** What one run may still fetch; every session it advances spends from it. */
+type RunBudget = { artifacts: number; bytes: number };
+
 /** What one run carries while it advances sessions. */
 type SyncRun = {
+  budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
   /** Identity of this run, used to name the staging bytes it alone owns. */
@@ -200,6 +212,7 @@ type SyncRun = {
 
 /** One session being advanced, plus the ids already proven materialized. */
 type SessionAdvance = {
+  budget: RunBudget;
   deps: ArtifactMirrorSyncDeps;
   epoch: number;
   generation: number;
@@ -300,6 +313,7 @@ async function runSyncOnce(
     // a run the interval gate skips must not pay for that on the JS thread.
     const page = await listSessionPage({}, deps);
     const run: SyncRun = {
+      budget: { artifacts: MAX_ARTIFACTS_PER_RUN, bytes: MIRROR_BYTE_BUDGET },
       deps,
       epoch,
       generation,
@@ -479,6 +493,7 @@ async function advanceSession(
     run.deps
   );
   const advance: SessionAdvance = {
+    budget: run.budget,
     deps: run.deps,
     epoch: run.epoch,
     generation: run.generation,
@@ -553,7 +568,10 @@ async function materializePage(
  * failure into one of three outcomes.
  *
  * - **Skipped**: already in the mirror, or recorded in `terminal` by an earlier
- *   run, so no network request and no staging file is made.
+ *   run, so no network request and no staging file is made. An id that cannot
+ *   name a file is skipped for good.
+ * - **Deferred**: the run's {@link RunBudget} is spent. Nothing is fetched, and
+ *   the held cursor brings the artifact back next run.
  * - **Terminal**: the origin said the object is missing, or its size is over the
  *   cap. The cause is recorded so the page cursor may advance; without that the
  *   page would be re-read and the artifact re-probed on every run.
@@ -575,8 +593,14 @@ async function materializeOne(
   if (advance.known.has(artifact.id) || advance.state.terminal[artifact.id] !== undefined) {
     return artifactNote();
   }
+  if (!isMirrorEntryName(artifact.id)) {
+    return artifactNote({ failed: 1 });
+  }
   if (!canPublish(advance.epoch)) {
     return artifactNote({ discarded: true });
+  }
+  if (advance.budget.artifacts <= 0 || advance.budget.bytes <= 0) {
+    return artifactNote({ retryable: true });
   }
   let staged: StagedTarget | null = null;
   try {
@@ -588,7 +612,11 @@ async function materializeOne(
     return artifactNote();
   }
 
+  advance.budget.artifacts -= 1;
   const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+  if (result.ok) {
+    advance.budget.bytes -= result.size;
+  }
   // The download is the run's longest await, and sign-out can land inside it:
   // teardown has already cleared the mirror by then, so the fence is read again
   // before the bytes that just arrived are promoted to the canonical path.

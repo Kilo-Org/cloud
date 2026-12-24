@@ -102,6 +102,71 @@ export function extractAddedDiffLines(unifiedDiff) {
 }
 
 /**
+ * Drizzle writes a full-schema snapshot for every migration, so a new
+ * `NNNN_snapshot.json` repeats the entire previous snapshot plus a handful of
+ * changed lines. Extracting the added lines relative to the previous snapshot
+ * in the same commit keeps scanning new content without re-reading unchanged
+ * schema definitions that are already present in the base tree.
+ */
+const SNAPSHOT_PATH = /^(.*\/meta\/)(\d{4})_snapshot\.json$/;
+
+function findPreviousSnapshotPath(repoDir, commit, relPath) {
+  const match = SNAPSHOT_PATH.exec(relPath);
+  if (!match) return null;
+  const dir = match[1];
+  const idx = Number(match[2]);
+  const listing = git(repoDir, ['ls-tree', '-r', '-z', '--name-only', commit, '--', dir]);
+  let previous = null;
+  let previousIdx = -1;
+  for (const candidate of listing.split('\0')) {
+    if (!candidate) continue;
+    const candidateMatch = SNAPSHOT_PATH.exec(candidate);
+    if (!candidateMatch || candidateMatch[1] !== dir) continue;
+    const candidateIdx = Number(candidateMatch[2]);
+    if (candidateIdx < idx && candidateIdx > previousIdx) {
+      previous = candidate;
+      previousIdx = candidateIdx;
+    }
+  }
+  return previous;
+}
+
+function extractAddedLinesBetween(before, after) {
+  if (before === after) return '';
+  const diffDir = mkdtempSync(join(tmpdir(), 'th-snapshot-'));
+  try {
+    const beforePath = join(diffDir, 'before.json');
+    const afterPath = join(diffDir, 'after.json');
+    writeFileSync(beforePath, before);
+    writeFileSync(afterPath, after);
+    const result = spawnSync(
+      'git',
+      ['diff', '--no-index', '--no-color', '--unified=0', '--', beforePath, afterPath],
+      { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }
+    );
+    if (result.error) throw result.error;
+    if (result.status !== 0 && result.status !== 1) {
+      throw new Error(`git diff --no-index failed (exit ${result.status}): ${result.stderr ?? ''}`);
+    }
+    return extractAddedDiffLines(result.stdout ?? '');
+  } finally {
+    rmSync(diffDir, { recursive: true, force: true });
+  }
+}
+
+function extractAddedSnapshotLines(repoDir, commit, relPath) {
+  if (!SNAPSHOT_PATH.test(relPath)) return null;
+  if (!blobExistsAtCommit(repoDir, commit, relPath)) return null;
+  const previousPath = findPreviousSnapshotPath(repoDir, commit, relPath);
+  if (!previousPath) return null;
+  const previousContent = git(repoDir, ['show', `${commit}:${previousPath}`]);
+  const currentContent = git(repoDir, ['show', `${commit}:${relPath}`]);
+  return extractAddedLinesBetween(previousContent, currentContent);
+}
+
+/**
+ * Returns true if creating a file at `targetPath` under `scanDir` would collide
+/**
  * Returns true if creating a file at `targetPath` under `scanDir` would collide
  * with an existing directory at `targetPath` or an existing non-directory along
  * any ancestor segment (e.g., when one commit had file `foo` and another had
@@ -252,17 +317,21 @@ export function scanCommitRange(args) {
             stagedCount++;
           }
         } else {
-          const patch = git(args.repoDir, [
-            'show',
-            '--format=',
-            '--unified=0',
-            '-m',
-            '--first-parent',
-            commit,
-            '--',
-            `:(literal)${relPath}`,
-          ]);
-          const addedText = extractAddedDiffLines(patch);
+          const addedSnapshotText = extractAddedSnapshotLines(args.repoDir, commit, relPath);
+          let addedText = addedSnapshotText;
+          if (addedText === null) {
+            const patch = git(args.repoDir, [
+              'show',
+              '--format=',
+              '--unified=0',
+              '-m',
+              '--first-parent',
+              commit,
+              '--',
+              `:(literal)${relPath}`,
+            ]);
+            addedText = extractAddedDiffLines(patch);
+          }
           if (addedText.length > 0) {
             mkdirSync(dirname(target), { recursive: true });
             appendFileSync(target, addedText);

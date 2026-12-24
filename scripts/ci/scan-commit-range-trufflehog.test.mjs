@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -124,6 +124,175 @@ process.exit(0);
   assert.ok(batches[1].includes('pkg/item/child.ts'));
   assert.ok(batches[1].includes('bin/data.bin'));
   assert.ok(batches[2].includes('bin/data.bin'));
+});
+
+test('scanCommitRange stages generated snapshot files under every path shape', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/init.ts', 'export const x = 1;\n', 'init');
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0001_snapshot.json',
+    '{\n  "tables": {\n    "public.platform_integrations": {\n      "name": "platform_integrations"\n    }\n  }\n}\n',
+    'add generated snapshot'
+  );
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/notes_snapshot.json',
+    '{"tables":{}}\n',
+    'add non-numeric snapshot'
+  );
+  commitFile(
+    repo,
+    'apps/mobile/drizzle/meta/0001_snapshot.json',
+    '{"tables":{}}\n',
+    'add mobile generated snapshot'
+  );
+  commitFile(
+    repo,
+    'packages/db/src/snapshots/0001_snapshot.json',
+    '{"tables":{}}\n',
+    'add snapshot outside meta directory'
+  );
+  const head = commitFile(repo, 'src/app.ts', 'export const app = 1;\n', 'add app');
+
+  const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
+  t.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const logFile = join(binDir, 'calls.log');
+  const fakeBin = join(binDir, 'trufflehog');
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+function walk(dir, base = '') {
+  let out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = base ? base + '/' + e.name : e.name;
+    if (e.isDirectory()) out = out.concat(walk(path.join(dir, e.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(walk(process.cwd()).sort()) + '\\n');
+process.exit(0);
+`,
+    { mode: 0o755 }
+  );
+
+  const rc = scanCommitRange({
+    repoDir: repo,
+    base,
+    head,
+    excludePaths: '',
+    results: 'verified,unknown',
+    noVerification: true,
+    trufflehogBin: fakeBin,
+  });
+  assert.equal(rc, 0);
+  const batches = readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  const staged = batches.flat();
+  assert.ok(staged.includes('src/app.ts'), 'regular changed files must still be scanned');
+  assert.ok(
+    staged.includes('packages/db/src/migrations/meta/0001_snapshot.json'),
+    'generated migration snapshots without a previous revision must be staged in full'
+  );
+  assert.ok(
+    staged.includes('packages/db/src/migrations/meta/notes_snapshot.json'),
+    'non-numeric snapshot files must still be staged in full'
+  );
+  assert.ok(
+    staged.includes('apps/mobile/drizzle/meta/0001_snapshot.json'),
+    'snapshots outside the db migrations directory must still be staged'
+  );
+  assert.ok(
+    staged.includes('packages/db/src/snapshots/0001_snapshot.json'),
+    'snapshots outside drizzle meta directories must still be staged'
+  );
+});
+
+test('scanCommitRange stages generated snapshot additions relative to the previous snapshot', t => {
+  const repo = makeRepo(t);
+  const previousSnapshot = [
+    '{',
+    '  "shared": "platform_integrations gitlab",',
+    '  "id": "one"',
+    '}',
+    '',
+  ].join('\n');
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0001_snapshot.json',
+    previousSnapshot,
+    'add previous generated snapshot'
+  );
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0002_snapshot.json',
+    previousSnapshot.replace('"one"', '"two"'),
+    'add generated snapshot'
+  );
+  const head = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0002_snapshot.json',
+    previousSnapshot.replace('"id": "one"', '"id": "two",\n  "added": "new-entry"'),
+    'extend generated snapshot'
+  );
+
+  const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
+  t.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const dumpDir = join(binDir, 'dump');
+  const fakeBin = join(binDir, 'trufflehog');
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+function walk(dir, base = '') {
+  let out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = base ? base + '/' + e.name : e.name;
+    if (e.isDirectory()) out = out.concat(walk(path.join(dir, e.name), rel));
+    else {
+      const target = path.join(${JSON.stringify(dumpDir)}, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, fs.readFileSync(path.join(dir, e.name)));
+      out.push(rel);
+    }
+  }
+  return out;
+}
+walk(process.cwd());
+process.exit(0);
+`,
+    { mode: 0o755 }
+  );
+
+  const base = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD~2'], {
+    encoding: 'utf8',
+  }).trim();
+  const rc = scanCommitRange({
+    repoDir: repo,
+    base,
+    head,
+    excludePaths: '',
+    results: 'verified,unknown',
+    noVerification: true,
+    trufflehogBin: fakeBin,
+  });
+  assert.equal(rc, 0);
+  const stagedSnapshot = readFileSync(
+    join(dumpDir, 'packages/db/src/migrations/meta/0002_snapshot.json'),
+    'utf8'
+  );
+  assert.ok(stagedSnapshot.includes('"id": "two"'), 'changed snapshot lines must be scanned');
+  assert.ok(stagedSnapshot.includes('"added": "new-entry"'), 'new snapshot lines must be scanned');
+  assert.ok(
+    !stagedSnapshot.includes('"shared": "platform_integrations gitlab"'),
+    'unchanged generated snapshot content must not be restaged'
+  );
 });
 
 test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)', t => {

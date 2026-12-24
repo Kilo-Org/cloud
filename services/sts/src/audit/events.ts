@@ -928,15 +928,25 @@ export function githubAppTokenMintFailedEvent(input: {
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
-export type DbMigrationLeaseDropCause =
-  | 'caller'
-  | 'expired'
-  | 'late'
-  | 'audit_failed'
-  | 'grant_withdrawn';
+export const DB_MIGRATION_LEASE_DROP_CAUSES = [
+  'caller',
+  'expired',
+  'late',
+  'audit_failed',
+  'grant_withdrawn',
+] as const;
+export type DbMigrationLeaseDropCause = (typeof DB_MIGRATION_LEASE_DROP_CAUSES)[number];
+
+/** Outcomes where Postgres confirmed the login is gone and only the audit row may remain. */
+export const DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS = ['dropped', 'gone'] as const;
 
 /** Outcome of dropping a CI DB migration login. */
-export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';
+export const DB_MIGRATION_LEASE_DROP_RESULTS = [
+  ...DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS,
+  'drop_failed',
+  'unconfirmed',
+] as const;
+export type DbMigrationLeaseDropResult = (typeof DB_MIGRATION_LEASE_DROP_RESULTS)[number];
 
 /**
  * One CI DB migration login STS handed to its caller: target, lease id, role name, lifetime and

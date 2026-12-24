@@ -268,8 +268,9 @@ export const TicketResponseSchema = z.strictObject({
 export type TicketResponse = z.infer<typeof TicketResponseSchema>;
 
 /**
- * A redeemed ticket: the account it was minted for (`sub`), the grant (`sid`) and client it was
- * minted from, and the organization that grant is bound to.
+ * A redeemed ticket: the account it was minted for (`sub`), the client it was minted from, and
+ * the minting source (`sid`) — the grant ID for grant-minted tickets or the browser session ID
+ * for browser-session tickets. `org`, when present, is the organization the ticket is bound to.
  */
 export const TicketRedemptionSchema = z.strictObject({
   sub: z.string().min(1),

@@ -34,8 +34,13 @@ import {
 } from '../grants/personal-domain-sso-mode';
 import { resolvePersonalGrantSso } from '../grants/personal-sso';
 import { accountPersonalTarget, accountSessionTarget } from '../sso-authority/prefetch';
-import { originalConnectionLive } from '../subjects/selected-sso';
-import { readBotKeys, readPatsWithProof, validateOrgSession } from './credential-reads';
+import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
+import {
+  lockAccountSession,
+  readBotKeys,
+  readPatsWithProof,
+  validateOrgSession,
+} from './credential-reads';
 import {
   createBotKey,
   createOidcPolicy,
@@ -461,7 +466,7 @@ export function identityStoreAccount(
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
       const row = await store.transaction(tx =>
-        readBotKeys(tx, session, admission.sso, sessionSso)
+        readBotKeys(tx, session, admission.sso, sessionSso, admission.authorityVersion)
       );
       return row.outcome === 'listed'
         ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }
@@ -499,12 +504,16 @@ export function identityStoreAccount(
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
-      const check = await store.drizzle(db =>
-        validateOrgSession(db, session, admission.sso, sessionSso)
-      );
-      if (check.outcome !== 'valid') return check;
-      const policies = await listOidcPoliciesForOrg(store, session.orgId, botUserId);
-      return { outcome: 'listed', policies };
+      // One transaction holds the session row and the subject lock across the read, so neither a
+      // sign-out nor a membership change can land between the authorization and the list.
+      return store.transaction(async tx => {
+        await lockAccountSession(tx, session);
+        await assertMembershipAuthorityFence(tx, session.accountId, admission.authorityVersion);
+        const check = await validateOrgSession(tx, session, admission.sso, sessionSso);
+        if (check.outcome !== 'valid') return check;
+        const policies = await listOidcPoliciesForOrg(tx, session.orgId, botUserId);
+        return { outcome: 'listed' as const, policies };
+      });
     },
 
     async createOidcPolicy(input) {

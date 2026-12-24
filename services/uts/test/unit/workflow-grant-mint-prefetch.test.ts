@@ -1,4 +1,4 @@
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { BITBUCKET_CODE_REVIEW_SCOPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,6 +69,7 @@ type GrantRow = {
   ssoConnectionId: string | null;
   ssoOrganizationId: string | null;
   grantStatus: string;
+  createdAt: string;
   accountStatus: string;
   notRevoked: boolean;
   bound: boolean;
@@ -85,6 +86,8 @@ const state = {
 const seededFaults = {
   preparedHold: false,
   exclusiveSubjectLock: false,
+  /** The organization's code reviewer bot is blocked, tombstoned or revoked. */
+  reviewerBotRevoked: false,
   grantRevocationLock: null as {
     wait: Promise<void>;
     waiting: Promise<void>;
@@ -101,6 +104,7 @@ function reset() {
   state.grant = undefined;
   seededFaults.preparedHold = false;
   seededFaults.exclusiveSubjectLock = false;
+  seededFaults.reviewerBotRevoked = false;
   seededFaults.grantRevocationLock = null;
 }
 
@@ -249,6 +253,8 @@ function makeDb(phase: SelectQuery['phase']): UtsDb {
         return { rows: [] };
       }
       if (compiled.sql.includes('fenced')) return { rows: [{ fenced: seededFaults.preparedHold }] };
+      if (compiled.sql.includes(' as live'))
+        return { rows: [{ live: !seededFaults.reviewerBotRevoked }] };
       return { rows: [] };
     },
   } as unknown as UtsDb;
@@ -310,6 +316,7 @@ function grantRow(overrides: Partial<GrantRow> = {}): GrantRow {
     ssoConnectionId: CONNECTION,
     ssoOrganizationId: ORG,
     grantStatus: 'active',
+    createdAt: '2026-01-01T00:00:00.000Z',
     accountStatus: 'active',
     notRevoked: true,
     bound: false,
@@ -586,6 +593,38 @@ describe('workflow grant mint prefetch', () => {
       error: 'access_denied',
       error_description: 'account_inactive',
     });
+    expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
+  });
+
+  it('names, locks and re-checks the code reviewer bot of a Bitbucket review token', async () => {
+    const scope = BITBUCKET_CODE_REVIEW_SCOPES.pullRequest;
+    const bot = `bot-code-review-${ORG}`;
+    state.binding = { accountId: ACCOUNT, orgId: ORG, ssoConnectionId: CONNECTION };
+    state.grant = grantRow({ purpose: 'git-forge', requestingWorkload: 'web', scopes: [scope] });
+    const mint = () =>
+      identityStoreWorkflowGrants(fakeStore(), ports).mint({
+        ...mintInput,
+        workload: 'web',
+        scope,
+        purposes: ['git-forge'],
+      });
+
+    await expect(mint()).resolves.toMatchObject({ outcome: 'issued', subjectId: bot });
+    const executes = transactionExecutes();
+    expect(
+      executes.some(
+        execute =>
+          execute.sql.includes('pg_try_advisory_xact_lock_shared') && execute.params.includes(bot)
+      )
+    ).toBe(true);
+    const issued = executes.find(execute =>
+      execute.params.includes('ai.kilo.uts.workflow_token.issued')
+    );
+    expect(issued?.params).toContain(bot);
+
+    state.executes.length = 0;
+    seededFaults.reviewerBotRevoked = true;
+    await expect(mint()).resolves.toEqual({ outcome: 'account_inactive' });
     expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
   });
 

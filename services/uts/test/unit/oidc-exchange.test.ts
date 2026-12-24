@@ -3369,17 +3369,8 @@ describe('listOidcPoliciesForOrg SQL', () => {
           statements.push({ sql, params: params ?? [] }),
       },
     });
-    const store = {
-      drizzle: async <Result>(work: (db: UtsDb) => PromiseLike<Result>) => {
-        try {
-          return await work(db as unknown as UtsDb);
-        } catch {
-          return [] as unknown as Result;
-        }
-      },
-    } as unknown as IdentityStore;
-
-    await listOidcPoliciesForOrg(store, orgId, botUserId);
+    // The mock driver logs the statement and then has no rows to map.
+    await listOidcPoliciesForOrg(db as unknown as UtsDb, orgId, botUserId).catch(() => []);
     expect(statements).toHaveLength(1);
     return statements[0]!;
   }

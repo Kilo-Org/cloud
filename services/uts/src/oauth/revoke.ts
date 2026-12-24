@@ -6,7 +6,7 @@ import type { UtsConfig } from '../env';
 import type { GrantsAccess } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
-import { anonymousWriteRetryAfter } from '../signin/limits';
+import { anonymousWriteRetryAfter, releaseRefusal, reserveRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { identifyClient } from './clients';
@@ -39,7 +39,9 @@ import {
  * - `none`: public clients identifying by `client_id` alone (no DPoP proof needed so a device that
  *   lost its key can still sign out).
  * - `attest_jwt_client_auth`: public clients sending `OAuth-Client-Attestation` + PoP headers.
- * - `private_key_jwt`: `kilo-web` sending a single-use `client-authentication+jwt` assertion.
+ * - `private_key_jwt`: `kilo-web` sending a single-use `client-authentication+jwt` assertion. One
+ *   network address gets a bounded number of refused or replayed assertions a minute, reserved
+ *   before the signature check, so forged ones cannot buy unlimited verification or replay writes.
  */
 
 export type RevokeDeps = {
@@ -50,6 +52,12 @@ export type RevokeDeps = {
   clientAttesters?: () => ClientAttesters;
   dpopNonce?: DpopNonceRead;
 };
+
+function tooManyRequests(retryAfterSeconds: number): Response {
+  return oauthError('temporarily_unavailable', 429, undefined, {
+    'Retry-After': String(retryAfterSeconds),
+  });
+}
 
 /** A compact JWS: three base64url parts, the header always starting `eyJ`. */
 const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -75,12 +83,17 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     if (authorization !== null || form.params.all('client_secret').length > 0) {
       return multipleClientAuthentication(authorization);
     }
+    const slot = reserveRefusal(requestNetwork(request).clientIp, 'client_assertion');
+    if (!slot.allowed) return tooManyRequests(slot.retryAfterSeconds);
     const auth = await authenticateWebClient(
       form.params,
       await deps.web.keys(),
       deps.config.endpoints.issuer,
       Math.floor(Date.now() / 1000)
     );
+    if (auth.status === 'authenticated' || auth.status === 'unavailable') {
+      releaseRefusal(slot.reservation);
+    }
     if (auth.status === 'unavailable') return temporarilyUnavailable();
     if (auth.status !== 'authenticated') {
       return oauthError('invalid_client', 400, 'client authentication failed');
@@ -116,11 +129,7 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     // Enforce the anonymous write rate limit BEFORE client attestation so throttled or invalid
     // callers cannot grow `uts.dpop_proofs` or burn PoP jtis against the identity store.
     const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_revoke');
-    if (retryAfter !== null) {
-      return oauthError('temporarily_unavailable', 429, undefined, {
-        'Retry-After': String(retryAfter),
-      });
-    }
+    if (retryAfter !== null) return tooManyRequests(retryAfter);
     if (hasAttestation) {
       const attestationFailed = await clientAttestationRefusal(
         request,
@@ -162,6 +171,8 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     return failureResponse(error, 'revoke');
   }
   if (assertionReplayed) {
+    // A replayed assertion verifies but does not authenticate, so it spends the slot after all.
+    reserveRefusal(requestNetwork(request).clientIp, 'client_assertion');
     return oauthError('invalid_client', 400, 'client authentication failed');
   }
   if (feedEntries.length > 0 && (await deps.publish(feedEntries)) === 'unpublished') {

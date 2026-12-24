@@ -48,6 +48,20 @@ export const browserSessionLiveSql = browserSessionLivenessSql({
 export const browserAccountActiveSql = sql`(a.status = 'active')`;
 export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
 
+/**
+ * Whether the session's current handle no longer admits a mint: the live-session and
+ * active-account conditions of the snapshot, re-read by a statement that runs after the shared
+ * subject lock. A revocation that committed between the unlocked snapshot and that lock is
+ * invisible to the snapshot and visible here.
+ */
+export const browserHandleEndedSql = (sessionId: string, handleHash: Uint8Array) =>
+  sql<boolean>`(NOT EXISTS (
+    SELECT 1 FROM uts.browser_sessions AS bs
+    INNER JOIN uts.accounts AS a ON a.id = bs.account_id
+    WHERE bs.id = ${sessionId} AND bs.handle_hash = ${byteaParameter(handleHash)}
+      AND ${browserSessionLiveSql} AND ${browserAccountActiveSql}
+  ))`;
+
 export async function acceptClientAssertion(
   tx: UtsDb,
   jkt: Uint8Array,

@@ -210,8 +210,8 @@ export async function lockSelectedOrgAuthority(
  * `subject_operations` row for this subject committed at a newer `source_version` than the
  * snapshot the answer was read from. Such a row is a membership/hold/credential change the
  * prefetched answer cannot have seen, so minting on it can mint for a removed member; the
- * caller re-prefetches and observes the new state. `authorityVersion === undefined` (old Web,
- * or no answer) skips the version check cleanly for zero-downtime dual-accept. Pure DB read:
+ * caller re-prefetches and observes the new state. `authorityVersion === undefined` means no
+ * answer: `stsOrgsDirectory` refuses a Web answer that carries no version. Pure DB read:
  * never a network call inside a transaction.
  */
 export async function assertAuthorityFence(
@@ -287,7 +287,7 @@ async function authorityVersionFenced(
 
 /**
  * Whether a prefetched answer is fenced by a newer subject operation, for read-only callers
- * that answer `false`/`not current` instead of throwing retryable. Same dual-accept rule.
+ * that answer `false`/`not current` instead of throwing retryable.
  */
 export async function authorityAnswerFenced(
   tx: UtsDb,

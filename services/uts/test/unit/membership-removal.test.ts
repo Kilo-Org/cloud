@@ -25,6 +25,8 @@ const hoisted = vi.hoisted(() => ({
   deleteQueues: new Map<string, Row[][]>(),
   insertQueues: new Map<string, Row[][]>(),
   worktreeRows: [] as Row[],
+  /** The first-party grants the tree revocation of a demotion ends. */
+  endedGrantRows: [] as Row[],
   feedEntries: [] as unknown[],
   recordedOperations: [] as unknown[][],
 }));
@@ -256,6 +258,8 @@ const tx = {
     if (/insert\s+into\s+"uts"\."worktree_runtime_grant_revocations"/i.test(text))
       return { rows: hoisted.worktreeRows, rowCount: hoisted.worktreeRows.length };
     if (/insert\s+into\s+"uts"\."notices"/i.test(text)) return { rows: [], rowCount: 1 };
+    if (/with\s+recursive\s+seeds/i.test(text) || /idle_expires_at\s*>/i.test(text))
+      return { rows: hoisted.endedGrantRows, rowCount: hoisted.endedGrantRows.length };
     return { rows: [], rowCount: 0 };
   },
 } as unknown as UtsDb;
@@ -267,6 +271,7 @@ function reset(): void {
   hoisted.deleteQueues.clear();
   hoisted.insertQueues.clear();
   hoisted.worktreeRows = [];
+  hoisted.endedGrantRows = [];
   hoisted.recordedOperations.length = 0;
   hoisted.feedEntries = [
     { kind: 'grant', id: 'feed-1', revokedBefore: null, revokedAt: 1, expiresAt: 2 },
@@ -731,6 +736,77 @@ describe('syncMembershipRemoval', () => {
       expect.arrayContaining(['ws-webhook', 'ws-security', 'ws-root', 'ws-derived'])
     );
     expect(workflowUpdate?.params).not.toContain('ws-session-plain');
+  });
+
+  it('ends the first-party and third-party grants a demoted member cannot hold, and no others', async () => {
+    hoisted.selectResponses.set('refresh_grants', [
+      { id: 'grant-elevated', clientId: 'kilo-cli', scopes: [ELEVATED_SCOPE] },
+      { id: 'grant-plain', clientId: 'kilo-cli', scopes: ['kilo-api:profile.read'] },
+    ]);
+    hoisted.endedGrantRows = [
+      {
+        id: 'grant-elevated',
+        parent_grant_id: null,
+        account_id: SUBJECT,
+        client_id: 'kilo-cli',
+        audit_environment: null,
+        device_session_id: 'device-1',
+        matched: true,
+        session_amr: [],
+      },
+    ];
+    hoisted.selectResponses.set('third_party_grant_families', [
+      { id: 'family-elevated', scopes: [ELEVATED_SCOPE], serviceAccountId: null },
+      { id: 'family-delegated', scopes: ['kilo-api:profile.read'], serviceAccountId: 'bot-sa-1' },
+      { id: 'family-plain', scopes: ['kilo-api:profile.read'], serviceAccountId: null },
+    ]);
+    hoisted.updateQueues.set('third_party_grant_families', [
+      [
+        { id: 'family-elevated', clientId: 'client-1' },
+        { id: 'family-delegated', clientId: 'client-1' },
+      ],
+    ]);
+
+    await syncMembershipRemoval(tx, input('demoted'));
+
+    const grantUpdate = hoisted.queries.find(query => /with\s+recursive\s+seeds/i.test(query.text));
+    expect(grantUpdate?.params).toContain('grant-elevated');
+    expect(grantUpdate?.params).not.toContain('grant-plain');
+    const familyUpdate = hoisted.queries.find(
+      query => query.kind === 'update' && query.table === 'third_party_grant_families'
+    );
+    expect(familyUpdate?.params).toEqual(['family-elevated', 'family-delegated']);
+
+    const feedWrites = hoisted.queries.filter(
+      query => query.kind === 'execute' && /insert\s+into\s+"uts"\."revocations"/i.test(query.text)
+    );
+    expect(feedWrites.some(query => /'grant'::uts/i.test(query.text))).toBe(true);
+    expect(feedWrites.some(query => /'third_party_family'/i.test(query.text))).toBe(true);
+    const events = auditEvents();
+    expect(
+      events
+        .filter(event => event.type === 'ai.kilo.uts.grant.revoked')
+        .map(event => event.attributes.grantId)
+    ).toEqual(['grant-elevated', 'family-elevated', 'family-delegated']);
+    expect(events.at(-1)?.attributes).toMatchObject({ revokedGrants: 3 });
+  });
+
+  it('ends the security workflow grants that recently minted a token for the removed member', async () => {
+    hoisted.selectResponses.set('workflow_grants', (query: Query) =>
+      query.text.includes('audit_events') ? [{ id: 'wf-security' }] : []
+    );
+    hoisted.updateQueues.set('workflow_grants', [[], [{ id: 'wf-security' }]]);
+
+    await syncMembershipRemoval(tx, input('removed'));
+
+    const lookup = hoisted.queries.find(
+      query => query.table === 'workflow_grants' && query.text.includes('audit_events')
+    );
+    expect(lookup?.params).toEqual(expect.arrayContaining(['security_actor', ORG, SUBJECT]));
+    expect(lookup?.whereSql).toContain("now() - interval '20 minutes'");
+    const feedWrite = hoisted.queries.find(query => /'workflow_grant'::uts/i.test(query.text));
+    expect(feedWrite?.params).toContainEqual(['wf-security']);
+    expect(auditEvents().at(-1)?.attributes).toMatchObject({ revokedWorkflowGrants: 1 });
   });
 });
 

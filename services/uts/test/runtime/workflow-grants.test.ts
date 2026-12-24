@@ -1009,7 +1009,7 @@ describe('POST /internal/workflow-tokens', () => {
       const store = recordingGrants(undefined, async () => ({
         outcome: 'issued',
         tokenId: crypto.randomUUID(),
-        subjectId: 'consenting-manager',
+        subjectId: `bot-code-review-${ORG}`,
         orgId: ORG,
         purpose: 'git-forge',
         grantId: GRANT,

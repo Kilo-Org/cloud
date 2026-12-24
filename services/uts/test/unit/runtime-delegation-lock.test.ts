@@ -1,4 +1,5 @@
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
 } from '@kilocode/uts-contracts';
@@ -163,6 +164,36 @@ const store = () =>
 
 beforeEach(() => {
   state.store = null as unknown as IdentityStore;
+});
+
+describe('runtime delegation organization proof', () => {
+  it('reads the live SSO authority for a grant whose scope always carries the proof', async () => {
+    const orgId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const { db } = fakeDatabase(query =>
+      query.text.includes('from "uts"."refresh_grants"')
+        ? [[SUBJECT, orgId, [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE], null, null]]
+        : undefined
+    );
+    state.store = {
+      drizzle: async (work: (db: UtsDb) => Promise<unknown>) => work(db),
+      transaction: async () => {
+        throw new Error('stop at the transaction');
+      },
+    } as unknown as IdentityStore;
+    const sso = vi.fn(async () => ({ outcome: 'retry' as const }));
+    const delegations = runtimeDelegations('postgres://unused', context, {
+      orgs: async () => ({
+        outcome: 'ok',
+        organizations: [{ id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'optional' }],
+      }),
+      sso,
+    });
+
+    await expect(delegations.create({ ...createInput(), orgId })).rejects.toThrow(
+      'stop at the transaction'
+    );
+    expect(sso).toHaveBeenCalledWith({ kind: 'organization', appOrganizationId: orgId });
+  });
 });
 
 describe('runtime delegation subject locking', () => {

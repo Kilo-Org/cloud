@@ -160,6 +160,7 @@ describe('GitHub Actions subject pinning', () => {
 
 describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
   afterEach(() => {
+    vi.useRealTimers();
     clearOidcJwksCache();
     vi.restoreAllMocks();
   });
@@ -454,6 +455,209 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     expect(afterCooldown.jwks.keys).toEqual(rotatedKeys);
     expect(afterCooldown.refreshed).toBe(false);
     expect([discoveryCalls, jwksCalls]).toEqual([2, 2]);
+  });
+
+  it('takes over a stalled discovery leader and preserves the new slot when the stale leader settles', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    // The stale leader fails at fake time 102_000, arming a negative cache until 132_000.
+    // Takeover callers run on a cache clock past that window so they still exercise coalescing.
+    const cacheNow = 200_000;
+    const key = { kty: 'RSA', kid: 'k1' };
+    const staleStarted = Promise.withResolvers<void>();
+    const staleDiscovery = Promise.withResolvers<Response>();
+    const takeoverStarted = Promise.withResolvers<void>();
+    const takeoverDiscovery = Promise.withResolvers<Response>();
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          staleStarted.resolve();
+          return await staleDiscovery.promise;
+        }
+        if (discoveryCalls === 2) {
+          takeoverStarted.resolve();
+          return await takeoverDiscovery.promise;
+        }
+        throw new Error('unexpected discovery refetch');
+      }
+      jwksCalls += 1;
+      return Response.json({ keys: [key] });
+    }) as typeof fetch;
+
+    const staleLeader = fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher });
+    await staleStarted.promise;
+    await vi.advanceTimersByTimeAsync(500);
+    const takeoverLeader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => cacheNow,
+    });
+    // The follower takes over once the leader is two seconds old, before its own join deadline.
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(discoveryCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(discoveryCalls).toBe(2);
+    await takeoverStarted.promise;
+
+    type FollowerState = {
+      settled: 'resolved' | 'rejected' | null;
+      result: Awaited<ReturnType<typeof fetchIssuerJwksWithStatus>> | null;
+      error?: unknown;
+    };
+    const trackFollower = () => {
+      const state: FollowerState = { settled: null, result: null };
+      const promise = fetchIssuerJwksWithStatus('https://idp.example.com', {
+        fetcher,
+        now: () => cacheNow,
+      });
+      const settlement = promise.then(
+        result => {
+          state.settled = 'resolved';
+          state.result = result;
+        },
+        error => {
+          state.settled = 'rejected';
+          state.error = error;
+        }
+      );
+      return { state, settlement };
+    };
+
+    const waitingFollower = trackFollower();
+
+    staleDiscovery.reject(new Error('stale discovery failed'));
+    await expect(staleLeader).rejects.toThrow('stale discovery failed');
+
+    // A follower that starts after the stale leader settles must still coalesce behind the
+    // takeover leader instead of issuing another discovery request.
+    const subsequentFollower = trackFollower();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(discoveryCalls).toBe(2);
+    expect(waitingFollower.state.settled).toBeNull();
+    expect(subsequentFollower.state.settled).toBeNull();
+
+    takeoverDiscovery.resolve(
+      Response.json({
+        issuer: 'https://idp.example.com',
+        jwks_uri: 'https://idp.example.com/jwks.json',
+      })
+    );
+    const takeoverResult = await takeoverLeader;
+    for (
+      let poll = 0;
+      poll < 5 &&
+      (waitingFollower.state.settled === null || subsequentFollower.state.settled === null);
+      poll += 1
+    ) {
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    await Promise.all([waitingFollower.settlement, subsequentFollower.settlement]);
+
+    expect(takeoverResult.jwks.keys).toEqual([key]);
+    expect(takeoverResult.refreshed).toBe(true);
+    for (const follower of [waitingFollower, subsequentFollower]) {
+      expect(follower.state.settled).toBe('resolved');
+      expect(follower.state.error).toBeUndefined();
+      expect(follower.state.result?.jwks.keys).toEqual([key]);
+      expect(follower.state.result?.refreshed).toBe(true);
+    }
+    expect(discoveryCalls).toBe(2);
+    expect(jwksCalls).toBe(1);
+  });
+
+  it('coalesces concurrent JWKS-only refreshes using cached discovery metadata', async () => {
+    const initialKey = { kty: 'RSA', kid: 'k1' };
+    const rotatedKey = { kty: 'RSA', kid: 'k2' };
+    let now = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const refreshStarted = Promise.withResolvers<void>();
+    const releaseRefresh = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      jwksCalls += 1;
+      if (jwksCalls === 1) return Response.json({ keys: [initialKey] });
+      if (jwksCalls === 2) {
+        refreshStarted.resolve();
+        await releaseRefresh.promise;
+      }
+      return Response.json({ keys: [rotatedKey] });
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => now });
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 1]);
+
+    // Expire the five-minute key set while keeping the one-hour discovery metadata valid.
+    now += 5 * 60 * 1000 + 1;
+    const leader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => now,
+    });
+    await refreshStarted.promise;
+    expect(discoveryCalls).toBe(1);
+    const followers = Array.from({ length: 4 }, () =>
+      fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => now })
+    );
+    await Promise.resolve();
+    releaseRefresh.resolve();
+
+    const results = await Promise.all([leader, ...followers]);
+    for (const result of results) {
+      expect(result.jwks.keys).toEqual([rotatedKey]);
+      expect(result.refreshed).toBe(true);
+    }
+    expect(discoveryCalls).toBe(1);
+    expect(jwksCalls).toBe(2);
+  });
+
+  it('makes concurrent discovery followers observe the leader negative cache', async () => {
+    const logicalNow = 1_000;
+    const discoveryStarted = Promise.withResolvers<void>();
+    const failDiscovery = Promise.withResolvers<Response>();
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          discoveryStarted.resolve();
+          return await failDiscovery.promise;
+        }
+        throw new Error('unexpected discovery refetch');
+      }
+      jwksCalls += 1;
+      return Response.json({ keys: [{ kty: 'RSA', kid: 'k1' }] });
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => logicalNow,
+    });
+    await discoveryStarted.promise;
+    const followerAssertions = Array.from({ length: 3 }, () =>
+      expect(
+        fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => logicalNow })
+      ).rejects.toThrow('OIDC issuer temporarily unavailable (cached failure)')
+    );
+    failDiscovery.reject(new Error('discovery unavailable'));
+    await expect(leader).rejects.toThrow('discovery unavailable');
+    await Promise.all(followerAssertions);
+    expect(discoveryCalls).toBe(1);
+    expect(jwksCalls).toBe(0);
   });
 
   it('evicts least-recently-used discovery metadata instead of a hot issuer', async () => {

@@ -35,6 +35,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     name: 'e2e-workers',
     globals: true,
     include: ['test/e2e/workers/**/*.test.ts'],

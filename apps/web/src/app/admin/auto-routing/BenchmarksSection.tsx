@@ -2163,7 +2163,7 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
             </div>
             <p className="text-muted-foreground text-xs">
               This button starts the platform queue, which is the only queue this console can start;
-              it also drains on a timer and holds up to 4 active runs. User work is not started
+              it also drains on a timer and holds 1 active run at a time. User work is not started
               here: a user starts their own pool benchmark from the pool, and it appears in
               Benchmark requests above once they confirm it.
             </p>

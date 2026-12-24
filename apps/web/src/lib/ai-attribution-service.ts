@@ -8,6 +8,7 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
 } from '@kilocode/sts-contracts';
 import {
+  AdminDebugDataCursor,
   AttributionEventResponse,
   AttributionTrackResponse,
   type AdminTrackAttributionRequest,
@@ -95,6 +96,8 @@ const AttributionRecord = z.object({
   created_at: z.string(),
   lines_added: z.array(LineRecord),
   lines_removed: z.array(LineRecord),
+  lines_added_count: z.number().optional(),
+  lines_removed_count: z.number().optional(),
 });
 
 const DebugDataSummary = z.object({
@@ -115,6 +118,7 @@ const DebugDataResponse = z.discriminatedUnion('success', [
       // Optional because a Worker deploy that fails or runs late leaves the
       // previous worker answering this route without it.
       instance_summary: DebugDataSummary.optional(),
+      nextCursor: AdminDebugDataCursor.nullable().optional(),
     }),
   }),
   z.object({
@@ -415,7 +419,10 @@ export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerP
  * @throws Error if the request fails or returns an error response
  */
 export async function getAIAttributionDebugData(
-  params: GetFileAIAttributionsParams
+  params: GetFileAIAttributionsParams & {
+    limit?: number;
+    cursor?: AdminDebugDataCursor | null;
+  }
 ): Promise<AIAttributionDebugData> {
   const url = new URL('/admin/debug-data', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
@@ -423,6 +430,12 @@ export async function getAIAttributionDebugData(
   url.searchParams.set('file_path', params.file_path);
   if (params.branch) {
     url.searchParams.set('branch', params.branch);
+  }
+  if (params.limit !== undefined) {
+    url.searchParams.set('limit', String(params.limit));
+  }
+  if (params.cursor) {
+    url.searchParams.set('cursor', JSON.stringify(params.cursor));
   }
 
   const response = await fetch(

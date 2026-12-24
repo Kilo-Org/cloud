@@ -137,6 +137,12 @@ import {
   createEmptyPrObservations,
   prObservationsSchema,
 } from '@/lib/integrations/platforms/github/pr-observations';
+import {
+  attachStackObservedAt,
+  buildStackCacheConflictSet,
+  normalizeStackMetadata,
+  normalizeStackObservedAt,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
 import { fetchPullRequestObservations } from '@/lib/integrations/platforms/github/pr-status';
 import {
   claimPrRefresh,
@@ -3178,6 +3184,30 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const conflictTargetWhere = sql`${github_branch_pull_requests.pr_number} IS NOT NULL`;
 
+      // A fresh refresh observes the live GitHub stack at the PR's GitHub
+      // `updated_at`, so its watermark orders against webhook deliveries on the
+      // same clock and cannot beat a stack change that happened after the fetch.
+      const stackObservedAt = normalizeStackObservedAt(fetched.updatedAt);
+      const stack = normalizeStackMetadata(
+        {
+          number: fetched.stackNumber,
+          position: fetched.stackPosition,
+          size: fetched.stackSize,
+        },
+        fetched.number
+      );
+      const stackConflictSet = buildStackCacheConflictSet({
+        stack,
+        observedAt: stackObservedAt,
+        incoming: {
+          number: sql`excluded.stack_number`,
+          position: sql`excluded.stack_position`,
+          size: sql`excluded.stack_size`,
+          baseRef: sql`excluded.pr_base_ref`,
+          observations: sql`excluded.pr_observations`,
+        },
+      });
+
       const [persisted] = await db
         .insert(github_branch_pull_requests)
         .values({
@@ -3189,15 +3219,15 @@ export const cliSessionsV2Router = createTRPCRouter({
           pr_state: fetched.state,
           pr_title: fetched.title,
           pr_head_sha: fetched.headSha,
-          pr_observations: observations,
+          pr_observations: attachStackObservedAt(observations, stackObservedAt),
           pr_review_decision: reviewDecision,
           review_decision_pending: !reviewDecisionFetched,
           review_decision_fetching_at: null,
           pr_last_synced_at: sql`now()`,
           pr_base_ref: fetched.baseRef ?? null,
-          stack_number: fetched.stackNumber ?? null,
-          stack_position: fetched.stackPosition ?? null,
-          stack_size: fetched.stackSize ?? null,
+          stack_number: stack.number,
+          stack_position: stack.position,
+          stack_size: stack.size,
         })
         .onConflictDoUpdate({
           target: conflictTarget,
@@ -3213,7 +3243,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             pr_state: sql`excluded.pr_state`,
             pr_title: sql`excluded.pr_title`,
             pr_head_sha: sql`excluded.pr_head_sha`,
-            pr_observations: sql`excluded.pr_observations`,
+            pr_observations: stackConflictSet.pr_observations,
             pr_review_decision: prReviewDecisionConflictSet,
             review_decision_pending: reviewDecisionFetched
               ? false
@@ -3223,10 +3253,10 @@ export const cliSessionsV2Router = createTRPCRouter({
               : github_branch_pull_requests.review_decision_fetching_at,
             pr_last_synced_at: sql`now()`,
             updated_at: sql`now()`,
-            pr_base_ref: sql`excluded.pr_base_ref`,
-            stack_number: sql`excluded.stack_number`,
-            stack_position: sql`excluded.stack_position`,
-            stack_size: sql`excluded.stack_size`,
+            pr_base_ref: stackConflictSet.pr_base_ref,
+            stack_number: stackConflictSet.stack_number,
+            stack_position: stackConflictSet.stack_position,
+            stack_size: stackConflictSet.stack_size,
           },
         })
         .returning({

@@ -400,6 +400,115 @@ describe('resolveAccessibleKiloSession', () => {
     ).rejects.toThrow('database unavailable');
   });
 
+  it('resolves before a background cache write settles and registers it with waitUntil', async () => {
+    const putDeferred = Promise.withResolvers<void>();
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 7 });
+    sessionCache.putValidated.mockReturnValue(putDeferred.promise);
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+
+    await expect(
+      resolveAccessibleKiloSession(
+        env,
+        {
+          kiloUserId: 'usr_member',
+          kiloSessionId: 'ses_12345678901234567890123456',
+        },
+        { waitUntil }
+      )
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    expect(sessionCache.putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      },
+      7
+    );
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const cacheWrite = waitUntil.mock.calls[0]?.[0];
+    if (!(cacheWrite instanceof Promise)) {
+      throw new Error('Expected waitUntil to receive the cache write promise');
+    }
+    let settled = false;
+    void cacheWrite.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    putDeferred.resolve();
+    await cacheWrite;
+    expect(settled).toBe(true);
+  });
+
+  it('absorbs a rejected background cache write registered with waitUntil', async () => {
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 3 });
+    sessionCache.putValidated.mockRejectedValue(new Error('cache unavailable'));
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+
+    await expect(
+      resolveAccessibleKiloSession(
+        env,
+        {
+          kiloUserId: 'usr_member',
+          kiloSessionId: 'ses_12345678901234567890123456',
+        },
+        { waitUntil }
+      )
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    await expect(waitUntil.mock.calls[0]?.[0]).resolves.toBeUndefined();
+  });
+
+  it('awaits the cache write when no execution context is provided', async () => {
+    const putDeferred = Promise.withResolvers<void>();
+    sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 7 });
+    sessionCache.putValidated.mockReturnValue(putDeferred.promise);
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+
+    const pending = resolveAccessibleKiloSession(env, {
+      kiloUserId: 'usr_member',
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => {
+      expect(sessionCache.putValidated).toHaveBeenCalled();
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    putDeferred.resolve();
+    await expect(pending).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+      cloudAgentSessionScopeId: null,
+    });
+    expect(settled).toBe(true);
+  });
+
   it('stays pending on cache miss until the overlapped retirement read settles', async () => {
     const retirementDeferred = Promise.withResolvers<boolean>();
     sessionCache.getAccessWithEpoch.mockResolvedValue({ access: null, epoch: 2 });

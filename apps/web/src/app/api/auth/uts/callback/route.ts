@@ -12,7 +12,10 @@ import {
 import { runAfterResponse } from '@/lib/after-response';
 import { createAfterSignInAttributionProofCookie } from '@/lib/auth/after-sign-in-attribution-proof';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  cookieValues,
+  isSecureBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   DBSC_REGISTRATION_HEADER,
   dbscOriginSupported,
@@ -106,7 +109,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       tone: 'error',
       primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
     });
-  const secure = setup.appOrigin.startsWith('https://');
+  const secure = isSecureBrowserAuthority(setup);
   const retryHref = `${ROUTE}${request.nextUrl.search}`;
   const cookieHeader = request.headers.get('cookie');
   let reservation:

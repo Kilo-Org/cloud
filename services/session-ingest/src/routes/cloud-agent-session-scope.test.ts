@@ -733,11 +733,15 @@ describe('Cloud Agent session scope routes', () => {
       env
     );
     expect(response.status).toBe(404);
-    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: 'usr_test',
-      kiloSessionId: childSessionId,
-      expectedCloudAgentSessionScopeId: cloudAgentSessionId,
-    });
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        kiloUserId: 'usr_test',
+        kiloSessionId: childSessionId,
+        expectedCloudAgentSessionScopeId: cloudAgentSessionId,
+      },
+      undefined
+    );
     expect(handleDirectIngestRequest).not.toHaveBeenCalled();
   });
 
@@ -764,11 +768,15 @@ describe('Cloud Agent session scope routes', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(expect.anything(), {
-        kiloUserId: 'usr_test',
-        kiloSessionId: sessionId,
-        expectedCloudAgentSessionScopeId: cloudAgentSessionId,
-      });
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          kiloUserId: 'usr_test',
+          kiloSessionId: sessionId,
+          expectedCloudAgentSessionScopeId: cloudAgentSessionId,
+        },
+        undefined
+      );
     }
   );
 });
@@ -1604,7 +1612,9 @@ describe('Cloud Agent session scope v2 routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(getSessionExport).toHaveBeenCalledWith(env, childSessionId, 'usr_test');
+    expect(getSessionExport).toHaveBeenCalledWith(env, childSessionId, 'usr_test', {
+      executionContext: undefined,
+    });
   });
 
   it('denies v2 export when the child predicate fails without reading the export', async () => {

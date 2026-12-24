@@ -575,4 +575,97 @@ describe('readCloudAgentStreamTicketSecret', () => {
       expect(getBundle).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the secrets-store path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is absent',
+    async environment => {
+      for (const source of [undefined, 'secrets-store'] as const) {
+        const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+          NEXTAUTH_SECRET: { get: nextauthGet },
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+        expect(nextauthGet).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the secrets-store path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is blank',
+    async environment => {
+      for (const source of [undefined, 'secrets-store'] as const) {
+        const streamGet = vi.fn(async () => '  ');
+        const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+          CLOUD_AGENT_STREAM_TICKET_SECRET: { get: streamGet },
+          NEXTAUTH_SECRET: { get: nextauthGet },
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+        expect(nextauthGet).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'returns a configured CLOUD_AGENT_STREAM_TICKET_SECRET on the secrets-store path for non-canonical production ENVIRONMENT %j without reading NEXTAUTH_SECRET',
+    async environment => {
+      for (const source of [undefined, 'secrets-store'] as const) {
+        const streamGet = vi.fn(async () => 'legacy-stream');
+        const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+        const env: CloudAgentNextSecretsEnv = {
+          ENVIRONMENT: environment,
+          ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+          CLOUD_AGENT_STREAM_TICKET_SECRET: { get: streamGet },
+          NEXTAUTH_SECRET: { get: nextauthGet },
+        };
+
+        await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('legacy-stream');
+        expect(streamGet).toHaveBeenCalledTimes(1);
+        expect(nextauthGet).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the sts path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is marked missing',
+    async environment => {
+      const { binding } = stsBinding(
+        okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, ['CLOUD_AGENT_STREAM_TICKET_SECRET'])
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
+
+  it.each(['PRODUCTION', 'Production', ' production '])(
+    'fails closed on the sts path for non-canonical production ENVIRONMENT %j when CLOUD_AGENT_STREAM_TICKET_SECRET is blank',
+    async environment => {
+      const { binding } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: '   ',
+          NEXTAUTH_SECRET: 'bundle-nextauth',
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ENVIRONMENT: environment,
+        SECRETS_SOURCE: 'sts',
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    }
+  );
 });

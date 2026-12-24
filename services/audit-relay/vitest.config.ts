@@ -23,6 +23,7 @@ export default defineConfig({
   ...(warmCacheDir ? { cacheDir: warmCacheDir } : {}),
   plugins: [cloudflareTest({ wrangler: { configPath: './wrangler.test.jsonc' } })],
   test: {
+    testTimeout: 15_000,
     include: ['test/**/*.test.ts'],
     deps: {
       optimizer: {

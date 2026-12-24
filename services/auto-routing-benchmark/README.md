@@ -1239,8 +1239,8 @@ admin request) cannot both commit a run. Concurrent drains claim disjoint pairs;
 that finds every pair claimed logs `benchmark_queue_drain_batch_already_claimed`.
 Before claiming, a platform drain also checks the alias-publish eligibility gate: a moved
 platform alias holds the whole table publish until every pair of its new target is ready
-(see "Daily alias snapshots"). When an unready replacement pair is outside the batch this
-drain can claim (a settled failed variant, or an unresolved alias), nothing this run
+(see "Daily alias snapshots"). When an unready replacement pair is outside the claimable work
+this drain can see (a settled failed variant, or an unresolved alias), nothing this run
 measures can publish, so the drain starts no run, logs
 `benchmark_queue_drain_skipped_publish_held` with the blocking alias and pairs, and leaves
 the pending rows for an operator requeue/retry to clear the hold. Each dispatch pass

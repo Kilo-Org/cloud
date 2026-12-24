@@ -47,12 +47,18 @@ function makePayload(overrides: {
   /** Head repository full name — set to a fork to model a cross-repo PR. */
   headRepo?: string;
   baseRef?: string;
-  stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
+  stack?: {
+    number?: number | null;
+    position?: number | null;
+    size?: number | null;
+    pull_requests?: Array<{ number: number } | number>;
+  } | null;
   /** The `stacked` action carries the stack at the payload top level. */
   topLevelStack?: {
     number?: number | null;
     position?: number | null;
     size?: number | null;
+    pull_requests?: Array<{ number: number } | number>;
   } | null;
 }): PullRequestPayload {
   const repo = overrides.repo ?? REPO;
@@ -372,6 +378,220 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
 
     const [row] = await readUserRow({ userId: testUserId, prNumber: 132 });
     expect(row).toMatchObject({
+      pr_base_ref: 'main',
+      stack_number: null,
+      stack_position: null,
+      stack_size: null,
+    });
+  });
+
+  it('derives stack size and position from pull_requests while ignoring a conflicting size', async () => {
+    const branch = 'feature/stacked-array';
+    await seedSession({ branch, owner: testOwner, prNumber: 134 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 134,
+        headRef: branch,
+        headSha: 'sha-stacked-array',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        topLevelStack: {
+          number: 14,
+          position: 1,
+          size: 99,
+          pull_requests: [{ number: 140 }, { number: 134 }, { number: 141 }],
+        },
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 134 });
+    expect(row).toMatchObject({
+      stack_number: 14,
+      stack_position: 2,
+      stack_size: 3,
+    });
+  });
+
+  it('does not let an older delivery clear a newer stack link', async () => {
+    const branch = 'feature/stacked-newer';
+    await seedSession({ branch, owner: testOwner, prNumber: 135 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 135,
+        headRef: branch,
+        headSha: 'sha-stacked-newer',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        topLevelStack: { number: 7, position: 2, size: 3 },
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'synchronize',
+        prNumber: 135,
+        headRef: branch,
+        headSha: 'sha-stacked-newer',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 135 });
+    expect(row).toMatchObject({
+      stack_number: 7,
+      stack_position: 2,
+      stack_size: 3,
+    });
+  });
+
+  it('does not let an older delivery regress the base ref of a newer stack link', async () => {
+    const branch = 'feature/stacked-base-guard';
+    await seedSession({ branch, owner: testOwner, prNumber: 137 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 137,
+        headRef: branch,
+        headSha: 'sha-stacked-base-guard',
+        baseRef: 'feature/new-base',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        topLevelStack: { number: 11, position: 2, size: 2 },
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'edited',
+        prNumber: 137,
+        headRef: branch,
+        headSha: 'sha-stacked-base-guard',
+        baseRef: 'main',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 137 });
+    expect(row).toMatchObject({
+      pr_base_ref: 'feature/new-base',
+      stack_number: 11,
+      stack_position: 2,
+      stack_size: 2,
+    });
+  });
+
+  it('orders a second-precision delivery against a legacy millisecond watermark at whole seconds', async () => {
+    const branch = 'feature/stacked-ms-watermark';
+    await seedSession({ branch, owner: testOwner, prNumber: 138 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 138,
+        headRef: branch,
+        headSha: 'sha-stacked-ms-watermark',
+        baseRef: 'feature/parent',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        topLevelStack: { number: 12, position: 2, size: 2 },
+      }),
+      testOwner
+    );
+    await db
+      .update(github_branch_pull_requests)
+      .set({
+        pr_observations: sql`jsonb_set(
+          ${github_branch_pull_requests.pr_observations},
+          '{stackObservedAt}',
+          to_jsonb('2026-01-02T00:00:00.500Z'::text),
+          true
+        )`,
+      })
+      .where(
+        and(
+          eq(github_branch_pull_requests.git_url, NORMALIZED_GIT_URL),
+          eq(github_branch_pull_requests.pr_number, 138),
+          eq(github_branch_pull_requests.owned_by_user_id, testUserId)
+        )
+      );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 138,
+        headRef: branch,
+        headSha: 'sha-stacked-ms-watermark',
+        baseRef: 'feature/parent',
+        updatedAt: '2026-01-02T00:00:00Z',
+        topLevelStack: { number: 13, position: 3, size: 3 },
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 138 });
+    expect(row).toMatchObject({
+      stack_number: 13,
+      stack_position: 3,
+      stack_size: 3,
+    });
+  });
+
+  it('keeps a same-second non-retargeting delivery from clearing a stack but allows a newer retarget', async () => {
+    const branch = 'feature/stacked-unstack';
+    await seedSession({ branch, owner: testOwner, prNumber: 136 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 136,
+        headRef: branch,
+        headSha: 'sha-stacked-unstack',
+        baseRef: 'feature/parent',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        topLevelStack: { number: 8, position: 2, size: 3 },
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'edited',
+        prNumber: 136,
+        headRef: branch,
+        headSha: 'sha-stacked-unstack',
+        baseRef: 'feature/parent',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    const [sameSecond] = await readUserRow({ userId: testUserId, prNumber: 136 });
+    expect(sameSecond).toMatchObject({
+      stack_number: 8,
+      stack_position: 2,
+      stack_size: 3,
+    });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'edited',
+        prNumber: 136,
+        headRef: branch,
+        headSha: 'sha-stacked-unstack',
+        baseRef: 'main',
+        updatedAt: '2026-01-02T00:00:01.000Z',
+      }),
+      testOwner
+    );
+
+    const [unstacked] = await readUserRow({ userId: testUserId, prNumber: 136 });
+    expect(unstacked).toMatchObject({
       pr_base_ref: 'main',
       stack_number: null,
       stack_position: null,

@@ -203,6 +203,8 @@ export class SessionSyncDO extends DurableObject<Env> {
   private summaryDueAt: number | undefined;
   /** Counts recorded intents, so an in-flight delivery clears only the intent it covers. */
   private summaryIntent = 0;
+  /** `undefined` until the stored alarm is read, then its deadline or `null` when none is armed. */
+  private alarmScheduledAt: number | null | undefined = undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -489,7 +491,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     this.pendingRegistration = undefined;
     // The sweep only adds deadlines, so clear this intent's wakeup and let the
     // recomputation restore any deadline other state still requires.
-    await this.ctx.storage.deleteAlarm();
+    await this.clearAlarm();
     await this.scheduleSweep();
   }
 
@@ -1235,6 +1237,7 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.alarmScheduledAt = undefined;
     if (!this.hasStoredSchema()) return;
     try {
       await this.serial(async () => {
@@ -1260,9 +1263,9 @@ export class SessionSyncDO extends DurableObject<Env> {
       await this.cleanup();
       if (!purged.ok) return;
       const reconciled = await this.reconcileLease();
-      if (!reconciled.ok) await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_MS);
+      if (!reconciled.ok) await this.setAlarm(Date.now() + PURGE_RETRY_MS);
     } catch (error) {
-      await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_MS);
+      await this.setAlarm(Date.now() + PURGE_RETRY_MS);
       throw error;
     }
   }
@@ -1278,7 +1281,9 @@ export class SessionSyncDO extends DurableObject<Env> {
     const due = now + PURGE_RETRY_MS;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current <= now || current > due) {
-      await this.ctx.storage.setAlarm(due);
+      await this.setAlarm(due);
+    } else {
+      this.alarmScheduledAt = current;
     }
   }
 
@@ -1592,7 +1597,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         this.logPurgeFailure(error);
         this.purgeRetryAt = Date.now() + PURGE_RETRY_MS;
         await this.ctx.storage.put('purgeRetryAt', this.purgeRetryAt);
-        await this.ctx.storage.setAlarm(this.purgeRetryAt);
+        await this.setAlarm(this.purgeRetryAt);
         return performance.now() - started;
       }
       if (this.purgeRetryAt !== 0) {
@@ -1627,13 +1632,13 @@ export class SessionSyncDO extends DurableObject<Env> {
           this.logPurgeFailure(error);
           this.purgeRetryAt = Date.now() + PURGE_RETRY_MS;
           await this.ctx.storage.put('purgeRetryAt', this.purgeRetryAt);
-          await this.ctx.storage.setAlarm(this.purgeRetryAt);
+          await this.setAlarm(this.purgeRetryAt);
           return r2Ms;
         }
       }
     }
     await this.scheduleSweep();
-    if (sweepTruncated) await this.ctx.storage.setAlarm(Date.now() + 1);
+    if (sweepTruncated) await this.setAlarm(Date.now() + 1);
     return r2Ms;
   }
 
@@ -1659,6 +1664,7 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   private async scheduleSweep(): Promise<void> {
+    const now = Date.now();
     const meta = session.load(this.db);
     const leaseDue =
       this.pendingRegistration ||
@@ -1666,7 +1672,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         (this.leaseReconcilePending ||
           (meta.deleted_at !== null && meta.tenant_lease >= 0) ||
           meta.tenant_lease - meta.blob_bytes - meta.inline_bytes >= 2 * LIMITS.tenantLeaseBytes))
-        ? Date.now() + PURGE_RETRY_MS
+        ? now + PURGE_RETRY_MS
         : null;
     const nextBlobSweep = blob.nextSweep(this.db);
     const blobDue =
@@ -1675,21 +1681,40 @@ export class SessionSyncDO extends DurableObject<Env> {
         : Math.max(nextBlobSweep, this.purgeRetryAt);
     const relayDue =
       meta && meta.deleted_at !== null && this.relayUsed && !this.relayPurged
-        ? Math.max(Date.now() + 1, this.relayPurgeRetryAt)
+        ? Math.max(now + 1, this.relayPurgeRetryAt)
         : null;
     const retentionDue = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
     const summaryDue =
-      this.summaryDueAt === undefined ? null : Math.max(Date.now() + 1, this.summaryDueAt);
+      this.summaryDueAt === undefined ? null : Math.max(now + 1, this.summaryDueAt);
     const deadlines = [blobDue, leaseDue, retentionDue, relayDue, summaryDue].filter(
       value => value !== null
     );
     if (deadlines.length === 0) return;
     const due = Math.min(...deadlines);
-    const current = await this.ctx.storage.getAlarm();
-    const scheduled = Math.max(Date.now() + 1, due);
-    if (current === null || current <= Date.now() || current > scheduled) {
-      await this.ctx.storage.setAlarm(scheduled);
+    const scheduled = Math.max(now + 1, due);
+    const current = await this.currentAlarm();
+    if (current === null || current <= now || current > scheduled) {
+      await this.setAlarm(scheduled);
     }
+  }
+
+  private async currentAlarm(): Promise<number | null> {
+    if (this.alarmScheduledAt === undefined) {
+      this.alarmScheduledAt = await this.ctx.storage.getAlarm();
+    }
+    return this.alarmScheduledAt;
+  }
+
+  private async setAlarm(at: number): Promise<void> {
+    this.alarmScheduledAt = undefined;
+    await this.ctx.storage.setAlarm(at);
+    this.alarmScheduledAt = at;
+  }
+
+  private async clearAlarm(): Promise<void> {
+    this.alarmScheduledAt = undefined;
+    await this.ctx.storage.deleteAlarm();
+    this.alarmScheduledAt = null;
   }
 
   private logPurgeFailure(error: unknown): void {

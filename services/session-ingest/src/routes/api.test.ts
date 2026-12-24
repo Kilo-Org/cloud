@@ -1501,10 +1501,14 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(env, {
-      kiloUserId: 'usr_test',
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      env,
+      {
+        kiloUserId: 'usr_test',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      },
+      undefined
+    );
     expect(env.SESSION_INGEST_R2.put).toHaveBeenCalledTimes(1);
     expect(env.INGEST_QUEUE.send).toHaveBeenCalledTimes(1);
 
@@ -7045,7 +7049,8 @@ describe('api routes', () => {
       // Authorization is resolved for exactly the primary tenant (personal), not the cache.
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ expectedOrganizationId: null })
+        expect.objectContaining({ expectedOrganizationId: null }),
+        undefined
       );
       expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
@@ -7104,7 +7109,8 @@ describe('api routes', () => {
       expect(response.status).toBe(200);
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ expectedOrganizationId: 'org_current' })
+        expect.objectContaining({ expectedOrganizationId: 'org_current' }),
+        undefined
       );
       expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
         'usr_test',
@@ -7198,7 +7204,8 @@ describe('api routes', () => {
       expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, 'From Web');
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId })
+        expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId }),
+        undefined
       );
     });
 

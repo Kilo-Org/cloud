@@ -87,8 +87,52 @@ const mockStartSetup = jest.fn<(input: StartSetupInput) => Promise<{ kiloSession
 const mockRouterPush = jest.fn();
 const setupModel = 'anthropic/claude-sonnet-4.5';
 
+type OpenSetupRunSummary = {
+  id: string;
+  status:
+    | 'starting'
+    | 'running'
+    | 'needs_input'
+    | 'verifying'
+    | 'publish_conflict'
+    | 'failed'
+    | 'published'
+    | 'reverted'
+    | 'cancelled';
+  draftEnvironmentId: string | null;
+  targetEnvironmentId: string | null;
+  publishedEnvironmentId: string | null;
+};
+
+const openSetupRunStatuses = new Set<OpenSetupRunSummary['status']>([
+  'starting',
+  'running',
+  'needs_input',
+  'verifying',
+  'publish_conflict',
+  'failed',
+]);
+
+let mockOpenSetupRunsData: OpenSetupRunSummary[] = [];
+const mockUseOpenEnvironmentSetupRuns = jest.fn(
+  (_options?: { organizationId?: string; enabled?: boolean }) => ({ data: mockOpenSetupRunsData })
+);
+const mockUseEnvironmentSetupRunsForEnvironment = jest.fn(() => ({ data: [] }));
+
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
+  useOpenEnvironmentSetupRuns: (options?: { organizationId?: string; enabled?: boolean }) =>
+    mockUseOpenEnvironmentSetupRuns(options),
+  openSetupRunEnvironmentIds: (runs: OpenSetupRunSummary[] | undefined) => {
+    const ids = new Set<string>();
+    for (const run of runs ?? []) {
+      if (!openSetupRunStatuses.has(run.status)) continue;
+      if (run.draftEnvironmentId) ids.add(run.draftEnvironmentId);
+      if (run.targetEnvironmentId) ids.add(run.targetEnvironmentId);
+      if (run.publishedEnvironmentId) ids.add(run.publishedEnvironmentId);
+    }
+    return ids;
+  },
+  useEnvironmentSetupRunsForEnvironment: () => mockUseEnvironmentSetupRunsForEnvironment(),
   isOpenEnvironmentSetupRun: () => false,
   useEnvironmentSetupEnabled: () => ({
     data: { enabled: true, canStart: mockSetupCanStart },
@@ -389,6 +433,9 @@ beforeEach(() => {
   ];
   nextCreatedId = 'env-created';
   mockSetupCanStart = false;
+  mockOpenSetupRunsData = [];
+  mockUseOpenEnvironmentSetupRuns.mockClear();
+  mockUseEnvironmentSetupRunsForEnvironment.mockClear();
   mockStartSetup.mockClear();
   mockRouterPush.mockClear();
   mockDetailErrorId = null;
@@ -1228,6 +1275,76 @@ describe('EnvironmentsSection new environment draft row', () => {
       expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/second-repo');
     } finally {
       mounted.cleanup();
+    }
+  });
+});
+
+describe('EnvironmentsSection setup-in-progress badges', () => {
+  test('loads open setup runs once and badges only matching environments', () => {
+    mockEnvironments = [
+      ...mockEnvironments,
+      makeEnvironmentSummary('env-3', 'Idle Environment', 'Kilo-Org/idle'),
+    ];
+    mockOpenSetupRunsData = [
+      {
+        id: 'run-1',
+        status: 'running',
+        draftEnvironmentId: 'env-draft',
+        targetEnvironmentId: 'env-1',
+        publishedEnvironmentId: 'env-2',
+      },
+      {
+        id: 'run-terminal',
+        status: 'cancelled',
+        draftEnvironmentId: null,
+        targetEnvironmentId: 'env-3',
+        publishedEnvironmentId: null,
+      },
+    ];
+    const mounted = mount(renderSection(true));
+    try {
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalled();
+      expect(
+        mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === true)
+      ).toBe(true);
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+      const buttons = Array.from(
+        mounted.container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')
+      );
+      expect(buttons).toHaveLength(3);
+      expect(buttons[0].textContent).toContain('Setup in progress');
+      expect(buttons[1].textContent).toContain('Setup in progress');
+      expect(buttons[2].textContent).not.toContain('Setup in progress');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('does not query open setup runs while inactive or without environments', () => {
+    const inactive = mount(
+      React.createElement(EnvironmentsSection, { canManage: true, active: false })
+    );
+    try {
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalled();
+      expect(
+        mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === false)
+      ).toBe(true);
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+    } finally {
+      inactive.cleanup();
+    }
+
+    mockEnvironments = [];
+    mockUseOpenEnvironmentSetupRuns.mockClear();
+    const empty = mount(renderSection(true));
+    try {
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalled();
+      expect(
+        mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === false)
+      ).toBe(true);
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+    } finally {
+      empty.cleanup();
     }
   });
 });

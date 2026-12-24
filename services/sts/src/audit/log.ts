@@ -30,6 +30,7 @@ import {
 } from '../constants';
 import { auditEvent } from '../db/audit-tables';
 import { bundleDeliveredKey } from '../db/bundle-schema';
+import { isNonOwnSecretSource } from '../types';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
   bundleDeliveredSecretAttributesOf,
@@ -94,7 +95,7 @@ function mergeBundleDeliveredKeys(
     merged.set(key, merged.get(key) === 1 || ownFolder === 1 ? 1 : 0);
   };
   for (const { key, source } of entries) {
-    if (key !== undefined) add(key, source === 'shared' || source === 'group' ? 0 : 1);
+    if (key !== undefined) add(key, isNonOwnSecretSource(source) ? 0 : 1);
     if (source?.startsWith('ref:/shared/')) add(source.slice('ref:/shared/'.length), 0);
   }
   return [...merged].map(([key, ownFolder]) => ({ key, ownFolder }));

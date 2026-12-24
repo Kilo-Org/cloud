@@ -144,7 +144,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       input.requestProvider,
       input.organizationSettings?.data_collection
     );
-    body.model = await mapModelIdToVercel(body.model);
+    body.model = await mapModelIdToVercel(input.requestedModelLowerCased);
     const upstreamBody = buildUpstreamBody(
       { ...body, provider: undefined },
       input.requestedModelLowerCased

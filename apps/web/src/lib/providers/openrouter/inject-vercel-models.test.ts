@@ -673,6 +673,43 @@ describe('injectVercelModels with models only Vercel serves', () => {
     ]);
   });
 
+  test('adds the paid Vercel model next to a card for only its free variant', async () => {
+    const slug = 'perplexity/pplx-decider-v1.3';
+    const free = { ...nvidiaModel(), slug };
+    if (!free.endpoint) throw new Error('Expected a provider endpoint');
+    free.endpoint.variant = 'free';
+    const pricing = { prompt: '0.00000002', completion: '0' };
+    const data: ProviderModelData = [
+      {
+        provider: provider('perplexity', 'Perplexity', {
+          noTraining: true,
+          zdr: true,
+          canPublish: false,
+        }),
+        models: [free],
+      },
+    ];
+    await injectVercelModels({
+      vercelModels: {
+        [slug]: {
+          id: slug,
+          name: 'Decider V1.3',
+          type: 'evaluation',
+          endpoints: [{ provider_name: 'perplexity', pricing }],
+        },
+      },
+      openRouterCatalogModels: [],
+      openRouterModelIds: [`${slug}:free`],
+      providerModelData: data,
+      vercelModelIdOverrides: new Map(),
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    });
+
+    expect(data[0]?.models).toHaveLength(2);
+    expect(data[0]?.models[1]).toMatchObject({ slug, endpoint: { is_free: false, pricing } });
+    expect(data[0]?.models[1]?.endpoint).not.toHaveProperty('openrouter_required');
+  });
+
   test('lists a Vercel-only model under existing and new providers', async () => {
     const data = providerModelData();
     const vercelModels: Record<string, GatewayModelWithEndpoints> = {

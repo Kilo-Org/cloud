@@ -160,6 +160,13 @@ function getVercelEndpointDataPolicy(endpoint: Endpoint): EndpointDataPolicy {
   };
 }
 
+/** The card of the standard variant, which is the one Vercel serves. */
+function standardCard(modelIndex: ProviderSlugIndex, slug: string): OpenRouterModel | undefined {
+  return modelIndex
+    .get(slug)
+    ?.find(({ endpoint }) => !endpoint?.variant || endpoint.variant === 'standard');
+}
+
 /** Lists `model` under the provider, or merges in the worst data policy if it is listed there. */
 function addVercelEndpointModel(
   providerData: ProviderData,
@@ -168,7 +175,8 @@ function addVercelEndpointModel(
   endpoint: Endpoint,
   dataPolicy: EndpointDataPolicy
 ) {
-  const existing = modelIndex.get(offering.model.slug)?.[0];
+  // OpenRouter may list only a `:free` card, which must not stand in for Vercel's paid model.
+  const existing = standardCard(modelIndex, offering.model.slug);
   if (existing) {
     if (existing.endpoint) {
       existing.endpoint.data_policy = {
@@ -200,7 +208,7 @@ function addVercelInferenceRegions(
   endpoint: Endpoint
 ) {
   const regions = endpointGeoRegions([endpoint]);
-  const listed = modelIndex.get(slug)?.[0]?.endpoint;
+  const listed = (standardCard(modelIndex, slug) ?? modelIndex.get(slug)?.[0])?.endpoint;
   if (!listed || regions.size === 0) return;
   for (const region of listed.vercel_inference_regions ?? []) regions.add(region);
   listed.vercel_inference_regions = toDataRegions(regions);

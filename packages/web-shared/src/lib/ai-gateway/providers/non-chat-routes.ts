@@ -16,6 +16,7 @@ import { getAllowedGatewayRoutedByokProviders } from '@kilocode/web-shared/lib/a
 import { isGatewayUserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import type { VercelOnlyNonChatModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
@@ -53,6 +54,18 @@ export async function isVercelNonChatModel(
     mapModelIdToVercel(requestedModel),
   ]);
   return vercelModels[vercelModelId]?.type === modelType;
+}
+
+async function isVercelOnlyNonChatModel(
+  requestedModel: string,
+  modelType: NonChatVercelModelType
+): Promise<boolean> {
+  if (!(await getVercelOnlyNonChatModels(modelType)).has(requestedModel)) return false;
+  if (modelType !== 'embedding') return true;
+  // A model whose OpenRouter endpoints are not stored is missing from the gateway catalog, but
+  // OpenRouter's embedding inventory still lists it. An owner's OpenRouter key must then serve it.
+  const openRouterCatalog = await getOpenRouterEmbeddingModelCatalogFromDatabase();
+  return !openRouterCatalog?.models.some(model => model.id === requestedModel);
 }
 
 async function loadKeysInRouteOrder(
@@ -140,7 +153,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   let vercelServesModel: Promise<boolean> | undefined;
   const servesOnVercel = () =>
     (vercelServesModel ??= isVercelNonChatModel(requestedModel, modelType));
-  const isVercelOnly = (await getVercelOnlyNonChatModels(modelType)).has(requestedModel);
+  const isVercelOnly = await isVercelOnlyNonChatModel(requestedModel, modelType);
   const reasons: ByokUnservableReason[] = [];
   let firstError: { error: unknown } | undefined;
 

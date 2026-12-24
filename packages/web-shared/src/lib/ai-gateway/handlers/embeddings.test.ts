@@ -1233,11 +1233,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         userByok: null,
         isFree: false,
       });
-      mockedMapModelIdToVercel.mockResolvedValue('voyage/voyage-code-3');
+      mockedMapModelIdToVercel.mockImplementation(async id =>
+        id === 'mongodb/voyage-code-3' ? 'voyage/voyage-code-3' : id
+      );
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       await handleEmbeddingsRequest(
-        makeRequest({ model: 'mongodb/voyage-code-3', input: 'hello', dimensions: 256 })
+        makeRequest({ model: ' MongoDB/voyage-code-3', input: 'hello', dimensions: 256 })
       );
 
       const upstreamBody = getUpstreamBody();

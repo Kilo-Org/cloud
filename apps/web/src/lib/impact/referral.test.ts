@@ -635,6 +635,50 @@ describe('impact referral participant registration dispatch', () => {
     );
   });
 
+  it('returns an unchanged participant profile in a single database statement', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'profile-single-query@example.com',
+      normalized_email: 'profile-single-query@example.com',
+    });
+
+    const { ensureImpactAdvocateParticipantProfile } = await import('@/lib/impact/referral');
+    const participant = await ensureImpactAdvocateParticipantProfile({
+      user,
+      locale: 'en-US',
+      countryCode: 'US',
+    });
+    await db
+      .update(impact_advocate_participants)
+      .set({
+        registration_state: 'registered',
+        opaque_referral_identifier: 'SINGLE_QUERY_CODE',
+      })
+      .where(eq(impact_advocate_participants.id, participant.id));
+
+    // Count only Pool.query: a pool query delegates to Client.query internally,
+    // so spying on both prototypes double-counts each statement.
+    const { Pool } = await import('@kilocode/web-shared/lib/drizzle');
+    const poolQuerySpy = jest.spyOn(Pool.prototype, 'query');
+    try {
+      const queriesBefore = poolQuerySpy.mock.calls.length;
+      const repeated = await ensureImpactAdvocateParticipantProfile({
+        user,
+        locale: 'en-US',
+        countryCode: 'US',
+      });
+      const statementCount = poolQuerySpy.mock.calls.length - queriesBefore;
+
+      expect(repeated).toEqual({
+        id: participant.id,
+        registration_state: 'registered',
+        opaque_referral_identifier: 'SINGLE_QUERY_CODE',
+      });
+      expect(statementCount).toBe(1);
+    } finally {
+      poolQuerySpy.mockRestore();
+    }
+  });
+
   it('dispatches a batch with bounded concurrency and constant database work', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
@@ -1272,8 +1316,18 @@ describe('impact referral participant registration dispatch', () => {
         registered_at: new Date('2026-04-01T00:00:00.000Z').toISOString(),
       });
 
-      const { queueImpactAdvocateSelfRegistration } = await import('@/lib/impact/referral');
-      await queueImpactAdvocateSelfRegistration({ user });
+      const { Pool } = await import('@kilocode/web-shared/lib/drizzle');
+      const poolQuerySpy = jest.spyOn(Pool.prototype, 'query');
+      try {
+        const queriesBefore = poolQuerySpy.mock.calls.length;
+        const { queueImpactAdvocateSelfRegistration } = await import('@/lib/impact/referral');
+        await queueImpactAdvocateSelfRegistration({ user });
+        const statementCount = poolQuerySpy.mock.calls.length - queriesBefore;
+
+        expect(statementCount).toBe(1);
+      } finally {
+        poolQuerySpy.mockRestore();
+      }
 
       const attempts = await db.select().from(impact_advocate_registration_attempts);
       expect(attempts).toHaveLength(0);

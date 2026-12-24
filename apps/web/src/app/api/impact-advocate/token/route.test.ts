@@ -227,4 +227,49 @@ describe('GET /api/impact-advocate/token', () => {
     expect(response.status).toBe(200);
     expect(mockProgramKey).toHaveBeenCalledWith(ImpactReferralProduct.KiloPass);
   });
+
+  it('starts internal referral code setup and self-registration concurrently', async () => {
+    const insertRelease = Promise.withResolvers<void>();
+    let selfRegistrationStarted = false;
+    mockInsert.mockReturnValue({
+      values: jest.fn().mockReturnValue({
+        onConflictDoNothing: jest.fn(async () => {
+          await insertRelease.promise;
+        }),
+      }),
+    } as never);
+    mockQueueSelfRegistration.mockImplementation(async () => {
+      selfRegistrationStarted = true;
+    });
+
+    const responsePromise = GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+    for (let index = 0; index < 5; index++) {
+      await Promise.resolve();
+    }
+    const startedBeforeInsertResolved = selfRegistrationStarted;
+    insertRelease.resolve();
+    const response = await responsePromise;
+
+    expect(startedBeforeInsertResolved).toBe(true);
+    expect(response.status).toBe(200);
+  });
+
+  it('returns 503 when referral setup fails', async () => {
+    mockQueueSelfRegistration.mockRejectedValue(new Error('referral store unavailable'));
+
+    const response = await GET(
+      new NextRequest(TOKEN_URL, {
+        headers: { cookie: 'kilocode-session=session-cookie' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'Referral sharing is temporarily unavailable',
+    });
+  });
 });

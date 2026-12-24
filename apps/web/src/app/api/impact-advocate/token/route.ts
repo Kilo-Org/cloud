@@ -71,19 +71,21 @@ export async function GET(request: NextRequest) {
   const expiresAt = new Date((Math.floor(now.getTime() / 1000) + expiresIn) * 1000).toISOString();
 
   try {
-    await ensureInternalReferralCode(user.id);
-
+    // These writes touch independent tables, so run them concurrently.
     // Mirror the user into SaaSquatch as an advocate so they become
     // discoverable when their referees convert. The dispatcher reads the
     // SaaSquatch-issued code out of the response and persists it as
     // `participants.opaque_referral_identifier`. Idempotent across repeat
     // page loads via dedupe key.
-    await queueImpactAdvocateSelfRegistration({
-      programKey,
-      user,
-      locale: localeFromHeaders(request.headers),
-      countryCode: countryCodeFromHeaders(request.headers),
-    });
+    await Promise.all([
+      ensureInternalReferralCode(user.id),
+      queueImpactAdvocateSelfRegistration({
+        programKey,
+        user,
+        locale: localeFromHeaders(request.headers),
+        countryCode: countryCodeFromHeaders(request.headers),
+      }),
+    ]);
   } catch (error) {
     console.error('[impact-advocate-token] failed to prepare referral sharing identity', {
       userId: user.id,

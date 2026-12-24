@@ -1,10 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TFunction } from 'i18next';
 import { type CloudAgentEvent } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 
-import { appendSpectatorRows, type SpectatorRow, toSpectatorRow } from './review-spectator-rows';
+import {
+  appendSpectatorRows,
+  createSpectatorRowAccumulator,
+  createSpectatorRowBatcher,
+  SPECTATOR_ROW_BATCH_WINDOW_MS,
+  type SpectatorRow,
+  toSpectatorRow,
+} from './review-spectator-rows';
 
 const row = (message: string, key?: string): SpectatorRow => ({
   timestamp: 't',
@@ -49,6 +56,89 @@ describe('appendSpectatorRows', () => {
   it('keeps every unkeyed row in a batch', () => {
     const rows = appendSpectatorRows([], [row('connected'), row('snapshot'), row('queued')]);
     expect(rows).toHaveLength(3);
+  });
+});
+
+describe('createSpectatorRowAccumulator', () => {
+  it('replaces keyed rows and dedupes keys across batches without mutating snapshots', () => {
+    const accumulator = createSpectatorRowAccumulator([row('a', 'k1'), row('b')]);
+    const first = accumulator.append([row('a2', 'k1'), row('c')]);
+    expect(first.map(r => r.message)).toEqual(['a2', 'b', 'c']);
+
+    const second = accumulator.append([row('a3', 'k1'), row('d')]);
+    expect(second.map(r => r.message)).toEqual(['a3', 'b', 'c', 'd']);
+    // The previous snapshot stays intact so React sees a new array each commit.
+    expect(first.map(r => r.message)).toEqual(['a2', 'b', 'c']);
+    expect(second).not.toBe(first);
+  });
+});
+
+describe('createSpectatorRowBatcher', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('coalesces rows across event-loop turns within the window into one commit', () => {
+    vi.useFakeTimers();
+    const commits: SpectatorRow[][] = [];
+    const batcher = createSpectatorRowBatcher(batch => {
+      commits.push(batch);
+    });
+
+    batcher.push(row('first', 'k1'));
+    vi.advanceTimersByTime(10);
+    batcher.push(row('second', 'k2'));
+    vi.advanceTimersByTime(10);
+    batcher.push(row('first-updated', 'k1'));
+
+    // Still inside the fixed window: nothing has flushed yet.
+    expect(commits).toEqual([]);
+
+    // Flush at the 50ms boundary from the first push: later pushes must not
+    // reset the timer (a sliding debounce would starve a continuous stream).
+    vi.advanceTimersByTime(SPECTATOR_ROW_BATCH_WINDOW_MS - 20);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.map(r => r.message)).toEqual(['first', 'second', 'first-updated']);
+
+    batcher.push(row('later'));
+    vi.advanceTimersByTime(SPECTATOR_ROW_BATCH_WINDOW_MS);
+    expect(commits).toHaveLength(2);
+    expect(commits[1]?.map(r => r.message)).toEqual(['later']);
+  });
+
+  it('cancels a pending flush and ignores pushes after dispose', () => {
+    vi.useFakeTimers();
+    const commits: SpectatorRow[][] = [];
+    const batcher = createSpectatorRowBatcher(batch => {
+      commits.push(batch);
+    });
+
+    batcher.push(row('pending'));
+    batcher.dispose();
+    batcher.push(row('ignored'));
+    vi.advanceTimersByTime(SPECTATOR_ROW_BATCH_WINDOW_MS);
+
+    expect(commits).toEqual([]);
+  });
+
+  it('schedules a new flush when a commit pushes another row', () => {
+    vi.useFakeTimers();
+    const commits: SpectatorRow[][] = [];
+    let pushedReentrantly = false;
+    const batcher = createSpectatorRowBatcher(batch => {
+      commits.push(batch);
+      if (!pushedReentrantly) {
+        pushedReentrantly = true;
+        batcher.push(row('reentrant'));
+      }
+    });
+
+    batcher.push(row('first'));
+    vi.advanceTimersByTime(SPECTATOR_ROW_BATCH_WINDOW_MS);
+    expect(commits.map(batch => batch.map(r => r.message))).toEqual([['first']]);
+
+    vi.advanceTimersByTime(SPECTATOR_ROW_BATCH_WINDOW_MS);
+    expect(commits.map(batch => batch.map(r => r.message))).toEqual([['first'], ['reentrant']]);
   });
 });
 

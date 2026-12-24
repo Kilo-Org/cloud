@@ -1749,7 +1749,7 @@ describe('ReviewDetailScreen spectator transcript', () => {
         data: null,
       });
       await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
+        setTimeout(resolve, 60);
       });
     });
     const liveList = sessionListRenders.list.at(-1);
@@ -1815,12 +1815,81 @@ describe('ReviewDetailScreen spectator transcript', () => {
         },
       });
       await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
+        setTimeout(resolve, 60);
       });
     });
 
     const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
     expect(items?.map(item => item.message)).toContain('Looking at the diff now.');
+  });
+
+  it('drops previously streamed rows when the live session changes', async () => {
+    const streams: { onEvent?: (event: unknown) => void }[] = [];
+    spectatorStream.createReviewSpectatorStream.mockImplementation(
+      (input: { onEvent: (event: unknown) => void }) => {
+        streams.push(input);
+        return {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          retryReconnect: vi.fn(),
+          destroy: vi.fn(),
+        };
+      }
+    );
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+    });
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const renderer = mountScreen(true);
+    expect(streams).toHaveLength(1);
+    await act(async () => {
+      streams[0]?.onEvent?.({
+        eventId: 1,
+        sessionId: 'agent-1',
+        streamEventType: 'started',
+        timestamp: 't1',
+        data: null,
+      });
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+    let items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual([
+      i18n.t('codeReviewer.reviewDetail.executionStarted'),
+    ]);
+
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-2',
+    });
+    act(() => {
+      renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
+    });
+    expect(streams).toHaveLength(2);
+    await act(async () => {
+      streams[1]?.onEvent?.({
+        eventId: 2,
+        sessionId: 'agent-2',
+        streamEventType: 'complete',
+        timestamp: 't2',
+        data: null,
+      });
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 60);
+      });
+    });
+
+    items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual([
+      i18n.t('codeReviewer.reviewDetail.reviewCompleted'),
+    ]);
   });
 
   it('keeps a streamed row when the review turns terminal (no skeleton or empty copy)', async () => {
@@ -1858,7 +1927,7 @@ describe('ReviewDetailScreen spectator transcript', () => {
         data: null,
       });
       await new Promise<void>(resolve => {
-        setTimeout(resolve, 0);
+        setTimeout(resolve, 60);
       });
     });
 

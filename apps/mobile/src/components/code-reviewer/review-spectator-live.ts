@@ -1,10 +1,11 @@
-import { type Dispatch, type SetStateAction, useEffect } from 'react';
+import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react';
 import { type TFunction } from 'i18next';
 
 import {
-  appendSpectatorRows,
+  createSpectatorRowAccumulator,
   createSpectatorRowBatcher,
   type SpectatorRow,
+  type SpectatorRowAccumulator,
   toSpectatorRow,
 } from '@/components/code-reviewer/review-spectator-rows';
 import {
@@ -21,6 +22,11 @@ export function useReviewSpectatorLiveStream(input: {
   setLiveError: Dispatch<SetStateAction<boolean>>;
 }): void {
   const { liveCloudId, organizationId, retryNonce, t, setLiveRows, setLiveError } = input;
+  const accumulatorRef = useRef<{
+    liveCloudId: string;
+    organizationId: string | undefined;
+    accumulator: SpectatorRowAccumulator;
+  } | null>(null);
 
   useEffect(() => {
     // Each effect run owns its dispose flag: a shared flag is reset at entry by
@@ -34,9 +40,25 @@ export function useReviewSpectatorLiveStream(input: {
         setLiveError(false);
       }
     };
+    // Keep accumulating across reconnect/retry runs for the same stream, but
+    // start fresh when the stream identity changes so rows from a previous
+    // session can never leak into the next one.
+    const accumulator = (() => {
+      if (liveCloudId === null) {
+        accumulatorRef.current = null;
+        return null;
+      }
+      const cached = accumulatorRef.current;
+      if (cached?.liveCloudId === liveCloudId && cached.organizationId === organizationId) {
+        return cached.accumulator;
+      }
+      const created = createSpectatorRowAccumulator();
+      accumulatorRef.current = { liveCloudId, organizationId, accumulator: created };
+      return created;
+    })();
     const batcher = createSpectatorRowBatcher(batch => {
-      if (!disposed) {
-        setLiveRows(prev => appendSpectatorRows(prev, batch));
+      if (!disposed && accumulator !== null) {
+        setLiveRows(accumulator.append(batch));
       }
     });
 

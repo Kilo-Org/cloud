@@ -540,6 +540,57 @@ export const captureWorkflowWriteScope = (): WorkflowWriteScope => ({
 const isScopeCurrent = (scope: WorkflowWriteScope): boolean =>
   accountScopeGeneration() === scope.generation;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- compares unparsed canonical storage entries field-by-field without revalidating the whole list
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isStoredParamEqual = (
+  raw: unknown,
+  target: NonNullable<AgentWorkflow['params']>[number]
+): boolean => {
+  if (!isRecord(raw)) {
+    return false;
+  }
+  return (
+    raw['description'] === target.description &&
+    raw['example'] === target.example &&
+    raw['name'] === target.name &&
+    raw['required'] === target.required
+  );
+};
+
+const areStoredParamsEqual = (raw: unknown, target: AgentWorkflow['params']): boolean => {
+  if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) {
+    return target === undefined;
+  }
+  if (!Array.isArray(raw) || target === undefined || raw.length !== target.length) {
+    return false;
+  }
+  return raw.every((param, index) => {
+    const other = target[index];
+    return other !== undefined && isStoredParamEqual(param, other);
+  });
+};
+
+const isStoredWorkflowEqual = (raw: unknown, target: AgentWorkflow): boolean => {
+  if (!isRecord(raw)) {
+    return false;
+  }
+  return (
+    raw['approvedScriptHash'] === target.approvedScriptHash &&
+    raw['createdAt'] === target.createdAt &&
+    raw['description'] === target.description &&
+    raw['id'] === target.id &&
+    raw['name'] === target.name &&
+    raw['pathPrefix'] === target.pathPrefix &&
+    raw['scopeOrigin'] === target.scopeOrigin &&
+    raw['script'] === target.script &&
+    raw['startUrl'] === target.startUrl &&
+    raw['updatedAt'] === target.updatedAt &&
+    areStoredParamsEqual(raw['params'], target.params)
+  );
+};
+
 const isCanonicalPersisted = async (
   storageArea: AgentWorkflowsStorageArea,
   workflowsKey: `local:${string}`,
@@ -547,7 +598,14 @@ const isCanonicalPersisted = async (
 ): Promise<boolean> => {
   try {
     const raw = await storageArea.getItem(workflowsKey);
-    return areWorkflowListsEqual(normalizeAgentWorkflows(raw), workflows);
+    return (
+      Array.isArray(raw) &&
+      raw.length === workflows.length &&
+      raw.every((entry, index) => {
+        const target = workflows[index];
+        return target !== undefined && isStoredWorkflowEqual(entry, target);
+      })
+    );
   } catch {
     return false;
   }

@@ -257,12 +257,14 @@ const mockOrderRepositoriesByUsage =
       platform: 'github' | 'gitlab' | 'bitbucket';
       repositories: T[];
       gitlabInstanceUrl?: string;
+      headersList?: Headers;
     }) => Promise<T[]>
   >();
 const mockFetchRepositoryUsageByKey = jest.fn<
   (params: {
     userId: string;
     organizationId: string | null;
+    headersList?: Headers;
   }) => Promise<Map<string, { count: number; latestUsedAt: string }> | null>
 >(async () => null);
 const mockSortRepositoriesByUsage = jest.fn(
@@ -2749,6 +2751,33 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
     expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForOrganization],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForOrganization],
+  ] as const)(
+    'forwards request headers when ranking organization %s repositories',
+    async (_, method, fetchRepositories) => {
+      fetchRepositories.mockResolvedValue({
+        repositories: [],
+        integrationInstalled: true,
+        syncedAt: null,
+      });
+      const headersList = new Headers({ 'x-request-id': 'request-1' });
+      const caller = createCaller({
+        user: { id: 'member-user', is_admin: false } as User,
+        headersList,
+      });
+
+      await caller[method]({ organizationId: ORGANIZATION_ID, forceRefresh: false });
+
+      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+        userId: 'member-user',
+        organizationId: ORGANIZATION_ID,
+        headersList,
+      });
+    }
+  );
+
   it('passes the organization GitLab instance URL to repository ranking', async () => {
     const repositories = [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }];
     mockFetchGitLabRepositoriesForOrganization.mockResolvedValue({
@@ -4283,6 +4312,30 @@ describe('organizationCloudAgentNextRouter Bitbucket repository listing', () => 
       organizationId: ORGANIZATION_ID,
       platform: 'bitbucket',
       repositories: [],
+    });
+  });
+
+  it('forwards request headers when ranking Bitbucket repositories', async () => {
+    const result = {
+      status: 'available' as const,
+      repositories: [],
+      syncedAt: '2026-06-23T08:00:00.000Z',
+    };
+    mockFetchBitbucketRepositoriesForOrganization.mockResolvedValue(result);
+    const headersList = new Headers({ 'x-request-id': 'request-1' });
+    const caller = createCaller({
+      user: { id: 'member-1', is_admin: false } as User,
+      headersList,
+    });
+
+    await caller.listBitbucketRepositories({ organizationId: ORGANIZATION_ID });
+
+    expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
+      userId: 'member-1',
+      organizationId: ORGANIZATION_ID,
+      platform: 'bitbucket',
+      repositories: [],
+      headersList,
     });
   });
 

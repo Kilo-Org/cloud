@@ -485,8 +485,15 @@ export type BitbucketWorkspaceAccessTokenCredentialRow = z.infer<
   typeof BitbucketWorkspaceAccessTokenCredentialRowSchema
 >;
 
+export function buildBitbucketOwnerCredentialLockKey(owner: {
+  type: 'user' | 'org';
+  id: string;
+}): string {
+  return `bitbucket-oauth-owner:${owner.type}:${owner.id}`;
+}
+
 export function buildBitbucketOrganizationCredentialLockKey(organizationId: string): string {
-  return `bitbucket-oauth-owner:org:${organizationId}`;
+  return buildBitbucketOwnerCredentialLockKey({ type: 'org', id: organizationId });
 }
 
 export type BitbucketWorkspaceAccessTokenAadInput = {

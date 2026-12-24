@@ -1,5 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 
 const mockGetUserFromAuth = jest.fn<(options?: unknown) => Promise<{ user: { id: string } }>>();
 const mockUserOrRedirect = jest.fn<
@@ -7,6 +8,15 @@ const mockUserOrRedirect = jest.fn<
 >(async auth => auth.user);
 const mockCardReference = jest.fn<() => Promise<string | null>>();
 const mockOrganizations = jest.fn<() => Promise<{ organizationId: string; name: string }[]>>();
+const mockListSignedInDevicesForRender =
+  jest.fn<
+    (options: {
+      userId: string;
+      auth: { user: { id: string } };
+      sessionRef: string | null;
+      cookieHeader: string | null;
+    }) => Promise<unknown>
+  >();
 const mockDevices = jest.fn(() => null);
 const mockSessionsPageContent = jest.fn(() => null);
 const mockHeaders = jest.fn();
@@ -20,6 +30,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockCardReference,
+  listSignedInDevicesForRender: mockListSignedInDevicesForRender,
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
   loadEffectiveMembershipNames: mockOrganizations,
@@ -34,7 +45,11 @@ jest.mock('./SessionsPageContent', () => ({
   SessionsPageContent: mockSessionsPageContent,
 }));
 
-type PageElementProps = { children?: React.ReactNode; className?: string };
+type PageElementProps = {
+  children?: React.ReactNode;
+  className?: string;
+  state?: Parameters<typeof hydrate>[1];
+};
 type PageElement = React.ReactElement<PageElementProps>;
 
 function collectElements(node: React.ReactNode): PageElement[] {
@@ -54,6 +69,7 @@ describe('SessionsPage', () => {
     jest.clearAllMocks();
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' } });
     mockCardReference.mockResolvedValue(null);
+    mockListSignedInDevicesForRender.mockResolvedValue(null);
     mockOrganizations.mockResolvedValue([
       { organizationId: 'org-1', name: 'Acme Corp' },
       { organizationId: 'org-2', name: 'Acme Studio' },
@@ -124,6 +140,43 @@ describe('SessionsPage', () => {
         { id: 'org-1', name: 'Acme Corp' },
         { id: 'org-2', name: 'Acme Studio' },
       ],
+    });
+  });
+
+  it('prefetches issuer-managed devices into HydrationBoundary for the current session', async () => {
+    mockCardReference.mockResolvedValue('browser-ref');
+    const devices = [
+      {
+        sid: '11111111-1111-4111-8111-111111111111',
+        client_id: 'kilo-cli',
+        device_label: 'MacBook Pro CLI',
+        platform: 'darwin',
+        org: null,
+        signed_in_at: 1_796_900_000,
+        last_used_at: 1_796_910_000,
+        expires_at: 1_802_000_000,
+      },
+    ];
+    mockListSignedInDevicesForRender.mockResolvedValue({ status: 'ready', devices });
+    const SessionsPage = await loadPage();
+
+    const page = await SessionsPage();
+    const elements = collectElements(page);
+    expect(mockListSignedInDevicesForRender).toHaveBeenCalledWith({
+      userId: 'user-1',
+      auth: { user: { id: 'user-1' } },
+      sessionRef: 'browser-ref',
+      cookieHeader: null,
+    });
+    const boundary = elements.find(element => element.type === HydrationBoundary);
+    expect(boundary).toBeDefined();
+    const client = new QueryClient();
+    const state = boundary?.props.state;
+    if (!state) throw new Error('missing hydration state');
+    hydrate(client, state);
+    expect(client.getQueryData(['uts-signed-in-devices', 'browser-ref'])).toEqual({
+      status: 'ready',
+      devices,
     });
   });
 

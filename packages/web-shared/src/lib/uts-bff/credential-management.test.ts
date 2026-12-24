@@ -8,6 +8,7 @@ import type {
   manageDeviceGrants as ManageDeviceGrants,
   manageOrgOidcPolicies as ManageOrgOidcPolicies,
   getSandboxCredentialAccess as GetSandboxCredentialAccess,
+  listSignedInDevicesForRender as ListSignedInDevicesForRender,
 } from './credential-management';
 
 const mockAuth = jest.fn();
@@ -90,6 +91,7 @@ let manage: typeof ManageAccountCredential;
 let manageDevices: typeof ManageDeviceGrants;
 let manageOidc: typeof ManageOrgOidcPolicies;
 let getSandboxAccess: typeof GetSandboxCredentialAccess;
+let listDevicesForRender: typeof ListSignedInDevicesForRender;
 const fixtureGeneration = {
   kind: 'current',
   credential: `${HANDLE}.none`,
@@ -97,7 +99,7 @@ const fixtureGeneration = {
 };
 const fixtureAuth = {
   user: { id: SUBJECT, is_admin: true },
-  browserSessionFamily: 'uts',
+  browserSessionFamily: 'uts' as const,
   webSessionId: SID,
   webSessionPepper: null,
   utsBrowserSession: {
@@ -157,6 +159,7 @@ beforeAll(async () => {
     manageDeviceGrants: manageDevices,
     manageOrgOidcPolicies: manageOidc,
     getSandboxCredentialAccess: getSandboxAccess,
+    listSignedInDevicesForRender: listDevicesForRender,
   } = await import('./credential-management'));
 });
 
@@ -959,6 +962,110 @@ describe('manageOrgOidcPolicies', () => {
     expect(ssoRequired.status).toBe(403);
     expect(await ssoRequired.json()).toEqual({ error: 'org_sso_required' });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('listSignedInDevicesForRender', () => {
+  const DEVICE = {
+    sid: KEY,
+    client_id: 'kilo-cli',
+    device_label: 'MacBook Pro',
+    platform: 'darwin',
+    org: null,
+    signed_in_at: 1_796_900_000,
+    last_used_at: 1_796_910_000,
+    expires_at: 1_802_000_000,
+  };
+  const sessionRef = credentialSessionRef(fixtureGeneration.authority.generation);
+  const params = () => ({
+    userId: SUBJECT,
+    auth: fixtureAuth,
+    sessionRef,
+    cookieHeader: 'kilo-web-binding=synthetic',
+  });
+
+  beforeEach(() => {
+    mockListDevices.mockReset();
+    mockBrowserAuthority.mockReset();
+    mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
+  });
+
+  it('lists validated devices after live-session and pre/post authority checks', async () => {
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    await expect(listDevicesForRender(params())).resolves.toEqual({
+      status: 'ready',
+      devices: [DEVICE],
+    });
+    expect(mockListDevices).toHaveBeenCalledWith(HANDLE);
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
+    expect(mockBrowserAuthority).toHaveBeenCalledWith('kilo-web-binding=synthetic', false);
+  });
+
+  it('returns the empty state for an empty successful list', async () => {
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [] });
+    await expect(listDevicesForRender(params())).resolves.toEqual({ status: 'empty' });
+  });
+
+  it('returns null without seeding errors for stale or non-matching sessions', async () => {
+    expect(await listDevicesForRender({ ...params(), sessionRef: null })).toBeNull();
+    expect(await listDevicesForRender({ ...params(), sessionRef: 'another-session' })).toBeNull();
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: { ...fixtureAuth, browserSessionFamily: 'nextauth' as never },
+      })
+    ).toBeNull();
+    expect(await listDevicesForRender({ ...params(), userId: 'other-user' })).toBeNull();
+    expect(
+      await listDevicesForRender({
+        ...params(),
+        auth: {
+          ...fixtureAuth,
+          utsBrowserSession: {
+            ...fixtureAuth.utsBrowserSession,
+            expiresAt: Math.floor(Date.now() / 1000) - 1,
+          },
+        },
+      })
+    ).toBeNull();
+    expect(mockListDevices).not.toHaveBeenCalled();
+  });
+
+  it('returns null when authority is not current before or after listing', async () => {
+    mockBrowserAuthority.mockReset();
+    mockBrowserAuthority.mockResolvedValueOnce({ kind: 'ended' });
+    expect(await listDevicesForRender(params())).toBeNull();
+    expect(mockListDevices).not.toHaveBeenCalled();
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(1);
+
+    mockBrowserAuthority.mockReset();
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    mockBrowserAuthority.mockResolvedValueOnce(fixtureGeneration).mockResolvedValueOnce({
+      ...fixtureGeneration,
+      authority: { ...fixtureGeneration.authority, reservation_live: true },
+    });
+    expect(await listDevicesForRender(params())).toBeNull();
+    expect(mockListDevices).toHaveBeenCalledTimes(1);
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null for a retryable or failed device list and skips the post check', async () => {
+    mockBrowserAuthority.mockReset();
+    mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
+    mockListDevices.mockResolvedValueOnce({
+      kind: 'retryable',
+      reason: 'unavailable',
+      retryAfterSeconds: 10,
+    });
+    expect(await listDevicesForRender(params())).toBeNull();
+    mockListDevices.mockResolvedValueOnce({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+    expect(await listDevicesForRender(params())).toBeNull();
+    expect(mockBrowserAuthority).toHaveBeenCalledTimes(2);
   });
 });
 

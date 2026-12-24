@@ -17,6 +17,7 @@ import {
   UTS_ORGS_PATH,
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
+  type DeviceGrant,
 } from '@kilocode/uts-contracts';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { parseBotKey, parsePat } from '@kilocode/verify';
@@ -111,10 +112,11 @@ function unavailable(retryAfterSeconds?: number | null) {
 }
 
 /** The resolved auth facts a credential card needs: the account and its scoped UTS session. */
-type CredentialIssuanceAuth = {
+export type CredentialIssuanceAuth = {
   user: { id: string } | null;
   browserSessionFamily?: 'uts';
   utsBrowserSession?: RequestSessionMintSession;
+  webSessionId?: string;
 };
 
 /**
@@ -614,6 +616,60 @@ export async function manageOrgOidcPolicies(
 }
 
 type DeviceOperation = { action: 'list' } | { action: 'revoke'; id: string };
+
+export type SignedInDeviceListForRender =
+  | { status: 'empty' }
+  | { status: 'ready'; devices: DeviceGrant[] };
+
+/**
+ * Lists the signed-in devices for server rendering, using the request's already-resolved auth.
+ * It enforces the same session liveness and pre/post browser-authority generation checks as
+ * `manageDeviceGrants`, and returns null for any refusal or failure so only successful lists are
+ * ever seeded into the query cache.
+ */
+export async function listSignedInDevicesForRender({
+  userId,
+  auth,
+  sessionRef,
+  cookieHeader,
+}: {
+  userId: string;
+  auth: CredentialIssuanceAuth;
+  sessionRef: string | null;
+  cookieHeader: string | null;
+}): Promise<SignedInDeviceListForRender | null> {
+  if (sessionRef === null) return null;
+  const setup = existingBrowserSessionSetup();
+  if (setup === null) return null;
+  if (
+    auth.user?.id !== userId ||
+    auth.browserSessionFamily !== 'uts' ||
+    auth.webSessionId === undefined
+  ) {
+    return null;
+  }
+  const session = auth.utsBrowserSession;
+  if (!isLiveRequestSession(session)) return null;
+  if (sessionRef !== credentialSessionRef(session.generation)) return null;
+
+  const verified: VerifiedCardSession = {
+    setup,
+    session,
+    userId,
+    webSessionId: auth.webSessionId,
+    cookieHeader,
+    selectedGeneration: session.generation,
+  };
+  if ((await stillCurrent(verified)) !== null) return null;
+
+  const listed = await setup.client.listDevices(session.handle);
+  if (listed.kind !== 'ok') return null;
+  if ((await stillCurrent(verified)) !== null) return null;
+
+  return listed.value.length === 0
+    ? { status: 'empty' }
+    : { status: 'ready', devices: listed.value };
+}
 
 export async function manageDeviceGrants(
   request: Request,

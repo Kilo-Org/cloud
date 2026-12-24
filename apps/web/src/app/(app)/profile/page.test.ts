@@ -12,6 +12,7 @@ const mockAccountCredentialsCard = jest.fn(() => null);
 const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
 const mockGetSandboxCredentialAccess = jest.fn();
+const mockListSignedInDevicesForRender = jest.fn();
 const mockSummarizeUserPayments = jest.fn();
 const mockGetUserOrganizationsWithSeats = jest.fn();
 const mockGetOAuthDisplayNames = jest.fn();
@@ -53,6 +54,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockGetCredentialCardReference,
   getSandboxCredentialAccess: mockGetSandboxCredentialAccess,
+  listSignedInDevicesForRender: mockListSignedInDevicesForRender,
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: mockGenerateApiToken,
@@ -142,6 +144,7 @@ describe('ProfilePage', () => {
     jest.mocked(cookies).mockResolvedValue({ get: jest.fn() } as never);
     jest.mocked(headers).mockResolvedValue(new Headers());
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
+    mockListSignedInDevicesForRender.mockResolvedValue(null);
     mockSummarizeUserPayments.mockResolvedValue({
       payments_count: 0,
       payments_total_microdollars: 0,
@@ -275,6 +278,137 @@ describe('ProfilePage', () => {
     expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
     expect(mockKiloPassGetState).not.toHaveBeenCalled();
     expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
+  });
+
+  it('prefetches signed-in devices into HydrationBoundary alongside the profile loads', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    const devices = [
+      {
+        sid: '11111111-1111-4111-8111-111111111111',
+        client_id: 'kilo-cli',
+        device_label: 'MacBook Pro CLI',
+        platform: 'darwin',
+        org: null,
+        signed_in_at: 1_796_900_000,
+        last_used_at: 1_796_910_000,
+        expires_at: 1_802_000_000,
+      },
+    ];
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockListSignedInDevicesForRender.mockResolvedValue({ status: 'ready', devices });
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(mockListSignedInDevicesForRender).toHaveBeenCalledWith({
+      userId: 'profile-user',
+      auth,
+      sessionRef: 'render-session-reference',
+      cookieHeader: null,
+    });
+    const hydratedClients = collectPropsByType(page, HydrationBoundary).map(boundary => {
+      const client = new QueryClient();
+      hydrate(client, (boundary as { state: Parameters<typeof hydrate>[1] }).state);
+      return client;
+    });
+    expect(hydratedClients).toHaveLength(2);
+    const deviceClient = hydratedClients.find(
+      client =>
+        JSON.stringify(
+          client.getQueryData(['uts-signed-in-devices', 'render-session-reference'])
+        ) === JSON.stringify({ status: 'ready', devices })
+    );
+    expect(deviceClient).toBeDefined();
+    expect(deviceClient?.getQueryData(['kiloPass', 'getState'])).toBeUndefined();
+  });
+
+  it('starts credential and profile loads in parallel and prefetches devices after the session reference resolves', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    const sessionRef = Promise.withResolvers<string | null>();
+    const devices = [
+      {
+        sid: '11111111-1111-4111-8111-111111111111',
+        client_id: 'kilo-cli',
+        device_label: 'MacBook Pro CLI',
+        platform: 'darwin',
+        org: null,
+        signed_in_at: 1_796_900_000,
+        last_used_at: 1_796_910_000,
+        expires_at: 1_802_000_000,
+      },
+    ];
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockReturnValue(sessionRef.promise);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockListSignedInDevicesForRender.mockResolvedValue({ status: 'ready', devices });
+    const { default: ProfilePage } = await import('./page');
+
+    const pagePromise = ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+    for (let i = 0; i < 100; i += 1) await Promise.resolve();
+    expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
+    expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
+    expect(mockGenerateApiToken).toHaveBeenCalled();
+    expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
+    expect(mockGetOAuthDisplayNames).toHaveBeenCalledWith(user.id);
+    expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith(user.id);
+    expect(mockGetContributorChampionProfileBadgeForUser).toHaveBeenCalledWith({
+      userId: user.id,
+    });
+    expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
+    expect(mockListSignedInDevicesForRender).not.toHaveBeenCalled();
+
+    sessionRef.resolve('render-session-reference');
+    await pagePromise;
+    expect(mockListSignedInDevicesForRender).toHaveBeenCalledWith({
+      userId: 'profile-user',
+      auth,
+      sessionRef: 'render-session-reference',
+      cookieHeader: null,
+    });
+  });
+
+  it('renders without seeded device data when the devices prefetch is slow or fails', async () => {
+    jest.useFakeTimers();
+    try {
+      const user = { id: 'profile-user', personal_account_disabled: false };
+      const auth = { user };
+      mockCredentialIssuance.mockResolvedValue(auth);
+      mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+      mockListSignedInDevicesForRender.mockReturnValue(new Promise(() => {}));
+      const { default: ProfilePage } = await import('./page');
+
+      const pagePromise = ProfilePage({
+        params: Promise.resolve(undefined),
+        searchParams: Promise.resolve({}),
+      });
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(collectPropsByType(page, mockSignedInDevicesCard)).toHaveLength(1);
+      const clients = collectPropsByType(page, HydrationBoundary).map(boundary => {
+        const client = new QueryClient();
+        hydrate(client, (boundary as { state: Parameters<typeof hydrate>[1] }).state);
+        return client;
+      });
+      for (const client of clients) {
+        expect(client.getQueryData(['uts-signed-in-devices', 'render-session-reference'])).toBe(
+          undefined
+        );
+      }
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('prefetches state and usage for a non-subscriber and hydrates both around Kilo Pass', async () => {

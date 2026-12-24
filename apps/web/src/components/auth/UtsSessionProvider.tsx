@@ -21,6 +21,7 @@ import {
   retryAfterSeconds,
 } from '@/lib/auth/browser-sign-out';
 import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
+import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
 import {
   BROWSER_SESSION_CHECK_HEADER,
   type BrowserSessionCheckReason,
@@ -230,10 +231,17 @@ export function UtsSessionProvider({
     queryClient.removeQueries({ queryKey: ['user'], exact: true });
   }, [queryClient]);
 
+  const clearSignedInDevices = useCallback(() => {
+    // Cached device lists are session-scoped; a sign-out, session end, or back-forward cache
+    // restore must not let a later mount reuse them, even when no devices card is mounted.
+    queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
+  }, [queryClient]);
+
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      clearSignedInDevices();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -262,9 +270,16 @@ export function UtsSessionProvider({
       void queryClient.cancelQueries({ queryKey: QUERY_KEY, exact: true });
       void refetch();
     };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) clearSignedInDevices();
+    };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [enabled, queryClient, refetch, retireSeededUser]);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -302,9 +317,10 @@ export function UtsSessionProvider({
     const signedOut = check?.kind === 'signed_out';
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+      clearSignedInDevices();
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient]);
+  }, [enabled, check, queryClient, clearSignedInDevices]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
@@ -312,8 +328,9 @@ export function UtsSessionProvider({
     previousViewerSessionRef.current = viewerSession;
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+      clearSignedInDevices();
     }
-  }, [viewerSession, queryClient]);
+  }, [viewerSession, queryClient, clearSignedInDevices]);
 
   useEffect(() => {
     if (

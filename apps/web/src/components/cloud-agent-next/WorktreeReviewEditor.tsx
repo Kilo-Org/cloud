@@ -264,6 +264,7 @@ export function WorktreeReviewEditor({
                     disabledReason={reviewRef.current.disabledReason}
                     onChange={reviewRef.current.onEditorChange}
                     onSave={reviewRef.current.onSaveEditor}
+                    activeEditor={editorRef}
                     textareaClassName="min-h-28 text-base sm:text-sm"
                   />
                 </li>

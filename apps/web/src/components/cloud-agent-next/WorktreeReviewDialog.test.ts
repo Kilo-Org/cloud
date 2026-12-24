@@ -10,6 +10,9 @@ type DialogProps = {
 };
 
 const mockListRenders = { count: 0 };
+const mockListState: {
+  editorControls?: { current: { flush: () => void; cancel: () => void } | null };
+} = {};
 
 jest.mock('lucide-react', () => ({ MessageSquareText: () => null }));
 
@@ -120,15 +123,21 @@ jest.mock('./worktree-review-state', () => ({
 jest.mock('./WorktreeReviewList', () => {
   const ReactModule = jest.requireActual<typeof React>('react');
   return {
-    WorktreeReviewList: () => {
+    WorktreeReviewList: (props: {
+      editorControls?: { current: { flush: () => void; cancel: () => void } | null };
+    }) => {
       mockListRenders.count += 1;
+      mockListState.editorControls = props.editorControls;
       return ReactModule.createElement('div', { 'data-testid': 'review-list' });
     },
   };
 });
 
 import { WorktreeReviewDialog } from './WorktreeReviewDialog';
-import { WorktreeReviewCommentForm } from './WorktreeReviewCommentForm';
+import {
+  WorktreeReviewCommentForm,
+  type WorktreeReviewCommentFormControls,
+} from './WorktreeReviewCommentForm';
 import type { WorktreeReviewEditor } from './worktree-review-bindings';
 
 type Review = Parameters<typeof WorktreeReviewDialog>[0]['review'];
@@ -307,6 +316,7 @@ describe('WorktreeReviewDialog overall summary', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     mockListRenders.count = 0;
+    mockListState.editorControls = undefined;
     mockScope = { ...defaultScope };
     mockOverall = '';
     mockLocked = false;
@@ -482,6 +492,28 @@ describe('WorktreeReviewDialog overall summary', () => {
     expect(mockSetOverall).toHaveBeenLastCalledWith('pagehide summary');
   });
 
+  it('flushes pending comment text when the dialog closes and cancels it on discard', () => {
+    render();
+    const flush = jest.fn();
+    const cancel = jest.fn();
+    if (!mockListState.editorControls) throw new Error('editor controls missing');
+    mockListState.editorControls.current = { flush, cancel };
+
+    click(container.querySelector('[data-testid="dialog-close"]'));
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(mockSetOpen.mock.invocationCallOrder[0]);
+    expect(cancel).not.toHaveBeenCalled();
+
+    flush.mockClear();
+    mockSetOpen.mockClear();
+    click(button('Discard review'));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDiscardDraft.mock.invocationCallOrder[0]
+    );
+    expect(flush).not.toHaveBeenCalled();
+  });
+
   it('cancels pending summary commits when discarding the review', () => {
     render();
 
@@ -553,14 +585,27 @@ describe('WorktreeReviewDialog overall summary', () => {
     disabled = false,
     onChange = jest.fn(),
     onSave = jest.fn(),
+    controls,
+    activeEditor,
   }: {
     editor?: WorktreeReviewEditor;
     disabled?: boolean;
     onChange?: jest.Mock;
     onSave?: jest.Mock;
+    controls?: { current: WorktreeReviewCommentFormControls | null };
+    activeEditor?: { current: WorktreeReviewEditor | null };
   } = {}) {
     act(() => {
-      root.render(createElement(WorktreeReviewCommentForm, { editor, disabled, onChange, onSave }));
+      root.render(
+        createElement(WorktreeReviewCommentForm, {
+          editor,
+          disabled,
+          onChange,
+          onSave,
+          ...(controls ? { controls } : {}),
+          ...(activeEditor ? { activeEditor } : {}),
+        })
+      );
     });
     return { onChange, onSave };
   }
@@ -698,16 +743,53 @@ describe('WorktreeReviewDialog overall summary', () => {
     expect(textarea().disabled).toBe(true);
   });
 
-  it('cancels pending comment commits on unmount without resurrecting the editor', () => {
+  it('flushes pending comment text on unmount', () => {
     const { onChange } = renderCommentForm();
 
     type('unmounted draft');
     act(() => {
       root.unmount();
     });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith({ anchor: formAnchor, text: 'unmounted draft' });
     act(() => {
       jest.advanceTimersByTime(500);
     });
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not flush pending comment text when the editor was removed before unmount', () => {
+    const activeEditor: { current: WorktreeReviewEditor | null } = {
+      current: { anchor: formAnchor, text: 'start' },
+    };
+    const { onChange } = renderCommentForm({ activeEditor });
+
+    type('discarded draft');
+    activeEditor.current = null;
+    act(() => {
+      root.unmount();
+    });
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('exposes flush and cancel controls and does not resurrect the editor after cancel', () => {
+    const controls: { current: WorktreeReviewCommentFormControls | null } = { current: null };
+    const { onChange } = renderCommentForm({ controls });
+
+    type('close me');
+    act(() => {
+      controls.current?.flush();
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith({ anchor: formAnchor, text: 'close me' });
+
+    type('discard me');
+    act(() => {
+      controls.current?.cancel();
+    });
+    act(() => {
+      root.unmount();
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });

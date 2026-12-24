@@ -252,6 +252,9 @@ export function useWorktreeReview({
       window.removeEventListener('pagehide', flush);
       document.removeEventListener('visibilitychange', flushIfHidden);
       void store.flushPersistence();
+      queueMicrotask(() => {
+        void store.flushPersistence();
+      });
     };
   }, [store]);
 

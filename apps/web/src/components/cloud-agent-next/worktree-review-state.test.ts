@@ -418,6 +418,104 @@ it('skips persistence on send delivery transitions and persists pre-hydration ov
   unsubscribe();
 });
 
+it('does not resurrect an accepted review when a stale save settles during clear', async () => {
+  const key = worktreeReviewScopeKey(reviewScope);
+  const stored = new Map<string, PersistedWorktreeReviewDraft>();
+  const pendingSaves: Array<() => void> = [];
+  let holdSaves = false;
+  let releaseClear!: () => void;
+  const clearGate = new Promise<void>(resolve => {
+    releaseClear = resolve;
+  });
+  let holdClear = false;
+  const store = createWorktreeReviewStore({
+    load: async key => stored.get(key) ?? null,
+    save: async (key, value) => {
+      if (holdSaves) {
+        await new Promise<void>(resolve => {
+          pendingSaves.push(resolve);
+        });
+      }
+      stored.set(key, structuredClone(value));
+    },
+    clear: async key => {
+      if (holdClear) await clearGate;
+      stored.delete(key);
+    },
+  });
+  store.getDraft(reviewScope);
+  await flushMicrotasks();
+  store.setDestination(reviewScope, 'ses_target');
+  store.setEditor(reviewScope, { anchor: reviewAnchor, text: 'Accepted review' });
+  store.saveEditor(reviewScope, 'comment-1');
+  await store.flushPersistence();
+  expect(stored.get(key)?.comments.map(comment => comment.id)).toEqual(['comment-1']);
+
+  holdSaves = true;
+  holdClear = true;
+  store.setDestination(reviewScope, 'ses_other');
+  await flushMicrotasks();
+  expect(pendingSaves).toHaveLength(1);
+
+  const sendPromise = store.send({
+    scope: reviewScope,
+    prepare: async () => ({ ok: true, value: {} as never }),
+    submit: async () => ({ status: 'accepted', delivery: 'sent' }),
+    isScopeCurrent: () => true,
+    onAccepted: jest.fn(),
+  });
+  await flushMicrotasks();
+
+  pendingSaves.shift()?.();
+  await flushMicrotasks();
+  releaseClear();
+  await sendPromise;
+  await flushMicrotasks();
+  while (pendingSaves.length > 0) pendingSaves.shift()?.();
+  await store.flushPersistence();
+  expect(stored.get(key)).toBeUndefined();
+});
+
+it('bounds stalled persistence loop operations with a timeout and recovers later writes', async () => {
+  jest.useFakeTimers();
+  try {
+    let stalled = true;
+    const saves: PersistedWorktreeReviewDraft[] = [];
+    const store = createWorktreeReviewStore({
+      load: async () => null,
+      save: (_key, value) => {
+        saves.push(structuredClone(value));
+        return stalled ? new Promise<void>(() => {}) : undefined;
+      },
+      clear: async () => {},
+    });
+    store.getDraft(reviewScope);
+    await flushMicrotasks();
+    saves.length = 0;
+    store.setEditor(reviewScope, { anchor: reviewAnchor, text: 'stalled' });
+    const flushed = store.flushPersistence();
+    let flushedDone = false;
+    void flushed.then(() => {
+      flushedDone = true;
+    });
+    await flushMicrotasks();
+    expect(flushedDone).toBe(false);
+    expect(saves).toHaveLength(1);
+    jest.advanceTimersByTime(3_000);
+    await flushMicrotasks();
+    expect(flushedDone).toBe(true);
+
+    stalled = false;
+    store.setDestination(reviewScope, 'ses_after_timeout');
+    await flushMicrotasks();
+    expect(saves).toHaveLength(2);
+    expect(saves[1]?.destinationKiloSessionId).toBe('ses_after_timeout');
+    await store.flushPersistence();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('passes page-owned review state and submission regressions', () => {
   const result = spawnSync(
     process.execPath,

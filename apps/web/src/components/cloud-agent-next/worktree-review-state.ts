@@ -389,20 +389,21 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
   const wrapPersistOperation = (
     key: string,
     generation: number,
-    operation: Promise<void> | void
+    operation: PromiseLike<void> | void
   ): void | Promise<void> => {
-    const result = operation as unknown as PromiseLike<void> | undefined;
+    const result = operation;
     if (!result || typeof result.then !== 'function') {
-      if ((persistGeneration.get(key) ?? 0) !== generation) persistDirty.add(key);
+      settlePersistOperation(key, generation);
       return;
     }
-    return Promise.resolve(result).then(
-      () => {
-        if ((persistGeneration.get(key) ?? 0) !== generation) persistDirty.add(key);
-      },
-      () => {
-        if ((persistGeneration.get(key) ?? 0) !== generation) persistDirty.add(key);
-      }
+    const tracked = Promise.resolve(result);
+    void tracked.then(
+      () => settlePersistOperation(key, generation),
+      () => settlePersistOperation(key, generation)
+    );
+    return withTimeout(tracked).then(
+      () => undefined,
+      () => undefined
     );
   };
 
@@ -493,6 +494,13 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
     step();
     return loop;
   };
+
+  function settlePersistOperation(key: string, generation: number) {
+    if ((persistGeneration.get(key) ?? 0) === generation) return;
+    persistDirty.add(key);
+    if (!persistence || hydration.get(key) !== 'ready') return;
+    void startPersistLoop(key);
+  }
 
   const requestImmediatePersist = (key: string) => {
     clearPersistTimer(key);
@@ -828,17 +836,21 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
       if (outcome.status === 'accepted') {
         const key = worktreeReviewScopeKey(scope);
         invalidatePersistedDraft(key);
-        if (persistence) {
-          try {
-            await withTimeout(Promise.resolve().then(() => persistence.clear(key)));
-          } catch {
-            // An IDB failure must not block an accepted review or leave its memory state locked.
-          }
-        }
         hydrationGeneration.set(key, (hydrationGeneration.get(key) ?? 0) + 1);
         hydration.set(key, 'ready');
         hydrationOverlays.delete(key);
         write(createWorktreeReviewDraft(scope), 'none');
+        if (persistence) {
+          requestImmediatePersist(key);
+          const active = persistLoops.get(key);
+          if (active) {
+            try {
+              await withTimeout(active.promise);
+            } catch {
+              // An IDB failure must not block an accepted review or leave its memory state locked.
+            }
+          }
+        }
         if (isScopeCurrent()) onAccepted(batch.destinationKiloSessionId, outcome.delivery);
       } else {
         write(

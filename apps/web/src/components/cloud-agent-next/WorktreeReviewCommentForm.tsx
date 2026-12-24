@@ -9,6 +9,11 @@ import type { WorktreeReviewEditor } from './worktree-review-bindings';
 
 const COMMENT_COMMIT_DEBOUNCE_MS = 250;
 
+export type WorktreeReviewCommentFormControls = {
+  flush: () => void;
+  cancel: () => void;
+};
+
 function clearPendingTimer(timer: { current: ReturnType<typeof setTimeout> | null }) {
   if (timer.current !== null) {
     clearTimeout(timer.current);
@@ -50,6 +55,8 @@ export function WorktreeReviewCommentForm({
   containerClassName = 'min-w-0 space-y-4',
   formClassName = 'space-y-4',
   textareaClassName,
+  controls,
+  activeEditor,
 }: {
   editor: WorktreeReviewEditor;
   header?: ReactNode;
@@ -61,6 +68,8 @@ export function WorktreeReviewCommentForm({
   containerClassName?: string;
   formClassName?: string;
   textareaClassName?: string;
+  controls?: { current: WorktreeReviewCommentFormControls | null };
+  activeEditor?: { current: WorktreeReviewEditor | null };
 }) {
   const id = useId();
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -78,6 +87,8 @@ export function WorktreeReviewCommentForm({
   const skipBlurCommit = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const activeEditorRef = useRef(activeEditor);
+  activeEditorRef.current = activeEditor;
   const commitRef = useRef<() => void>(() => {});
   const cancelRef = useRef<() => void>(() => {});
 
@@ -139,7 +150,30 @@ export function WorktreeReviewCommentForm({
     };
   }, []);
 
-  useEffect(() => () => clearPendingTimer(timer), []);
+  useEffect(() => {
+    if (!controls) return;
+    const handle: WorktreeReviewCommentFormControls = {
+      flush: () => commitRef.current(),
+      cancel: () => cancelRef.current(),
+    };
+    controls.current = handle;
+    return () => {
+      if (controls.current === handle) controls.current = null;
+    };
+  }, [controls]);
+
+  useEffect(
+    () => () => {
+      const activeEditor = activeEditorRef.current;
+      const current = activeEditor?.current;
+      if (activeEditor && (!current || !sameEditorIdentity(current, editorRef.current))) {
+        clearPendingTimer(timer);
+        return;
+      }
+      commitRef.current();
+    },
+    []
+  );
 
   const tooLong = localText.length > MAX_WORKTREE_REVIEW_COMMENT_LENGTH;
   const fieldError = tooLong

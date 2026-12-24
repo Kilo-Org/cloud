@@ -636,16 +636,16 @@ revocation feed: the feed Worker reads widget-grant state through the mint Worke
 as `UTS_WIDGET_GRANTS` and fronted by `FeedReader.widgetRevocations(sids, options?, auth?)`),
 which reads the same authoritative grant, device-session and account rows that refresh checks.
 The `ok` answer carries `revoked`, the fail-closed set of every requested SID that is not an
-active, unexpired widget grant on an active account, and, only when the caller asks with
-`options.held`, `held` for live grants masked by a prepared authority hold (so a caller can
-suppress delivery without retiring the row). `unavailable` covers an unbound identity store, more
-than 4 concurrent status reads in one isolate (the per-isolate bulkhead), an identity-store
-failure, and a held grant when the caller did not ask for `held` (an older caller that would
-otherwise act on it); at the mint entrypoint malformed `sids` answer `misconfigured`, and a refused
-caller admission answers `refused`. The feed Worker adds its own caller and scope admission
-(`notifications` only in production), refuses malformed `sids`, and answers retryable
-`unavailable` with `Retry-After` when `UTS_WIDGET_GRANTS` is absent or the status read fails or
-exceeds its deadline.
+active, unexpired widget grant on an active account, except one a prepared hold masks (reported in
+`held`), and, only when the caller asks with `options.held`, `held` for live grants masked by a
+prepared authority hold (so a caller can suppress delivery without retiring the row). `unavailable`
+covers an unbound identity store, more than 4 concurrent status reads in one isolate (the
+per-isolate bulkhead), an identity-store failure, and a held grant when the caller did not ask for
+`held` (an older caller that would otherwise act on it); at the mint entrypoint malformed `sids`
+answer `misconfigured`, and a refused caller admission answers `refused`. The feed Worker adds its
+own caller and scope admission (`notifications` only in production), refuses malformed `sids`, and
+answers retryable `unavailable` with `retryAfterSeconds` when `UTS_WIDGET_GRANTS` is absent or the
+status read fails or exceeds its deadline.
 
 **Cost.** An exchange is one SQL statement (the app grant by its token hash with its row lock, the
 proof row, a range probe of the hourly count, the membership row when a personal grant names an

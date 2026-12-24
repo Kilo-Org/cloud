@@ -88,7 +88,7 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
       ...process.env,
       HOME: home,
       ANDROID_NDK_HOME: ndkDir,
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      PATH: `${binDir}:/usr/bin:/bin`,
     },
     stdio: 'pipe',
   });

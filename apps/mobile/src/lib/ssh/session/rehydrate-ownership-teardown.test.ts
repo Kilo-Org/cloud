@@ -154,7 +154,7 @@ vi.mock('react-native', () => ({
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
   },
 }));
-vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
+vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: () => undefined }));
 
 beforeEach(() => {

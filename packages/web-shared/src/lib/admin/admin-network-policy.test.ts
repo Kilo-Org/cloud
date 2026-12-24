@@ -1,6 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import {
   ADMIN_EDGE_PATH_PATTERNS,
+  ADMIN_ONLY_TRPC_NAMESPACES,
+  ADMIN_ONLY_TRPC_PROCEDURES,
   adminNetworkFirewallRule,
   canonicalAdminPath,
   checkAdminAllowedNetworksForDeployment,
@@ -234,6 +236,49 @@ describe('admin edge path patterns', () => {
     '/api/trpc/user.getMe?batch=1&input=a%2Cadmin.b',
   ])('does not match %s', pathname => {
     expect(isAdminEdgePath(pathname)).toBe(false);
+  });
+});
+
+describe('ADMIN_ONLY_TRPC_PROCEDURES', () => {
+  test.each(ADMIN_ONLY_TRPC_PROCEDURES)(
+    'matches the canonical admin-only procedure %s on the edge',
+    procedure => {
+      const pathname = `/api/trpc/${procedure}`;
+      expect(isAdminEdgePath(pathname)).toBe(true);
+      expect(
+        ADMIN_EDGE_PATH_PATTERNS.some(pattern => new RegExp(pattern, 'i').test(pathname))
+      ).toBe(true);
+    }
+  );
+
+  test('keeps the canonical procedure registry complete', () => {
+    expect(ADMIN_ONLY_TRPC_PROCEDURES).toEqual([
+      'organizations.reviewAgent.triggerBitbucketCodeReview',
+      'organizations.seatPurchases',
+      'organizations.sso.addSsoDomain',
+      'organizations.sso.createConfig',
+      'organizations.sso.deleteConfig',
+      'organizations.sso.generateAdminPortalLink',
+      'organizations.sso.removeSsoDomain',
+      'organizations.updatePlan',
+      'organizations.updateSeatsRequired',
+      'test.adminHello',
+    ]);
+  });
+
+  test('does not expose step-up status to the edge policy', () => {
+    expect(ADMIN_ONLY_TRPC_PROCEDURES).not.toContain('stepUp.getStatus');
+    expect(isAdminEdgePath('/api/trpc/stepUp.getStatus')).toBe(false);
+  });
+
+  test('covers every non-namespace procedure name from the shared registry', () => {
+    const names = ADMIN_ONLY_TRPC_PROCEDURES.filter(
+      procedure => !ADMIN_ONLY_TRPC_NAMESPACES.some(namespace => procedure.startsWith(namespace))
+    );
+    expect(names.length).toBeGreaterThan(0);
+    for (const procedure of names) {
+      expect(isAdminEdgePath(`/api/trpc/${procedure}`)).toBe(true);
+    }
   });
 });
 

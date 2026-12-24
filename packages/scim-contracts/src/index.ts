@@ -29,12 +29,13 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
  */
 
 /**
- * Rejects PostgreSQL-invalid NUL (0x00), C0 control bytes (0x01-0x1F), and
- * DEL (0x7F) at the contract boundary so an IdP payload cannot fail inserts
- * with a database 500 or smuggle terminal/log control characters.
+ * Rejects PostgreSQL-invalid NUL (0x00), C0 control bytes (0x01-0x1F),
+ * DEL (0x7F), and C1 control bytes (U+0080-U+009F, e.g. 8-bit CSI U+009B) at
+ * the contract boundary so an IdP payload cannot fail inserts with a database
+ * 500 or smuggle terminal/log control characters.
  */
-// eslint-disable-next-line no-control-regex -- explicitly rejecting NUL, C0, and DEL control bytes
-const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001F\u007F]/;
+// eslint-disable-next-line no-control-regex -- explicitly rejecting NUL, C0, DEL, and C1 control bytes
+const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001F\u007F-\u009F]/;
 
 function hasNoControlCharacters(value: string): boolean {
   return !CONTROL_CHARACTER_PATTERN.test(value);

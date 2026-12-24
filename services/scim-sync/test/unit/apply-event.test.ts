@@ -385,7 +385,7 @@ describe('directory sync event taxonomy', () => {
 });
 
 describe('SCIM contract NUL and C0/DEL control-character rejection (X-16be66ada2)', () => {
-  it('rejects NUL, C0, and DEL bytes in organization, sub-organization, and user name schemas while allowing Unicode names', async () => {
+  it('rejects NUL, C0, DEL, and C1 control bytes in organization, sub-organization, and user name schemas while allowing Unicode names', async () => {
     const {
       DirectoryOrganizationUpsertSchema,
       DirectorySubOrganizationUpsertSchema,
@@ -398,6 +398,8 @@ describe('SCIM contract NUL and C0/DEL control-character rejection (X-16be66ada2
       'Acme\nCorp',
       'Acme\u001FCorp',
       'Acme\u007FCorp',
+      'Acme\u0080Corp',
+      'Acme\u009B[31mCorp',
     ]) {
       expect(
         DirectoryOrganizationUpsertSchema.safeParse({

@@ -370,6 +370,44 @@ describe('relay routing and auth handling', () => {
     expect(invalidated).toEqual(['stale-sts-jwt']);
   });
 
+  it('evicts the relay token on a relay 401 for both installation lookup and revocation through the shared request flow', async () => {
+    const invalidated: string[] = [];
+    const relayCredential = '00000000-0000-4000-8000-000000000001';
+    const appJwt = '00000000-0000-4000-8000-000000000002';
+    const installationToken = '00000000-0000-4000-8000-000000000003';
+    const { tokens, seen } = client(
+      () =>
+        Response.json(
+          { error: 'invalid_token' },
+          { status: 401, headers: { [GITHUB_RELAY_ERROR_HEADER]: 'expired' } }
+        ),
+      {
+        baseUrl: 'https://example.test/sts-github-app',
+        relayAuth: {
+          token: async () => relayCredential,
+          invalidate: value => invalidated.push(value),
+        },
+      }
+    );
+    expect(await tokens.installation(appJwt, 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 401,
+      cause: 'relay_refused',
+    });
+    expect(await tokens.revokeInstallationTokenWithOutcome(installationToken)).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 401,
+      cause: 'relay_refused',
+    });
+    expect(invalidated).toEqual([relayCredential, relayCredential]);
+    expect(seen.map(call => [call.method, call.authorization])).toEqual([
+      ['GET', `Bearer ${appJwt}`],
+      ['DELETE', `token ${installationToken}`],
+    ]);
+  });
+
   it('treats an old relay 403 {"error":"not_allowed"} without upstream provenance header as unavailable relay_refused', async () => {
     const { tokens } = client(() => Response.json({ error: 'not_allowed' }, { status: 403 }), {
       baseUrl: 'https://github-app-relay.kiloapps.io/sts-github-app',

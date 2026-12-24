@@ -2,9 +2,18 @@ import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(path?: string) => Promise<{ id: string; google_user_name: string }>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockResolvedAuth = {
+  user: { id: 'user-1', google_user_name: 'Test User' },
+  authFailedResponse: null,
+};
+const mockGetServerComponentUserOrRedirect = jest.fn<
+  (path?: string) => Promise<{
+    auth: typeof mockResolvedAuth;
+    user: { id: string; google_user_name: string };
+  }>
+>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockListGitHubRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
@@ -82,8 +91,8 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: mockIsLocalCodeReviewDevelopmentEnabled,
@@ -109,9 +118,9 @@ describe('PersonalReviewAgentPage prefetch', () => {
     jest.clearAllMocks();
     mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
     mockIsInAutomatedTest = false;
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({
-      id: 'user-1',
-      google_user_name: 'Test User',
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: mockResolvedAuth,
+      user: { id: 'user-1', google_user_name: 'Test User' },
     });
     mockCreateTRPCContext.mockResolvedValue({
       user: { id: 'user-1' },
@@ -123,10 +132,12 @@ describe('PersonalReviewAgentPage prefetch', () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/code-reviews'
     );
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: mockResolvedAuth });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         router: {},

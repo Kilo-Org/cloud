@@ -17,7 +17,8 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
 import { captureEvent, SESSION_CREATED_EVENT } from '@/lib/analytics/posthog';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
-import { prepareAgentSession } from '@/lib/app-actions/prepare-agent-session';
+import { isAuthCurrent, prepareAgentSession } from '@/lib/app-actions/prepare-agent-session';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useTRPC } from '@/lib/trpc';
 
 /** The Continue form's destination, plus the fork cut when forking from a message. */
@@ -53,6 +54,10 @@ export function useContinueCloudCreate(
 
   return useCallback(
     async (sessionId: KiloSessionId, dest: ContinueCloudDestination, mode: string) => {
+      const authEpoch = currentAuthEpoch();
+      if (!isAuthCurrent(authEpoch)) {
+        return;
+      }
       const outcome = await prepareAgentSession(
         {
           kind: 'continue',
@@ -75,12 +80,22 @@ export function useContinueCloudCreate(
           whenLoaded,
           // Cache invalidation is React Query's; the core owns when it runs.
           invalidate: async () => {
+            if (!isAuthCurrent(authEpoch)) {
+              return;
+            }
             await invalidateAgentSessionQueries(queryClient, trpc);
           },
         }
       );
 
+      if (!isAuthCurrent(authEpoch)) {
+        return;
+      }
+
       if (!outcome.ok) {
+        if (outcome.reason === 'aborted') {
+          return;
+        }
         // The route reports the failure and keeps the form open: a retryable
         // rejection kept the operation key and the safe-retry row, so the next
         // Continue replays the same intent instead of minting a duplicate.
@@ -105,6 +120,9 @@ export function useContinueCloudCreate(
         onCreated?.();
       } catch {
         // The session exists; a host callback failure must not skip navigation.
+      }
+      if (!isAuthCurrent(authEpoch)) {
+        return;
       }
       try {
         // Replace (not push) the continue form with the cloned session so

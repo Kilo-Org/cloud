@@ -13,6 +13,8 @@ import {
 import { useNewSessionCreator } from './use-new-session-creator';
 import { clearDraft, flushDraft, loadDraft } from '@/lib/persist/drafts';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
@@ -707,6 +709,102 @@ describe('useNewSessionCreator onCreated', () => {
     expect(prepareSessionMutate).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
     expect(routerReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('useNewSessionCreator auth fence', () => {
+  it('abandons the create when the auth epoch changes during the attachment upload', async () => {
+    const uploadGate = deferred<{ ok: true; wire: undefined; submission: undefined }>();
+    const gatedAttachments: CreatorInput['attachments'] = {
+      ...FAKE_ATTACHMENTS,
+      uploadPending: vi.fn(async () => uploadGate.promise),
+    };
+    const setIsCreating = vi.fn(() => undefined);
+    const resultRef = mountCreator(
+      createInput({ organizationId: 'org-1', setIsCreating, attachments: gatedAttachments })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'first draft';
+
+    let attempt: Promise<void> | undefined = undefined;
+    await act(async () => {
+      attempt = createSessionFromDraft();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      bumpAuthEpoch();
+      uploadGate.resolve({ ok: true, wire: undefined, submission: undefined });
+      await attempt;
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(gatedAttachments.reset).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
+  });
+
+  it('abandons the create when sign-out starts during the attachment upload', async () => {
+    setSignOutActive(false);
+    const uploadGate = deferred<{ ok: true; wire: undefined; submission: undefined }>();
+    const gatedAttachments: CreatorInput['attachments'] = {
+      ...FAKE_ATTACHMENTS,
+      uploadPending: vi.fn(async () => uploadGate.promise),
+    };
+    const setIsCreating = vi.fn(() => undefined);
+    const resultRef = mountCreator(
+      createInput({ organizationId: 'org-1', setIsCreating, attachments: gatedAttachments })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'first draft';
+
+    try {
+      let attempt: Promise<void> | undefined = undefined;
+      await act(async () => {
+        attempt = createSessionFromDraft();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        setSignOutActive(true);
+        uploadGate.resolve({ ok: true, wire: undefined, submission: undefined });
+        await attempt;
+      });
+
+      expect(prepareSessionMutate).not.toHaveBeenCalled();
+      expect(routerReplace).not.toHaveBeenCalled();
+      expect(gatedAttachments.reset).not.toHaveBeenCalled();
+      expect(setIsCreating).toHaveBeenCalledWith(false);
+    } finally {
+      setSignOutActive(false);
+    }
+  });
+
+  it('skips post-create handoff when the auth epoch changes during prepareSession', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return sessionResult();
+    });
+    const onCreated = vi.fn(() => undefined);
+    const setIsCreating = vi.fn(() => undefined);
+    const resultRef = mountCreator(
+      createInput({
+        organizationId: 'org-1',
+        setIsCreating,
+        onCreated,
+        attachments: FAKE_ATTACHMENTS,
+      })
+    );
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'first draft';
+
+    await act(async () => {
+      await createSessionFromDraft();
+    });
+
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(captureEventMock).not.toHaveBeenCalled();
+    expect(FAKE_ATTACHMENTS.reset).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenCalledWith(false);
   });
 });
 

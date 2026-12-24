@@ -1,6 +1,8 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake deps settle immediately; the callbacks exist only to be asserted */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   prepareAgentSession,
   type PrepareAgentSessionDeps,
@@ -67,6 +69,10 @@ type CleanupSpies = {
   rotateKey: Mock<() => void>;
   removeOutboxRow: Mock<(fingerprint: string) => Promise<boolean>>;
   invalidate: Mock<() => Promise<void>>;
+  whenLoaded: Mock<() => Promise<boolean>>;
+  writeSafeRetry: Mock<
+    (row: { operationKey: string; fingerprint: string; input: unknown }) => Promise<void>
+  >;
 };
 
 function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
@@ -206,5 +212,97 @@ describe('prepareAgentSession environment', () => {
       withoutEnvironment.getKey.mock.calls[0]?.[0],
     ];
     expect(new Set(fingerprints).size).toBe(3);
+  });
+});
+
+describe('prepareAgentSession auth fence', () => {
+  const abortedOutcome = {
+    ok: false,
+    reason: 'aborted',
+    retryable: false,
+    message: '',
+    trialRefusal: false,
+  };
+
+  const stubAuthTransitionGuards = (): void => {
+    setSignOutActive(false);
+  };
+
+  it('aborts without writing the outbox or dispatching when the auth epoch changes during the outbox load', async () => {
+    stubAuthTransitionGuards();
+    const deps = createDeps();
+    deps.whenLoaded.mockImplementation(async () => {
+      bumpAuthEpoch();
+      return true;
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(abortedOutcome);
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(deps.writeSafeRetry).not.toHaveBeenCalled();
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.invalidate).not.toHaveBeenCalled();
+  });
+
+  it('aborts without writing or dispatching when the outbox load rejects after the auth epoch changes', async () => {
+    stubAuthTransitionGuards();
+    const deps = createDeps();
+    deps.whenLoaded.mockImplementation(async () => {
+      bumpAuthEpoch();
+      throw new Error('sqlcipher_unavailable');
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(abortedOutcome);
+
+    expect(deps.writeSafeRetry).not.toHaveBeenCalled();
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.invalidate).not.toHaveBeenCalled();
+  });
+
+  it('aborts when sign-out starts while persisting the safe-retry row', async () => {
+    stubAuthTransitionGuards();
+    const deps = createDeps();
+    deps.writeSafeRetry.mockImplementation(async () => {
+      setSignOutActive(true);
+    });
+
+    try {
+      await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(abortedOutcome);
+      expect(prepareSessionMutate).not.toHaveBeenCalled();
+      expect(deps.rotateKey).not.toHaveBeenCalled();
+      expect(deps.invalidate).not.toHaveBeenCalled();
+    } finally {
+      stubAuthTransitionGuards();
+    }
+  });
+
+  it('does not rotate, clean up, or invalidate when the auth epoch changes during prepareSession', async () => {
+    stubAuthTransitionGuards();
+    const deps = createDeps();
+    prepareSessionMutate.mockImplementation(async () => {
+      bumpAuthEpoch();
+      return { kiloSessionId: SESSION_ID };
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(abortedOutcome);
+
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.removeOutboxRow).not.toHaveBeenCalled();
+    expect(deps.invalidate).not.toHaveBeenCalled();
+  });
+
+  it('returns aborted instead of a classified failure when the auth epoch changes during a rejecting prepareSession', async () => {
+    stubAuthTransitionGuards();
+    const deps = createDeps();
+    prepareSessionMutate.mockImplementation(async () => {
+      bumpAuthEpoch();
+      throw terminalError();
+    });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(abortedOutcome);
+
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.removeOutboxRow).not.toHaveBeenCalled();
   });
 });

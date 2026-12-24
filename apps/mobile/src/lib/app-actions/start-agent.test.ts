@@ -6,6 +6,8 @@ import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { i18n } from '@/i18n';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { resolveStartAgentRepository, startAgent } from './start-agent';
 
@@ -512,5 +514,73 @@ describe('startAgent continue variant', () => {
 
     expect(result.ok).toBe(true);
     expect(prepareSessionMutate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('startAgent auth fence', () => {
+  it('cancels without preparing when the auth epoch changes during repository resolution', async () => {
+    recentRepositoriesQuery.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return {
+        repositories: [{ gitUrl: 'https://github.com/owner/repo.git', lastUsedAt: '2026-09-15' }],
+      };
+    });
+
+    const result = await startAgent({ prompt: 'fix the failing build' });
+
+    expect(result).toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('cancels without preparing when sign-out starts during model resolution', async () => {
+    setSignOutActive(false);
+    fetchMock.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      return {
+        ok: true,
+        json: async (): Promise<{ data: (typeof CATALOG_MODEL)[] }> => ({ data: [CATALOG_MODEL] }),
+      };
+    });
+
+    try {
+      const result = await startAgent({
+        prompt: 'fix the failing build',
+        resolvedRepository: { platform: 'github', fullName: 'owner/repo', isPrivate: false },
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'start-cancelled',
+        retryable: false,
+      });
+      expect(prepareSessionMutate).not.toHaveBeenCalled();
+      expect(writeOutboxRow).not.toHaveBeenCalled();
+    } finally {
+      setSignOutActive(false);
+    }
+  });
+
+  it('cancels instead of reporting success when the auth epoch changes during prepareSession', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return { kiloSessionId: SESSION_ID };
+    });
+
+    const result = await startAgent({
+      prompt: 'fix the failing build',
+      repository: 'owner/repo',
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+      retryable: false,
+    });
   });
 });

@@ -18,10 +18,12 @@ import {
   type ParsedActionRepository,
 } from '@/lib/app-actions/app-action-contract';
 import {
+  isAuthCurrent,
   prepareAgentSession,
   type PrepareAgentSessionInput,
   type PrepareAgentSessionOutcome,
 } from '@/lib/app-actions/prepare-agent-session';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   noRepositoryFailure,
   preflightStartAgent,
@@ -85,6 +87,10 @@ export async function resolveStartAgentRepository(
  * classified `AppActionResult`.
  */
 export async function startAgent(input: StartAgentInput): Promise<AppActionResult> {
+  const authEpoch = currentAuthEpoch();
+  if (!isAuthCurrent(authEpoch)) {
+    return startCancelledResult();
+  }
   const failedToCreate = i18n.t('agentChat.newSession.failedToCreate');
   try {
     const preflight = preflightStartAgent(input);
@@ -95,15 +101,24 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     // Lazy: the in-app creators import this module, so the native half of the
     // action path must never enter their graph.
     const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     const repository: ActionRepositoryResolution = input.resolvedRepository
       ? { ok: true, repository: input.resolvedRepository }
       : await resolveActionRepository(preflight.named, runtime);
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     if (!repository.ok) {
       return repository.result;
     }
     const selection = input.model
       ? { model: input.model, variant: input.variant ?? '' }
       : await resolveAutoModel(runtime);
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     if (selection === null) {
       // No usable model: nothing about this intent can succeed on a retry.
       return {
@@ -115,6 +130,9 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       };
     }
     const userId = await runtime.currentUserId();
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     if (userId === null) {
       return retryableStartFailure();
     }
@@ -131,8 +149,14 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         ...runtime.createOutbox(userId),
       }
     );
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     if (outcome.ok) {
       return successResult(outcome);
+    }
+    if (outcome.reason === 'aborted') {
+      return startCancelledResult();
     }
     if (outcome.reason === 'outbox-unreadable') {
       return retryableStartFailure();
@@ -150,10 +174,13 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       action: 'StartAgent',
       code: 'start-failed',
       retryable: false,
-      message: outcome.reason === 'prepare-failed' ? outcome.message : failedToCreate,
+      message: outcome.message,
       ...(outcome.trialRefusal ? { trialRefusal: true } : {}),
     };
   } catch {
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     // Any resolution failure (transport, storage, an unexpected throw) is a
     // start failure the user can retry.
     return retryableStartFailure();
@@ -211,6 +238,17 @@ function successResult(
     // No catalog key names a started agent yet, and this slice adds none: the
     // result carries the id and the href the surfaces open.
     message: i18n.t('common.done'),
+  };
+}
+
+/** The non-retryable result of an intent cancelled by an auth transition. */
+function startCancelledResult(): AppActionResult {
+  return {
+    ok: false,
+    action: 'StartAgent',
+    code: 'start-cancelled',
+    retryable: false,
+    message: i18n.t('common.cancelled'),
   };
 }
 

@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { useContinueCloudCreate } from './use-continue-cloud-create';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
@@ -367,5 +369,59 @@ describe('useContinueCloudCreate', () => {
     const input = prepareSessionMutate.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(input).not.toHaveProperty('organizationId');
     expect(input).toMatchObject({ cloneFromKiloSessionId: 'ses_source' });
+  });
+});
+
+describe('useContinueCloudCreate auth fence', () => {
+  it('returns silently without staging fork prefill or navigating when the auth epoch changes during prepareSession', async () => {
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return SESSION_RESULT;
+    });
+    const onCreated = vi.fn(() => undefined);
+    const run = mountContinue('org-1', onCreated);
+
+    await act(async () => {
+      await expect(
+        run(
+          SOURCE_SESSION,
+          {
+            ...DEST,
+            cloneUpToMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+            forkPrefillText: 'Second question',
+          },
+          'code'
+        )
+      ).resolves.toBeUndefined();
+    });
+
+    expect(putSharePayloadMock).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(captureEventMock).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+  });
+
+  it('returns silently when sign-out starts during prepareSession', async () => {
+    setSignOutActive(false);
+    prepareSessionMutate.mockImplementationOnce(async () => {
+      setSignOutActive(true);
+      return SESSION_RESULT;
+    });
+    const onCreated = vi.fn(() => undefined);
+    const run = mountContinue('org-1', onCreated);
+
+    try {
+      await act(async () => {
+        await expect(
+          run(SOURCE_SESSION, { ...DEST, forkPrefillText: 'Second question' }, 'code')
+        ).resolves.toBeUndefined();
+      });
+      expect(putSharePayloadMock).not.toHaveBeenCalled();
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(captureEventMock).not.toHaveBeenCalled();
+      expect(routerReplace).not.toHaveBeenCalled();
+    } finally {
+      setSignOutActive(false);
+    }
   });
 });

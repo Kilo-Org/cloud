@@ -15,7 +15,8 @@ import { captureEvent, SESSION_CREATED_EVENT } from '@/lib/analytics/posthog';
 import { useHoistedOperationKey } from '@/lib/operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
 import { type useAgentAttachmentUpload } from '@/lib/agent-attachments/use-agent-attachment-upload';
-import { prepareAgentSession } from '@/lib/app-actions/prepare-agent-session';
+import { isAuthCurrent, prepareAgentSession } from '@/lib/app-actions/prepare-agent-session';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { linkStartedTodoSession } from '@/lib/hooks/todo-session-link';
 import { useTRPC } from '@/lib/trpc';
 
@@ -133,6 +134,10 @@ export function useNewSessionCreator({
   } = useMutationOutbox();
 
   const createSessionFromDraft = useCallback(async () => {
+    const authEpoch = currentAuthEpoch();
+    if (!isAuthCurrent(authEpoch)) {
+      return;
+    }
     // Read the live, post-settlement draft (see `settleVoiceInputBeforeSubmit`
     // in `useNewSessionCreator` callers). An interim voice transcript can be
     // replaced by an empty final transcript when no speech was recognized;
@@ -165,6 +170,10 @@ export function useNewSessionCreator({
     // inside `uploadPending`; `{ ok: false }` is truthy, so test `ok`.
     const uploaded = await attachments.uploadPending();
     if (!uploaded.ok) {
+      setIsCreating(false);
+      return;
+    }
+    if (!isAuthCurrent(authEpoch)) {
       setIsCreating(false);
       return;
     }
@@ -227,13 +236,20 @@ export function useNewSessionCreator({
           // re-checks the draft — text and attachment chips — immediately
           // before the mutate and abandons an unsent intent whose payload
           // changed.
-          shouldAbort: () => promptChanged() || attachmentsChanged(),
+          shouldAbort: () => !isAuthCurrent(authEpoch) || promptChanged() || attachmentsChanged(),
           // Cache invalidation is React Query's; the core owns when it runs.
           invalidate: async () => {
+            if (!isAuthCurrent(authEpoch)) {
+              return;
+            }
             await invalidateAgentSessionQueries(queryClient, trpc);
           },
         }
       );
+
+      if (!isAuthCurrent(authEpoch)) {
+        return;
+      }
 
       if (!outcome.ok) {
         if (outcome.reason === 'aborted') {

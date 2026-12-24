@@ -86,9 +86,11 @@ export async function readSecurityAutoAnalysisSecret(
   if (canonicalValue !== undefined) return canonicalValue;
   const legacyValue = values[name];
   if (legacyValue !== undefined) return legacyValue;
-  throw new SecretUnavailableError(missing.has(name) ? 'missing' : 'not_granted', {
-    secretName: name,
-  });
+  const canonicalMissing = missing.has(canonical);
+  throw new SecretUnavailableError(
+    canonicalMissing || missing.has(name) ? 'missing' : 'not_granted',
+    { secretName: canonicalMissing ? canonical : name }
+  );
 }
 
 /**

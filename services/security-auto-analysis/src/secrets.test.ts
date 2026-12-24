@@ -205,8 +205,44 @@ describe('readSecurityAutoAnalysisSecret', () => {
     }
   );
 
-  it('fails closed when neither callback secret is in the bundle', async () => {
-    const sts = stsBinding(okBundle({}, ['CALLBACK_TOKEN_SECRET']));
+  it.each([
+    [
+      'both callback names are granted but missing',
+      okBundle({}, ['CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
+      {
+        reason: 'missing',
+        message:
+          'Secret "CODE_REVIEW_CALLBACK_TOKEN_SECRET" is missing from the bundle: the policy grants it and the manager holds no value',
+      },
+    ],
+    [
+      'the canonical row is granted but missing and the legacy row is not granted',
+      okBundle({}, ['CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
+      {
+        reason: 'missing',
+        message:
+          'Secret "CODE_REVIEW_CALLBACK_TOKEN_SECRET" is missing from the bundle: the policy grants it and the manager holds no value',
+      },
+    ],
+    [
+      'the canonical row is not granted and the legacy row is granted but missing',
+      okBundle({}, ['CALLBACK_TOKEN_SECRET']),
+      {
+        reason: 'missing',
+        message:
+          'Secret "CALLBACK_TOKEN_SECRET" is missing from the bundle: the policy grants it and the manager holds no value',
+      },
+    ],
+    [
+      'neither callback name is granted',
+      okBundle({}),
+      {
+        reason: 'not_granted',
+        message: 'Secret "CALLBACK_TOKEN_SECRET" is not granted to this workload',
+      },
+    ],
+  ])('fails closed when %s', async (_case, bundle, expected) => {
+    const sts = stsBinding(bundle);
     const env = {
       STS: sts.binding,
       ENVIRONMENT: 'production',
@@ -215,7 +251,7 @@ describe('readSecurityAutoAnalysisSecret', () => {
 
     await expect(
       readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET')
-    ).rejects.toMatchObject({ reason: 'missing' });
+    ).rejects.toMatchObject(expected);
   });
 
   it('does not fall back to the legacy callback secret when the bundle read is denied', async () => {

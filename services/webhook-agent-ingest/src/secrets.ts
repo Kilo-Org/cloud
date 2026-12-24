@@ -119,9 +119,11 @@ async function readStsSecret(
     if (canonicalValue !== undefined) return { ok: true, value: canonicalValue };
     const legacyValue = values[name];
     if (legacyValue !== undefined) return { ok: true, value: legacyValue };
-    throw new SecretUnavailableError(missing.has(name) ? 'missing' : 'not_granted', {
-      secretName: name,
-    });
+    const canonicalMissing = missing.has(canonical);
+    throw new SecretUnavailableError(
+      canonicalMissing || missing.has(name) ? 'missing' : 'not_granted',
+      { secretName: canonicalMissing ? canonical : name }
+    );
   } catch (error) {
     return { ok: false, reason: mapSecretReadFailure(error) };
   }

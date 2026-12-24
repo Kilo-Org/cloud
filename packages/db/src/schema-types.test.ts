@@ -35,6 +35,9 @@ import * as schema from './schema';
 import {
   AUTO_ANALYSIS_FAILURE_CODES,
   AgentConfigSchema,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
@@ -1788,6 +1791,17 @@ describe('CustomLlmApiConfigSchema remove_from_body', () => {
 });
 
 describe('ByokPrivateProviderIdSchema', () => {
+  it('derives the suffix source and alphabet from the canonical length and character class', () => {
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH).toBe(10);
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE).toBe('[a-z0-9]{10}');
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET).toBe('abcdefghijklmnopqrstuvwxyz0123456789');
+    for (const char of BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET) {
+      expect(new RegExp(`^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`).test(char.repeat(10))).toBe(
+        true
+      );
+    }
+  });
+
   it('accepts a private provider id and rejects arbitrary strings', () => {
     expect(ByokPrivateProviderIdSchema.safeParse('private-a1b2c3d4e5').success).toBe(true);
     expect(ByokPrivateProviderIdSchema.safeParse('venice').success).toBe(false);

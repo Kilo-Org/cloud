@@ -42,6 +42,20 @@ export type LlmProxyPath =
   | { kind: 'generate_content'; model: string; stream: boolean };
 
 const API_PREFIX = '/api/v1/';
+
+/** Canonical paths for the fixed gateway proxy API routes. */
+export const LLM_PROXY_API_PATHS = {
+  chat_completions: `${API_PREFIX}chat/completions`,
+  responses: `${API_PREFIX}responses`,
+  messages: `${API_PREFIX}messages`,
+} as const;
+
+type FixedLlmProxyKind = keyof typeof LLM_PROXY_API_PATHS;
+
+const FIXED_LLM_PROXY_PATHS = new Map<string, FixedLlmProxyKind>(
+  Object.entries(LLM_PROXY_API_PATHS).map(([kind, path]) => [path, kind as FixedLlmProxyKind])
+);
+
 // Google's SDKs call `<base URL>/<apiVersion>/models/<model>:generateContent` and default the API
 // version to `v1beta`, so Gemini requests are also served under that prefix.
 const GENERATE_CONTENT_PREFIXES = [API_PREFIX, '/api/v1beta/'];
@@ -62,14 +76,8 @@ const GENERATE_CONTENT_PATH = /^(?:models\/)?(.+):(generateContent|streamGenerat
  * (`?alt=sse`), the only stream format the gateway reads.
  */
 export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
-  switch (url.pathname) {
-    case '/api/v1/chat/completions':
-      return { kind: 'chat_completions' };
-    case '/api/v1/responses':
-      return { kind: 'responses' };
-    case '/api/v1/messages':
-      return { kind: 'messages' };
-  }
+  const fixedKind = FIXED_LLM_PROXY_PATHS.get(url.pathname);
+  if (fixedKind) return { kind: fixedKind };
   const prefix = GENERATE_CONTENT_PREFIXES.find(candidate => url.pathname.startsWith(candidate));
   if (!prefix) return null;
   const match = GENERATE_CONTENT_PATH.exec(url.pathname.slice(prefix.length));

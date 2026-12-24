@@ -252,7 +252,8 @@ it('drops the copy a failed download left behind', async () => {
 it('stops a download that passes the preview limit, whatever size the listing claims', async () => {
   let aborted = false;
   native.download.mockImplementationOnce((...args) => {
-    const [, , local, options] = args;
+    const local = args[2];
+    const options = args[3];
     fakeFs.files.set(local, 'partial');
     options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
     aborted = options?.signal?.aborted ?? false;

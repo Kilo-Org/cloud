@@ -201,7 +201,12 @@ function classifyUnauthorized(): Promise<GlanceableApproveResult> {
  * still waiting, and the next tap has to answer that same session.
  */
 export async function runGlanceableApprove(
-  options: { now?: () => number; target?: GlanceableApproveTarget } = {}
+  options: {
+    now?: () => number;
+    target?: GlanceableApproveTarget;
+    aggregateTarget?: { kiloSessionId: string; permissionId: string };
+    onAggregateMismatch?: () => void;
+  } = {}
 ): Promise<GlanceableApproveResult> {
   if (options.target !== undefined) {
     // A session card names its own session and request; the recorded ask is
@@ -230,6 +235,17 @@ export async function runGlanceableApprove(
     return result;
   }
   const ask = await readWaitingAsk();
+  if (options.aggregateTarget !== undefined) {
+    const target = options.aggregateTarget;
+    if (
+      ask === null ||
+      ask.kiloSessionId !== target.kiloSessionId ||
+      ask.boundPermissionId !== target.permissionId
+    ) {
+      options.onAggregateMismatch?.();
+      return { kind: 'gone', replaced: true };
+    }
+  }
   if (ask?.status !== 'permission' || !ask.isCloudAgent) {
     return { kind: 'none' };
   }

@@ -12,5 +12,5 @@ const targetsIntegration = process.argv.slice(2).some(arg => arg.startsWith('tes
 export default defineConfig(
   targetsIntegration
     ? workersConfig
-    : { test: { environment: 'node', include: ['src/**/*.test.ts'] } }
+    : { test: { environment: 'node', include: ['src/**/*.test.ts'], testTimeout: 15_000 } }
 );

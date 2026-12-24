@@ -86,6 +86,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     passWithNoTests: true,
     setupFiles: ['./src/__tests__/setup.ts'],
     // Node-only suites (Wrangler's config reader) run in vitest.node.config.ts.

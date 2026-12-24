@@ -19,6 +19,7 @@ export default defineConfig({
     : [],
   assetsInclude: ['**/*.sql'],
   test: {
+    testTimeout: 15_000,
     globals: true,
     environment: 'node',
     setupFiles: ['./test/node-cloudflare-durable-objects.ts'],

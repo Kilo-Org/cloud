@@ -147,20 +147,23 @@ type Holder = {
   draft: SessionChangesDraft | null;
   setDraft: (draft: SessionChangesDraft) => void;
   setSnapshot: (snapshot: SessionChangesSnapshot) => void;
+  setOrganizationId: (organizationId: string | undefined) => void;
 };
 
 function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: SessionChangesDraft }) {
   const [draft, setDraft] = useState(initialDraft);
   const [snapshot, setSnapshot] = useState<SessionChangesSnapshot | null>(OLD_SNAPSHOT);
+  const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
   holder.draft = draft;
   holder.setDraft = setDraft;
   holder.setSnapshot = setSnapshot;
+  holder.setOrganizationId = setOrganizationId;
   holder.current = useSessionChangesReview({
     draft,
     setDraft,
     snapshot,
     cloudAgentSessionId: SOURCE_SESSION,
-    organizationId: undefined,
+    organizationId,
     userId: 'user-one',
     worktreeId: WORKTREE_ID,
     mode: 'code',
@@ -196,6 +199,7 @@ async function mount(initialDraft: SessionChangesDraft) {
     draft: null,
     setDraft: () => undefined,
     setSnapshot: () => undefined,
+    setOrganizationId: () => undefined,
   };
   const mounted = await renderWithProviders(createElement(Probe, { holder, initialDraft }));
   return { holder, ...mounted };
@@ -367,6 +371,37 @@ describe('useSessionChangesReview verification', () => {
       expect(input.payload.prompt).toContain('"startLine": 3');
       await waitFor(() => currentDraft(holder).comments.length === 0);
       expect(current(holder).sendError).toBeUndefined();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('invalidates in-flight verification when the session scope changes', async () => {
+    const pending = deferredFileResult();
+    requests.getWorktreeFile.mockReturnValue(pending.promise);
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 1);
+
+      act(() => {
+        holder.setOrganizationId('org_other');
+      });
+      await waitFor(
+        () =>
+          current(holder).commentStatuses.get('comment-one') === 'unverified' &&
+          current(holder).commentStatuses.get('comment-two') === 'unverified'
+      );
+
+      await act(async () => {
+        pending.resolve(fileResult(BUMPED_PATCH));
+        await flushMicrotasks();
+      });
+      expect(
+        currentDraft(holder).comments.every(comment => comment.anchor.capture.revision === 4)
+      ).toBe(true);
+      expect(requests.getWorktreeFile).toHaveBeenCalledTimes(1);
     } finally {
       unmount();
     }

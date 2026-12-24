@@ -99,18 +99,24 @@ export function useSessionChangesReview({
   }, []);
   const snapshotKey = useMemo(
     () =>
-      snapshot === null
-        ? 'none'
-        : JSON.stringify([
-            snapshot.revision,
-            snapshot.capturedAt,
-            snapshot.comparison.baseRef,
-            snapshot.comparison.mergeBase,
-            snapshot.comparison.head,
-            snapshot.truncated,
-            snapshot.files.map(file => [file.path, file.scope ?? null, file.revision]),
-          ]),
-    [snapshot]
+      JSON.stringify([
+        cloudAgentSessionId,
+        organizationId ?? null,
+        userId ?? null,
+        worktreeId ?? null,
+        snapshot === null
+          ? null
+          : [
+              snapshot.revision,
+              snapshot.capturedAt,
+              snapshot.comparison.baseRef,
+              snapshot.comparison.mergeBase,
+              snapshot.comparison.head,
+              snapshot.truncated,
+              snapshot.files.map(file => [file.path, file.scope ?? null, file.revision]),
+            ],
+      ]),
+    [snapshot, cloudAgentSessionId, organizationId, userId, worktreeId]
   );
   const contextRef = useRef({
     snapshot,

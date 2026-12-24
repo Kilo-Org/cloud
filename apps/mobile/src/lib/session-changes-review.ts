@@ -130,7 +130,7 @@ export function sessionChangesStaleCommentIds({
 }): ReadonlySet<string> {
   const stale = new Set<string>();
   if (snapshot === null || cloudAgentSessionId === null || userId === undefined) {
-    return stale;
+    return new Set(draft.comments.map(comment => comment.id));
   }
   for (const comment of draft.comments) {
     const scope = comment.anchor.capture.scope;

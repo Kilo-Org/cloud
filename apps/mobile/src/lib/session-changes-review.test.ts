@@ -255,17 +255,43 @@ describe('sessionChangesStaleCommentIds', () => {
     expect([...staleFor(removed)]).toEqual(['comment-1']);
   });
 
-  it('leaves every comment current while the session is still loading', () => {
-    expect(
-      sessionChangesStaleCommentIds({
+  it('marks every comment stale while the snapshot is unavailable', () => {
+    expect([
+      ...sessionChangesStaleCommentIds({
         draft: draft(),
         snapshot: null,
         userId: 'user-one',
         organizationId: undefined,
         cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
         worktreeId: null,
-      }).size
-    ).toBe(0);
+      }),
+    ]).toEqual(['comment-1']);
+  });
+
+  it('marks every comment stale without a Cloud Agent session', () => {
+    expect([
+      ...sessionChangesStaleCommentIds({
+        draft: draft(),
+        snapshot,
+        userId: 'user-one',
+        organizationId: undefined,
+        cloudAgentSessionId: null,
+        worktreeId: null,
+      }),
+    ]).toEqual(['comment-1']);
+  });
+
+  it('marks every comment stale without an account identity', () => {
+    expect([
+      ...sessionChangesStaleCommentIds({
+        draft: draft(),
+        snapshot,
+        userId: undefined,
+        organizationId: undefined,
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+        worktreeId: null,
+      }),
+    ]).toEqual(['comment-1']);
   });
 });
 

@@ -329,6 +329,24 @@ describe('session changes header eyebrow', () => {
 });
 
 describe('session changes review verification wiring', () => {
+  it('resets open file state when the session id changes in place', () => {
+    const renderer = renderScreen();
+    try {
+      const body = renderer.root.findByType('SessionChangesBody');
+      act(() => {
+        (body.props.onOpenFile as (file: { path: string }) => void)({ path: 'src/app.ts' });
+      });
+      expect(headerProps(renderer).title).toBe('src/app.ts');
+
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-2' }));
+      });
+      expect(headerProps(renderer).title).toBe('common.changes');
+    } finally {
+      renderer.unmount();
+    }
+  });
+
   it('passes per-comment verification states and the retry action to the review sheet', () => {
     const retry = vi.fn();
     state.review = {

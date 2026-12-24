@@ -158,9 +158,11 @@ Current phase: dual writes and historical backfill. Later phases are separate PR
 2. **Switch readers** one at a time, including rollups and consumers outside this
    repository. Legacy writes continue, so each reader can switch back.
 3. **Stop legacy writes** once nothing reads the legacy tables. This is hard to
-   undo. The v2 key `(id, created_at)` accepts an id reused with a new
-   `created_at`, which the legacy `id` key rejects. Ship a replacement duplicate
-   check first, or such usage can be billed twice.
+   undo. First make v2 the redelivery check, and make the debit and every other
+   side effect depend on the v2 insert: today only the legacy `id` conflict,
+   which aborts the statement, stops a redelivery from debiting twice. The v2 key
+   `(id, created_at)` also accepts an id reused with a new `created_at`, so no
+   writer may do that.
 
 Update this section when the phase changes.
 
@@ -193,9 +195,9 @@ Every request pays for each v2 byte, and new legacy columns must be mirrored, so
 these rules apply to columns on all three tables.
 
 - Add a column only for a named query that needs the value per request across
-  long history. Otherwise use R2 (deleted after 30 days), a rollup, or a sparse
-  side table for data few rows have. Do not store what a join or an existing
-  column provides.
+  long history. Otherwise use R2 ([retention differs per bucket](../web-shared/AGENTS.md#r2-request-logs-and-provider-metadata)),
+  a rollup, or a sparse side table for data few rows have. Do not store what a
+  join or an existing column provides.
 - State the reader, expected fill rate, and measured bytes per row
   (`pg_column_size`) and per month in the PR.
 - Keep v2 columns nullable when absent and use the smallest adequate numeric

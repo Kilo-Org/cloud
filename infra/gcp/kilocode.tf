@@ -35,12 +35,14 @@ locals {
 
   gcs_buckets = {
     kilo-cloud-opentofu-state = {
-      location   = "US-CENTRAL1"
-      versioning = true
+      location     = "US-CENTRAL1"
+      versioning   = true
+      kms_key_name = null
     }
     kilocode-data-exports = {
-      location   = "US"
-      versioning = false
+      location     = "US"
+      versioning   = false
+      kms_key_name = "projects/kilocode/locations/us/keyRings/kilo-gcs-cmek/cryptoKeys/data-exports"
     }
   }
 }
@@ -81,6 +83,13 @@ resource "google_storage_bucket" "all" {
     for_each = each.value.versioning ? [1] : []
     content {
       enabled = true
+    }
+  }
+
+  dynamic "encryption" {
+    for_each = each.value.kms_key_name != null ? [each.value.kms_key_name] : []
+    content {
+      default_kms_key_name = encryption.value
     }
   }
 

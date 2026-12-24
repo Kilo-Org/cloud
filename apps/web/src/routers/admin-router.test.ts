@@ -1,6 +1,6 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
@@ -1873,7 +1873,7 @@ describe('superadmin credential-reset protection', () => {
     }
   });
 
-  test('signOutBrowserSessions rechecks superadmin status under row lock inside the revocation transaction', async () => {
+  test('signOutBrowserSessions rechecks superadmin status under row lock before ending UTS sessions', async () => {
     const ordinaryAdmin = await insertTestUser({ is_admin: true, is_super_admin: false });
     const target = await insertTestUser({
       is_admin: true,
@@ -1881,20 +1881,53 @@ describe('superadmin credential-reset protection', () => {
       web_session_pepper: 'before-concurrent-promotion',
     });
 
-    // Simulate the target being promoted to superadmin between the pre-check
-    // and the local revocation transaction.
-    jest.mocked(endUtsBrowserSessionsOf).mockImplementationOnce(async () => {
-      await db
+    jest.mocked(endUtsBrowserSessionsOf).mockClear();
+
+    // Hold a concurrent transaction locking the target row FOR UPDATE so the
+    // pre-read succeeds while is_super_admin is still false, then wait until
+    // signOutBrowserSessions is blocked on our transaction's row lock before
+    // promoting the target and committing.
+    const locked = Promise.withResolvers<number>();
+    const gate = Promise.withResolvers<void>();
+
+    const promotionTx = db.transaction(async tx => {
+      const pidResult = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, target.id))
+        .for('update');
+      locked.resolve(pidResult.rows[0]!.pid);
+      await gate.promise;
+      await tx
         .update(kilocode_users)
         .set({ is_super_admin: true })
         .where(eq(kilocode_users.id, target.id));
-      return true;
     });
 
+    const holderPid = await locked.promise;
+
     const caller = await createSessionCallerForUser(ordinaryAdmin.id);
-    await expect(
-      caller.admin.users.signOutBrowserSessions({ userId: target.id })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const signOutPromise = caller.admin.users.signOutBrowserSessions({ userId: target.id });
+
+    // Deterministically wait until Postgres reports signOutBrowserSessions is
+    // blocked on holderPid's row lock (proving the pre-read already passed).
+    for (;;) {
+      const waiting = await db.execute<{ waiting: boolean }>(sql`
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_stat_activity
+          WHERE pid <> ${holderPid}
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        ) AS waiting
+      `);
+      if (waiting.rows[0]?.waiting) break;
+    }
+    gate.resolve();
+    await promotionTx;
+
+    await expect(signOutPromise).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
 
     const unchanged = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, target.id),

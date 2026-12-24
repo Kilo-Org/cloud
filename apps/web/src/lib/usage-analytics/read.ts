@@ -23,6 +23,7 @@ import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
+  hasWholeUtcDay,
   liveScopeOf,
   liveUsageCoverage,
   loadDailyDays,
@@ -42,6 +43,7 @@ import {
   type UsageRows,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
+import { currentUsageReadScope, type UsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
@@ -294,6 +296,40 @@ async function resolveAccessibleOrganizationIds(ctx: TRPCContext): Promise<strin
   });
 }
 
+function canonicalIds(ids: readonly string[]): string[] {
+  return [...new Set(ids)].sort();
+}
+
+function numericIdsKey(ids: {
+  userIds: readonly string[];
+  organizationIds: readonly string[];
+}): string {
+  const key = [canonicalIds(ids.userIds), canonicalIds(ids.organizationIds)];
+  return `numeric:${JSON.stringify(key)}`;
+}
+
+function botIdsKey(organizationIds: readonly string[]): string {
+  return `bots:${JSON.stringify(canonicalIds(organizationIds))}`;
+}
+
+function accessibleOrganizationsKey(ctx: TRPCContext): string {
+  return `accessible:${JSON.stringify([ctx.user.id, ssoProof(ctx)])}`;
+}
+
+function dailyDaysKey(window: HourWindow): string {
+  return `daily:${window.start}:${window.end}`;
+}
+
+function dailyDaysForWindow(
+  scope: UsageReadScope | undefined,
+  db: Pick<typeof readDb, 'execute'>,
+  window: HourWindow
+): Promise<Set<string>> {
+  if (!hasWholeUtcDay(window)) return Promise.resolve(new Set());
+  const load = () => loadDailyDays(db, window);
+  return scope ? scope.get(dailyDaysKey(window), load) : load();
+}
+
 /**
  * Authorizes the request, then returns what it reads, over a window widened to
  * the granularity's buckets and clamped to the readable coverage. Null means
@@ -313,6 +349,7 @@ export async function authorizeAndPlan(
   filters: UsageAnalyticsFilters,
   route: string
 ): Promise<UsagePlan | null> {
+  const scope = currentUsageReadScope();
   const organizationIds = scopeOrganizationIds(filters);
   const includeAccessibleOrganizations =
     !organizationIds && filters.personalScope === 'include-orgs';
@@ -321,7 +358,10 @@ export async function authorizeAndPlan(
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
     await ensureScopeAccess(ctx, filters);
-    accessibleOrganizationIds = await resolveAccessibleOrganizationIds(ctx);
+    const loadAccessibleOrganizationIds = () => resolveAccessibleOrganizationIds(ctx);
+    accessibleOrganizationIds = scope
+      ? await scope.get(accessibleOrganizationsKey(ctx), loadAccessibleOrganizationIds)
+      : await loadAccessibleOrganizationIds();
   } else {
     salesDemo = await alongsideAccess(
       ensureScopeAccess(ctx, filters),
@@ -360,14 +400,23 @@ export async function authorizeAndPlan(
     }
   }
   const window = resolveHourWindow(filters, coverage);
-  return (
-    window && {
-      mode: 'rollup',
-      window,
-      builtEnd,
-      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+  const plan: UsagePlan | null = window
+    ? {
+        mode: 'rollup',
+        window,
+        builtEnd,
+        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+      }
+    : null;
+  if (scope && plan) {
+    const built = splitAtBuiltEnd(plan.window, plan.builtEnd).built;
+    // Resolve shared daily metadata before any sibling read opens its snapshot,
+    // so every sibling's repeatable-read transaction sees the same built days.
+    if (built !== null) {
+      await dailyDaysForWindow(scope, readDb, built);
     }
-  );
+  }
+  return plan;
 }
 
 /**
@@ -381,12 +430,13 @@ export async function authorizeAndPlan(
 async function rollupSegments(
   tx: typeof readDb,
   groupsByHour: boolean,
-  window: HourWindow
+  window: HourWindow,
+  scope: UsageReadScope | undefined
 ): Promise<RollupSegment[]> {
   if (groupsByHour) {
     return [{ table: 'usage_hourly', start: window.start, end: window.end }];
   }
-  return planRollupSegments(window, await loadDailyDays(tx, window));
+  return planRollupSegments(window, await dailyDaysForWindow(scope, tx, window));
 }
 
 /** The rows a plan reads. */
@@ -395,7 +445,8 @@ async function planRows(
   filters: UsageAnalyticsFilters,
   groupsByHour: boolean,
   plan: UsagePlan,
-  ctxUserId: string
+  ctxUserId: string,
+  scope: UsageReadScope | undefined
 ): Promise<UsageRows> {
   if (plan.mode === 'live') {
     return {
@@ -405,7 +456,7 @@ async function planRows(
   }
   const { built, unbuilt } = splitAtBuiltEnd(plan.window, plan.builtEnd);
   return {
-    rollup: built ? await rollupSegments(tx, groupsByHour, built) : [],
+    rollup: built ? await rollupSegments(tx, groupsByHour, built, scope) : [],
     live: unbuilt && { kind: 'unbuilt', window: unbuilt, scope: liveScopeOf(filters, ctxUserId) },
   };
 }
@@ -455,16 +506,22 @@ export async function queryUsage(
       snapshot: true,
     },
     async (tx, { timeoutMs }) => {
+      const usageReadScope = currentUsageReadScope();
       const accessibleOrganizationIds =
         plan.mode === 'rollup' ? plan.accessibleOrganizationIds : undefined;
-      const ids = await resolveNumericIds(
-        tx,
-        scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds)
-      );
+      const idsInput = scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds);
+      const ids = usageReadScope
+        ? await usageReadScope.get(numericIdsKey(idsInput), () => resolveNumericIds(tx, idsInput))
+        : await resolveNumericIds(tx, idsInput);
       const organizationIds = scopeOrganizationIds(filters);
+      const needsBots = Boolean(filters.accountType || resolveBots);
       const bots =
-        (filters.accountType || resolveBots) && organizationIds
-          ? await resolveBotNumericIds(tx, organizationIds)
+        needsBots && organizationIds
+          ? usageReadScope
+            ? await usageReadScope.get(botIdsKey(organizationIds), () =>
+                resolveBotNumericIds(tx, organizationIds)
+              )
+            : await resolveBotNumericIds(tx, organizationIds)
           : undefined;
       const scope = scopeConditions(
         filters,
@@ -474,7 +531,7 @@ export async function queryUsage(
       );
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
-      const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
+      const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id, usageReadScope);
       if (rows.live?.kind !== 'unbuilt') {
         const result = await tx.execute<Record<string, unknown>>(
           statement(source(rows, conditions), bots ?? [])

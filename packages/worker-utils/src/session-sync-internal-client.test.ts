@@ -1,9 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClientConfig,
 } from './session-sync-internal-client';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+async function flushMicrotasks(turns = 20): Promise<void> {
+  for (let index = 0; index < turns; index += 1) await Promise.resolve();
+}
 
 const ORIGIN = 'https://session-sync.example';
 
@@ -408,6 +417,209 @@ describe('Session Sync internal client', () => {
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(cancelled).toBe(true);
+  });
+
+  it('does not wait for a redirect body whose cancellation stalls', async () => {
+    let cancelStarted = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('<html>moved</html>'));
+      },
+      cancel() {
+        cancelStarted = true;
+        return new Promise<void>(() => {});
+      },
+    });
+    const { fetch, api } = client(
+      new Response(body, {
+        status: 302,
+        headers: { location: 'https://redirect-target.example/' },
+      })
+    );
+
+    await expect(
+      api.precreateHostedSession('ses_1', { version: 1, principal, allocationID: 'alloc-1' })
+    ).resolves.toEqual({
+      ok: false,
+      status: 302,
+      code: 'transport_error',
+      message: 'The Session Sync request was redirected',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(cancelStarted).toBe(true);
+  });
+
+  it('clears its cancellable request timer when the response completes', async () => {
+    const clearTimeout = vi.spyOn(globalThis, 'clearTimeout');
+    const { api } = client(Response.json({ summaries: [] }));
+    await expect(
+      api.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(clearTimeout).toHaveBeenCalled();
+  });
+
+  it('cancels an in-flight fetch immediately when the client signal aborts', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | undefined;
+    let rejectFetch: ((error: Error) => void) | undefined;
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 60_000,
+      signal: controller.signal,
+      fetch: ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          requestSignal = init?.signal ?? undefined;
+          rejectFetch = reject;
+        })) as unknown as typeof fetch,
+    });
+    let settled = false;
+    let result: Awaited<ReturnType<typeof internal.lookupSession>> | undefined;
+    const pending = internal
+      .lookupSession('user-1', { version: 1, sessionID: 'ses_1' })
+      .then(value => {
+        settled = true;
+        result = value;
+      });
+    await flushMicrotasks();
+    expect(requestSignal?.aborted).toBe(false);
+    controller.abort();
+    await flushMicrotasks();
+    const settledAfterAbort = settled;
+    rejectFetch?.(new Error('released'));
+    await flushMicrotasks();
+    await pending;
+    expect(settledAfterAbort).toBe(true);
+    expect(result).toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync request timed out',
+    });
+    expect(requestSignal?.aborted).toBe(true);
+  });
+
+  it('cancels a late fetch response body that resolves after abort', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let resolveFetch: ((response: Response) => void) | undefined;
+    let bodyCancelled = false;
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 60_000,
+      signal: controller.signal,
+      fetch: ((_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Promise<Response>(resolve => {
+          resolveFetch = resolve;
+        })) as unknown as typeof fetch,
+    });
+    let settled = false;
+    let result: Awaited<ReturnType<typeof internal.lookupSession>> | undefined;
+    const pending = internal
+      .lookupSession('user-1', { version: 1, sessionID: 'ses_1' })
+      .then(value => {
+        settled = true;
+        result = value;
+      });
+    await flushMicrotasks();
+    controller.abort();
+    await flushMicrotasks();
+    const settledAtAbort = settled;
+
+    // The fetch ignores cancellation and only resolves after the caller already timed out.
+    resolveFetch?.(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            bodyCancelled = true;
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    await flushMicrotasks();
+    await pending;
+
+    expect(settledAtAbort).toBe(true);
+    expect(result).toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync request timed out',
+    });
+    expect(bodyCancelled).toBe(true);
+  });
+
+  it('cancels a stalled response body immediately when the client signal aborts', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | undefined;
+    let releaseBody: (() => void) | undefined;
+    let bodyCancelled = false;
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 60_000,
+      signal: controller.signal,
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        requestSignal = init?.signal ?? undefined;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(streamController) {
+              let released = false;
+              const release = (error: Error) => {
+                if (released) return;
+                released = true;
+                streamController.error(error);
+              };
+              releaseBody = () => release(new Error('released'));
+            },
+            cancel() {
+              bodyCancelled = true;
+            },
+          }),
+          { status: 200 }
+        );
+      }) as unknown as typeof fetch,
+    });
+    let settled = false;
+    let result: Awaited<ReturnType<typeof internal.getSessionSummaries>> | undefined;
+    const pending = internal
+      .getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+      .then(value => {
+        settled = true;
+        result = value;
+      });
+    await flushMicrotasks();
+    expect(requestSignal?.aborted).toBe(false);
+    controller.abort();
+    await flushMicrotasks();
+    const settledAfterAbort = settled;
+    if (!settled) {
+      releaseBody?.();
+      await pending;
+    } else {
+      await pending;
+    }
+    expect(settledAfterAbort).toBe(true);
+    expect(result).toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync response timed out',
+    });
+    expect(requestSignal?.aborted).toBe(true);
+    expect(bodyCancelled).toBe(true);
   });
 
   it('forwards generatedTitle on metadata updates and rejects setting both title and generatedTitle', async () => {

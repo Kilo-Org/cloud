@@ -25,7 +25,7 @@ import type {
   AgentFrameInventory,
   AgentReadScope,
   AgentScreenshotGeometry,
-  WithheldFrame,
+  BrowserAgentFrame,
 } from './browser-agent-frames';
 import {
   captureAgentSnapshotView,
@@ -35,6 +35,7 @@ import {
   frameWithOwnerNode,
   mainFrameOf,
   readAgentFrames,
+  readableFramesOf,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
@@ -616,16 +617,16 @@ const captureScopedSnapshot = async (
   });
 };
 
-const withheldFramesFor = async (
+const allowedAgentFramesFor = async (
   deps: BrowserReadActionDeps
-): Promise<readonly WithheldFrame[]> => {
+): Promise<readonly BrowserAgentFrame[] | undefined> => {
   if (deps.agentScope === undefined) {
-    return [];
+    return undefined;
   }
 
   const { frames } = await frameReaderFor(deps)();
 
-  return withheldFramesOf(frames, deps.agentScope.readableOrigins);
+  return readableFramesOf(frames, deps.agentScope.readableOrigins);
 };
 
 /** The captured region of an element screenshot, in CSS pixels in page coordinates. */
@@ -1362,12 +1363,15 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
     return invalidArguments('browser_console_messages', parsed.error);
   }
 
-  const messages = filterAgentConsoleMessages(
-    filterConsoleMessages(deps.session.consoleMessages({ all: parsed.data.all === true }), {
-      level: parsed.data.level ?? 'info',
-    }),
-    await withheldFramesFor(deps)
+  const rawMessages = filterConsoleMessages(
+    deps.session.consoleMessages({ all: parsed.data.all === true }),
+    { level: parsed.data.level ?? 'info' }
   );
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const messages =
+    allowedFrames === undefined
+      ? rawMessages
+      : filterAgentConsoleMessages(rawMessages, allowedFrames);
 
   if (messages.length === 0) {
     return done(`No console messages.${filenameNote(parsed.data.filename)}`);
@@ -1402,10 +1406,12 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
 
   // The session bounds the list at the current page load (the last main-frame Document request).
   // Every request keeps its position in that full list, so the number printed here resolves in browser_network_request whichever filter was used.
-  const requests = filterAgentNetworkRequests(
-    deps.session.networkRequestsSinceLoad(),
-    await withheldFramesFor(deps)
-  );
+  const rawRequests = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const requests =
+    allowedFrames === undefined
+      ? rawRequests
+      : filterAgentNetworkRequests(rawRequests, allowedFrames);
   const shown = requests.filter(request => {
     if (
       parsed.data.static !== true &&
@@ -1439,10 +1445,12 @@ const browserNetworkRequestHandler: BrowserReadActionHandler = async (arguments_
   }
 
   // Numbers match browser_network_requests: both index the full since-load list, so a static request is reachable too.
-  const requests = filterAgentNetworkRequests(
-    deps.session.networkRequestsSinceLoad(),
-    await withheldFramesFor(deps)
-  );
+  const rawRequests = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const requests =
+    allowedFrames === undefined
+      ? rawRequests
+      : filterAgentNetworkRequests(rawRequests, allowedFrames);
   const { index, number, part, requestId } = parsed.data;
   const position = index ?? number;
 

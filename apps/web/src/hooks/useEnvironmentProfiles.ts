@@ -1,5 +1,6 @@
 'use client';
 
+import { useMemo } from 'react';
 import { appliesRepoBindings, resolveProfileLayers } from '@kilocode/cloud-agent-profile';
 import {
   useCombinedProfiles,
@@ -66,8 +67,12 @@ export function useEnvironmentProfiles({
     ...(layers.base ? [base] : []),
     ...(layers.top ? [top] : []),
   ];
+  const profiles = useMemo(
+    () => [base.data, top.data].filter(profile => profile !== undefined),
+    [base.data, top.data]
+  );
   return {
-    profiles: [base.data, top.data].filter(profile => profile !== undefined),
+    profiles,
     isLoading: queries.some(query => query.isPending),
     isError: queries.some(query => query.isError),
     retry: () => Promise.all(queries.map(query => query.refetch())),

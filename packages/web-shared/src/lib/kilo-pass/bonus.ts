@@ -1,4 +1,5 @@
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { computeKiloPassMonthlyRampBonusPercent } from '@kilocode/app-shared/commerce';
 import {
   KILO_PASS_FIRST_MONTH_PROMO_BONUS_PERCENT,
   KILO_PASS_MONTHLY_FIRST_MONTH_BONUS_PERCENT,
@@ -43,11 +44,7 @@ export const computeMonthlyCadenceBonusPercent = (params: {
     }
   }
 
-  const config = KILO_PASS_TIER_CONFIG[tier];
-  const nMinus1 = streakMonths - 1;
-  const uncapped = config.monthlyBaseBonusPercent + config.monthlyStepBonusPercent * nMinus1;
-
-  return Math.min(config.monthlyCapBonusPercent, uncapped);
+  return computeKiloPassMonthlyRampBonusPercent(tier, streakMonths);
 };
 
 export const computeYearlyCadenceMonthlyBonusUsd = (tier: KiloPassTier): number => {

@@ -13,8 +13,11 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { queueWorkspaceUpdates } from './session-events';
+import {
+  workspaceTabImportLimits,
+  workspaceTabSessionIdSchema as sessionIdSchema,
+} from './workspace-tab-contract';
 
-const sessionIdSchema = z.string().min(1).max(200);
 const scopeSchema = z.object({ organizationId: z.uuid().toLowerCase().nullable() });
 
 export const workspaceTabInputSchema = scopeSchema.extend({
@@ -30,12 +33,20 @@ export const replaceWorkspaceTabInputSchema = scopeSchema.extend({
   newSessionId: sessionIdSchema,
 });
 export const importWorkspaceTabsInputSchema = scopeSchema.extend({
-  closedSessionIds: z.array(sessionIdSchema).max(10_000),
+  closedSessionIds: z.array(sessionIdSchema).max(workspaceTabImportLimits.maxClosedSessionIds),
   sessionOrderByWorktree: z
-    .record(cloudAgentWorktreeIdSchema, z.array(sessionIdSchema).max(2_000))
-    .refine(orders => Object.keys(orders).length <= 500, 'Too many workspaces')
+    .record(
+      cloudAgentWorktreeIdSchema,
+      z.array(sessionIdSchema).max(workspaceTabImportLimits.maxOrderSessionIdsPerWorktree)
+    )
     .refine(
-      orders => Object.values(orders).reduce((count, ids) => count + ids.length, 0) <= 10_000,
+      orders => Object.keys(orders).length <= workspaceTabImportLimits.maxWorktrees,
+      'Too many workspaces'
+    )
+    .refine(
+      orders =>
+        Object.values(orders).reduce((count, ids) => count + ids.length, 0) <=
+        workspaceTabImportLimits.maxTotalOrderSessionIds,
       'Too many chat tabs'
     ),
 });

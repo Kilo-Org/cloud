@@ -626,15 +626,35 @@ export function hasRequiredBitbucketWorkspaceAccessTokenScopes(
  */
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX = '/api/webhooks/bitbucket';
 
+/** Canonical lowercase RFC 4122 UUID used for Bitbucket workspace/provider identities. */
+export const CanonicalBitbucketUuidSchema = z
+  .string()
+  .uuid()
+  .refine(value => value === value.toLowerCase());
+
+/**
+ * Normalizes a Bitbucket provider UUID: strips at most one matching pair of
+ * outer braces, lowercases, and validates the canonical form. Returns null for
+ * nullish, empty, or malformed input.
+ */
+export function normalizeBitbucketUuid(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
+  const parsed = CanonicalBitbucketUuidSchema.safeParse(withoutBraces.toLowerCase());
+  return parsed.success ? parsed.data : null;
+}
+
 export function buildBitbucketCodeReviewWebhookCallbackPath(integrationId: string): string {
-  return `${BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX}/${integrationId}`;
+  const parsed = CanonicalBitbucketUuidSchema.parse(integrationId);
+  return `${BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX}/${parsed}`;
 }
 
 export function parseBitbucketCodeReviewWebhookCallbackPath(pathname: string): string | null {
   const prefix = `${BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX}/`;
   if (!pathname.startsWith(prefix)) return null;
   const integrationId = pathname.slice(prefix.length);
-  if (!z.string().uuid().safeParse(integrationId).success) return null;
-  if (pathname !== buildBitbucketCodeReviewWebhookCallbackPath(integrationId)) return null;
-  return integrationId;
+  const parsed = CanonicalBitbucketUuidSchema.safeParse(integrationId);
+  if (!parsed.success) return null;
+  if (pathname !== buildBitbucketCodeReviewWebhookCallbackPath(parsed.data)) return null;
+  return parsed.data;
 }

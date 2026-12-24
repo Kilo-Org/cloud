@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  orgMembershipRevocationKey,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type UtsDb } from '../db/client';
@@ -59,6 +60,12 @@ function versionFencedSql(input: DelegatedExchangeInput, authority: OrgAuthority
 }
 
 async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise<boolean> {
+  const orgKey =
+    input.orgId === null ? null : await orgMembershipRevocationKey(input.accountId, input.orgId);
+  const subjectMatch =
+    orgKey === null
+      ? eq(revocations.subjectId, input.accountId)
+      : inArray(revocations.subjectId, [input.accountId, orgKey]);
   const [revoked] = await tx
     .select({ id: revocations.id })
     .from(revocations)
@@ -66,7 +73,7 @@ async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise
       or(
         and(
           eq(revocations.kind, 'subject'),
-          eq(revocations.subjectId, input.accountId),
+          subjectMatch,
           sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
         ),
         and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))

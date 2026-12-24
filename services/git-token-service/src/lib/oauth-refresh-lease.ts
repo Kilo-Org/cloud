@@ -25,7 +25,7 @@ export function newRefreshLeaseAttemptId(): string {
 }
 
 function leaseExpiry(leaseMs: number) {
-  return sql`now() + (${leaseMs}::int * interval '1 millisecond')`;
+  return sql`clock_timestamp() + (${leaseMs}::int * interval '1 millisecond')`;
 }
 
 /**
@@ -33,13 +33,14 @@ function leaseExpiry(leaseMs: number) {
  *
  * Succeeds only when no other attempt holds a live lease; a taken-over lease is
  * the only row the statement may overwrite. Both the expiry it writes and the
- * takeover predicate use the database clock, so worker clock skew cannot make a
- * stale attempt look live.
+ * takeover predicate use the database wall clock (`clock_timestamp()`), so
+ * worker clock skew cannot make a stale attempt look live and an already-open
+ * transaction cannot shorten the lease below the provider exchange budget.
  */
-export async function claimRefreshLease(
-  tx: RefreshLeaseTransaction,
+export function buildClaimRefreshLeaseQuery(
+  tx: WorkerDb | RefreshLeaseTransaction,
   input: RefreshLeaseScope & { attemptId: string; providerRequestBudgetMs: number }
-): Promise<boolean> {
+) {
   const leaseMs = input.providerRequestBudgetMs + REFRESH_LEASE_SETTLE_MS;
   const owned =
     input.kind === 'platform-oauth-credential'
@@ -49,7 +50,7 @@ export async function claimRefreshLease(
     input.kind === 'platform-oauth-credential'
       ? oauth_refresh_exchange_leases.platform_oauth_credential_id
       : oauth_refresh_exchange_leases.user_github_app_token_id;
-  const [claimed] = await tx
+  return tx
     .insert(oauth_refresh_exchange_leases)
     .values({
       ...owned,
@@ -60,9 +61,16 @@ export async function claimRefreshLease(
       target: uniqueColumn,
       targetWhere: isNotNull(uniqueColumn),
       set: { attempt_id: input.attemptId, expires_at: leaseExpiry(leaseMs) },
-      setWhere: sql`${oauth_refresh_exchange_leases.expires_at} <= now()`,
+      setWhere: sql`${oauth_refresh_exchange_leases.expires_at} <= clock_timestamp()`,
     })
     .returning({ attemptId: oauth_refresh_exchange_leases.attempt_id });
+}
+
+export async function claimRefreshLease(
+  tx: RefreshLeaseTransaction,
+  input: RefreshLeaseScope & { attemptId: string; providerRequestBudgetMs: number }
+): Promise<boolean> {
+  const [claimed] = await buildClaimRefreshLeaseQuery(tx, input);
   return claimed?.attemptId === input.attemptId;
 }
 

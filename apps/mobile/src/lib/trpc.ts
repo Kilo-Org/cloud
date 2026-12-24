@@ -5,6 +5,7 @@ import {
   createTRPCClient,
   type OperationResultObservable,
   type OperationResultObserver,
+  TRPCClientError,
   type TRPCLink,
 } from '@trpc/client';
 import { createTRPCContext } from '@trpc/tanstack-react-query';
@@ -15,8 +16,9 @@ import { createNetworkErrorFetch, readTrpcResponseError } from '@/lib/telemetry/
 import { postLatencyBatch } from '@/lib/telemetry/latency-ingest';
 import { createLatencyBuffer, createLatencyFetch } from '@/lib/telemetry/request-latency';
 import { requestUrlString } from '@/lib/telemetry/request-target';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
 import { withForceState } from '@/lib/force-state-fixture';
 
@@ -247,6 +249,9 @@ const linkFetch: typeof fetch = __DEV__ ? withForceState(measuredFetch) : measur
 /** The observer a link's result is subscribed with. */
 type ObserverOf = Partial<OperationResultObserver<MobileRouter, unknown>>;
 
+/** The downstream subscription held until the caller or a stale result ends it. */
+type DownstreamSubscription = { current?: { unsubscribe(): void } };
+
 /**
  * Tags every operation's error with the auth epoch captured when the operation
  * started, so the shared raises can tell a refusal dispatched by the previous
@@ -262,21 +267,52 @@ export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
       const request = { ...op, context: { ...op.context, mobileAuthEpoch: epoch } };
       const result = {
         subscribe(observer: ObserverOf) {
-          const subscription = next(request).subscribe({
+          let settled = false;
+          let unsubscribed = false;
+          const downstream: DownstreamSubscription = {};
+          const isSettled = () => settled;
+          const unsubscribeDownstream = () => {
+            if (!downstream.current || unsubscribed) {
+              return;
+            }
+            unsubscribed = true;
+            downstream.current.unsubscribe();
+          };
+          downstream.current = next(request).subscribe({
             next: value => {
+              if (settled) {
+                return;
+              }
+              if (!isCurrentAuthEpoch(epoch)) {
+                settled = true;
+                const error = TRPCClientError.from(new MobileUtsError('superseded'));
+                tagDispatchSessionAt(error, epoch);
+                unsubscribeDownstream();
+                observer.error?.(error);
+                return;
+              }
               observer.next?.(value);
             },
             error: error => {
+              if (settled) {
+                return;
+              }
               tagDispatchSessionAt(error, epoch);
               observer.error?.(error);
             },
             complete: () => {
+              if (settled) {
+                return;
+              }
               observer.complete?.();
             },
           });
+          if (isSettled()) {
+            unsubscribeDownstream();
+          }
           return {
             unsubscribe: () => {
-              subscription.unsubscribe();
+              unsubscribeDownstream();
             },
           };
         },

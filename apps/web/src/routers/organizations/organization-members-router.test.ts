@@ -908,6 +908,72 @@ describe('organizations members trpc router', () => {
       ).rejects.toThrow('You cannot change your own role');
     });
 
+    it('throws FORBIDDEN when an organization admin tries to modify or remove their own daily usage limit', async () => {
+      const ownerCaller = await createCallerForUser(regularUser.id);
+      await ownerCaller.organizations.members.update({
+        organizationId: testOrganization.id,
+        memberId: orgAdminUser.id,
+        dailyUsageLimitUsd: 25.0,
+      });
+      const beforeRows = await db
+        .select()
+        .from(organization_user_limits)
+        .where(
+          and(
+            eq(organization_user_limits.organization_id, testOrganization.id),
+            eq(organization_user_limits.kilo_user_id, orgAdminUser.id)
+          )
+        );
+      expect(beforeRows).toHaveLength(1);
+
+      const adminCaller = await createCallerForUser(orgAdminUser.id);
+
+      await expect(
+        adminCaller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: orgAdminUser.id,
+          dailyUsageLimitUsd: null,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'You cannot change your own daily usage limit',
+      });
+
+      await expect(
+        adminCaller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: orgAdminUser.id,
+          dailyUsageLimitUsd: 500.0,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'You cannot change your own daily usage limit',
+      });
+
+      const afterRows = await db
+        .select()
+        .from(organization_user_limits)
+        .where(
+          and(
+            eq(organization_user_limits.organization_id, testOrganization.id),
+            eq(organization_user_limits.kilo_user_id, orgAdminUser.id)
+          )
+        );
+      expect(afterRows).toEqual(beforeRows);
+
+      // Owners follow the same self-modification invariant.
+      await expect(
+        ownerCaller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: regularUser.id,
+          dailyUsageLimitUsd: null,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'You cannot change your own daily usage limit',
+      });
+    });
+
     it('lets an organization admin update a member role, matching owner authority', async () => {
       const targetUser = await insertTestUser({
         google_user_email: `${crypto.randomUUID()}@org-admin-update.example.com`,
@@ -3013,6 +3079,61 @@ describe('organizations members trpc router', () => {
         await cleanupChildOrganizations(childIds);
       }
     }, 30_000);
+
+    it('rejects adding a member to a seat-constrained child organization with no free seats and rolls back atomically', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const target = await insertTestUser({ is_admin: false });
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+
+      const openChild = await createChildOrganization('Seat Open Child', childOwner.id);
+      const fullChild = await createChildOrganization('Seat Full Child', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', require_seats: true, seat_count: 1 })
+        .where(eq(organizations.id, fullChild.id));
+
+      const caller = await createCallerForUser(regularUser.id);
+
+      try {
+        await expect(
+          caller.organizations.members.setChildMemberships({
+            organizationId: testOrganization.id,
+            memberId: target.id,
+            childOrganizationIds: [openChild.id, fullChild.id],
+          })
+        ).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+          message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+        });
+
+        const memberships = await db
+          .select({ organizationId: organization_memberships.organization_id })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, target.id),
+              inArray(organization_memberships.organization_id, [openChild.id, fullChild.id])
+            )
+          );
+        expect(memberships).toEqual([]);
+
+        // Expanding seat capacity allows the child membership assignment to succeed.
+        await db
+          .update(organizations)
+          .set({ seat_count: 2 })
+          .where(eq(organizations.id, fullChild.id));
+
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+          childOrganizationIds: [openChild.id, fullChild.id],
+        });
+        expect(result.success).toBe(true);
+        expect([...result.added].sort()).toEqual([openChild.id, fullChild.id].sort());
+      } finally {
+        await cleanupChildOrganizations([openChild.id, fullChild.id]);
+      }
+    });
   });
 
   describe('remove procedure', () => {

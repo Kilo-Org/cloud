@@ -53,6 +53,11 @@ type PermissionCardProps = {
    * The card title receives a position hint when more than one request waits.
    */
   pendingCount?: number;
+  /**
+   * Persistent scopes that an Always Allow response would store. Shown before
+   * the user commits to a persistent rule so broad grants are visible.
+   */
+  always?: string[];
 };
 
 export function PermissionCard({
@@ -64,6 +69,7 @@ export function PermissionCard({
   requestId,
   submissionError = null,
   pendingCount = 1,
+  always = [],
 }: Readonly<PermissionCardProps>) {
   const colors = useThemeColors();
   const mutedDisabledInk = useMutedDisabledInk();
@@ -94,7 +100,17 @@ export function PermissionCard({
     [requestId]
   );
 
+  const isSkillShell = metadata?.skillShell === true;
+  const isSandboxEscalation =
+    metadata?.sandboxEscalation === true || permission === 'sandbox_escalation';
+  // Skill-shell batches and sandbox escalations accept only once/reject;
+  // never offer Always Allow for them.
+  const allowAlways = !isSkillShell && !isSandboxEscalation;
+
   function handleRespond(response: 'once' | 'always' | 'reject') {
+    if (response === 'always' && !allowAlways) {
+      return;
+    }
     impactHaptic(Haptics.ImpactFeedbackStyle.Light);
     setActiveResponse(response);
     onRespond(response);
@@ -106,15 +122,18 @@ export function PermissionCard({
   const title = formatBlockingCardTitle(t('agentChat.permissionCard.title'), pendingCount);
   const isInert = presentation.state === 'non-retryable';
 
-  // Skill-shell batches accept only once/reject (CLI/TUI show no persist option);
-  // never offer Always Allow for them.
-  const isSkillShell = metadata?.skillShell === true;
-
   // The retry CTA re-sends the decision that failed, so its label names that
-  // decision from the catalog. Without a recorded decision there is no retry
-  // CTA and no label.
-  const retryPermissionResponse = presentation.retryPermissionResponse;
+  // decision from the catalog. A recorded persistent decision cannot be
+  // re-sent when persistent approval is not offered, so drop it and let the
+  // card fall back to the explicit Deny / Allow controls instead of showing a
+  // retry CTA that cannot run.
+  const recordedRetryResponse = presentation.retryPermissionResponse;
+  const retryPermissionResponse =
+    recordedRetryResponse === 'always' && !allowAlways ? null : recordedRetryResponse;
   const retryLabel = retryPermissionResponse ? retryLabelFor(retryPermissionResponse) : null;
+  const hasRetryCta =
+    presentation.hasRetryCta && retryPermissionResponse !== null && retryLabel !== null;
+  const hasPrimaryCta = presentation.hasPrimaryCta || (presentation.hasRetryCta && !hasRetryCta);
 
   function retryLabelFor(response: PermissionResponse): string {
     if (response === 'reject') {
@@ -193,12 +212,25 @@ export function PermissionCard({
               ))}
             </View>
           ) : null}
+
+          {allowAlways && always.length > 0 ? (
+            <View className="gap-1 rounded-lg bg-muted p-2">
+              <Text className="text-xs font-medium text-muted-foreground">
+                {t('agentChat.permissionCard.alwaysAllow')}
+              </Text>
+              {always.map((entry, index) => (
+                <Text key={index} className="text-xs text-muted-foreground">
+                  {isolateLtrBidiText(displaySafeText(entry))}
+                </Text>
+              ))}
+            </View>
+          ) : null}
         </View>
       </ScrollView>
 
-      {presentation.hasPrimaryCta || presentation.hasRetryCta ? (
+      {hasPrimaryCta || hasRetryCta ? (
         <View className="flex-row gap-2 border-t-[0.5px] border-hair-soft pt-3">
-          {presentation.hasPrimaryCta ? (
+          {hasPrimaryCta ? (
             <>
               <Button
                 variant="outline"
@@ -238,7 +270,7 @@ export function PermissionCard({
                   </Text>
                 )}
               </Button>
-              {!isSkillShell ? (
+              {allowAlways ? (
                 <Button
                   size="sm"
                   className="flex-1"
@@ -260,7 +292,7 @@ export function PermissionCard({
               ) : null}
             </>
           ) : null}
-          {presentation.hasRetryCta && retryPermissionResponse && retryLabel ? (
+          {hasRetryCta ? (
             <Button
               size="sm"
               className={cn(STATE_ACTION_CLASS, 'flex-1')}

@@ -14,7 +14,7 @@
 // minutes, once per episode, tied to the scheduled success id it observed.
 
 import { Buffer } from 'node:buffer';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 
 export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 
@@ -36,8 +36,220 @@ const DEDICATED_ZONE_APEX = 'kilo-sts.dev';
 const ALLOWED_APEX_CAA_CONTENTS = new Set(['0 issue "letsencrypt.org"', '0 issue "pki.goog"']);
 const SLACK_SECTION_MAX_CHARS = 2900;
 export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
-/** Minted STS deploy tokens are named `sts-<environment>-<workload>-<run>-<slot>` and always expire. */
-const STS_TOKEN_NAME_PREFIXES = ['sts-production-', 'sts-staging-'];
+/**
+ * Minted production STS deploy tokens are named `sts-production-<workload>-<runId>-<slot>`,
+ * bound to a compiled production `cloudflare-deploy` policy's exact TTL, permission groups, zones,
+ * and script tags. `sts-staging` is retired and never exempted.
+ */
+const STS_PRODUCTION_TOKEN_NAME =
+  /^sts-production-([a-z0-9][a-z0-9_-]*)-([0-9]{1,20})-([0-9]{1,10})$/;
+const DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS = 3600;
+const DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60_000;
+const WORKERS_SCRIPTS_WRITE_GROUP_ID = 'e086da7e2179491d91ee5f35b3ca210a';
+const INDIVIDUAL_WORKERS_EDITOR_GROUP_ID = '7e79ec33834341f28dd431ab73884400';
+
+function buildEffectiveGrantScope(grant, hasScriptTags, scriptName = null) {
+  const byScript = grant.permissionGroupsByScript;
+  const narrowedGroupIds =
+    scriptName !== null && byScript && Object.hasOwn(byScript, scriptName)
+      ? new Set(byScript[scriptName])
+      : null;
+  const effectiveGroups = (grant.permissionGroups ?? []).filter(
+    group => narrowedGroupIds === null || narrowedGroupIds.has(group.id)
+  );
+  const accountGroupIds = new Set(
+    effectiveGroups
+      .filter(
+        group =>
+          group.scope === 'account' &&
+          (!hasScriptTags || group.id !== WORKERS_SCRIPTS_WRITE_GROUP_ID)
+      )
+      .map(group => group.id)
+  );
+  const zoneGroupIds = new Set(
+    effectiveGroups.filter(group => group.scope === 'zone').map(group => group.id)
+  );
+  const zonesByScript = grant.zonesByScript;
+  const zones =
+    zoneGroupIds.size === 0
+      ? new Set()
+      : scriptName !== null && zonesByScript && Object.hasOwn(zonesByScript, scriptName)
+        ? new Set(zonesByScript[scriptName])
+        : new Set(grant.zones ?? []);
+  return { accountGroupIds, zoneGroupIds, zones };
+}
+
+export function buildProductionDeployWorkloadGrants(compiled) {
+  const grants = new Map();
+  for (const policy of Object.values(compiled)) {
+    if (!Array.isArray(policy?.environments) || !policy.environments.includes('production')) {
+      continue;
+    }
+    const grant = Array.isArray(policy?.dynamic)
+      ? policy.dynamic.find(entry => entry?.grant === 'cloudflare-deploy')
+      : null;
+    if (!grant) continue;
+    const ttlSeconds =
+      grant.ttlSeconds === undefined ? DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS : grant.ttlSeconds;
+    if (
+      typeof ttlSeconds !== 'number' ||
+      !Number.isFinite(ttlSeconds) ||
+      ttlSeconds <= 0 ||
+      ttlSeconds > DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS
+    ) {
+      throw new Error(`Invalid cloudflare-deploy ttlSeconds for workload ${policy.workload}`);
+    }
+    const hasScriptTags = Boolean(grant.scriptTags && Object.keys(grant.scriptTags).length > 0);
+    const baseScope = buildEffectiveGrantScope(grant, hasScriptTags);
+    const scopeByScriptTag = new Map();
+    for (const [scriptName, tag] of Object.entries(grant.scriptTags ?? {})) {
+      scopeByScriptTag.set(tag, buildEffectiveGrantScope(grant, hasScriptTags, scriptName));
+    }
+    grants.set(policy.workload, {
+      ttlSeconds,
+      accountGroupIds: baseScope.accountGroupIds,
+      zoneGroupIds: baseScope.zoneGroupIds,
+      zones: baseScope.zones,
+      scriptTags: new Set(Object.values(grant.scriptTags ?? {})),
+      scopeByScriptTag,
+      hasScriptTags,
+      allowAllScripts: grant.allowAllScripts === true,
+    });
+  }
+  return grants;
+}
+
+function loadProductionDeployWorkloadGrants() {
+  const compiled = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  return buildProductionDeployWorkloadGrants(compiled);
+}
+
+export const STS_DEPLOY_WORKLOAD_GRANTS = loadProductionDeployWorkloadGrants();
+
+/**
+ * Whether an active account API token matches a real ephemeral production STS deploy token:
+ * exact `sts-production-<workload>-<runId>-<slot>` name for a compiled production
+ * `cloudflare-deploy` workload, bounded `not_before`/`expires_on` lifetime within that workload's
+ * `ttlSeconds` (+2 min tolerance), and Cloudflare `policies` strictly within that workload's grant.
+ * Fail closed on any missing, malformed, over-long, or over-privileged field.
+ */
+export function isEphemeralStsDeployToken(token, now, workloadGrants = STS_DEPLOY_WORKLOAD_GRANTS) {
+  if (!token || typeof token.name !== 'string') return false;
+  const match = STS_PRODUCTION_TOKEN_NAME.exec(token.name);
+  if (!match) return false;
+  const grant = workloadGrants.get(match[1]);
+  if (!grant) return false;
+
+  const expires = parseTimestampMs(token.expires_on);
+  const notBefore = parseTimestampMs(token.not_before);
+  if (expires === null || notBefore === null) return false;
+  if (!(expires > now)) return false;
+
+  const ttlSeconds = grant.ttlSeconds;
+  if (
+    typeof ttlSeconds !== 'number' ||
+    !Number.isFinite(ttlSeconds) ||
+    ttlSeconds <= 0 ||
+    ttlSeconds > DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS
+  ) {
+    return false;
+  }
+  const maxWindowMs = ttlSeconds * 1000 + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
+  if (!Number.isFinite(maxWindowMs) || maxWindowMs <= 0) return false;
+  if (expires - notBefore <= 0 || expires - notBefore > maxWindowMs) return false;
+  if (expires - now > maxWindowMs) return false;
+  if (notBefore > now + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS) return false;
+  if (token.issued_on !== undefined && token.issued_on !== null) {
+    const issuedOn = parseTimestampMs(token.issued_on);
+    if (issuedOn === null || expires - issuedOn > maxWindowMs) return false;
+  }
+
+  if (!Array.isArray(token.policies) || token.policies.length === 0) return false;
+  const accountKey = `com.cloudflare.api.account.${CLOUDFLARE_ACCOUNT_ID}`;
+  const zonePrefix = 'com.cloudflare.api.account.zone.';
+  const scriptPrefix = 'com.cloudflare.edge.worker.script.';
+
+  const selectedScriptTags = new Set();
+  const accountGroupIdsSeen = [];
+  const zonePoliciesSeen = [];
+
+  for (const policy of token.policies) {
+    if (!policy || typeof policy !== 'object' || policy.effect !== 'allow') return false;
+    if (!Array.isArray(policy.permission_groups) || policy.permission_groups.length === 0) {
+      return false;
+    }
+    const groupIds = [];
+    for (const group of policy.permission_groups) {
+      if (!group || typeof group.id !== 'string' || group.id === '') return false;
+      groupIds.push(group.id);
+    }
+    const resources = policy.resources;
+    if (!resources || typeof resources !== 'object' || Array.isArray(resources)) return false;
+    const resourceEntries = Object.entries(resources);
+    if (resourceEntries.length === 0) return false;
+
+    if (resourceEntries.length === 1 && resourceEntries[0][0] === accountKey) {
+      const resourceValue = resourceEntries[0][1];
+      if (resourceValue === '*') {
+        accountGroupIdsSeen.push(...groupIds);
+        continue;
+      }
+      if (
+        resourceValue &&
+        typeof resourceValue === 'object' &&
+        !Array.isArray(resourceValue) &&
+        grant.hasScriptTags
+      ) {
+        const scriptEntries = Object.entries(resourceValue);
+        if (scriptEntries.length === 0) return false;
+        if (!groupIds.every(id => id === INDIVIDUAL_WORKERS_EDITOR_GROUP_ID)) return false;
+        for (const [scriptKey, scriptVal] of scriptEntries) {
+          if (!scriptKey.startsWith(scriptPrefix) || scriptVal !== '*') return false;
+          const tag = scriptKey.slice(scriptPrefix.length);
+          if (!grant.scriptTags.has(tag)) return false;
+          selectedScriptTags.add(tag);
+        }
+        continue;
+      }
+      return false;
+    }
+
+    if (resourceEntries.every(([key, value]) => key.startsWith(zonePrefix) && value === '*')) {
+      zonePoliciesSeen.push({
+        zones: resourceEntries.map(([key]) => key.slice(zonePrefix.length)),
+        groupIds,
+      });
+      continue;
+    }
+    return false;
+  }
+
+  // Enforce cross-policy script-tag invariants and narrow account/zone scope to the selected
+  // script whenever a single script tag is bound.
+  let effectiveScope = grant;
+  if (grant.hasScriptTags) {
+    if (selectedScriptTags.size === 0) return false;
+    if (!grant.allowAllScripts && selectedScriptTags.size !== 1) return false;
+    if (selectedScriptTags.size === 1 && grant.scopeByScriptTag) {
+      const [onlyTag] = selectedScriptTags;
+      const narrowed = grant.scopeByScriptTag.get(onlyTag);
+      if (!narrowed) return false;
+      effectiveScope = narrowed;
+    }
+  }
+
+  if (!accountGroupIdsSeen.every(id => effectiveScope.accountGroupIds.has(id))) return false;
+  for (const zonePolicy of zonePoliciesSeen) {
+    if (!zonePolicy.zones.every(zoneId => effectiveScope.zones.has(zoneId))) return false;
+    if (!zonePolicy.groupIds.every(id => effectiveScope.zoneGroupIds.has(id))) return false;
+  }
+  return true;
+}
 
 /**
  * `sts-staging` is retired, so Cloudflare answers 404 for its deployments: the script is absent and
@@ -509,12 +721,10 @@ export function integrityFindings({
     const allowed = new Set(allowedTokenIds ?? []);
     for (const token of tokens) {
       if (typeof token.status === 'string' && token.status !== 'active') continue;
-      const expires = token.expires_on ? Date.parse(token.expires_on) : null;
-      if (expires !== null && !(expires > now)) continue;
+      const expires = parseTimestampMs(token.expires_on);
+      if (expires !== null && expires <= now) continue;
       if (allowed.has(token.id)) continue;
-      const ephemeral =
-        expires !== null && STS_TOKEN_NAME_PREFIXES.some(prefix => token.name.startsWith(prefix));
-      if (ephemeral) continue;
+      if (isEphemeralStsDeployToken(token, now)) continue;
       add(
         'token',
         token.id,

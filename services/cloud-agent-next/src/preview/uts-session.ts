@@ -398,7 +398,12 @@ async function verifyUtsPreviewSessionLive(
   const parent =
     sid === null && issuedAt === null
       ? undefined
-      : PreviewParentSessionSchema.safeParse({ sub: userId, sid, issuedAt: Number(issuedAt) });
+      : PreviewParentSessionSchema.safeParse({
+          sub: userId,
+          sid,
+          issuedAt: Number(issuedAt),
+          org: organizationId,
+        });
   if (parent?.success === false) return { status: 'unavailable' };
   return {
     status: 'ok',

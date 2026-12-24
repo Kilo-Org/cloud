@@ -23,6 +23,11 @@ const hoisted = vi.hoisted(() => {
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
+    sessionScoped: {
+      clearSessionScopedState: vi.fn(),
+      clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
+      waitForSessionScopedStateClears: vi.fn<() => Promise<void>>(() => Promise.resolve(undefined)),
+    },
     protectedData: {
       available: true,
       whenAvailable: vi.fn(() => Promise.resolve(undefined)),
@@ -131,10 +136,7 @@ vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
 vi.mock('@/lib/hooks/use-hide-thinking-preference', () => ({
   clearHideThinkingPreference: vi.fn(),
 }));
-vi.mock('@/lib/auth/session-scoped-state', () => ({
-  clearSessionScopedState: vi.fn(),
-  clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
-}));
+vi.mock('@/lib/auth/session-scoped-state', () => hoisted.sessionScoped);
 vi.mock('@/lib/native-launcher-surfaces', () => ({
   takeAccountIndependentLaunchUrl: () => null,
 }));
@@ -223,6 +225,7 @@ beforeEach(() => {
   );
   hoisted.retireMobileGrant.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
+  hoisted.sessionScoped.waitForSessionScopedStateClears.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -269,6 +272,77 @@ describe('AuthProvider protected-data restore', () => {
     await waitFor(() => captured?.hasSession === true);
     expect(hoisted.restoreMobileGrant).toHaveBeenCalledTimes(1);
     expect(captured?.isLoading).toBe(false);
+  });
+});
+
+describe('AuthProvider durable session-scoped clear awaiting', () => {
+  it('waits for durable session-scoped clears before sign-out completes', async () => {
+    const auth = await mount();
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(
+      () => gate.promise
+    );
+    let settled = false;
+
+    const signingOut = (async () => {
+      await auth.signOut();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(hoisted.sessionScoped.clearSessionScopedState).toHaveBeenCalledTimes(1);
+      expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
+    });
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await signingOut;
+    });
+    expect(settled).toBe(true);
+  });
+
+  it('waits for durable session-scoped clears during a direct account switch', async () => {
+    const auth = await mount();
+    const gate = Promise.withResolvers<undefined>();
+    const events: string[] = [];
+    hoisted.sessionScoped.waitForSessionScopedStateClears.mockImplementationOnce(async () => {
+      await gate.promise;
+      events.push('cleared');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+    let settled = false;
+
+    const switching = (async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(hoisted.sessionScoped.clearSessionScopedState).toHaveBeenCalledTimes(1);
+      expect(hoisted.sessionScoped.waitForSessionScopedStateClears).toHaveBeenCalledTimes(1);
+    });
+    expect(settled).toBe(false);
+    // Admission stays closed while the previous account's durable clears settle:
+    // neither the new grant nor the signed-in session may be published yet.
+    expect(events).toEqual([]);
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(isSignOutActive()).toBe(true);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await switching;
+    });
+    expect(settled).toBe(true);
+    expect(events).toEqual(['cleared', 'persisted']);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+    expect(isSignOutActive()).toBe(false);
+    expect(hoisted.sessionScoped.clearSessionScopedState.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.publishMobileGrant.mock.invocationCallOrder[0] ?? 0
+    );
   });
 });
 

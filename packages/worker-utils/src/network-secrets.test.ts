@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   networkSecretHostSchema,
+  networkSecretKeyNameSchema,
+  networkSecretKeySchema,
+  networkSecretChangeSchema,
   networkSecretPolicySchema,
   networkSecretsSchema,
   assertNetworkSecretDestinations,
@@ -22,6 +25,35 @@ function snapshotFor(allowedHosts: string[]) {
     },
   });
 }
+
+describe('network secret key names', () => {
+  it.each(['NPM_TOKEN', '_private', 'A1'])('accepts %s as a base key name', key => {
+    expect(networkSecretKeyNameSchema.parse(key)).toBe(key);
+  });
+  it.each(['', '1KEY', 'BAD-KEY', 'a'.repeat(129)])('rejects %s as a base key name', key => {
+    expect(networkSecretKeyNameSchema.safeParse(key).success).toBe(false);
+  });
+  it('allows managed SCM keys in stored and delete contracts', () => {
+    expect(networkSecretKeyNameSchema.parse('GH_TOKEN')).toBe('GH_TOKEN');
+    expect(networkSecretKeySchema.safeParse('GH_TOKEN').success).toBe(false);
+    expect(networkSecretChangeSchema.safeParse({ key: 'GH_TOKEN', delete: true }).success).toBe(
+      true
+    );
+    expect(
+      networkSecretsSchema.safeParse({
+        GH_TOKEN: {
+          allowedHosts: ['api.example.com'],
+          envelope: {
+            algorithm: 'rsa-aes-256-gcm',
+            version: 1,
+            encryptedData: 'synthetic',
+            encryptedDEK: 'synthetic',
+          },
+        },
+      }).success
+    ).toBe(true);
+  });
+});
 
 describe('network secret destinations', () => {
   it.each(['sentry.io', 'api.axiom.co', 'npm.pkg.github.com'])('accepts %s', host => {

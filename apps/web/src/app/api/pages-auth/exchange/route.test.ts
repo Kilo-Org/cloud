@@ -29,6 +29,11 @@ import {
   isPagesMemberSearchProofFor,
   verifyPagesMemberSearchProof,
 } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  loadPagesAuthQuotaSignals,
+  PAGES_KILO_PASS_PAGE_LIMIT,
+  PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT,
+} from '@/lib/pages-auth/pages-auth-quota';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { POST } from './route';
 
@@ -65,6 +70,11 @@ jest.mock('@/lib/internal-api-auth', () => ({
     `${origin}/.well-known/oauth-protected-resource/api/internal`,
 }));
 
+jest.mock('@/lib/pages-auth/pages-auth-quota', () => ({
+  ...jest.requireActual('@/lib/pages-auth/pages-auth-quota'),
+  loadPagesAuthQuotaSignals: jest.fn(),
+}));
+
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
 const mockedReadAccountMailboxProofQuarantine = jest.mocked(readAccountMailboxProofQuarantine);
@@ -73,6 +83,7 @@ const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
 const mockedResolveEffectiveOrganizationSsoPolicies = jest.mocked(
   resolveEffectiveOrganizationSsoPolicies
 );
+const mockedLoadPagesAuthQuotaSignals = jest.mocked(loadPagesAuthQuotaSignals);
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
@@ -259,6 +270,10 @@ beforeEach(() => {
   mockedReadAccountMailboxProofQuarantine.mockResolvedValue({
     quarantined: false,
     handoffReceipts: [],
+  });
+  mockedLoadPagesAuthQuotaSignals.mockResolvedValue({
+    hasActiveKiloPass: false,
+    paidOrganizationIds: new Set<string>(),
   });
 });
 
@@ -512,6 +527,108 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.status).toBe(200);
       expect((await response.json()).organizations).toEqual([]);
       expect(mockedResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('page_limit', () => {
+    const exchanges = [
+      [
+        'a code',
+        async () => exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE }),
+      ],
+      ['a token', () => exchange({ token: tokenFor(), audience: PAGES_DEV })],
+    ] as const;
+
+    describe.each(exchanges)('for %s', (_kind, send) => {
+      test('omits page_limit for a free user with no organizations', async () => {
+        mockedGetProfileOrganizations.mockResolvedValueOnce([] as never);
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect('page_limit' in body).toBe(false);
+      });
+
+      test('omits page_limit for a user in only a free, non-SSO organization', async () => {
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect('page_limit' in body).toBe(false);
+      });
+
+      test('returns 500 for an active Kilo Pass user in a free organization', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
+          hasActiveKiloPass: true,
+          paidOrganizationIds: new Set<string>(),
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_KILO_PASS_PAGE_LIMIT);
+      });
+
+      test('returns 1000 for a member of an admitted paid organization', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
+          hasActiveKiloPass: false,
+          paidOrganizationIds: new Set<string>(['org-1']),
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
+      });
+
+      test('returns 1000 when a user has both Kilo Pass and an admitted paid organization', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
+          hasActiveKiloPass: true,
+          paidOrganizationIds: new Set<string>(['org-1']),
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
+      });
+
+      test('still succeeds without page_limit when quota lookup rejects', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockRejectedValueOnce(new Error('transient db error'));
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.user.id).toBe('user-1');
+        expect('page_limit' in body).toBe(false);
+      });
+    });
+
+    test('returns 1000 for an admitted SSO organization and omits it when the SSO org is excluded', async () => {
+      mockProfileOrganizationsWithSso();
+      const ssoCode = await createPagesAuthCode({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        state: STATE,
+        challenge: CHALLENGE,
+        ssoSourceOrganizationId: 'org-1',
+      });
+
+      const admittedResponse = await exchange({ code: ssoCode, audience: PAGES_DEV, state: STATE });
+      expect(admittedResponse.status).toBe(200);
+      expect((await admittedResponse.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
+
+      const nonSsoResponse = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+      expect(nonSsoResponse.status).toBe(200);
+      const nonSsoBody = await nonSsoResponse.json();
+      expect(nonSsoBody.organizations).toEqual([ssoOrganizations[1]]);
+      expect('page_limit' in nonSsoBody).toBe(false);
     });
   });
 

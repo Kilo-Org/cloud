@@ -88,26 +88,32 @@ describe('visibleOrgSettingsRows', () => {
 });
 
 describe('visibleInAppSettingsRows', () => {
-  it('returns every in-app area to a billing role on enterprise', () => {
-    for (const role of ['owner', 'admin'] as const) {
-      expect(inAppAreas({ role })).toEqual([
-        'customModes',
-        'groups',
-        'usageDetails',
-        'auditLogs',
-        'requestLogs',
-        'providersAndModels',
-        'guardrails',
-        'byok',
-      ]);
-    }
-    // A billing manager reaches Model Access, but guardrails stays with the
-    // roles that manage the organization.
-    expect(inAppAreas({ role: 'billing_manager' })).toEqual([
+  it('returns auditLogs only to enterprise owners and hides it from admin and billing_manager', () => {
+    expect(inAppAreas({ role: 'owner' })).toEqual([
       'customModes',
       'groups',
       'usageDetails',
       'auditLogs',
+      'requestLogs',
+      'providersAndModels',
+      'guardrails',
+      'byok',
+    ]);
+    expect(inAppAreas({ role: 'admin' })).toEqual([
+      'customModes',
+      'groups',
+      'usageDetails',
+      'requestLogs',
+      'providersAndModels',
+      'guardrails',
+      'byok',
+    ]);
+    // A billing manager reaches Model Access, but audit logs stay owner-only
+    // and guardrails stays with the roles that manage the organization.
+    expect(inAppAreas({ role: 'billing_manager' })).toEqual([
+      'customModes',
+      'groups',
+      'usageDetails',
       'requestLogs',
       'providersAndModels',
       'byok',
@@ -203,13 +209,13 @@ describe('visibleInAppSettingsRows', () => {
 });
 
 describe('canViewOrgAuditLog', () => {
-  it('admits every billing role on the enterprise plan', () => {
-    for (const role of ['owner', 'admin', 'billing_manager'] as const) {
-      expect(canViewOrgAuditLog(role, 'enterprise')).toBe(true);
-    }
+  it('admits only owners on the enterprise plan', () => {
+    expect(canViewOrgAuditLog('owner', 'enterprise')).toBe(true);
   });
 
-  it('refuses a member, an unknown role and every role on teams', () => {
+  it('refuses non-owner roles on enterprise and every role on teams', () => {
+    expect(canViewOrgAuditLog('admin', 'enterprise')).toBe(false);
+    expect(canViewOrgAuditLog('billing_manager', 'enterprise')).toBe(false);
     expect(canViewOrgAuditLog('member', 'enterprise')).toBe(false);
     expect(canViewOrgAuditLog(undefined, 'enterprise')).toBe(false);
     expect(canViewOrgAuditLog('owner', 'teams')).toBe(false);

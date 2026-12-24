@@ -5896,6 +5896,24 @@ export const createBrowserRuntime = ({
                 gateApproval.reason === SENSITIVE_REASON.download)
                 ? { allowLocalFilePaths: true }
                 : {}),
+              ...(agentContext !== undefined &&
+              preflight !== undefined &&
+              preflight.ok &&
+              preflight.class === 'act'
+                ? {
+                    agentInteractGuard: {
+                      ...(gateApproval === undefined
+                        ? {}
+                        : { approvedSensitive: gateApproval.element ?? true }),
+                      ...(preflight.mainFrameId === undefined
+                        ? {}
+                        : { mainFrameId: preflight.mainFrameId }),
+                      ...(preflight.verifiedTargets === undefined
+                        ? {}
+                        : { verifiedTargets: preflight.verifiedTargets }),
+                    },
+                  }
+                : {}),
               tabId: runTabId,
               tabsApi,
               ...(agentContext === undefined

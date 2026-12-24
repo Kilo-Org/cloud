@@ -65,8 +65,8 @@ quoted when printed, so they cannot write workflow commands into the job log.
 | Folder | `services/pages-prod` | `services/pages` |
 | Worker | `pages` | `pages-dev` |
 | Address | `https://pages.kiloapps.io` | `https://pages-dev.kiloapps.io` |
-| D1, auth and catalog | `pages-auth` | `pages-dev-auth` |
-| D1, usage | `pages-usage` | `pages-dev-usage` |
+| D1, auth and catalog | `pages-auth-enam` | `pages-dev-auth` |
+| D1, usage | `pages-usage-enam` | `pages-dev-usage` |
 | R2 | `pages-assets` | `pages-dev-assets` |
 | STS policy & folder | `services/sts/policy/pages.yaml` (`/workloads/pages`) | `services/sts/policy/pages-dev.yaml` (`/workloads/pages-dev`) |
 | Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |

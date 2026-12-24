@@ -99,6 +99,10 @@
       "binding": "EXPORT_BUCKET",
       "bucket_name": "user-data-export",
     },
+    {
+      "binding": "API_REQUEST_LOG_BUCKET",
+      "bucket_name": "ai-gateway-api-request-log",
+    },
   ],
   "hyperdrive": [
     {

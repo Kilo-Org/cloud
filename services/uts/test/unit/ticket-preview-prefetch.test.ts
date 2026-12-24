@@ -233,7 +233,7 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(queries).toEqual([
       {
         from: 'tickets',
-        joins: ['left:browser_sessions', 'left:refresh_grants'],
+        joins: ['left:browser_sessions', 'left:refresh_grants', 'inner:accounts'],
       },
     ]);
     expect(events).toEqual(['orgs:start', 'connection:start']);
@@ -561,7 +561,7 @@ describe('ticket and preview-session authority prefetch', () => {
       expect(queries).toEqual([
         {
           from: 'tickets',
-          joins: ['left:browser_sessions', 'left:refresh_grants'],
+          joins: ['left:browser_sessions', 'left:refresh_grants', 'inner:accounts'],
         },
       ]);
       expect(events).toEqual(['orgs:start', 'connection:start']);
@@ -621,7 +621,7 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(queries).toEqual([
       {
         from: 'preview_sessions',
-        joins: ['inner:tickets', 'left:browser_sessions'],
+        joins: ['inner:tickets', 'left:browser_sessions', 'inner:accounts'],
       },
     ]);
     expect(events).toEqual(['orgs:start', 'connection:start']);

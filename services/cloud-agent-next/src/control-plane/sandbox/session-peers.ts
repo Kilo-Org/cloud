@@ -91,8 +91,12 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   /**
    * Binds Session Sync's hosted producer lease to the connected runtime incarnation, so a
    * recreation or wrapper restart fences writes the previous wrapper already had admitted.
+   * `options` is the optional caller budget, ignored by older Session DOs during rollout.
    */
-  ensureHostedLease(input: SessionSyncIncarnation): Promise<HostedLeaseDecision>;
+  ensureHostedLease(
+    input: SessionSyncIncarnation,
+    options?: { timeoutMs?: number }
+  ): Promise<HostedLeaseDecision>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
@@ -477,7 +481,7 @@ export function createSessionPeers(
     if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
     try {
       const decision = await withTimeout(
-        peer.ensureHostedLease(incarnation),
+        peer.ensureHostedLease(incarnation, { timeoutMs }),
         timeoutMs,
         'Session Sync lease bind timed out'
       );

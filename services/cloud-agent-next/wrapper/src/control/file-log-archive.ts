@@ -18,7 +18,7 @@ export function defaultControlHomeRoots(): string[] {
   return [roots.legacy, roots.directory];
 }
 
-type LogFile = { path: string; name: string; mtime: number };
+type LogFile = { path: string; name: string; mtime: number; expectedUid: number | undefined };
 
 function isSafeArchiveSegment(name: string): boolean {
   return (
@@ -72,25 +72,33 @@ function resolveStagedPath(stagingRoot: string, name: string): string | undefine
 async function logFiles(
   wrapperLogPath: string,
   homeRoots: readonly string[],
-  expectedUid: number | undefined
+  wrapperUid: number | undefined,
+  workloadUid: number | undefined
 ): Promise<LogFile[]> {
   const native: LogFile[] = [];
   for (const root of homeRoots) {
     const rootStat = await lstat(root).catch(() => undefined);
-    if (!isTrustedDirectoryStat(rootStat, expectedUid)) continue;
+    if (!isTrustedDirectoryStat(rootStat, wrapperUid)) continue;
     const homes = await readdir(root, { withFileTypes: true }).catch(() => []);
     for (const home of homes) {
       if (!home.isDirectory() || !isSafeArchiveSegment(home.name)) continue;
       const homeDir = path.join(root, home.name);
       const homeStat = await lstat(homeDir).catch(() => undefined);
-      if (!isTrustedDirectoryStat(homeStat, expectedUid)) continue;
+      if (!homeStat?.isDirectory() || (homeStat.mode & 0o002) !== 0) continue;
+      const homeUid =
+        wrapperUid === undefined || homeStat.uid === wrapperUid
+          ? wrapperUid
+          : workloadUid !== undefined && homeStat.uid === workloadUid
+            ? workloadUid
+            : undefined;
+      if (wrapperUid !== undefined && homeUid === undefined) continue;
       for (const runtime of ['kilo', 'kilo2']) {
         let directory = homeDir;
         let valid = true;
         for (const part of ['.local', 'share', runtime, 'log']) {
           directory = path.join(directory, part);
           const stat = await lstat(directory).catch(() => undefined);
-          if (!isTrustedDirectoryStat(stat, expectedUid)) {
+          if (!isTrustedDirectoryStat(stat, homeUid)) {
             valid = false;
             break;
           }
@@ -102,8 +110,13 @@ async function logFiles(
           const filePath = path.join(directory, entry.name);
           const stat = await lstat(filePath).catch(() => undefined);
           if (!stat?.isFile()) continue;
-          if (expectedUid !== undefined && stat.uid !== expectedUid) continue;
-          native.push({ path: filePath, name: path.relative(root, filePath), mtime: stat.mtimeMs });
+          if (homeUid !== undefined && stat.uid !== homeUid) continue;
+          native.push({
+            path: filePath,
+            name: path.relative(root, filePath),
+            mtime: stat.mtimeMs,
+            expectedUid: homeUid,
+          });
         }
       }
     }
@@ -111,7 +124,7 @@ async function logFiles(
   native.sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path));
   const wrapperLogName = path.basename(wrapperLogPath);
   const files: LogFile[] = isSafeArchiveSegment(wrapperLogName)
-    ? [{ path: wrapperLogPath, name: wrapperLogName, mtime: 0 }]
+    ? [{ path: wrapperLogPath, name: wrapperLogName, mtime: 0, expectedUid: wrapperUid }]
     : [];
   return [...files, ...native];
 }
@@ -164,12 +177,18 @@ export async function collectControlFileLogArchive(input: {
   redact: (text: string) => string;
   signal: AbortSignal;
   expectedUid?: number;
+  workloadUid?: number;
 }): Promise<Uint8Array | undefined> {
   const staging = await mkdtemp(path.join(os.tmpdir(), 'kilo-control-logs-'));
   try {
     const stagingRoot = path.resolve(staging);
     const expectedUid = input.expectedUid ?? process.getuid?.();
-    const files = await logFiles(input.wrapperLogPath, input.homeRoots, expectedUid);
+    const files = await logFiles(
+      input.wrapperLogPath,
+      input.homeRoots,
+      expectedUid,
+      input.workloadUid
+    );
     const entries: TarArchiveEntry[] = [];
     let remaining = MAX_CONTENT_BYTES - Buffer.byteLength(OMITTED);
     for (const [index, file] of files.entries()) {
@@ -185,7 +204,7 @@ export async function collectControlFileLogArchive(input: {
         file.path,
         Math.min(MAX_FILE_BYTES, remaining),
         input.redact,
-        expectedUid
+        file.expectedUid
       );
       if (!body) continue;
       input.signal.throwIfAborted();

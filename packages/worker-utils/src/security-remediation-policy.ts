@@ -2,7 +2,10 @@ import type {
   SecurityAutomationMinSeverity,
   SecurityRemediationAdmissionRejectionReason,
 } from '@kilocode/app-shared/security-agent';
-import type { SecurityFindingAnalysisInput } from '@kilocode/db/schema-types';
+import type {
+  SandboxSuggestedAction,
+  SecurityFindingAnalysisInput,
+} from '@kilocode/db/schema-types';
 import {
   LOWEST_SECURITY_SEVERITY_RANK,
   getSecuritySeverityRank,
@@ -40,7 +43,7 @@ export type SecurityRemediationConfig = {
 
 export type SecurityRemediationSandboxAnalysis = {
   isExploitable: boolean | 'unknown';
-  suggestedAction: 'dismiss' | 'open_pr' | 'manual_review' | 'monitor';
+  suggestedAction: SandboxSuggestedAction;
   suggestedFix?: string | null;
   usageLocations?: string[] | null;
   rawMarkdown?: string | null;

@@ -139,8 +139,7 @@ function isLongWordSegment(decoded: string): boolean {
  * numeric identifiers). Version segments (`v1`, `v2`) and `.well-known`
  * always survive.
  */
-function isAllowedRouteSegment(segment: string, isTrpcProcedure: boolean): boolean {
-  const decoded = decodeSegment(segment);
+function isAllowedRouteSegment(decoded: string, isTrpcProcedure: boolean): boolean {
   if (decoded === '.well-known') return true;
   if (VERSION_SEGMENT_PATTERN.test(decoded)) return true;
   if (/\d{6,}/.test(decoded)) return false;
@@ -202,10 +201,11 @@ function redactRouteSegment(segment: string, isTrpcProcedure: boolean): string {
       .map(part => (part === '' || isCanonicalTrpcProcedure(part) ? part : '[procedure]'))
       .join(',');
   }
-  if (isEmailLike(segment)) return '[email]';
-  if (isUuidLike(segment)) return '[id]';
-  if (NUMERIC_ID_PATTERN.test(decodeSegment(segment))) return '[id]';
-  return isAllowedRouteSegment(segment, isTrpcProcedure) ? segment : '[param]';
+  const decoded = decodeSegment(segment);
+  if (EMAIL_PATTERN.test(decoded)) return '[email]';
+  if (UUID_PATTERN.test(decoded)) return '[id]';
+  if (NUMERIC_ID_PATTERN.test(decoded)) return '[id]';
+  return isAllowedRouteSegment(decoded, isTrpcProcedure) ? decoded : '[param]';
 }
 
 /**
@@ -220,9 +220,12 @@ export function normalizeRoute(rawRoute: string): string {
   const trimmed =
     withSlash.length > 1 && withSlash.endsWith('/') ? withSlash.slice(0, -1) : withSlash;
   const segments = trimmed.split('/');
-  return segments
-    .map((segment, index) => redactRouteSegment(segment, segments[index - 1] === 'trpc'))
-    .join('/');
+  const normalized: string[] = [];
+  for (const segment of segments) {
+    const previous = normalized[normalized.length - 1];
+    normalized.push(redactRouteSegment(segment, previous === 'trpc'));
+  }
+  return normalized.join('/');
 }
 
 /**

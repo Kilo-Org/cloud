@@ -10,6 +10,7 @@ export {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  orgMembershipRevocationKey,
   parseIncompleteSignersHeader,
   signerOfTokenKid,
   UTS_FEED_KID_PREFIX,

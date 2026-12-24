@@ -28,7 +28,12 @@ import {
   ssoAuthorityForConnection,
   ssoAuthorityForOrganization,
 } from '../sso-authority/ports';
-import { accountSessionTarget } from '../sso-authority/prefetch';
+import {
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from '../grants/personal-domain-sso-mode';
+import { resolvePersonalGrantSso } from '../grants/personal-sso';
+import { accountPersonalTarget, accountSessionTarget } from '../sso-authority/prefetch';
 import { originalConnectionLive } from '../subjects/selected-sso';
 import { readBotKeys, readPatsWithProof, validateOrgSession } from './credential-reads';
 import {
@@ -247,6 +252,7 @@ const BotKeyListSchema = z.array(BotKeyJsonSchema);
 
 /** The live authorities a bot-key action is fenced on: Web's organization list and SSO policy. */
 export type AccountPorts = AuthorityPorts;
+export type AccountStoreOptions = { personalDomainSsoMode?: PersonalDomainSsoMode };
 
 /**
  * What the live organization check admitted: the policy's authority when SSO is required, and
@@ -356,13 +362,32 @@ async function sessionSsoOf(
 export function identityStoreAccount(
   store: IdentityStore,
   ports: AccountPorts,
-  release: () => void = () => undefined
+  release: () => void = () => undefined,
+  options: AccountStoreOptions = {}
 ): AccountStore {
+  const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
   return {
     async createPat(input) {
       if (input.orgId === null) {
-        const sessionSso = await sessionSsoOf(store, ports, input, release);
-        return store.transaction(tx => createPat(tx, input, null, sessionSso));
+        const target = await store.drizzle(db => accountPersonalTarget(db, input));
+        if (target !== null && (target.connection != null || target.primaryEmail != null)) {
+          release();
+        }
+        const personal = await resolvePersonalGrantSso(
+          ports,
+          target === null
+            ? null
+            : {
+                accountId: input.accountId,
+                orgId: null,
+                ssoConnectionId: target.connection,
+                primaryEmail: target.primaryEmail,
+              },
+          personalMode
+        );
+        return store.transaction(tx =>
+          createPat(tx, input, null, personal.sessionSso, undefined, personal)
+        );
       }
       const [admission, ssoResult] = await Promise.all([
         patAdmission(ports, input.accountId, input.orgId),
@@ -536,13 +561,14 @@ export function accountAccess(
   connectionString: string,
   context: WaitUntil,
   ports: AccountPorts,
-  session?: IdentityStoreSession
+  session?: IdentityStoreSession,
+  options: AccountStoreOptions = {}
 ): AccountAccess {
   return work => {
     const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
     const store = identityStoreForSession(scopedSession);
     return scopedSession.scope(() =>
-      work(identityStoreAccount(store, ports, () => scopedSession.release()))
+      work(identityStoreAccount(store, ports, () => scopedSession.release(), options))
     );
   };
 }

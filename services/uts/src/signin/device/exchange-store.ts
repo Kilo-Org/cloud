@@ -28,12 +28,8 @@ import {
 } from '../../grants/personal-sso';
 import { endGrant } from '../../grants/end';
 import { grantIssuanceAllowed } from '../../grants/limits';
-import {
-  consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
-  grantAuthority,
-  selectTokenScopes,
-} from '../../grants/refresh-queries';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../grants/refresh-lifetimes';
+import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   createThirdPartyRefresh,
@@ -429,6 +425,9 @@ export async function exchangeDeviceCode(
   // replay by the bound DPoP key revokes the issued grant immediately.
   if (retry && !stored.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
   if (retry) {
+    if (proofRejected || !(await consumeProof(tx, proof))) {
+      return { outcome: 'dpop_replay', feedEntries: [] };
+    }
     const revoked =
       stored.grantId === null
         ? null

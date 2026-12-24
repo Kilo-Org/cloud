@@ -36,6 +36,7 @@ import {
   seedRunningAttempt,
   storedEvent,
 } from '../../session/preparation-test-helpers.js';
+import { HOSTED_LEASE_BIND_MS } from '../../session-sync-hosted-lease.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
@@ -525,4 +526,66 @@ it('denies runtime credential proxy grant issuance before reading delegation on 
 
   await expect(instance.issueRuntimeCredentialProxyGrant({})).resolves.toBeNull();
   expect(get).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'default budget', options: undefined, waitMs: HOSTED_LEASE_BIND_MS + 1 },
+  { name: 'explicit budget', options: { timeoutMs: 100 }, waitMs: 101 },
+])(
+  'does not start a hosted lease bind after initialization outlives the $name',
+  async ({ options, waitMs }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const initialized = Promise.withResolvers<void>();
+    const bind = vi.fn(async () => ({ kind: 'bound' as const, producerEpoch: 1 }));
+    const announce = vi.fn();
+    const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+      initialized: initialized.promise,
+      hostedLease: { bind },
+      announceHostedSession: announce,
+    }) as {
+      ensureHostedLease(input: unknown, options?: unknown): Promise<unknown>;
+    };
+
+    const pending = instance.ensureHostedLease(
+      { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1', incarnationSeq: 1 },
+      options
+    );
+    vi.setSystemTime(1_000 + waitMs);
+    initialized.resolve();
+
+    await expect(pending).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+    expect(bind).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
+  }
+);
+
+it('forwards the remaining budget for an omitted-options hosted lease RPC', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const initialized = Promise.withResolvers<void>();
+  const bind = vi.fn(async () => ({ kind: 'bound' as const, producerEpoch: 2 }));
+  const announce = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: initialized.promise,
+    hostedLease: { bind },
+    announceHostedSession: announce,
+  }) as {
+    ensureHostedLease(input: unknown, options?: unknown): Promise<unknown>;
+  };
+
+  const pending = instance.ensureHostedLease({
+    allocationID: 'alloc-a',
+    wrapperInstanceID: 'wrapper-1',
+    incarnationSeq: 1,
+  });
+  vi.setSystemTime(2_000);
+  initialized.resolve();
+
+  await expect(pending).resolves.toEqual({ kind: 'bound', producerEpoch: 2 });
+  expect(bind).toHaveBeenCalledWith(
+    { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1', incarnationSeq: 1 },
+    { timeoutMs: HOSTED_LEASE_BIND_MS - 1_000 }
+  );
+  expect(announce).toHaveBeenCalledOnce();
 });

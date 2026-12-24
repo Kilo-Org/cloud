@@ -61,6 +61,8 @@ export const HIDE_BALANCE_KEY = 'hide-balance';
 /** The painted stand-in for an amount the hide-balance preference keeps off screen. */
 export const HIDDEN_BALANCE = '*****';
 export const LIVE_ACTIVITY_KEY = 'live-activity-enabled';
+/** Biometric App Lock preference. Device-local; stored values are `enabled`/`disabled`. */
+export const APP_UNLOCK_ENABLED_KEY = 'app-unlock-enabled';
 /** Return key in the agent composer sends/start instead of inserting a newline. */
 export const RETURN_SENDS_MESSAGE_KEY = 'return-sends-message';
 /** Master switch for gateway transcription of voice input (off = device speech recognition). */

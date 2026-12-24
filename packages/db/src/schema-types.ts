@@ -1138,6 +1138,7 @@ export const AdminActionAuditAction = z.enum([
   'user_deletion.request.create',
   'user_deletion.request.cancel',
   'user_deletion.task.retry',
+  'user_deletion.task.bulk_retry',
   'user_deletion.task.verify',
   'user_deletion.preflight.retry',
   'user_deletion.substack_credential.test',
@@ -3314,73 +3315,95 @@ export const AUTO_ANALYSIS_FAILURE_CODES = [
 
 export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
 
-export type SecurityFindingTriage = {
-  needsSandboxAnalysis: boolean;
-  needsSandboxReasoning: string;
-  suggestedAction: 'dismiss' | 'analyze_codebase' | 'manual_review';
-  confidence: 'high' | 'medium' | 'low';
-  triageAt: string;
-};
+export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_review'] as const;
+export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
+export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;
+
+export const TRIAGE_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export const TriageConfidenceSchema = z.enum(TRIAGE_CONFIDENCE_LEVELS);
+export type TriageConfidence = z.infer<typeof TriageConfidenceSchema>;
+
+export const SecurityFindingTriageSchema = z.object({
+  needsSandboxAnalysis: z.boolean(),
+  needsSandboxReasoning: z.string(),
+  suggestedAction: TriageSuggestedActionSchema,
+  confidence: TriageConfidenceSchema,
+  triageAt: z.string(),
+});
+
+export type SecurityFindingTriage = z.infer<typeof SecurityFindingTriageSchema>;
+
+export const SANDBOX_SUGGESTED_ACTIONS = [
+  'dismiss',
+  'open_pr',
+  'manual_review',
+  'monitor',
+] as const;
+export const SandboxSuggestedActionSchema = z.enum(SANDBOX_SUGGESTED_ACTIONS);
+export type SandboxSuggestedAction = z.infer<typeof SandboxSuggestedActionSchema>;
 
 export const SandboxSuggestedAction = {
-  DISMISS: 'dismiss',
-  OPEN_PR: 'open_pr',
-  MANUAL_REVIEW: 'manual_review',
-  MONITOR: 'monitor',
+  DISMISS: SANDBOX_SUGGESTED_ACTIONS[0],
+  OPEN_PR: SANDBOX_SUGGESTED_ACTIONS[1],
+  MANUAL_REVIEW: SANDBOX_SUGGESTED_ACTIONS[2],
+  MONITOR: SANDBOX_SUGGESTED_ACTIONS[3],
 } as const;
 
-export type SandboxSuggestedAction =
-  (typeof SandboxSuggestedAction)[keyof typeof SandboxSuggestedAction];
+export const SecurityFindingSandboxAnalysisSchema = z.object({
+  isExploitable: z.union([z.boolean(), z.literal('unknown')]),
+  extractionStatus: z.enum(['succeeded', 'failed']).optional(),
+  exploitabilityReasoning: z.string(),
+  usageLocations: z.array(z.string()),
+  suggestedFix: z.string(),
+  suggestedAction: SandboxSuggestedActionSchema,
+  summary: z.string(),
+  rawMarkdown: z.string(),
+  analysisAt: z.string(),
+  modelUsed: z.string().optional(),
+});
 
-export type SecurityFindingSandboxAnalysis = {
-  isExploitable: boolean | 'unknown';
-  extractionStatus?: 'succeeded' | 'failed';
-  exploitabilityReasoning: string;
-  usageLocations: string[];
-  suggestedFix: string;
-  suggestedAction: SandboxSuggestedAction;
-  summary: string;
-  rawMarkdown: string;
-  analysisAt: string;
-  modelUsed?: string;
-};
+export type SecurityFindingSandboxAnalysis = z.infer<typeof SecurityFindingSandboxAnalysisSchema>;
 
-export type SecurityFindingAnalysisInput = {
-  schemaVersion: 1;
-  source: string;
-  sourceId: string;
-  sourceUpdatedAt: string | null;
-  repoFullName: string;
-  status: string;
-  severity: string | null;
-  packageName: string;
-  packageEcosystem: string;
-  dependencyScope: string | null;
-  cveId: string | null;
-  ghsaId: string | null;
-  cweIds: string[];
-  cvssScore: string | null;
-  title: string;
-  description: string | null;
-  vulnerableVersionRange: string | null;
-  patchedVersion: string | null;
-  manifestPath: string | null;
-};
+export const SecurityFindingAnalysisInputSchema = z.object({
+  schemaVersion: z.literal(1),
+  source: z.string(),
+  sourceId: z.string(),
+  sourceUpdatedAt: z.string().nullable(),
+  repoFullName: z.string(),
+  status: z.string(),
+  severity: z.string().nullable(),
+  packageName: z.string(),
+  packageEcosystem: z.string(),
+  dependencyScope: z.string().nullable(),
+  cveId: z.string().nullable(),
+  ghsaId: z.string().nullable(),
+  cweIds: z.array(z.string()),
+  cvssScore: z.string().nullable(),
+  title: z.string(),
+  description: z.string().nullable(),
+  vulnerableVersionRange: z.string().nullable(),
+  patchedVersion: z.string().nullable(),
+  manifestPath: z.string().nullable(),
+});
 
-export type SecurityFindingAnalysis = {
-  triage?: SecurityFindingTriage;
-  sandboxAnalysis?: SecurityFindingSandboxAnalysis;
-  findingDataSnapshot?: SecurityFindingAnalysisInput;
-  rawMarkdown?: string;
-  analyzedAt: string;
-  modelUsed?: string;
-  triageModel?: string;
-  analysisModel?: string;
-  triggeredByUserId?: string;
-  manualTriageCommandId?: string;
-  resultReadAuth?: 'sts';
-  correlationId?: string;
-};
+export type SecurityFindingAnalysisInput = z.infer<typeof SecurityFindingAnalysisInputSchema>;
+
+export const SecurityFindingAnalysisSchema = z.object({
+  triage: SecurityFindingTriageSchema.optional(),
+  sandboxAnalysis: SecurityFindingSandboxAnalysisSchema.optional(),
+  findingDataSnapshot: SecurityFindingAnalysisInputSchema.optional(),
+  rawMarkdown: z.string().optional(),
+  analyzedAt: z.string(),
+  modelUsed: z.string().optional(),
+  triageModel: z.string().optional(),
+  analysisModel: z.string().optional(),
+  triggeredByUserId: z.string().optional(),
+  manualTriageCommandId: z.string().optional(),
+  resultReadAuth: z.literal('sts').optional(),
+  correlationId: z.string().optional(),
+});
+
+export type SecurityFindingAnalysis = z.infer<typeof SecurityFindingAnalysisSchema>;
 
 // --- OpenRouter types ---
 
@@ -3513,21 +3536,7 @@ export const OpenRouterProvidersResponse = z.union([
   z.array(OpenRouterProvider),
 ]);
 
-export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
-export const NormalizedProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: OpenRouterProvider.shape.icon,
+export const NormalizedProvider = OpenRouterProvider.extend({
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3535,6 +3544,8 @@ export const NormalizedProvider = z.object({
   byokOnly: z.literal(true).optional(),
   models: z.array(OpenRouterModel),
 });
+
+export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
 
 export const OpenRouterTrainingRestrictions = z.array(
   z.object({

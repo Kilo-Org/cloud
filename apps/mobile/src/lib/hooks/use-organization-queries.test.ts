@@ -69,6 +69,8 @@ describe('buildOrgCreditTransactionsPageQueryOptions', () => {
     expect(
       readOptions(buildOrgCreditTransactionsPageQueryOptions(createTrpcStub(), null)).enabled
     ).toBe(false);
+    const disabled = buildOrgCreditTransactionsPageQueryOptions(createTrpcStub(), 'org-1', false);
+    expect(readOptions(disabled).enabled).toBe(false);
   });
 
   it('lets a paused first page settle instead of waiting for connectivity', () => {

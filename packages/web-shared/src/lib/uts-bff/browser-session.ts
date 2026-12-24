@@ -5,6 +5,8 @@ import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
@@ -302,6 +304,7 @@ function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
     target.confirmationCode !== undefined ||
     target.revokeKid !== undefined ||
     target.recoveryClear !== undefined ||
+    target.secretCrudWrite !== undefined ||
     target.readProxyMint !== undefined ||
     target.org !== undefined ||
     !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
@@ -389,6 +392,7 @@ export async function mintFromRequestSession(
     target.cloudSession,
     target.revokeKid,
     target.recoveryClear,
+    target.secretCrudWrite,
     target.readProxyMint,
     target.inheritedMembership,
     input.requireSessionDeadline === true,
@@ -498,6 +502,20 @@ async function mintSessionToken(
       claims.decision_binding.action !== 'recovery_clear' ||
       claims.decision_binding.subject !== input.target.recoveryClear.subject ||
       claims.decision_binding.operation_id !== input.target.recoveryClear.operation_id)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.secretCrudWrite !== undefined &&
+    input.target.scope !== STS_SECRET_CRUD_SCOPE
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.scope === STS_SECRET_CRUD_SCOPE &&
+    claims.decision_binding !== undefined &&
+    (input.target.secretCrudWrite === undefined ||
+      claims.decision_binding.action !== SECRET_CRUD_EXECUTE_WRITE_ACTION ||
+      claims.decision_binding.request_id !== input.target.secretCrudWrite.request_id ||
+      claims.decision_binding.value_sha256 !== input.target.secretCrudWrite.value_sha256)
   ) {
     rejectedClaim = 'decision_binding';
   } else if (

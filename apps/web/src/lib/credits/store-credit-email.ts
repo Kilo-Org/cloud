@@ -19,6 +19,12 @@ import {
   KiloPassPaymentProvider,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
+import {
+  STORE_CREDIT_PACK_PRODUCTION_ENVIRONMENT,
+  storeCreditPackAuditMatchesSql,
+  storeCreditRefundCategoryPrefixSql,
+  storeCreditRefundReversalCategoryFromClawbackSql,
+} from './store-credit-contract';
 import { hasEffectiveStoreCreditRefundEventSql } from './store-refund';
 
 const EMAIL_TYPE = 'store_credit_web_tip';
@@ -85,7 +91,7 @@ function recipientEligibilitySql(refundPrefix: SQL) {
                   and(
                     eq(restoration.kilo_user_id, kilocode_users.id),
                     gt(restoration.amount_microdollars, 0),
-                    sql`${restoration.credit_category} = 'store-credit-refund-reversal:' || substr(${clawback.credit_category}, length('store-credit-refund:') + 1)`
+                    sql`${restoration.credit_category} = ${storeCreditRefundReversalCategoryFromClawbackSql(clawback.credit_category)}`
                   )
                 )
             )
@@ -96,7 +102,10 @@ function recipientEligibilitySql(refundPrefix: SQL) {
 }
 
 function eligiblePurchases(now: Date, condition: SQL) {
-  const refundPrefix = sql`'store-credit-refund:' || (${kilo_pass_audit_log.payload_json}->>'paymentProvider') || ':' || (${kilo_pass_audit_log.payload_json}->>'providerTransactionId')`;
+  const refundPrefix = storeCreditRefundCategoryPrefixSql(
+    sql`(${kilo_pass_audit_log.payload_json}->>'paymentProvider')`,
+    sql`(${kilo_pass_audit_log.payload_json}->>'providerTransactionId')`
+  );
 
   return db
     .select({
@@ -119,7 +128,10 @@ function eligiblePurchases(now: Date, condition: SQL) {
         condition,
         eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.StorePurchaseCompleted),
         eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
-        sql`${kilo_pass_audit_log.payload_json} @> '{"kind":"store_credit_pack","environment":"Production","firstCreditPackPurchase":true}'::jsonb`,
+        storeCreditPackAuditMatchesSql(kilo_pass_audit_log.payload_json, {
+          environment: STORE_CREDIT_PACK_PRODUCTION_ENVIRONMENT,
+          firstCreditPackPurchase: true,
+        }),
         eq(credit_transactions.is_free, false),
         gt(credit_transactions.amount_microdollars, 0),
         lte(credit_transactions.created_at, new Date(now.getTime() - DELAY_MS).toISOString()),
@@ -136,7 +148,10 @@ function eligiblePurchases(now: Date, condition: SQL) {
  */
 async function claimEligibleRecipient(candidate: { userId: string; payload: unknown }) {
   const purchase = purchaseSchema.parse(candidate.payload);
-  const refundPrefix = sql`'store-credit-refund:' || ${purchase.paymentProvider} || ':' || ${purchase.providerTransactionId}`;
+  const refundPrefix = storeCreditRefundCategoryPrefixSql(
+    purchase.paymentProvider,
+    purchase.providerTransactionId
+  );
   const eligible = and(
     recipientEligibilitySql(refundPrefix),
     sql`NOT (${hasEffectiveStoreCreditRefundEventSql({

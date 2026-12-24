@@ -1,5 +1,7 @@
 import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DbClientModule from '@kilocode/db/client';
+import { getWorkerDb } from '@kilocode/db/client';
 import {
   platform_integrations,
   platform_oauth_credentials,
@@ -7,12 +9,37 @@ import {
 } from '@kilocode/db/schema';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import { buildGitLabOAuthCredentialAad } from '@kilocode/worker-utils/gitlab-credential';
-import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
+import {
+  GitLabOAuthCredentialRefresher,
+  buildGitLabOAuthRefreshRowQuery,
+  buildLiveGitLabOAuthParentCondition,
+} from './gitlab-oauth-credential-refresher.js';
 import { fakeKmsBinding } from './kms-test-fixture';
 
 const { getWorkerDbMock } = vi.hoisted(() => ({ getWorkerDbMock: vi.fn() }));
 
-vi.mock('@kilocode/db/client', () => ({ getWorkerDb: getWorkerDbMock }));
+vi.mock('@kilocode/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClientModule>();
+  return {
+    ...actual,
+    getWorkerDb: (connectionString: string, options?: unknown) => {
+      if (connectionString === 'postgres://query-builder') {
+        return actual.getWorkerDb(connectionString);
+      }
+      return getWorkerDbMock(connectionString, options);
+    },
+  };
+});
+
+function chainableSelectMock(resolveLimit: () => Promise<unknown[]>) {
+  const query: Record<string, unknown> = {};
+  query.from = vi.fn(() => query);
+  query.innerJoin = vi.fn(() => query);
+  query.leftJoin = vi.fn(() => query);
+  query.where = vi.fn(() => query);
+  query.limit = vi.fn(resolveLimit);
+  return vi.fn(() => query);
+}
 
 function refreshInput() {
   return {
@@ -50,23 +77,71 @@ function refreshInput() {
 }
 
 function loadedRow(
-  input: ReturnType<typeof refreshInput>,
+  input: ReturnType<typeof refreshInput> | ReturnType<typeof orgRefreshInput>,
   overrides: {
     credential?: Partial<ReturnType<typeof refreshInput>['credential']>;
     metadata?: Record<string, unknown>;
+    suspendedAt?: string | null;
+    authInvalidAt?: string | null;
+    ownedByUserId?: string | null;
+    ownedByOrganizationId?: string | null;
+    organizationId?: string | null;
+    organizationDeletedAt?: string | null;
+    membershipId?: string | null;
+    userBlockedAt?: string | null;
+    userBlockedReason?: string | null;
   } = {}
 ) {
+  const isOrg = input.owner.type === 'org';
   return {
     credential: { ...input.credential, ...overrides.credential },
     integrationId: input.parent.integrationId,
     platform: 'gitlab',
     integrationType: 'oauth',
     integrationStatus: 'active',
-    ownedByUserId: 'user-1',
-    ownedByOrganizationId: null,
+    suspendedAt: overrides.suspendedAt ?? null,
+    authInvalidAt: overrides.authInvalidAt ?? null,
+    ownedByUserId:
+      overrides.ownedByUserId !== undefined
+        ? overrides.ownedByUserId
+        : isOrg
+          ? null
+          : input.owner.id,
+    ownedByOrganizationId:
+      overrides.ownedByOrganizationId !== undefined
+        ? overrides.ownedByOrganizationId
+        : isOrg
+          ? input.owner.id
+          : null,
+    organizationId:
+      overrides.organizationId !== undefined
+        ? overrides.organizationId
+        : isOrg
+          ? input.owner.id
+          : null,
+    organizationDeletedAt: overrides.organizationDeletedAt ?? null,
+    membershipId:
+      overrides.membershipId !== undefined ? overrides.membershipId : isOrg ? 'membership-1' : null,
+    userBlockedAt: overrides.userBlockedAt ?? null,
+    userBlockedReason: overrides.userBlockedReason ?? null,
     accountId: '123',
     accountLogin: 'octocat',
     metadata: { gitlab_instance_url: 'https://gitlab.example.com', ...overrides.metadata },
+  };
+}
+
+function orgRefreshInput() {
+  const base = refreshInput();
+  const orgId = '123e4567-e89b-12d3-a456-426614174022';
+  return {
+    ...base,
+    actor: { userId: 'user-1', orgId },
+    owner: { type: 'org' as const, id: orgId },
+    parent: {
+      ...base.parent,
+      ownedByUserId: null,
+      ownedByOrganizationId: orgId,
+    },
   };
 }
 
@@ -139,29 +214,21 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
         }),
       })),
     })),
-    select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        innerJoin: vi.fn(() => ({
-          where: vi.fn(() => ({
-            limit: vi.fn(async () => {
-              if (rows.length === 1) {
-                const only = rows[0];
-                return only === undefined ? [] : [only];
-              }
-              const row = rows[state.selectCount];
-              state.selectCount += 1;
-              return row === undefined ? [] : [row];
-            }),
-          })),
-        })),
-      })),
-    })),
+    select: chainableSelectMock(async () => {
+      if (rows.length === 1) {
+        const only = rows[0];
+        return only === undefined ? [] : [only];
+      }
+      const row = rows[state.selectCount];
+      state.selectCount += 1;
+      return row === undefined ? [] : [row];
+    }),
     update: vi.fn((table: unknown) => ({
       set: vi.fn((values: Record<string, unknown>) => ({
         where: vi.fn(() => {
           if (table === platform_integrations) {
             state.integrationUpdates.push(values);
-            return Promise.resolve();
+            return { returning: vi.fn(async () => [{ id: 'integration-1' }]) };
           }
           if (table === platform_oauth_credentials) {
             state.credentialUpdates.push(values);
@@ -236,8 +303,15 @@ describe('GitLabOAuthCredentialRefresher', () => {
       platform: 'gitlab',
       integrationType: 'oauth',
       integrationStatus: 'active',
+      suspendedAt: null,
+      authInvalidAt: null,
       ownedByUserId: 'user-1',
       ownedByOrganizationId: null,
+      organizationId: null,
+      organizationDeletedAt: null,
+      membershipId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
       accountId: '123',
       accountLogin: 'octocat',
       metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
@@ -245,13 +319,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const tx = {
       execute: vi.fn(),
       ...grantedLeaseStubs(),
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          innerJoin: vi.fn(() => ({
-            where: vi.fn(() => ({ limit: vi.fn().mockResolvedValue([loaded]) })),
-          })),
-        })),
-      })),
+      select: chainableSelectMock(async () => [loaded]),
     };
     getWorkerDbMock.mockReturnValue({
       transaction: (callback: (transaction: typeof tx) => unknown) => callback(tx),
@@ -276,8 +344,15 @@ describe('GitLabOAuthCredentialRefresher', () => {
       platform: 'gitlab',
       integrationType: 'oauth',
       integrationStatus: 'active',
+      suspendedAt: null,
+      authInvalidAt: null,
       ownedByUserId: 'user-1',
       ownedByOrganizationId: null,
+      organizationId: null,
+      organizationDeletedAt: null,
+      membershipId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
       accountId: '123',
       accountLogin: 'octocat',
       metadata: {
@@ -291,19 +366,13 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const tx = {
       execute: vi.fn(),
       ...grantedLeaseStubs(),
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          innerJoin: vi.fn(() => ({
-            where: vi.fn(() => ({ limit: vi.fn().mockResolvedValue([loaded]) })),
-          })),
-        })),
-      })),
+      select: chainableSelectMock(async () => [loaded]),
       update: vi.fn((table: unknown) => ({
         set: vi.fn((values: Record<string, unknown>) => ({
           where: vi.fn(() => {
             if (table === platform_integrations) {
               integrationUpdates.push(values);
-              return Promise.resolve();
+              return { returning: vi.fn().mockResolvedValue([{ id: input.parent.integrationId }]) };
             }
             if (table === platform_oauth_credentials) {
               credentialUpdates.push(values);
@@ -371,8 +440,15 @@ describe('GitLabOAuthCredentialRefresher', () => {
       platform: 'gitlab',
       integrationType: 'oauth',
       integrationStatus: 'active',
+      suspendedAt: null,
+      authInvalidAt: null,
       ownedByUserId: 'user-1',
       ownedByOrganizationId: null,
+      organizationId: null,
+      organizationDeletedAt: null,
+      membershipId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
       accountId: '123',
       accountLogin: 'octocat',
       metadata: {
@@ -384,17 +460,13 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const tx = {
       execute: vi.fn(),
       ...grantedLeaseStubs(),
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          innerJoin: vi.fn(() => ({
-            where: vi.fn(() => ({ limit: vi.fn().mockResolvedValue([loaded]) })),
-          })),
-        })),
-      })),
+      select: chainableSelectMock(async () => [loaded]),
       update: vi.fn((table: unknown) => ({
         set: vi.fn((values: Record<string, unknown>) => ({
           where: vi.fn(() => {
-            if (table === platform_integrations) return Promise.resolve();
+            if (table === platform_integrations) {
+              return { returning: vi.fn().mockResolvedValue([{ id: input.parent.integrationId }]) };
+            }
             if (table === platform_oauth_credentials) {
               credentialUpdates.push(values);
               return { returning: vi.fn().mockResolvedValue([{ id: input.credential.id }]) };
@@ -902,5 +974,226 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(kmsCallsAtExchange - callsBeforeRefresh).toBe(3);
     expect(kms.calls.length).toBe(kmsCallsAtExchange);
     expect(kmsCallsInTransaction).toBe(0);
+  });
+
+  it('enforces live organization, membership, and integration guards in load and commit SQL', () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const orgInput = orgRefreshInput();
+    const personalInput = refreshInput();
+
+    const orgLoadQuery = buildGitLabOAuthRefreshRowQuery(db, orgInput).toSQL();
+    expect(orgLoadQuery.sql).toContain('left join "organizations"');
+    expect(orgLoadQuery.sql).toContain('left join "organization_memberships"');
+    expect(orgLoadQuery.sql).toContain('inner join "kilocode_users"');
+    expect(orgLoadQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgLoadQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(orgLoadQuery.sql).toContain('"organizations"."id" is not null');
+    expect(orgLoadQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(orgLoadQuery.sql).toContain('"organization_memberships"."id" is not null');
+    expect(orgLoadQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(orgLoadQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(orgLoadQuery.params).toContain(orgInput.owner.id);
+    expect(orgLoadQuery.params).toContain(orgInput.actor.userId);
+
+    const orgCommitUpdate = db
+      .update(platform_oauth_credentials)
+      .set({ credential_version: 2 })
+      .where(buildLiveGitLabOAuthParentCondition(db, orgInput))
+      .toSQL();
+    expect(orgCommitUpdate.sql).toContain('exists (select');
+    expect(orgCommitUpdate.sql).toContain('inner join "kilocode_users"');
+    expect(orgCommitUpdate.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgCommitUpdate.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(orgCommitUpdate.sql).toContain('inner join "organizations"');
+    expect(orgCommitUpdate.sql).toContain('inner join "organization_memberships"');
+    expect(orgCommitUpdate.sql).toContain('"organizations"."deleted_at" is null');
+    expect(orgCommitUpdate.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(orgCommitUpdate.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(orgCommitUpdate.params).toContain(orgInput.owner.id);
+    expect(orgCommitUpdate.params).toContain(orgInput.actor.userId);
+
+    const personalLoadQuery = buildGitLabOAuthRefreshRowQuery(db, personalInput).toSQL();
+    expect(personalLoadQuery.sql).toContain(
+      '"platform_integrations"."owned_by_organization_id" is null'
+    );
+    expect(personalLoadQuery.sql).toContain('inner join "kilocode_users"');
+    expect(personalLoadQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(personalLoadQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(personalLoadQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(personalLoadQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(personalLoadQuery.sql).not.toContain('"organizations"."id" is not null');
+    expect(personalLoadQuery.sql).not.toContain('"organization_memberships"."id" is not null');
+
+    const personalCommitUpdate = db
+      .update(platform_oauth_credentials)
+      .set({ credential_version: 2 })
+      .where(buildLiveGitLabOAuthParentCondition(db, personalInput))
+      .toSQL();
+    expect(personalCommitUpdate.sql).toContain(
+      '"platform_integrations"."owned_by_organization_id" is null'
+    );
+    expect(personalCommitUpdate.sql).toContain('inner join "kilocode_users"');
+    expect(personalCommitUpdate.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(personalCommitUpdate.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(personalCommitUpdate.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(personalCommitUpdate.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(personalCommitUpdate.sql).not.toContain('"organizations"');
+    expect(personalCommitUpdate.sql).not.toContain('"organization_memberships"');
+  });
+
+  it('refreshes an organization credential when the organization, membership, and integration are live', async () => {
+    const input = orgRefreshInput();
+    const state = installDatabase([loadedRow(input)]);
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: vi.fn(async () => refreshedTokenResponse()) as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'available', token: 'new-access-token', credentialVersion: 2 });
+    expect(state.credentialUpdates).toHaveLength(1);
+    expect(state.integrationUpdates).toHaveLength(1);
+  });
+
+  it.each([
+    ['deleted organization', { organizationDeletedAt: '2026-07-13T11:00:00.000Z' }],
+    ['missing organization', { organizationId: null }],
+    ['removed member', { membershipId: null }],
+    ['suspended integration', { suspendedAt: '2026-07-13T11:00:00.000Z' }],
+    ['auth-invalid integration', { authInvalidAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_at)', { userBlockedAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_reason)', { userBlockedReason: 'abuse' }],
+  ])('rejects %s on load without claiming a lease or calling GitLab', async (_label, overrides) => {
+    const input = orgRefreshInput();
+    const state = installDatabase([loadedRow(input, overrides)]);
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    const fetchMock = vi.fn(async () => refreshedTokenResponse());
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: fetchMock as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.leaseClaims).toBe(0);
+    expect(state.credentialUpdates).toEqual([]);
+    expect(state.integrationUpdates).toEqual([]);
+  });
+
+  it.each([
+    ['deleted organization', { organizationDeletedAt: '2026-07-13T11:00:00.000Z' }],
+    ['removed member', { membershipId: null }],
+    ['suspended integration', { suspendedAt: '2026-07-13T11:00:00.000Z' }],
+    ['auth-invalid integration', { authInvalidAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_at)', { userBlockedAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_reason)', { userBlockedReason: 'abuse' }],
+  ])('rejects %s on commit without persisting refreshed tokens', async (_label, overrides) => {
+    const input = orgRefreshInput();
+    const live = loadedRow(input);
+    const revoked = loadedRow(input, overrides);
+    // Load 1 (before lease), load 2 (after lease), load 3 (inside commitRefresh).
+    const state = installDatabase([live, live, revoked]);
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    const fetchMock = vi.fn(async () => refreshedTokenResponse());
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: fetchMock as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(state.credentialUpdates).toEqual([]);
+    expect(state.integrationUpdates).toEqual([]);
+    expect(state.leases.size).toBe(0);
+  });
+
+  it('rolls back and returns reconnect_required when the guarded integration update matches 0 rows', async () => {
+    const input = orgRefreshInput();
+    const live = loadedRow(input);
+    let rolledBack = false;
+    const tx = {
+      execute: vi.fn(async () => undefined),
+      select: chainableSelectMock(async () => [live]),
+      ...grantedLeaseStubs(),
+      update: vi.fn((table: unknown) => ({
+        set: vi.fn(() => ({
+          where: vi.fn(() => {
+            if (table === platform_oauth_credentials) {
+              return { returning: vi.fn(async () => [{ id: input.credential.id }]) };
+            }
+            if (table === platform_integrations) {
+              return { returning: vi.fn(async () => []) };
+            }
+            throw new Error('Unexpected table');
+          }),
+        })),
+      })),
+    };
+    getWorkerDbMock.mockReturnValue({
+      transaction: vi.fn(async (callback: (dbTx: typeof tx) => Promise<unknown>) => {
+        try {
+          return await callback(tx);
+        } catch (error) {
+          rolledBack = true;
+          throw error;
+        }
+      }),
+    });
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: vi.fn(async () => refreshedTokenResponse()) as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(rolledBack).toBe(true);
   });
 });

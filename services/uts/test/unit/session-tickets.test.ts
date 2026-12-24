@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { issueWebSessionTicket } from '../../src/bff/session-tickets';
 import type { IssueTicketInput } from '../../src/bff/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
@@ -236,5 +236,65 @@ describe('issueWebSessionTicket personal authority-hold fence', () => {
     expect(fence?.params).toContain('7');
     expect(queries.some(isTicketInsert)).toBe(false);
     expect(queries.some(isAuditInsert)).toBe(false);
+  });
+
+  it('honors personal-domain SSO mode on personal web-session tickets (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainSso = {
+      kind: 'ok' as const,
+      appOrganizationId: ORG_ID,
+      orgName: 'Acme',
+      workosOrganizationId: 'org_workos_1',
+      workosConnectionIds: ['conn_workos_1'],
+      workosConnectionId: 'conn_workos_1',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'required' as const,
+    };
+    const makeDb = () =>
+      fakeDatabase(query => {
+        if (isSnapshot(query)) return [snapshot()];
+        if (isAdvisoryLock(query)) return [{ locked: true }];
+        if (isFenceProbe(query)) return [{ fenced: false }];
+        if (isTicketInsert(query)) return [{ expires_at: TICKET_EXPIRY }];
+        if (isAuditInsert(query)) return [];
+        return undefined;
+      });
+    try {
+      const observed = await issueWebSessionTicket(makeDb().db, personalInput, null, null, {
+        mode: 'observe',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(observed).toEqual({ outcome: 'issued', expiresAt: new Date(TICKET_EXPIRY) });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'web_session_ticket',
+        mode: 'observe',
+        hasProof: false,
+        orgId: ORG_ID,
+      });
+
+      warn.mockClear();
+      const enforcedDb = makeDb();
+      const enforced = await issueWebSessionTicket(enforcedDb.db, personalInput, null, null, {
+        mode: 'enforce',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(enforced).toEqual({ outcome: 'invalid_session' });
+      expect(enforcedDb.queries.some(isTicketInsert)).toBe(false);
+      expect(enforcedDb.queries.some(isAuditInsert)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'web_session_ticket',
+        mode: 'enforce',
+        hasProof: false,
+        orgId: ORG_ID,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

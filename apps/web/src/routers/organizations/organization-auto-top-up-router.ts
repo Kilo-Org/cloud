@@ -7,11 +7,12 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { auto_top_up_configs, organizations } from '@kilocode/db/schema';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
+  AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
   OrgAutoTopUpAmountCentsSchema,
   OrgAutoTopUpThresholdCentsSchema,
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
@@ -132,34 +133,54 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           .where(eq(organizations.id, organizationId));
         return { enabled: false } as const;
       } else {
-        // Enabling auto-top-up
-        const config = await db.query.auto_top_up_configs.findFirst({
-          where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
-        });
+        // Enabling auto-top-up: lock the config row so re-enabling cannot clear
+        // an active in-flight attempt lock and permit duplicate charges.
+        const enableState = await db.transaction(async tx => {
+          const [config] = await tx
+            .select()
+            .from(auto_top_up_configs)
+            .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId))
+            .for('update')
+            .limit(1);
 
-        const selectedAmount =
-          amountCents ?? config?.amount_cents ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
-        const selectedThreshold =
-          thresholdCents ?? parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
-        assertValidSettings(selectedAmount, selectedThreshold);
+          const selectedAmount =
+            amountCents ?? config?.amount_cents ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
+          const selectedThreshold =
+            thresholdCents ?? parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
+          assertValidSettings(selectedAmount, selectedThreshold);
 
-        if (config?.stripe_payment_method_id) {
-          // Has existing payment method - enable directly
-          await db
+          if (!config?.stripe_payment_method_id) {
+            return { hasPaymentMethod: false as const, selectedAmount, selectedThreshold };
+          }
+
+          await tx
             .update(organizations)
             .set({ auto_top_up_enabled: true })
             .where(eq(organizations.id, organizationId));
-          await db
+          await tx
             .update(auto_top_up_configs)
             .set({
               disabled_reason: null,
-              attempt_started_at: null,
+              // Never clear an unexpired in-flight lock; only clear a stale lock
+              // past AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS.
+              attempt_started_at: sql`CASE
+                WHEN ${auto_top_up_configs.attempt_started_at} IS NOT NULL
+                  AND ${auto_top_up_configs.attempt_started_at} < NOW() - INTERVAL '${sql.raw(String(AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS))} second'
+                THEN NULL
+                ELSE ${auto_top_up_configs.attempt_started_at}
+              END`,
               ...(amountCents != null ? { amount_cents: amountCents } : {}),
               ...(thresholdCents != null ? { threshold_cents: thresholdCents } : {}),
             })
-            .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId));
+            .where(eq(auto_top_up_configs.id, config.id));
+
+          return { hasPaymentMethod: true as const, selectedAmount, selectedThreshold };
+        });
+
+        if (enableState.hasPaymentMethod) {
           return { enabled: true } as const;
         } else {
+          const { selectedAmount, selectedThreshold } = enableState;
           // No payment method - redirect to Stripe checkout
           const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
 

@@ -1,24 +1,84 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { authorizationCodeOf } from './remote-mcp-oauth';
+import { authorizationCodeOf, signInRemoteMcpServer } from './remote-mcp-oauth';
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
+import { type StoredRemoteMcpServer } from './remote-mcp-store';
 
-const { openRemoteMcpAuthorization, readRemoteMcpOAuth, writeRemoteMcpOAuth } = vi.hoisted(() => ({
+const {
+  expoFetchMock,
+  globalFetchMock,
+  openRemoteMcpAuthorization,
+  readRemoteMcpOAuth,
+  writeRemoteMcpOAuth,
+} = vi.hoisted(() => ({
+  expoFetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+  globalFetchMock: vi.fn(),
   openRemoteMcpAuthorization: vi.fn<(url: string) => Promise<string | null>>(),
   readRemoteMcpOAuth: vi.fn<(id: string, url: string) => Promise<object | undefined>>(),
   writeRemoteMcpOAuth: vi.fn<(owner: object, patch: object) => Promise<void>>(),
 }));
 
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'state-1' }));
+vi.mock('expo/fetch', () => ({ fetch: expoFetchMock }));
 vi.mock('./remote-mcp-oauth-browser', () => ({ openRemoteMcpAuthorization }));
 vi.mock('./remote-mcp-oauth-store', () => ({ readRemoteMcpOAuth, writeRemoteMcpOAuth }));
 
 const SERVER = { id: 'remote', url: 'https://remote.example/mcp' };
+const SIGN_IN_SERVER: StoredRemoteMcpServer = {
+  id: SERVER.id,
+  name: 'Remote',
+  url: SERVER.url,
+  auth: { type: 'oauth' },
+  enabled: true,
+};
+
+const json = (body: unknown, status = 200): Response =>
+  Response.json(body, { status, headers: { 'content-type': 'application/json' } });
+
+function oauthEndpointResponse(pathname: string): Response {
+  if (pathname.includes('oauth-protected-resource')) {
+    return json({ resource: SERVER.url, authorization_servers: ['https://auth.example'] });
+  }
+  if (
+    pathname.includes('oauth-authorization-server') ||
+    pathname.includes('openid-configuration')
+  ) {
+    return json({
+      issuer: 'https://auth.example',
+      authorization_endpoint: 'https://auth.example/authorize',
+      token_endpoint: 'https://auth.example/token',
+      registration_endpoint: 'https://auth.example/register',
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['none'],
+    });
+  }
+  if (pathname === '/register') {
+    return json({ client_id: 'fresh', redirect_uris: ['kiloapp:///remote-mcp'] }, 201);
+  }
+  if (pathname === '/token') {
+    return json({
+      access_token: 'access',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      refresh_token: 'refresh',
+    });
+  }
+  return json({ error: 'not_found' }, 404);
+}
 
 beforeEach(() => {
+  expoFetchMock.mockReset();
+  globalFetchMock.mockReset();
+  vi.stubGlobal('fetch', globalFetchMock);
   openRemoteMcpAuthorization.mockReset();
   readRemoteMcpOAuth.mockReset().mockResolvedValue(undefined);
   writeRemoteMcpOAuth.mockReset().mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('the authorization redirect', () => {
@@ -54,6 +114,51 @@ describe('the provider discovery runs with', () => {
     expect(openRemoteMcpAuthorization).not.toHaveBeenCalled();
     expect(writeRemoteMcpOAuth).not.toHaveBeenCalled();
     expect(provider.takeAuthorizationCode()).toBeUndefined();
+  });
+});
+
+describe('signing in to a remote server', () => {
+  it('routes OAuth requests through expo/fetch with manual redirects and no cookies', async () => {
+    expoFetchMock.mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://elsewhere.example/token' },
+      })
+    );
+
+    expect(await signInRemoteMcpServer(SIGN_IN_SERVER)).toBe('failed');
+
+    expect(expoFetchMock).toHaveBeenCalled();
+    for (const [url, init] of expoFetchMock.mock.calls) {
+      expect(typeof url).toBe('string');
+      expect(init).toMatchObject({ redirect: 'manual', credentials: 'omit' });
+    }
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(openRemoteMcpAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('completes sign-in through a server that answers without redirecting', async () => {
+    const stored: Record<string, unknown> = {};
+    readRemoteMcpOAuth.mockImplementation(() => Promise.resolve(stored));
+    writeRemoteMcpOAuth.mockImplementation((_owner, patch) => {
+      Object.assign(stored, patch);
+      return Promise.resolve();
+    });
+    expoFetchMock.mockImplementation(url =>
+      Promise.resolve(oauthEndpointResponse(new URL(url).pathname))
+    );
+    openRemoteMcpAuthorization.mockResolvedValue('kiloapp:///remote-mcp?code=abc&state=state-1');
+
+    expect(await signInRemoteMcpServer(SIGN_IN_SERVER)).toBe('signed-in');
+
+    expect(openRemoteMcpAuthorization).toHaveBeenCalledWith(
+      expect.stringContaining('https://auth.example/authorize')
+    );
+    for (const [, init] of expoFetchMock.mock.calls) {
+      expect(init).toMatchObject({ redirect: 'manual', credentials: 'omit' });
+    }
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(writeRemoteMcpOAuth).toHaveBeenCalled();
   });
 });
 

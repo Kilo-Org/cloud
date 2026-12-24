@@ -44,6 +44,10 @@ import {
 } from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
+import {
+  requireGitLabRepositorySelection,
+  requireStoredGitLabReviewConfigScope,
+} from '@/lib/code-reviews/gitlab-repository-scope';
 import { isCouncilEntitledForOrganization } from '@/lib/code-reviews/core/council-entitlement';
 import {
   CodeReviewCouncilConfigSchema,
@@ -791,6 +795,16 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryIds
         );
 
+        if (platform === PLATFORM.GITLAB) {
+          await requireGitLabRepositorySelection(
+            { type: 'org', id: input.organizationId },
+            {
+              selectedRepositoryIds,
+              manuallyAddedRepositories: input.manuallyAddedRepositories ?? [],
+            }
+          );
+        }
+
         if (isBitbucket) {
           const readiness = await getBitbucketCodeReviewerReadiness(input.organizationId);
           const workspace = requireBitbucketWorkspace(readiness);
@@ -1287,6 +1301,16 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // delta (or full-array) input that would leave an invalid selection —
         // unknown UUIDs, an empty result after removal, duplicates, or an
         // unavailable cache — is rejected here rather than persisted.
+        if (isGitLab && (patchesSelection || input.manuallyAddedRepositories !== undefined)) {
+          await requireGitLabRepositorySelection(
+            { type: 'org', id: input.organizationId },
+            {
+              selectedRepositoryIds: effectiveSelectedRepositoryIds,
+              manuallyAddedRepositories,
+            }
+          );
+        }
+
         if (isBitbucket && patchesSelection) {
           const readiness = await getBitbucketCodeReviewerReadiness(input.organizationId);
           requireBitbucketRepositorySelection(
@@ -1579,6 +1603,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         return { success: true, webhookSync: null };
       }
 
+      await requireStoredGitLabReviewConfigScope(
+        { type: 'org', id: input.organizationId },
+        config.config
+      );
+
       const webhookSync = await reconcileStoredGitLabWebhooks({
         integration,
         userId: ctx.user.id,
@@ -1618,6 +1647,13 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         const existingConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         let didChange = false;
         let skippedRepositories: SkippedGitLabRepository[] = [];
+
+        if (platform === PLATFORM.GITLAB && input.isEnabled && existingConfig) {
+          await requireStoredGitLabReviewConfigScope(
+            { type: 'org', id: input.organizationId },
+            existingConfig.config
+          );
+        }
 
         if (platform === PLATFORM.BITBUCKET && input.isEnabled) {
           const config = existingConfig;

@@ -1,13 +1,8 @@
 import { z } from 'zod';
-import { NETWORK_SECRET_LIMITS } from './network-secrets';
+import { NETWORK_SECRET_LIMITS, networkSecretKeyNameSchema } from './network-secrets';
 
 const credentialAuditSchema = z.object({
-  credentialKey: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-    .optional(),
+  credentialKey: networkSecretKeyNameSchema.optional(),
   credentialDecision: z.enum([
     'substituted',
     'denied_host_mismatch',

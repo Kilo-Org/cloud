@@ -19,6 +19,8 @@ export const KEYS_FETCH_TIMEOUT_MS = 5_000;
 const MAX_KEYS_BYTES = 64 * 1024;
 /** A fetched key set serves this long before the next alert refreshes it. */
 export const KEYS_TTL_MS = 60 * 60 * 1000;
+/** Hard upper bound on serving stale cached keys when GitHub key refreshes keep failing. */
+export const KEYS_MAX_STALE_MS = 24 * 60 * 60 * 1000;
 /**
  * An unknown identifier refreshes a fresh set at most this often: a forged identifier never drives
  * more than one GitHub fetch per 10 minutes per isolate, and the unauthenticated rate limit holds.
@@ -154,8 +156,10 @@ export async function githubPublicKey(
   const cached = cache.keys?.get(identifier);
   const fresh = cache.keys !== null && now - cache.fetchedAt < KEYS_TTL_MS;
   if (cached !== undefined && fresh) return { status: 'key', key: cached };
-  const withoutGithub: KeyLookup =
-    cached === undefined ? { status: 'unavailable' } : { status: 'key', key: cached };
+  const usableStale = cached !== undefined && now - cache.fetchedAt < KEYS_MAX_STALE_MS;
+  const withoutGithub: KeyLookup = usableStale
+    ? { status: 'key', key: cached }
+    : { status: 'unavailable' };
   if (now - cache.failedAt < FAILURE_BACKOFF_MS) return withoutGithub;
   if (fresh && now - cache.unknownRefreshedAt < UNKNOWN_REFRESH_INTERVAL_MS) {
     return { status: 'unknown' };

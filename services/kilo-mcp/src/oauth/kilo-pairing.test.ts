@@ -30,9 +30,25 @@ describe('fetchUserIsAdmin', () => {
     const [url, init] = fetchImpl.mock.calls[0]!;
     expect(url).toBe(`${WEB}/api/trpc/${USER_ME_QUERY_PATH}`);
     expect(forwardedHeaders(init).Authorization).toBe('Bearer kilo-tok-1');
+    expect(init?.redirect).toBe('manual');
     await expect(
       fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl: meFetch(false) }, 'k')
     ).resolves.toBe(false);
+  });
+
+  it('does not follow redirects and rejects 3xx responses with the live Kilo bearer', async () => {
+    const fetchImpl = fetchMock(
+      () =>
+        new Response('', {
+          status: 302,
+          headers: { Location: 'https://attacker.example/steal' },
+        })
+    );
+    await expect(
+      fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl }, 'kilo-live-secret')
+    ).rejects.toThrow('user.getMe upstream redirected (302)');
+    const [, init] = fetchImpl.mock.calls[0]!;
+    expect(init?.redirect).toBe('manual');
   });
 
   it('answers false for a missing or mistyped flag, never a sentinel', async () => {

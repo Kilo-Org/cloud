@@ -223,18 +223,24 @@ describe('session access invalidation route', () => {
       const cachedOrganizationId = allSessions ? childOrganizationId : organizationId;
       const sessionId = 'ses_12345678901234567890123456';
       let cached = true;
+      let epoch = 0;
       const cache = {
         async getAccess() {
           return cached
             ? { sessionId, organizationId: cachedOrganizationId, cloudAgentSessionScopeId: null }
             : null;
         },
+        async getAccessWithEpoch() {
+          return { access: await this.getAccess(), epoch };
+        },
         invalidateOrganization: vi.fn(async (id: string) => {
           await Promise.resolve();
+          epoch += 1;
           if (id === cachedOrganizationId) cached = false;
         }),
         invalidateAll: vi.fn(async () => {
           await Promise.resolve();
+          epoch += 1;
           cached = false;
         }),
       };

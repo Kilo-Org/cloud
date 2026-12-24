@@ -1,5 +1,6 @@
 'use client';
 
+import { useMemo } from 'react';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -86,14 +87,23 @@ export function UserFilter({
   onChange: (userId: string | null) => void;
 }) {
   const membersQuery = useOrganizationWithMembers(organizationId);
-  const users = (membersQuery.data?.members ?? [])
-    .flatMap(member =>
-      member.status === 'active' ? [{ id: member.id, label: member.name || member.email }] : []
-    )
-    .sort((a, b) => a.label.localeCompare(b.label));
-  if (userId && !users.some(user => user.id === userId)) {
-    users.push({ id: userId, label: userId });
-  }
+  const members = membersQuery.data?.members;
+  const activeUsers = useMemo(
+    () =>
+      (members ?? [])
+        .flatMap(member =>
+          member.status === 'active' ? [{ id: member.id, label: member.name || member.email }] : []
+        )
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    [members]
+  );
+  const options = useMemo(() => {
+    const userOptions = activeUsers.map(user => ({ value: user.id, label: user.label }));
+    if (userId && !userOptions.some(user => user.value === userId)) {
+      userOptions.push({ value: userId, label: userId });
+    }
+    return userOptions;
+  }, [activeUsers, userId]);
 
   return (
     <OptionFilter
@@ -101,7 +111,7 @@ export function UserFilter({
       label="User"
       allLabel="All users"
       value={userId}
-      options={users.map(user => ({ value: user.id, label: user.label }))}
+      options={options}
       onChange={onChange}
     />
   );

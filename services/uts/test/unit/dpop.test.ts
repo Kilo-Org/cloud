@@ -3,6 +3,7 @@ import { type JWK, SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair }
 import { describe, expect, it, vi } from 'vitest';
 import { jktOfParameter, verifyDpopProof } from '../../src/oauth/dpop';
 import { firstPartyProof } from '../../src/oauth/proof';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 import { computeDpopAth } from '@kilocode/verify';
 import { checkAccountBearer } from '../../src/account/bearer';
@@ -129,6 +130,31 @@ describe('DPoP proof verification', () => {
       status: 'invalid',
       reason,
     });
+  });
+
+  it('follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts for the iat window', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_CLOCK_SKEW_SECONDS: 42 };
+    });
+    try {
+      const { verifyDpopProof: verifyWithContracts } = await import('../../src/oauth/dpop');
+      const atEdge = await proof({ iat: NOW + 42 });
+      expect(
+        (await verifyWithContracts(request(atEdge.token), 'POST', TOKEN_URL, NOW)).status
+      ).toBe('valid');
+      for (const iat of [NOW - 43, NOW + 43]) {
+        const { token } = await proof({ iat });
+        expect(await verifyWithContracts(request(token), 'POST', TOKEN_URL, NOW)).toEqual({
+          status: 'invalid',
+          reason: 'iat',
+        });
+      }
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('refuses two headers, a tampered signature and a symmetric algorithm', async () => {

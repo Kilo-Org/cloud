@@ -192,25 +192,40 @@ export function Sheet({
   const dormantRef = useRef(false);
   // A lock dismissal the app settles by timeout keeps its host and content for
   // the unlock presentation, so the same native instance can still report that
-  // settled dismissal while dormant. While locked, such a report belongs to a
-  // presentation the app has already ended and is ignored. Once unlock
-  // re-presents the sheet, clear the guard so a genuine native dismissal of the
-  // re-presented sheet is not mistaken for the settled one.
+  // settled dismissal later. That report belongs to a presentation the app has
+  // already ended: while the fence is armed, one late close/dismiss pair is
+  // ignored and consumed instead of ending the dormant host or the sheet
+  // re-presented for unlock. Android's asynchronous hide can resolve after the
+  // timeout, so its fence stays armed across unlock until the late report
+  // consumes it; a genuine Android dismissal clears it through the
+  // request-dismiss path first. On iOS a native swipe reports directly, so
+  // unlock clears the fence before the user can dismiss the re-presented sheet.
   const dormantReportGuardRef = useRef(false);
+  // The close and dismiss edges the settled dismissal still owes; consuming both
+  // disarms the fence so the next report belongs to a live dismissal.
+  const dormantReportEdgesRef = useRef({ close: false, dismiss: false });
   const nativeSheetRef = useRef<BottomSheetMethods>(null);
   const [recoveringPresentation, setRecoveringPresentation] = useState(false);
   const previousEffectiveVisibleRef = useRef(effectiveVisible);
-  // A new dismissal occurrence, a caller close, or re-presenting for unlock
-  // supersedes the settled lock dismissal. Clear the guard synchronously during
-  // render so a report fired from the native host's own effect cannot be
-  // mistaken for the stale one.
-  if (!visible) {
+
+  const clearDormantReportGuard = useCallback(() => {
     dormantReportGuardRef.current = false;
+    dormantReportEdgesRef.current = { close: false, dismiss: false };
+  }, []);
+
+  // A new dismissal occurrence or a caller close supersedes the settled lock
+  // dismissal. Clear the fence synchronously during render so a report fired
+  // from the native host's own effect cannot be mistaken for the stale one.
+  if (!visible) {
+    clearDormantReportGuard();
   }
   const wasEffectiveVisible = previousEffectiveVisibleRef.current;
   previousEffectiveVisibleRef.current = effectiveVisible;
-  if (wasEffectiveVisible !== effectiveVisible) {
-    dormantReportGuardRef.current = false;
+  if (wasEffectiveVisible && !effectiveVisible) {
+    clearDormantReportGuard();
+  }
+  if (!wasEffectiveVisible && effectiveVisible && Platform.OS !== 'android') {
+    clearDormantReportGuard();
   }
 
   useEffect(() => {
@@ -237,7 +252,7 @@ export function Sheet({
     // that engages while the sheet is open has the same in-flight dismissal,
     // without telling the caller its sheet was closed.
     if (mountedRef.current) {
-      dormantReportGuardRef.current = false;
+      clearDormantReportGuard();
       lockDismissalRef.current = stateRef.current.visible && !stateRef.current.unlocked;
       owedReportsRef.current = {
         close: true,
@@ -246,7 +261,7 @@ export function Sheet({
       };
       setDismissalPending(true);
     }
-  }, [effectiveVisible]);
+  }, [clearDormantReportGuard, effectiveVisible]);
 
   // A dismissal the sheet starts itself — a downward drag, the backdrop or
   // Android Back — is granted here and reported later, so the settle window is
@@ -262,7 +277,7 @@ export function Sheet({
     if (onRequestDismiss?.() === false) {
       return false;
     }
-    dormantReportGuardRef.current = false;
+    clearDormantReportGuard();
     owedReportsRef.current = {
       close: true,
       dismiss: true,
@@ -302,7 +317,7 @@ export function Sheet({
     if (onRequestDismiss?.() === false) {
       return;
     }
-    dormantReportGuardRef.current = false;
+    clearDormantReportGuard();
     forwardedSelfDismissRef.current = true;
     onClose();
   };
@@ -361,6 +376,11 @@ export function Sheet({
         return;
       }
       if (dormantReportGuardRef.current) {
+        const edges = dormantReportEdgesRef.current;
+        edges.close = false;
+        if (!edges.dismiss) {
+          dormantReportGuardRef.current = false;
+        }
         recoverPresentation();
         return;
       }
@@ -409,6 +429,11 @@ export function Sheet({
         return;
       }
       if (dormantReportGuardRef.current) {
+        const edges = dormantReportEdgesRef.current;
+        edges.dismiss = false;
+        if (!edges.close) {
+          dormantReportGuardRef.current = false;
+        }
         recoverPresentation();
         return;
       }
@@ -508,14 +533,15 @@ export function Sheet({
       settleClose(presentationRef.current);
       settleDismiss(presentationRef.current);
       // A dormant lock dismissal keeps its host and content for the unlock
-      // presentation; replacing the instance would remount the draft. Guard the
-      // settled dismissal so a late native report while still locked is ignored
-      // instead of ending the dormant host.
+      // presentation; replacing the instance would remount the draft. Fence the
+      // settled dismissal so its late close/dismiss pair is ignored and consumed
+      // instead of ending the dormant host or the sheet re-presented for unlock.
       if (dormantRef.current && stateRef.current.visible) {
         dormantReportGuardRef.current = true;
+        dormantReportEdgesRef.current = { close: true, dismiss: true };
         return;
       }
-      dormantReportGuardRef.current = false;
+      clearDormantReportGuard();
       // The instance that still holds this dismissal is replaced: its own teardown
       // state would refuse to present from an unchanged index, and its late report
       // belongs to a presentation that is over. The fresh instance presents from
@@ -528,7 +554,7 @@ export function Sheet({
     return () => {
       clearTimeout(timeout);
     };
-  }, [dismissalPending, selfDismissalStarted, settleDismiss, settleClose]);
+  }, [clearDormantReportGuard, dismissalPending, selfDismissalStarted, settleDismiss, settleClose]);
 
   if (!mounted) {
     return null;

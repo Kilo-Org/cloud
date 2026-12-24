@@ -12,8 +12,8 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
-import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
+import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**

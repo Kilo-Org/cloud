@@ -388,6 +388,75 @@ describe('Sheet under Biometric App Lock', () => {
     expect(sheet(renderer)).toBeUndefined();
   });
 
+  it('ignores a late settled lock dismissal report after unlock and still closes a genuine dismissal', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn<() => void>();
+    const onDismiss = vi.fn<() => void>();
+    const { renderer } = await mount({ visible: true, onClose, onDismiss });
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'locked');
+    expect(sheet(renderer)?.props.index).toBe(-1);
+
+    // The deadline settles the lock dismissal without a native report.
+    await act(async () => {
+      vi.advanceTimersByTime(DISMISS_REPORT_TIMEOUT_MS);
+      await Promise.resolve();
+    });
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'unlocked');
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(sheet(renderer)?.props.presented).toBe(true);
+
+    // The settled dismissal reports late through the retained native instance
+    // after unlock re-presented it; it must not end the live sheet.
+    await reportDismiss();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(sheet(renderer)?.props.presented).toBe(true);
+    expect(contentCount(renderer)).toBe(1);
+
+    // Consuming that late report disarms the fence, so a genuine dismissal on
+    // the re-presented sheet reports once.
+    await reportDismiss();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(sheet(renderer)).toBeUndefined();
+  });
+
+  it('closes on a requested dismissal after unlock while the Android fence is armed', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn<() => void>();
+    const onDismiss = vi.fn<() => void>();
+    const { renderer } = await mount({ visible: true, onClose, onDismiss });
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'locked');
+    await act(async () => {
+      vi.advanceTimersByTime(DISMISS_REPORT_TIMEOUT_MS);
+      await Promise.resolve();
+    });
+    expect(sheet(renderer)?.props.index).toBe(-1);
+
+    await updateSheet(renderer, { visible: true, onClose, onDismiss }, 'unlocked');
+    expect(sheet(renderer)?.props.index).toBe(0);
+    expect(sheet(renderer)?.props.presented).toBe(true);
+
+    // The timed-out dismissal never reported; the user's Android dismissal
+    // asks first and clears the fence before its native report arrives.
+    const node = sheet(renderer);
+    if (!node) {
+      throw new Error('sheet not rendered');
+    }
+    await act(async () => {
+      expect((node.props.onRequestDismiss as () => boolean)()).toBe(true);
+      await Promise.resolve();
+    });
+    await reportDismiss();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(sheet(renderer)).toBeUndefined();
+  });
+
   it('closes on a genuine native dismissal after a dormant lock timeout without a request', async () => {
     vi.useFakeTimers();
     // On iOS a native swipe reports straight through close/dismiss, without

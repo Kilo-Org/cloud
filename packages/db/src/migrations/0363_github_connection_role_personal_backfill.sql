@@ -117,7 +117,7 @@ WITH candidate AS (
       -- The linked canonical installation, when there is one, must be the
       -- active exclusive record for this exact installation identity: the
       -- runtime authorization joins the canonical row through github_installation_id
-      -- and requires it to be live and exclusive.
+      -- and requires it to be live; the connect path also requires it to be exclusive.
       EXISTS (
         SELECT 1
         FROM github_app_installations installation

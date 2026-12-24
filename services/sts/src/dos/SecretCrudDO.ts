@@ -28,6 +28,7 @@ import {
 } from '../secret-crud/gates';
 import { doCapabilityRefused } from './capability-auth';
 import { AlarmRuns, errorName } from './common';
+import { secretCrudObjectName } from './stubs';
 import {
   applyApproval,
   applyClaimDelete,
@@ -299,7 +300,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       this.env,
       'SecretCrudDO',
       method,
-      `secret-crud:${this.#config.environment}`,
+      secretCrudObjectName(this.#config),
       capability
     );
   }

@@ -21,6 +21,7 @@ import {
   secretCrudObjectName,
   tokenSignerObjectName,
 } from '../../src/dos/stubs';
+import { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { policyIndex } from '../../src/policy';
 import type { PolicyIndex } from '../../src/policy/load';
@@ -608,6 +609,12 @@ describe('secret-crud capability gate', () => {
     vi.restoreAllMocks();
   });
 
+  it('derives the capability object name from the shared secretCrudObjectName helper', () => {
+    const source = SecretCrudDO.toString();
+    expect(source).toMatch(/secretCrudObjectName\)?\(this\.#config\)/);
+    expect(source).not.toMatch(/secret-crud:\$\{/);
+  });
+
   it('refuses a forged submit with zero ledger rows and accepts a valid one', async () => {
     const params = {
       id: crypto.randomUUID(),
@@ -630,6 +637,25 @@ describe('secret-crud capability gate', () => {
           .one().count
     );
     expect(rows).toBe(0);
+
+    const wrongObjectName = await mintDoCapability(
+      configured,
+      'SecretCrudDO',
+      'submit',
+      config.environment
+    );
+    await expect(stub().submit(params, wrongObjectName)).resolves.toEqual({
+      ok: false,
+      reason: 'not_configured',
+    });
+    const rowsAfterWrongObjectName = await runInDurableObject(
+      stub(),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ count: number }>('SELECT count(*) AS count FROM secret_change_requests')
+          .one().count
+    );
+    expect(rowsAfterWrongObjectName).toBe(0);
 
     const valid = await mintDoCapability(configured, 'SecretCrudDO', 'submit', objectName);
     await expect(stub().submit(params, valid)).resolves.toMatchObject({ ok: true });

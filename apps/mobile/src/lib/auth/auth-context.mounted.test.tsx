@@ -16,10 +16,11 @@ import { chainSave } from '@/lib/hooks/save-chain';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
 import { discardPostHog } from '@/lib/analytics/posthog';
 import { clearPendingConsentOutcome } from '@/lib/consent';
-import { resetAppsFlyerState, trackEvent } from '@/lib/appsflyer';
+import { resetAppsFlyerState } from '@/lib/appsflyer';
 import { clearCacheScopeForSignOut } from '@/lib/persist/read-cache';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
@@ -106,7 +107,6 @@ vi.mock('@/lib/chat/remote-mcp-store', () => ({ clearRemoteMcpServers: vi.fn() }
 vi.mock('@/lib/consent', () => ({ clearPendingConsentOutcome: vi.fn() }));
 vi.mock('@/lib/appsflyer', () => ({
   resetAppsFlyerState: vi.fn(),
-  trackEvent: vi.fn(),
 }));
 vi.mock('@/lib/deep-link-launch', () => ({
   clearAccountBoundPendingDeepLink: vi.fn(),
@@ -205,6 +205,11 @@ vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
+vi.mock('@/lib/telemetry/deferred-event', () => ({
+  deferEventUntilConsentDecision: vi.fn(),
+  flushDeferredEvent: vi.fn(),
+  discardDeferredEvent: vi.fn(),
+}));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
 vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
@@ -608,7 +613,7 @@ describe('AuthProvider account boundary', () => {
         push('ssh-owner-clear');
       })
       .mockImplementationOnce(() => undefined);
-    vi.mocked(trackEvent).mockImplementationOnce(() => {
+    vi.mocked(deferEventUntilConsentDecision).mockImplementationOnce(() => {
       push('login-event');
     });
     hoisted.persistMobileGrant.mockImplementationOnce(

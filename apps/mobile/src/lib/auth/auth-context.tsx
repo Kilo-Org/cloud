@@ -21,7 +21,7 @@ import { clearChatsForSignOut, releaseChatsForAccountSwitch } from '@/lib/chat/s
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
 import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
 import { clearPendingConsentOutcome } from '@/lib/consent';
-import { resetAppsFlyerState, trackEvent } from '@/lib/appsflyer';
+import { resetAppsFlyerState } from '@/lib/appsflyer';
 import {
   clearAccountBoundPendingDeepLink,
   getPendingDeepLinkSnapshot,
@@ -88,6 +88,7 @@ import {
   SESSION_FILTERS_KEY,
 } from '@/lib/storage-keys';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { Platform } from 'react-native';
@@ -418,7 +419,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         isSignedOutReference.current = false;
         setSessionEnded(false);
-        trackEvent('login');
+        // The incoming account's consent decision has not loaded yet; the
+        // consent gate emits this once that decision allows optional analytics.
+        deferEventUntilConsentDecision('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
         utsStore.publishMobileGrant(session, epoch);

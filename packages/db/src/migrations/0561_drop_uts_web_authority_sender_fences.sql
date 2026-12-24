@@ -1,0 +1,1 @@
+DROP TABLE "web_uts_authority"."uts_web_authority_sender_fences" CASCADE;

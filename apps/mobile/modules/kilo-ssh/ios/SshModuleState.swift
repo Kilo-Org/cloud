@@ -32,13 +32,50 @@ struct ReleasedSession: @unchecked Sendable {
   let sftps: [SftpClient]
   let forwards: [ForwardEntry]
 
-  func shutDown() async {
-    for client in sftps {
-      try? await client.shutdown()
+  func shutDown(timeoutNanoseconds: UInt64 = SshTeardown.timeoutNanoseconds) async {
+    let sftpShutdowns = sftps.map { client in
+      AsyncOperation<Void> {
+        _ = try? await client.shutdown()
+      }
+    }
+    let forwardStops = forwards.map { entry in
+      AsyncOperation<Void> {
+        _ = try? await entry.handle.stop()
+      }
+    }
+    let operations = sftpShutdowns + forwardStops
+    guard !operations.isEmpty else {
+      return
     }
 
-    for entry in forwards {
-      try? await entry.handle.stop()
+    let finished = OnceGate<Void>()
+    let remaining = OnceCounter(count: operations.count) {
+      finished.resolve(())
+    }
+    let timer = Task.detached {
+      try? await Task<Never, Never>.sleep(nanoseconds: timeoutNanoseconds)
+      finished.resolve(())
+    }
+    for operation in operations {
+      Task.detached {
+        _ = try? await operation.run()
+        remaining.decrement()
+      }
+    }
+
+    await finished.wait()
+    timer.cancel()
+  }
+
+  /// Tears a released session down within bounded time. The transport is
+  /// always aborted on exit, so a stalled graceful disconnect still closes the
+  /// authenticated connection instead of leaving it live without a registry
+  /// entry.
+  func tearDown(timeoutNanoseconds: UInt64 = SshTeardown.timeoutNanoseconds) async throws {
+    defer { session.abort() }
+    await shutDown(timeoutNanoseconds: timeoutNanoseconds)
+    try await boundedTeardown(timeoutNanoseconds: timeoutNanoseconds) {
+      try await self.session.disconnect()
     }
   }
 }

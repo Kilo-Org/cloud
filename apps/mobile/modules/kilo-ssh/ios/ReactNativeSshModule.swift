@@ -118,7 +118,7 @@ public final class ReactNativeSshModule: Module {
       // by session only sees entries that exist, so check after storing.
       guard self.state.session(sessionId) != nil else {
         _ = self.state.removeSftp(sftpId)
-        try? await client.shutdown()
+        detachTeardown { _ = try? await client.shutdown() }
         throw channelClosed(sessionId)
       }
 
@@ -130,7 +130,7 @@ public final class ReactNativeSshModule: Module {
         return
       }
 
-      try await translateAsync { try await client.shutdown() }
+      try await self.runBoundedTeardown { try await client.shutdown() }
     }
 
     AsyncFunction("sftpList") { (sftpId: String, path: String) async throws -> [SftpEntryRecord] in
@@ -228,7 +228,7 @@ public final class ReactNativeSshModule: Module {
         return
       }
 
-      try await translateAsync { try await entry.handle.stop() }
+      try await self.runBoundedTeardown { try await entry.handle.stop() }
     }
 
     /// A reload builds a new module while the sockets it opened stay live, so
@@ -344,7 +344,7 @@ public final class ReactNativeSshModule: Module {
     // sweep already ran; a forward nobody owns would listen forever.
     guard state.session(sessionId) != nil else {
       _ = state.removeForward(forwardId)
-      try? await handle.stop()
+      detachTeardown { _ = try? await handle.stop() }
       throw channelClosed(sessionId)
     }
 
@@ -374,8 +374,21 @@ public final class ReactNativeSshModule: Module {
     }
 
     release.shells.forEach { closeShell($0.id, $0.source) }
-    await release.shutDown()
-    try await translateAsync { try await release.session.disconnect() }
+    do {
+      try await release.tearDown(timeoutNanoseconds: SshTeardown.timeoutNanoseconds)
+    } catch {
+      throw translateError(error)
+    }
+  }
+
+  /// Runs a native teardown call behind the shared deadline while preserving
+  /// any SshError translation that arrives before the deadline.
+  private func runBoundedTeardown(_ operation: @escaping () async throws -> Void) async throws {
+    do {
+      try await boundedTeardown(timeoutNanoseconds: SshTeardown.timeoutNanoseconds, operation)
+    } catch {
+      throw translateError(error)
+    }
   }
 
   private func shellDimensions(_ options: ShellOptionsRecord) throws -> (cols: UInt32, rows: UInt32) {
@@ -454,7 +467,7 @@ private func releaseDisconnectedSession(_ notice: DisconnectNotice) {
   }
 
   release.shells.forEach { closeShell($0.id, $0.source) }
-  Task { await release.shutDown() }
+  Task { await release.shutDown(timeoutNanoseconds: SshTeardown.timeoutNanoseconds) }
 }
 
 /// Unhooks a shell the registry still holds, whichever way its channel ended.
@@ -485,6 +498,13 @@ private func translateAsync<Value>(_ call: () async throws -> Value) async throw
   } catch let error as SshError {
     throw error.codedException
   }
+}
+
+private func translateError(_ error: Error) -> Error {
+  if let sshError = error as? SshError {
+    return sshError.codedException
+  }
+  return error
 }
 
 private extension ConnectConfigRecord {

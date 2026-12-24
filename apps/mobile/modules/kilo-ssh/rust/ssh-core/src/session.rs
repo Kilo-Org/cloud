@@ -1,7 +1,9 @@
 //! Sessions: connect, authenticate, run commands, and open shell channels.
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use russh::client::{
@@ -11,6 +13,8 @@ use russh::client::{
 use russh::keys::ssh_key;
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyBase64, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -115,6 +119,119 @@ pub struct SshSession {
     handle: SessionHandle,
     handshake: Arc<Handshake>,
     forwards: Arc<RemoteForwards>,
+    gate: Arc<AbortGate>,
+}
+
+/// Closes a session's transport without waiting for the peer to answer.
+///
+/// The transport wrapper checks this gate on every poll and registers the
+/// reader/writer waker, so aborting wakes the russh connection task and makes
+/// its next read or write fail immediately, even when the peer is silent.
+struct AbortGate {
+    aborted: AtomicBool,
+    wakers: Mutex<[Option<Waker>; 2]>,
+}
+
+impl Default for AbortGate {
+    fn default() -> Self {
+        Self {
+            aborted: AtomicBool::new(false),
+            wakers: Mutex::new([None, None]),
+        }
+    }
+}
+
+impl AbortGate {
+    fn abort(&self) {
+        self.aborted.store(true, Ordering::SeqCst);
+        let wakers = {
+            let mut wakers = self
+                .wakers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *wakers)
+        };
+        for waker in wakers.into_iter().flatten() {
+            waker.wake();
+        }
+    }
+
+    fn poll_aborted(&self, slot: usize, cx: &mut Context<'_>) -> bool {
+        let mut wakers = self
+            .wakers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.aborted.load(Ordering::SeqCst) {
+            return true;
+        }
+        wakers[slot] = Some(cx.waker().clone());
+        self.aborted.load(Ordering::SeqCst)
+    }
+}
+
+struct AbortableStream<S> {
+    inner: S,
+    gate: Arc<AbortGate>,
+}
+
+impl<S> AbortableStream<S> {
+    fn new(inner: S, gate: Arc<AbortGate>) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl<S> AsyncRead for AbortableStream<S>
+where
+    S: AsyncRead + Unpin,
+{
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if this.gate.poll_aborted(0, cx) {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S> AsyncWrite for AbortableStream<S>
+where
+    S: AsyncWrite + Unpin,
+{
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.as_mut().get_mut();
+        if this.gate.poll_aborted(1, cx) {
+            return Poll::Ready(Err(aborted_error()));
+        }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if this.gate.poll_aborted(1, cx) {
+            return Poll::Ready(Err(aborted_error()));
+        }
+        Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        if this.gate.poll_aborted(1, cx) {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_shutdown(cx)
+    }
+}
+
+fn aborted_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "session aborted")
 }
 
 #[derive(Clone, Copy, Default)]
@@ -294,6 +411,15 @@ impl SshSession {
             .await
             .map_err(SshError::from)
     }
+
+    /// Closes the transport immediately without waiting for the server to
+    /// acknowledge a disconnect. Calling it after [`SshSession::disconnect`] is
+    /// harmless; calling it when that graceful call stalls still closes the
+    /// connection.
+    pub fn abort(&self) {
+        self.handshake.closed_by_app.store(true, Ordering::SeqCst);
+        self.gate.abort();
+    }
 }
 
 impl SshSession {
@@ -336,15 +462,28 @@ async fn connect(
         Arc::clone(&handshake),
         Arc::clone(&forwards),
     );
-    let connecting = russh::client::connect(
-        Arc::new(client_config(&config)),
-        (config.host.clone(), config.port),
-        client_handler,
-    );
+    let gate = Arc::new(AbortGate::default());
+    let options = Arc::new(client_config(&config));
+    let host = config.host.clone();
+    let port = config.port;
+    let stream_gate = Arc::clone(&gate);
+    let connecting = async move {
+        let stream = TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|error| SshError::network(error))?;
+        let _ = stream.set_nodelay(options.nodelay);
+        russh::client::connect_stream(
+            options,
+            AbortableStream::new(stream, stream_gate),
+            client_handler,
+        )
+        .await
+        .map_err(SshError::from)
+    };
 
     let handle = await_handshake(connecting, &handshake).await?;
 
-    finish(config, handler, handshake, forwards, handle).await
+    finish(config, handler, handshake, forwards, handle, gate).await
 }
 
 async fn connect_via(
@@ -367,15 +506,16 @@ async fn connect_via(
         Arc::clone(&handshake),
         Arc::clone(&forwards),
     );
+    let gate = Arc::new(AbortGate::default());
     let connecting = russh::client::connect_stream(
         Arc::new(client_config(&config)),
-        channel.into_stream(),
+        AbortableStream::new(channel.into_stream(), Arc::clone(&gate)),
         client_handler,
     );
 
     let handle = await_handshake(connecting, &handshake).await?;
 
-    finish(config, handler, handshake, forwards, handle).await
+    finish(config, handler, handshake, forwards, handle, gate).await
 }
 
 async fn finish(
@@ -384,6 +524,7 @@ async fn finish(
     handshake: Arc<Handshake>,
     forwards: Arc<RemoteForwards>,
     mut handle: Handle<ClientHandler>,
+    gate: Arc<AbortGate>,
 ) -> Result<Arc<SshSession>, SshError> {
     let authenticating = authenticate(&mut handle, &config, handler.as_ref(), &handshake);
     bound_by(
@@ -397,6 +538,7 @@ async fn finish(
         handle: Arc::new(handle),
         handshake,
         forwards,
+        gate,
     }))
 }
 

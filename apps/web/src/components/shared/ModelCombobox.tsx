@@ -36,9 +36,8 @@ import {
   FREE_MODEL_DATA_LABEL,
   FREE_MODEL_FREE_LABEL,
   getFreeModelDataTooltip,
-  hasUserByokAvailable,
-  isFreeModelOption,
   mayTrainOnYourPrompts,
+  modelDataDisclosureBadges,
 } from '@/components/shared/free-model-data-disclosure';
 
 export type ModelComboboxProps = {
@@ -730,15 +729,13 @@ function FreeModelDataIcon({ compact = false }: { compact?: boolean }) {
 }
 
 function ModelMetadataBadges({ model }: { model: ModelOption }) {
-  const free = isFreeModelOption(model);
-  const byok = hasUserByokAvailable(model);
-  const collectsData = mayTrainOnYourPrompts(model);
+  const { free, byok, collectsData } = modelDataDisclosureBadges(model);
 
   if (!free && !byok && !collectsData) return null;
 
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      {free && !byok && (
+      {free && (
         <span className="inline-flex shrink-0 items-center rounded-full bg-green-500/20 px-1.5 py-0.5 text-[10px] font-medium text-green-400 ring-1 ring-green-500/20">
           {FREE_MODEL_FREE_LABEL}
         </span>

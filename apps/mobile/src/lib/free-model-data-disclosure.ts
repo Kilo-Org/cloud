@@ -5,9 +5,12 @@ import { stripModelPrefix } from './model-id';
 
 export {
   BYOK_MODEL_LABEL,
+  FREE_MODEL_DATA_LABEL,
+  FREE_MODEL_FREE_LABEL,
   hasUserByokAvailable,
   isFreeModelOption,
   mayTrainOnYourPrompts,
+  modelDataDisclosureBadges,
 } from '@kilocode/app-shared/model-data-disclosure';
 export type { ModelDataDisclosure } from '@kilocode/app-shared/model-data-disclosure';
 

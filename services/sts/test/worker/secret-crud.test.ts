@@ -111,6 +111,7 @@ import {
   applyExecuted,
   applyOpenSlot,
   applyReject,
+  decisionRefusal,
   expireIfStale,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
@@ -799,6 +800,19 @@ describe('secret-crud approval state machine', () => {
     if (!released.ok) throw new Error('release refused');
     expect(released.row.status).toBe('approved_awaiting_write');
     expect(released.row.claimAttemptId).toBeNull();
+  });
+
+  it('decisionRefusal is the single eligibility rule for approve and reject', () => {
+    const pending = baseRow({ requesterSub: 'requester' });
+    const approved = baseRow({ status: 'approved_awaiting_write', requesterSub: 'requester' });
+    const claimed = baseRow({ status: 'executing', requesterSub: 'requester' });
+    expect(decisionRefusal(pending, 'admin-1', 'approve', ADMINS)).toBeNull();
+    expect(decisionRefusal(approved, 'admin-1', 'approve', ADMINS)).toBe('request_not_pending');
+    expect(decisionRefusal(approved, 'admin-1', 'reject')).toBeNull();
+    expect(decisionRefusal(claimed, 'admin-1', 'reject')).toBe('request_not_pending');
+    expect(decisionRefusal(pending, 'requester', 'approve', ADMINS)).toBe('self_approval');
+    expect(decisionRefusal(approved, 'requester', 'reject')).toBe('self_approval');
+    expect(decisionRefusal(pending, 'admin-removed', 'approve', ADMINS)).toBe('not_super_admin');
   });
 
   it('a rejection records the rejecting super-admin', () => {

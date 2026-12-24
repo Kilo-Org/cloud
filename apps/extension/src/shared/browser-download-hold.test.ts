@@ -998,15 +998,17 @@ describe('a download announced after its own item', () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);
     const url = 'https://app.example/reports/q4.pdf';
-    const suggest = vi.fn();
+    let suggested = 0;
 
     hold.tab(agentTab());
     hold.handle({ id: 1, referrer: page, url }, () => {});
     await vi.advanceTimersByTimeAsync(0);
     hold.announce({ guid: 'late', suggestedFilename: 'q4.pdf', tabId: 7, url });
-    hold.handle({ id: 2, referrer: 'https://user.example/inbox', url }, suggest);
+    hold.handle({ id: 2, referrer: 'https://user.example/inbox', url }, () => {
+      suggested += 1;
+    });
 
-    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(suggested).toBe(1);
     expect(hold.tracked(2)).toBeUndefined();
   });
 
@@ -1014,7 +1016,7 @@ describe('a download announced after its own item', () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);
     const url = 'https://app.example/reports/q4.pdf';
-    const suggest = vi.fn();
+    let suggested = 0;
 
     hold.tab(agentTab());
     hold.announce({ guid: 'first', suggestedFilename: 'q4.pdf', tabId: 7, url });
@@ -1023,10 +1025,12 @@ describe('a download announced after its own item', () => {
     expect(hold.tracked(1)?.kind).toBe('blocked');
 
     // Typed in the address bar of another tab: no referrer, and no agent tab announces it.
-    hold.handle({ id: 2, url }, suggest);
+    hold.handle({ id: 2, url }, () => {
+      suggested += 1;
+    });
     await vi.advanceTimersByTimeAsync(ATTRIBUTION_WAIT_MS + 20);
 
-    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(suggested).toBe(1);
     expect(hold.tracked(2)).toBeUndefined();
   });
 

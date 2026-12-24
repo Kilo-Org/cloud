@@ -659,6 +659,44 @@ describe('candidate-scoped hidden text probe', () => {
   });
 });
 
+/** The debugger's answers for a page whose document holds one closed shadow root; `keepRoot` runs when the probe's world gets it. */
+const closedRootSend =
+  (page: ProbePage, keepRoot: () => void) =>
+  (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    switch (method) {
+      case 'DOM.describeNode': {
+        const shadowRoots =
+          params['objectId'] === 'document-1'
+            ? [{ backendNodeId: 4, shadowRootType: 'closed' }]
+            : [];
+
+        return Promise.resolve({ node: { shadowRoots } });
+      }
+      case 'DOM.resolveNode': {
+        return Promise.resolve({ object: { objectId: 'root-4' } });
+      }
+      case 'Page.createIsolatedWorld': {
+        return Promise.resolve({ executionContextId: 9 });
+      }
+      case 'Runtime.callFunctionOn': {
+        keepRoot();
+
+        return Promise.resolve({});
+      }
+      case 'Runtime.evaluate': {
+        const result =
+          params['objectGroup'] === undefined
+            ? { value: page.run(String(params['expression'])).answer }
+            : { objectId: 'document-1' };
+
+        return Promise.resolve({ result });
+      }
+      default: {
+        return Promise.resolve({});
+      }
+    }
+  };
+
 describe('reading a frame’s hidden text', () => {
   it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
     const roots = new WeakMap<Element, ShadowRoot>();
@@ -676,29 +714,9 @@ describe('reading a frame’s hidden text', () => {
         },
       }
     );
-    const answers: Record<string, (params?: Record<string, unknown>) => Record<string, unknown>> = {
-      'DOM.describeNode': params => ({
-        node:
-          params?.['objectId'] === 'document-1'
-            ? { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] }
-            : {},
-      }),
-      'DOM.resolveNode': () => ({ object: { objectId: 'root-4' } }),
-      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
-      'Runtime.callFunctionOn': () => {
-        vi.stubGlobal('__kiloClosedRoots', roots);
-
-        return {};
-      },
-      'Runtime.evaluate': params => ({
-        result:
-          params?.['objectGroup'] === undefined
-            ? { value: page.run(String(params?.['expression'])).answer }
-            : { objectId: 'document-1' },
-      }),
-    };
-    const send = (method: string, params?: Record<string, unknown>) =>
-      Promise.resolve(answers[method]?.(params) ?? {});
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
 
     try {
       // The page's own tree shows the slotted text under a visible host, so the first answer calls it visible.

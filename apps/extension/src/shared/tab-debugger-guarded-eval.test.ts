@@ -80,6 +80,17 @@ const evalIn = (
     world,
   });
 
+/** Page-world code in a Firefox that names no documents. */
+const evalInOlderFirefox = (pages: readonly PageGlobals[], frameId?: number) =>
+  evalInTabWithScripting({
+    code: 'return 7;',
+    expectedOrigin: 'https://a.test',
+    ...(frameId === undefined ? {} : { frameId }),
+    scriptingApi: pageWith(pages, false),
+    tabId: 1,
+    world: 'MAIN',
+  });
+
 describe('the origin an injected script is guarded by', () => {
   it('accepts a child frame that inherits the origin its url does not spell', async () => {
     await expect(
@@ -129,15 +140,6 @@ describe('the origin an injected script is guarded by', () => {
 
   it('runs page-world code only in the tab’s own document where the browser names none', async () => {
     const granted = 'https://a.test';
-    const evalInOlderFirefox = (pages: readonly PageGlobals[], frameId?: number) =>
-      evalInTabWithScripting({
-        code: 'return 7;',
-        expectedOrigin: granted,
-        ...(frameId === undefined ? {} : { frameId }),
-        scriptingApi: pageWith(pages, false),
-        tabId: 1,
-        world: 'MAIN',
-      });
     const top: PageGlobals = { locationOrigin: granted, origin: granted, topLevel: true };
 
     await expect(evalInOlderFirefox([top])).resolves.toStrictEqual({ ok: true, value: 7 });

@@ -469,10 +469,10 @@ describe('tab leases', () => {
     const leases = createTabLeaseRegistry({
       persistence: { read: () => read.promise, write: () => Promise.resolve() },
     });
-    let owner: { readonly sessionHandle: string } | undefined = undefined;
-    const acquired = leases.acquire(7, caller, { currentOwner: () => owner });
+    const owners: { readonly sessionHandle: string }[] = [];
+    const acquired = leases.acquire(7, caller, { currentOwner: () => owners[0] });
 
-    owner = { sessionHandle: 'session-1' };
+    owners.push({ sessionHandle: 'session-1' });
     // eslint-disable-next-line unicorn/no-useless-undefined -- the store held nothing
     read.resolve(undefined);
 
@@ -484,13 +484,13 @@ describe('tab leases', () => {
     const leases = createTabLeaseRegistry({});
     const holder = panel('conversation-1');
     const next = panel('conversation-2');
-    let owner: { readonly sessionHandle: string } | undefined = undefined;
+    const owners: { readonly sessionHandle: string }[] = [];
 
     await leases.acquire(7, holder);
-    const run = leases.acquire(7, workflow('run-1'), { currentOwner: () => owner });
+    const run = leases.acquire(7, workflow('run-1'), { currentOwner: () => owners[0] });
     const queued = leases.acquire(7, next);
 
-    owner = { sessionHandle: 'session-1' };
+    owners.push({ sessionHandle: 'session-1' });
     leases.release(7, holder);
 
     await expect(run).resolves.toStrictEqual({ kind: 'busy' });

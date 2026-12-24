@@ -208,6 +208,14 @@ const snapshotHandlers = (childTree: Record<string, unknown>): Record<string, Cd
   'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
 });
 
+/** The probes of a page past the node bound: its document is not handed out, and no name is proven visible. */
+const evaluateInTooLargePage: CdpHandler = params => ({
+  result:
+    params?.['objectGroup'] === undefined
+      ? { value: JSON.stringify({ hidden: [], unproven: true, values: [] }) }
+      : { subtype: 'null', type: 'object', value: null },
+});
+
 describe('frame tree reading', () => {
   it('flattens parent and child frames with their origins', async () => {
     const session = createFakeSession({ 'Page.getFrameTree': () => frameTreePayload(FRAMES) });
@@ -535,12 +543,7 @@ describe('scoped snapshot', () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),
       'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
-      'Runtime.evaluate': params => ({
-        result:
-          params?.['objectGroup'] === undefined
-            ? { value: JSON.stringify({ hidden: [], unproven: true, values: [] }) }
-            : { subtype: 'null', type: 'object', value: null },
-      }),
+      'Runtime.evaluate': evaluateInTooLargePage,
     });
 
     const view = await captureAgentSnapshotView(session, {

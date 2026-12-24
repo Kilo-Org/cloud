@@ -14,6 +14,12 @@ export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
 export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
 /** Audience of the AI Attribution Worker, shared by STS, UTS contracts and BFF guards. */
 export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
+/** Audience of the Kilo API, the web app's own routes and UTS resource server. */
+export const KILO_API_AUDIENCE = 'kilo-api';
+/** Audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
+export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
+/** Audience of the Cloud Agent Next service and its UTS resource server. */
+export const CLOUD_AGENT_NEXT_AUDIENCE = 'cloud-agent-next';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
 /** Keep signing EdDSA until all readers accept both algorithms. */

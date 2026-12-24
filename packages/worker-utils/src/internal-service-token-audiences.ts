@@ -1,13 +1,15 @@
 import { STS_USER_DATA_EXPORT_DISPATCH } from '@kilocode/sts-contracts/service-names';
 
-export { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/sts-contracts/service-names';
+export {
+  AI_ATTRIBUTION_AUDIENCE,
+  CLOUD_AGENT_NEXT_AUDIENCE,
+  KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
+} from '@kilocode/sts-contracts/service-names';
 
-export const KILO_API_AUDIENCE = 'kilo-api';
-export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const KILO_CHAT_AUDIENCE = 'kilo-chat';
 export const EVENT_SERVICE_AUDIENCE = 'event-service';
 export const NOTIFICATIONS_AUDIENCE = 'notifications';
-export const CLOUD_AGENT_NEXT_AUDIENCE = 'cloud-agent-next';
 export { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from '@kilocode/sts-contracts/service-names';
 export const KILOCLAW_AUDIENCE = 'kiloclaw';
 export const SESSION_INGEST_AUDIENCE = 'session-ingest';

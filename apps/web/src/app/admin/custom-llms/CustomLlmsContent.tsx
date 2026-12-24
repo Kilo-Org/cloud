@@ -798,7 +798,7 @@ export function CustomLlmsContent() {
                 </AlertTitle>
                 <AlertDescription>
                   <p>
-                    The next provider sync will create{' '}
+                    If the model is available, the next provider sync will create{' '}
                     {providersToCreate.map((slug, index) => (
                       <Fragment key={slug}>
                         {index > 0 && ', '}

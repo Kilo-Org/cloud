@@ -302,6 +302,24 @@ describe('getPermittedClassifiers with an inference region', () => {
     await expect(permitted(overrides)).resolves.toEqual({ allowedClassifiers: {} });
   });
 
+  it('applies model access to the configured id, so an alias has its own setting', async () => {
+    vercelEndpoints({ 'typesafe-ai/jev-1.13.0': [{ providerId: 'typesafe-ai', regions: ['eu'] }] });
+    jest.mocked(getProviderSlugsForModels).mockResolvedValue(
+      new Map([
+        [JEV, new Set(['typesafe'])],
+        [JEV_LATEST, new Set(['typesafe'])],
+        [CLEF, new Set(['cloudflare'])],
+        [GEMINI, new Set(['google-vertex'])],
+      ])
+    );
+    const listed = async (denied: string) =>
+      Object.keys(
+        (await permitted({ organizationModelDenyList: [denied] })).regionalClassifiers?.models ?? {}
+      );
+    await expect(listed(JEV)).resolves.toEqual([JEV_LATEST]);
+    await expect(listed(JEV_LATEST)).resolves.toEqual([JEV]);
+  });
+
   it('translates the permitted OpenRouter providers to Vercel', async () => {
     await expect(
       permitted({ organizationProviderCeiling: ['google-vertex'] })

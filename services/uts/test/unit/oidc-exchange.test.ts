@@ -2274,6 +2274,77 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
   });
 
+  it('defers denial auditing so an earlier policy refusal emits no token.denied row when a later policy matches', async () => {
+    const audited = auditedStore();
+    const issuer = 'https://oidc-audit.example.com';
+    const result = await auditedMint(
+      audited,
+      {},
+      {
+        policies: [
+          makePolicy({
+            id: 'pol-multi-refuse-scope',
+            issuer,
+            extraClaims: { scope: 'kilo-mcp:catalog.read' },
+          }),
+          makePolicy({
+            id: 'pol-multi-refuse-subject',
+            issuer,
+            subjectPattern: 'repo:other/*',
+          }),
+          makePolicy({ id: 'pol-multi-match', issuer }),
+        ],
+      }
+    );
+    expect(result).toMatchObject({ ok: true, policyId: 'pol-multi-match' });
+    expect(audited.audits).toHaveLength(1);
+    expect(audited.audits[0]).toMatchObject({
+      type: 'ai.kilo.uts.token.issued',
+      data: { attributes: { policyId: 'pol-multi-match' } },
+    });
+    expect(audited.audits.some(({ type }) => type === 'ai.kilo.uts.token.denied')).toBe(false);
+  });
+
+  it('audits exactly one token.denied row for the first refusing policy across consecutive refusals', async () => {
+    const audited = auditedStore();
+    const issuer = 'https://oidc-audit.example.com';
+    const result = await auditedMint(
+      audited,
+      {},
+      {
+        policies: [
+          makePolicy({
+            id: 'pol-multi-first-refusal',
+            issuer,
+            extraClaims: { scope: 'kilo-mcp:catalog.read' },
+          }),
+          makePolicy({
+            id: 'pol-multi-second-refusal',
+            issuer,
+            subjectPattern: 'repo:other/*',
+          }),
+          makePolicy({
+            id: 'pol-multi-third-refusal',
+            issuer,
+            extraClaims: { environment: 'prod' },
+          }),
+        ],
+      }
+    );
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(audited.audits).toHaveLength(1);
+    expect(audited.audits[0]).toMatchObject({
+      type: 'ai.kilo.uts.token.denied',
+      data: {
+        attributes: {
+          policyId: 'pol-multi-first-refusal',
+          reason: 'scope_not_allowed',
+          grantType: 'token_exchange',
+        },
+      },
+    });
+  });
+
   const deniedAuditCases: [
     string,
     {

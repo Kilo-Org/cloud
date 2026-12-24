@@ -7,7 +7,40 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
-const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
+/** The provenance tiers a stored bundle secret can carry. */
+export const SECRET_SOURCES = ['own', 'shared', 'group'] as const;
+export const SecretSourceSchema = z.enum(SECRET_SOURCES);
+export type SecretSource = z.infer<typeof SecretSourceSchema>;
+/** Provenance recorded for a delivery whose source was absent or unrecognized. */
+export const UNKNOWN_SECRET_SOURCE = 'unknown' as const;
+/**
+ * Whether each provenance tier keeps own-folder delete-gate semantics. Exhaustive over
+ * `SECRET_SOURCES` so a new tier cannot silently drift between producers and delete-gate queries.
+ */
+const OWN_FOLDER_BY_SECRET_SOURCE: Record<SecretSource, boolean> = {
+  own: true,
+  shared: false,
+  group: false,
+};
+/** Tiers whose delivery never proves a read of the folder's own copy. */
+export const NON_OWN_SECRET_SOURCES = SECRET_SOURCES.filter(
+  source => !OWN_FOLDER_BY_SECRET_SOURCE[source]
+);
+/** Missing and `unknown` provenances fail closed as own-folder; only classified non-own tiers exclude. */
+export function isNonOwnSecretSource(source: string | undefined): boolean {
+  return source !== undefined && (NON_OWN_SECRET_SOURCES as readonly string[]).includes(source);
+}
+/** Prefix for the `sources[i]` entry naming a `/shared` reference target. */
+export const SHARED_REF_SOURCE_PREFIX = 'ref:/shared/';
+export function formatSharedReferenceSource(target: string): string {
+  return `${SHARED_REF_SOURCE_PREFIX}${target}`;
+}
+/** The `/shared` target a reference source names (empty for a bare prefix), or undefined. */
+export function parseSharedReferenceSource(source: string): string | undefined {
+  return source.startsWith(SHARED_REF_SOURCE_PREFIX)
+    ? source.slice(SHARED_REF_SOURCE_PREFIX.length)
+    : undefined;
+}
 const BundleSecretSchema = SharedBundleSecretSchema.extend({
   id: z.string().min(1),
   sharedTarget: SecretNameSchema.optional(),

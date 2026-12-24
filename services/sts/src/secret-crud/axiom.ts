@@ -2,6 +2,7 @@ import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { BUNDLE_DELIVERED_EVENT_TYPE, stsSource } from '../audit/events';
+import { NON_OWN_SECRET_SOURCES, formatSharedReferenceSource } from '../types';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -84,7 +85,9 @@ export function deleteGateApl(
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
-      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared' and src != 'group'`,
+      `| where tostring(secrets_arr) startswith '${key}:' and ${NON_OWN_SECRET_SOURCES.map(
+        source => `src != '${source}'`
+      ).join(' and ')}`,
       `| summarize reads = dcount(id)`,
     ].join(' ');
   }
@@ -93,7 +96,7 @@ export function deleteGateApl(
     ...head,
     `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
     `| mv-expand named`,
-    `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
+    `| where tostring(named) startswith '${key}:' or tostring(named) == '${formatSharedReferenceSource(key)}'`,
     `| summarize reads = dcount(id)`,
   ].join(' ');
 }

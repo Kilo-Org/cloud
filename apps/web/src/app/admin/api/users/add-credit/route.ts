@@ -11,6 +11,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
 import { credit_transactions, kilocode_users, type User } from '@kilocode/db/schema';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
+import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { lockCreditOwners, retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import {
@@ -211,6 +212,7 @@ export const POST = auditedAdminRoute(
           `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${email}.`
         );
       }
+      invalidateCreditCategoryStatsCache(credit_category);
       await recordAdminAction(auditContext, {
         action: 'user.credit.debit',
         target: auditTarget,
@@ -240,6 +242,7 @@ export const POST = auditedAdminRoute(
 
     if (!result.success) return warnAndCreateErrorResponse(result.message);
 
+    invalidateCreditCategoryStatsCache(credit_category);
     await recordAdminAction(auditContext, {
       action: 'user.credit.grant',
       target: auditTarget,

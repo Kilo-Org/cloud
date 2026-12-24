@@ -3,6 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -11,12 +12,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
-function createRequest() {
-  return new NextRequest('http://localhost:3000/admin/api/credit-categories');
+function createRequest(search = '') {
+  return new NextRequest(`https://example.test/admin/api/credit-categories${search}`);
 }
 
 describe('GET /admin/api/credit-categories', () => {
   beforeEach(() => {
+    invalidateCreditCategoryStatsCache();
     mockedGetUserFromAuth.mockResolvedValue({
       user: defineTestUser({ is_admin: true }),
       authFailedResponse: null,
@@ -68,5 +70,68 @@ describe('GET /admin/api/credit-categories', () => {
     } finally {
       selectSpy.mockRestore();
     }
+  });
+
+  it('serves repeated requests from cache until explicitly invalidated', async () => {
+    const user = await insertTestUser();
+    await db.insert(credit_transactions).values({
+      kilo_user_id: user.id,
+      credit_category: null,
+      amount_microdollars: 1_000_000,
+      is_free: false,
+    });
+
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const firstResponse = await GET(createRequest());
+      const secondResponse = await GET(createRequest());
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+
+      const firstBody = await firstResponse.json();
+      const secondBody = await secondResponse.json();
+      expect(secondBody).toEqual(firstBody);
+      expect(secondBody.creditCategories).toEqual(
+        expect.arrayContaining([expect.objectContaining({ credit_category: '<null:paid>' })])
+      );
+
+      invalidateCreditCategoryStatsCache();
+      await GET(createRequest());
+      expect(selectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('does not share a cache entry between ?key=* and the all-categories request', async () => {
+    const user = await insertTestUser();
+    await db.insert(credit_transactions).values({
+      kilo_user_id: user.id,
+      credit_category: null,
+      amount_microdollars: 1_000_000,
+      is_free: false,
+    });
+
+    // Cold cache: a ?key=* request must not poison the all-categories entry.
+    const filteredFirst = await GET(createRequest('?key=*'));
+    expect(filteredFirst.status).toBe(200);
+    const filteredFirstBody = await filteredFirst.json();
+    expect(filteredFirstBody.creditCategories).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ credit_category: '<null:paid>' })])
+    );
+
+    const allResponse = await GET(createRequest());
+    expect(allResponse.status).toBe(200);
+    const allBody = await allResponse.json();
+    expect(allBody.creditCategories).toEqual(
+      expect.arrayContaining([expect.objectContaining({ credit_category: '<null:paid>' })])
+    );
+
+    // Warm cache: a ?key=* request must not reuse the all-categories entry.
+    const filteredWarm = await GET(createRequest('?key=*'));
+    expect(filteredWarm.status).toBe(200);
+    const filteredWarmBody = await filteredWarm.json();
+    expect(filteredWarmBody.creditCategories).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ credit_category: '<null:paid>' })])
+    );
   });
 });

@@ -1,8 +1,5 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
-import { sql, eq, isNull } from 'drizzle-orm';
 import type {
   GuiCreditCategoryStatistics,
   CreditCategoriesApiResponse,
@@ -11,6 +8,7 @@ import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategor
 import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { getCachedCreditCategoryStats } from '@/lib/admin/credit-category-stats';
 
 export async function GET(
   request: NextRequest
@@ -22,34 +20,8 @@ export async function GET(
 
   const searchParams = request.nextUrl.searchParams;
   const key = searchParams.get('key'); // Filter by specific credit category key
-  const oneWeekAgo = new Date();
-  oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
 
-  const whereCondition = !key
-    ? undefined
-    : key === '<null:paid>'
-      ? isNull(credit_transactions.credit_category)
-      : eq(credit_transactions.credit_category, key);
-
-  const creditCategoryStats = (
-    await db
-      .select({
-        credit_category: credit_transactions.credit_category,
-        user_count: sql<number>`COUNT(DISTINCT ${credit_transactions.kilo_user_id})::int`,
-        credit_count: sql<number>`COUNT(${credit_transactions.id})::int`,
-        total_dollars: sql<number>`COALESCE(SUM(${credit_transactions.amount_microdollars}) / 1000000.0, 0)::float`,
-        user_count_last_week: sql<number>`COUNT(DISTINCT CASE WHEN ${credit_transactions.created_at} >= ${oneWeekAgo.toISOString()} THEN ${credit_transactions.kilo_user_id} END)::int`,
-        credit_count_last_week: sql<number>`COUNT(CASE WHEN ${credit_transactions.created_at} >= ${oneWeekAgo.toISOString()} THEN ${credit_transactions.id} END)::int`,
-        total_dollars_last_week: sql<number>`COALESCE(SUM(CASE WHEN ${credit_transactions.created_at} >= ${oneWeekAgo.toISOString()} THEN ${credit_transactions.amount_microdollars} END) / 1000000.0, 0)::float`,
-        first_used_at: sql<string | null>`MIN(${credit_transactions.created_at})`,
-        last_used_at: sql<string | null>`MAX(${credit_transactions.created_at})`,
-        blocked_user_count: sql<number>`COUNT(DISTINCT CASE WHEN ${kilocode_users.blocked_reason} IS NOT NULL THEN ${credit_transactions.kilo_user_id} END)::int`,
-      })
-      .from(credit_transactions)
-      .innerJoin(kilocode_users, eq(credit_transactions.kilo_user_id, kilocode_users.id))
-      .where(whereCondition)
-      .groupBy(credit_transactions.credit_category)
-  ).sort((a, b) => b.total_dollars_last_week - a.total_dollars_last_week);
+  const creditCategoryStats = await getCachedCreditCategoryStats(key || null);
 
   const promoCreditCategories = await getPromoCreditCategories();
   const promoCreditCategoriesByKey = new Map(

@@ -30174,7 +30174,7 @@
   "organizations.effectivePolicies.getDefaults": {
     "path": "organizations.effectivePolicies.getDefaults",
     "kind": "query",
-    "summary": "Resolve the effective organization default model and free model after applying organization policy. Returns the free model as null when policy blocks it, and fails when all models are blocked.",
+    "summary": "Resolve the effective organization default model and free model after applying organization policy. Fails when all models are blocked.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -30195,7 +30195,7 @@
       "getdefaults",
       "organizationid"
     ],
-    "searchBlob": "organizations.effectivePolicies.getDefaults Resolve the effective organization default model and free model after applying organization policy. Returns the free model as null when policy blocks it, and fails when all models are blocked. organizations effectivepolicies getdefaults organizationid organizationId"
+    "searchBlob": "organizations.effectivePolicies.getDefaults Resolve the effective organization default model and free model after applying organization policy. Fails when all models are blocked. organizations effectivepolicies getdefaults organizationid organizationId"
   },
   "organizations.effectivePolicies.getGuardrails": {
     "path": "organizations.effectivePolicies.getGuardrails",

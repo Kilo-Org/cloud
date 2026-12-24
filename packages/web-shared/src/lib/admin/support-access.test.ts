@@ -47,6 +47,22 @@ describe('support access allowlists', () => {
     ).toBeUndefined();
   });
 
+  test('effective organization policy reads match their allowlisted REST routes', () => {
+    for (const key of [
+      'organizations.effectivePolicies.getBrowserPolicy',
+      'organizations.effectivePolicies.getDefaults',
+      'organizations.effectivePolicies.getGuardrails',
+    ]) {
+      const entry = findSupportAllowEntry({
+        surface: 'trpc',
+        key,
+        actionClass: 'support_read',
+      });
+      expect(entry?.key).toBe(key);
+      expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+    }
+  });
+
   test('organization expiring credits reuse the member stand-in beside credit blocks', () => {
     const entry = findSupportAllowEntry({
       surface: 'trpc',

@@ -23,6 +23,32 @@ async function loadOrganization(organizationId: string) {
   return organization;
 }
 
+/**
+ * `permissionPolicyRead` requires an `org` claim. The UTS verifier enforces it
+ * only when the route names an organization, and a tRPC request's organization
+ * comes from the input, so refuse a personal token carrying this scope before
+ * the resolver reads whichever organization the input names.
+ */
+function assertPermissionPolicyOrganizationClaim(ctx: {
+  userBearerFamily?: 'uts';
+  utsVerifiedScope?: string;
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+}): void {
+  if (
+    ctx.userBearerFamily !== 'uts' ||
+    ctx.utsVerifiedScope !== KILO_API_UTS_SCOPES.permissionPolicyRead
+  ) {
+    return;
+  }
+  if ((ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId) === undefined) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+}
+
 export const organizationEffectivePoliciesRouter = createTRPCRouter({
   getBrowserPolicy: organizationMemberProcedure
     .meta({
@@ -30,7 +56,8 @@ export const organizationEffectivePoliciesRouter = createTRPCRouter({
       utsAlternate: KILO_API_UTS_SCOPES.permissionPolicyRead,
       utsOrganizationBound: true,
     })
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
+      assertPermissionPolicyOrganizationClaim(ctx);
       const organization = await loadOrganization(input.organizationId);
       return resolveOrganizationBrowserPolicy(organization);
     }),
@@ -74,6 +101,7 @@ export const organizationEffectivePoliciesRouter = createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
+      assertPermissionPolicyOrganizationClaim(ctx);
       try {
         return await getNamedPolicyV2MemberSnapshot({
           organizationId: input.organizationId,

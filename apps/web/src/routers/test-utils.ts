@@ -1,4 +1,5 @@
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import type { KiloApiUtsScope } from '@kilocode/uts-contracts';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { rootRouter } from '@/routers/root-router';
@@ -79,6 +80,7 @@ export async function createUtsBearerCallerForUser(
     signedOrganizationId?: string;
     utsSignedOrganizationId?: string;
     utsPersonalScopeOnly?: true;
+    utsVerifiedScope?: KiloApiUtsScope;
   }
 ) {
   const user = await findUserById(userId);
@@ -103,6 +105,7 @@ export async function createUtsBearerCallerForUser(
     ...(opts?.utsPersonalScopeOnly !== undefined && {
       utsPersonalScopeOnly: opts.utsPersonalScopeOnly,
     }),
+    ...(opts?.utsVerifiedScope !== undefined && { utsVerifiedScope: opts.utsVerifiedScope }),
     headersList: new Headers(
       opts?.headers ?? {
         Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,

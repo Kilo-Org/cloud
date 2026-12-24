@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
@@ -62,6 +63,22 @@ describe('AuthErrorNotification', () => {
 
     expect(html).toContain('Sign in again to change your sign-in methods.');
     expect(html).not.toContain('>Sign in again</button>');
+  });
+
+  test.each(AUTH_ERROR_CODES.filter(code => code !== 'BLOCKED'))(
+    'renders specific copy for shared auth error %s',
+    error => {
+      const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
+
+      expect(html).not.toContain('Oops! Something went wrong trying to log in.');
+    }
+  );
+
+  test('explains when an organization requires single sign-on', () => {
+    const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error: 'SSO_ERROR' }));
+
+    expect(html).toContain('Single Sign-on Required');
+    expect(html).toContain('single sign-on');
   });
 
   test('keys magic-link email error copy by every canonical code', () => {

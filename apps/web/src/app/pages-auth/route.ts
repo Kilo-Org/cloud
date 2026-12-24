@@ -59,7 +59,7 @@ button{padding:10px 18px;font:inherit;border-radius:6px;border:1px solid current
 </html>`;
 }
 
-function formPostHeaders(callbackOrigin: string): HeadersInit {
+function formPostHeaders(callbackOrigin: string, serverTiming: string): HeadersInit {
   return {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -68,6 +68,7 @@ function formPostHeaders(callbackOrigin: string): HeadersInit {
     'Referrer-Policy': 'strict-origin',
     'X-Frame-Options': 'DENY',
     'X-Content-Type-Options': 'nosniff',
+    'Server-Timing': serverTiming,
     'Content-Security-Policy': [
       "default-src 'none'",
       `script-src 'sha256-${AUTO_SUBMIT_SCRIPT_HASH}'`,
@@ -131,18 +132,22 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return invalidLink();
   }
 
+  const startedAt = performance.now();
   // The challenge must survive the sign-in round trip, or the callback has no verifier to check.
   const returnPath = `/pages-auth?${new URLSearchParams({
     audience,
     state,
     challenge,
   }).toString()}`;
+  const authStartedAt = performance.now();
   const auth = await getUserFromSessionForCredentialIssuance({ DANGEROUS_allowBlockedUsers: true });
+  const authMs = Math.max(0, Math.round(performance.now() - authStartedAt));
   const user = await userOrRedirect(
     auth,
     `/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`
   );
 
+  const codeStartedAt = performance.now();
   const code = await createPagesAuthCode({
     userId: user.id,
     audience,
@@ -155,11 +160,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
   });
+  const codeMs = Math.max(0, Math.round(performance.now() - codeStartedAt));
   const callbackAction = pagesAuthCallbackAction(audience);
   if (!callbackAction) return invalidLink();
   const callbackOrigin = new URL(callbackAction).origin;
+  const totalMs = Math.max(0, Math.round(performance.now() - startedAt));
+  const serverTiming = `auth;dur=${authMs}, code;dur=${codeMs}, total;dur=${totalMs}`;
   return new NextResponse(renderFormPostPage({ action: callbackAction, code, state }), {
     status: 200,
-    headers: formPostHeaders(callbackOrigin),
+    headers: formPostHeaders(callbackOrigin, serverTiming),
   });
 }

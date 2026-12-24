@@ -318,6 +318,18 @@ describe('POST /api/pages-auth/exchange', () => {
     expect(mockedGetUserAuthProviders).toHaveBeenCalledWith('user-1');
   });
 
+  test('emits Server-Timing only on authenticated 200 responses', async () => {
+    const ok = await exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('server-timing')).toMatch(
+      /^caller;dur=\d+, grant;dur=\d+, user;dur=\d+, profile;dur=\d+, sso;dur=\d+, total;dur=\d+$/
+    );
+
+    const refused = await exchange({ code: 'forged.code', audience: PAGES_DEV, state: STATE });
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get('server-timing')).toBeNull();
+  });
+
   describe('member search', () => {
     test('advertises nothing and mints no proof while the setting is "false"', async () => {
       process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';

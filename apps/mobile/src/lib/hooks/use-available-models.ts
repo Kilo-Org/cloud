@@ -5,6 +5,7 @@ import {
   OpenRouterClientModelsResponseSchema,
 } from '@kilocode/app-shared/model-variants';
 import {
+  encodeOrganizationPathSegment,
   type OrganizationModelAudience,
   organizationModelsPath,
 } from '@kilocode/app-shared/organizations';
@@ -214,11 +215,14 @@ export async function fetchOrgDefaults(organizationId: string): Promise<{ defaul
   const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
   const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
   const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
-  const response = await fetch(`${WEB_BASE_URL}/api/organizations/${organizationId}/defaults`, {
-    credentials: 'omit',
-    redirect: 'error',
-    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-  });
+  const response = await fetch(
+    `${WEB_BASE_URL}/api/organizations/${encodeOrganizationPathSegment(organizationId)}/defaults`,
+    {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    }
+  );
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'org-defaults',

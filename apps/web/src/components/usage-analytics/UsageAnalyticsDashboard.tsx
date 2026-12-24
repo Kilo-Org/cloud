@@ -34,7 +34,6 @@ import {
 import { Download } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Organization } from '@kilocode/db/schema';
-import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   canManageOrganization,
@@ -569,41 +568,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const featureLabelFor = useCallback((value: string) => humanize(value), []);
   const modeLabelFor = useCallback((value: string) => humanize(value), []);
   const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
-  const { data: providerKeys } = useQuery(
-    trpc.byok.list.queryOptions(
-      // Support grants do not cover BYOK keys, so support sees generic private provider labels.
-      showDetailedUsage && effectiveOrgId && !isSupport
-        ? { organizationId: effectiveOrgId }
-        : skipToken
-    )
-  );
-  const providerLabelFor = useMemo(() => {
-    const privateNames = new Map(
-      providerKeys?.flatMap(key =>
-        isByokPrivateProviderId(key.provider_id)
-          ? [[key.provider_id, key.provider_name] as const]
-          : []
-      )
-    );
-    return (value: string) => inferenceProviderDisplayLabel(value, privateNames);
-  }, [providerKeys]);
   const labelForDimensionValue = useCallback(
     (dim: Dimension, value: string): string => {
       if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
-      if (dim === 'inferenceProvider') return providerLabelFor(value);
+      if (dim === 'inferenceProvider') return inferenceProviderDisplayLabel(value);
       return value;
     },
-    [
-      userResolutionOrgIds,
-      userLabelFor,
-      featureLabelFor,
-      modeLabelFor,
-      projectLabelFor,
-      providerLabelFor,
-    ]
+    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
   );
 
   const addFilter = useCallback(
@@ -836,7 +810,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                     isSupport={isSupport}
                     hasActiveFilters={activeFilters.length > 0 || accountFilter !== 'all'}
                     onToggleFilter={toggleFilter}
-                    providerLabelFor={providerLabelFor}
                     userResolutionOrgIds={userResolutionOrgIds}
                     baseUsers={outerResolvedUsers}
                     preloadSettled={preloadSettled}
@@ -1012,7 +985,6 @@ type UsageDetailedReportProps = {
   isSupport: boolean;
   hasActiveFilters: boolean;
   onToggleFilter: (dimension: Dimension, value: string) => void;
-  providerLabelFor: (value: string) => string;
   userResolutionOrgIds: string[];
   baseUsers: ResolvedOrgUser[];
   preloadSettled: boolean;
@@ -1037,7 +1009,6 @@ function UsageDetailedReport({
   isSupport,
   hasActiveFilters,
   onToggleFilter,
-  providerLabelFor,
   userResolutionOrgIds,
   baseUsers,
   preloadSettled,
@@ -1310,16 +1281,9 @@ function UsageDetailedReport({
     if (splitByDimension === 'feature') return featureLabelFor;
     if (splitByDimension === 'mode') return modeLabelFor;
     if (splitByDimension === 'project') return projectLabelFor;
-    if (splitByDimension === 'inferenceProvider') return providerLabelFor;
+    if (splitByDimension === 'inferenceProvider') return inferenceProviderDisplayLabel;
     return identityLabelFor;
-  }, [
-    splitByDimension,
-    userDimensionLabelFor,
-    featureLabelFor,
-    modeLabelFor,
-    projectLabelFor,
-    providerLabelFor,
-  ]);
+  }, [splitByDimension, userDimensionLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]);
   const tableUserLabelFor = tableGroupBy.includes('user')
     ? userDimensionLabelFor
     : identityLabelFor;
@@ -1329,10 +1293,10 @@ function UsageDetailedReport({
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
-      if (dim === 'inferenceProvider') return providerLabelFor(value);
+      if (dim === 'inferenceProvider') return inferenceProviderDisplayLabel(value);
       return value;
     },
-    [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor, providerLabelFor]
+    [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
   );
 
   const tableColumns: UsageTableColumn[] = useMemo(() => {

@@ -20,9 +20,9 @@ describe('inferenceProviderDisplayLabel', () => {
     );
   });
 
-  test('names private providers and usage without a provider', () => {
-    const names = new Map([['private-a1b2c3d4e5', 'Internal gateway']]);
-    expect(inferenceProviderDisplayLabel('private-a1b2c3d4e5', names)).toBe('Internal gateway');
+  test('labels private providers and usage without a provider', () => {
+    const privateId = canonicalInferenceProviderId('private-a1b2c3d4e5');
+    expect(inferenceProviderDisplayLabel(privateId)).toBe('Private');
     expect(inferenceProviderDisplayLabel('unknown')).toBe('Unknown');
   });
 

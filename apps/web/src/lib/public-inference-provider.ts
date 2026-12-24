@@ -1,3 +1,4 @@
+import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import {
   OpenRouterInferenceProviderIdSchema,
   openRouterToVercelInferenceProviderId,
@@ -134,6 +135,9 @@ function buildProviderAliases(): Record<string, string> {
 
 const PROVIDER_ALIASES = buildProviderAliases();
 
+/** Every organization's own private provider, whose stored ids are generated. */
+export const PRIVATE_INFERENCE_PROVIDER = 'private';
+
 /** Usage without an inference provider. */
 export const UNKNOWN_INFERENCE_PROVIDER = 'unknown';
 
@@ -159,6 +163,7 @@ export const CANONICAL_INFERENCE_PROVIDER_IDS: Readonly<Record<string, string>> 
 
 /** Usage analytics computes the same id in SQL (`canonicalInferenceProviderSql`). */
 export function canonicalInferenceProviderId(provider: string): string {
+  if (isByokPrivateProviderId(provider.trim())) return PRIVATE_INFERENCE_PROVIDER;
   const key = compactProviderKey(provider);
   if (Object.hasOwn(CANONICAL_INFERENCE_PROVIDER_IDS, key)) {
     return CANONICAL_INFERENCE_PROVIDER_IDS[key];

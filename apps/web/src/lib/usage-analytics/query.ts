@@ -1,6 +1,10 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+} from '@kilocode/db/schema-types';
 import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { usageModelSql } from '@/lib/reported-model-sql';
@@ -12,6 +16,7 @@ import {
 import {
   CANONICAL_INFERENCE_PROVIDER_IDS,
   canonicalInferenceProviderId,
+  PRIVATE_INFERENCE_PROVIDER,
   UNKNOWN_INFERENCE_PROVIDER,
 } from '@/lib/public-inference-provider';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -751,7 +756,9 @@ function canonicalFeatureSql(value: SQL): SQL {
 /** The SQL form of `canonicalInferenceProviderId`. */
 function canonicalInferenceProviderSql(value: SQL): SQL {
   const ids = JSON.stringify(CANONICAL_INFERENCE_PROVIDER_IDS);
+  const privateId = `^\\s*${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}\\s*$`;
   return sql`COALESCE(
+    CASE WHEN ${value} ~ ${privateId} THEN ${PRIVATE_INFERENCE_PROVIDER} END,
     ${ids}::jsonb ->> regexp_replace(lower(${value}), '[^a-z0-9]', '', 'g'),
     NULLIF(regexp_replace(lower(regexp_replace(${value}, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
     ${UNKNOWN_INFERENCE_PROVIDER}

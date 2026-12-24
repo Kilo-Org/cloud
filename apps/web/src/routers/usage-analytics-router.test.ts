@@ -862,15 +862,16 @@ describe('inference provider dimension', () => {
     await usage({ inferenceProvider: 'amazon-bedrock', requestCount: 2 });
     await usage({ inferenceProvider: 'Amazon Bedrock', requestCount: 4 });
     await usage({ inferenceProvider: ' Acme_Labs ', requestCount: 8 });
-    await usage({ inferenceProvider: 'private-a1b2c3d4e5', requestCount: 16 });
+    await usage({ inferenceProvider: 'private-a1b2c3d4e5', requestCount: 6 });
+    await usage({ inferenceProvider: 'private-f6g7h8i9j0', requestCount: 10 });
     await usage({ inferenceProvider: '', requestCount: 32 });
   });
 
-  test('merges the spellings of one provider', async () => {
+  test('merges the spellings of one provider, and private providers', async () => {
     await expect(breakdownOf('inferenceProvider')).resolves.toEqual({
       bedrock: 7,
       'acme-labs': 8,
-      'private-a1b2c3d4e5': 16,
+      private: 16,
       unknown: 32,
     });
   });

@@ -182,7 +182,8 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
- * SFTP transfers, key unlock state, and SSH session ownership. Every member is
+ * SFTP transfers, key unlock state, SSH session ownership, and the persisted
+ * SQLCipher SSH tables. Every member is
  * best-effort; one member's throw falls through to the members after it, and to
  * the caller's own sign-in/sign-out state reset. Every in-memory member is
  * cleared before the call returns, and the promise resolves once the device-wide
@@ -313,8 +314,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // records.
     durableClear(clearScopeNames, waitForScopeNamesClear),
     // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
-    // biometric key unlock state, and native sockets belong to one authenticated
-    // account and must never survive sign-out or be adopted by the next user.
+    // biometric key unlock state, native sockets, and the persisted SQLCipher SSH
+    // tables belong to one authenticated account and must never survive sign-out
+    // or be adopted by the next user.
     durableClear(clearSshSessionsBestEffort, waitForSshClear),
   ]);
 }

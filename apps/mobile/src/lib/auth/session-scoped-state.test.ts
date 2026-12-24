@@ -7,6 +7,7 @@ const nativeSearchMock = vi.hoisted(() => ({
 
 const telemetryMock = vi.hoisted(() => ({
   captureTelemetry: vi.fn(),
+  addTelemetryBreadcrumb: vi.fn(),
 }));
 
 const recentPrsMock = vi.hoisted(() => ({
@@ -66,6 +67,50 @@ const secureStoreMock = vi.hoisted(() => {
     }),
   };
 });
+
+const sshStorageMock = vi.hoisted(() => {
+  type SqlValue = string | number | null;
+  type Database = {
+    getAllSync: <T>(source: string, params: SqlValue[]) => T[];
+    runSync: (source: string, params: SqlValue[]) => void;
+    withTransactionSync: (task: () => void) => void;
+  };
+  let database: Database | null = null;
+  return {
+    setDatabase(next: Database | null) {
+      database = next;
+    },
+    encryptedDatabase: () => {
+      const active = database;
+      if (active === null) {
+        return Promise.reject(new Error('SSH storage test database is not initialized'));
+      }
+      return Promise.resolve({
+        getAllSync: <T>(source: string, ...params: unknown[]) =>
+          active.getAllSync<T>(source, params as SqlValue[]),
+        runSync: (source: string, ...params: unknown[]) => {
+          active.runSync(source, params as SqlValue[]);
+        },
+        withTransactionSync: (task: () => void) => {
+          active.withTransactionSync(task);
+        },
+      });
+    },
+  };
+});
+
+const cryptoMock = vi.hoisted(() => ({ next: 0 }));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: sshStorageMock.encryptedDatabase,
+}));
+
+vi.mock('expo-crypto', () => ({
+  randomUUID: () => {
+    cryptoMock.next += 1;
+    return `00000000-0000-4000-8000-${String(cryptoMock.next).padStart(12, '0')}`;
+  },
+}));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: secureStoreMock.getItemAsync,
@@ -142,6 +187,14 @@ import {
 } from '@/lib/pr-review/discussion/conversation-retention';
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
+import { createSshTestDatabase } from '@/lib/ssh/database.test-helpers';
+import { readSshBackup } from '@/lib/ssh/backup-payload';
+import { createForward } from '@/lib/ssh/forwards';
+import { createHost } from '@/lib/ssh/hosts';
+import { createKey } from '@/lib/ssh/keys';
+import { trustHostKey } from '@/lib/ssh/known-hosts';
+import { createSnippet } from '@/lib/ssh/snippets';
+import { sshDatabase } from '@/lib/ssh/store';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
@@ -450,10 +503,77 @@ beforeEach(async () => {
   takeCreatedKeyId();
   await clearSshSessionOwner();
   await waitForSshClear();
+  sshStorageMock.setDatabase(createSshTestDatabase());
   vi.clearAllMocks();
 });
 
+function seedPersistedSshCredentials(): void {
+  const db = createSshTestDatabase();
+  const key = createKey(db, {
+    label: 'laptop',
+    algorithm: 'ed25519',
+    source: 'generated',
+    privateKeyOpenssh: 'fixture-private-key',
+    publicKeyOpenssh: 'fixture-public-key',
+    fingerprintSha256: 'fixture-fingerprint',
+    passphrase: 'fixture-value',
+  });
+  const host = createHost(db, {
+    label: 'production',
+    hostname: 'host.example.test',
+    username: 'deploy',
+    authMethod: 'key',
+    password: 'fixture-value',
+    keyId: key.id,
+  });
+  trustHostKey(db, {
+    hostPattern: 'host.example.test',
+    keyAlgorithm: 'ssh-ed25519',
+    publicKeyBase64: 'fixture-host-key',
+    fingerprintSha256: 'fixture-host-fingerprint',
+  });
+  createSnippet(db, { label: 'deploy', command: 'make deploy', hostId: host.id });
+  createForward(db, {
+    hostId: host.id,
+    direction: 'local',
+    bindPort: 8080,
+    destinationHost: 'db.example.test',
+    destinationPort: 5432,
+  });
+  sshStorageMock.setDatabase(db);
+}
+
+const EMPTY_SSH_BACKUP = {
+  format: 'kilo-ssh',
+  version: 1,
+  hosts: [],
+  keys: [],
+  knownHosts: [],
+  snippets: [],
+  forwards: [],
+};
+
 describe('clearSessionScopedState', () => {
+  it('wipes persisted SQLite SSH credentials on sign-out and account switch', async () => {
+    seedPersistedSshCredentials();
+
+    await clearSessionScopedState();
+    await waitForSshClear();
+
+    const db = await sshDatabase();
+    expect(readSshBackup(db)).toEqual(EMPTY_SSH_BACKUP);
+  });
+
+  it('wipes persisted SQLite SSH credentials on a signed-out launch', async () => {
+    seedPersistedSshCredentials();
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+    await waitForSshClear();
+
+    const db = await sshDatabase();
+    expect(readSshBackup(db)).toEqual(EMPTY_SSH_BACKUP);
+  });
+
   it('clears the OS search index exactly once per call', () => {
     void clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);

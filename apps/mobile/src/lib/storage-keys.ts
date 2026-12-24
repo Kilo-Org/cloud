@@ -95,6 +95,13 @@ export const SSH_TERMINAL_FONT_SIZE_KEY = 'ssh-terminal-font-size';
  * another account's native SSH sessions.
  */
 export const SSH_SESSION_OWNER_KEY = 'ssh-session-owner';
+/**
+ * Lock-accessible marker recording that an account-boundary wipe of the
+ * SQLCipher SSH tables did not complete. Deleted once the next SSH database
+ * open has wiped the tables, so a failed sign-out can never expose the prior
+ * account's credentials.
+ */
+export const SSH_STORAGE_CLEAR_KEY = 'ssh-storage';
 /** Master switch for the agent-callable settings tools (the profile settings a Quick Chat agent may change). */
 export const SETTINGS_TOOLS_ENABLED_KEY = 'settings-tools-enabled';
 /** Persisted remote MCP servers: a JSON array of `StoredRemoteMcpServer`. */

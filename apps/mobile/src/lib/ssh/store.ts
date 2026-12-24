@@ -1,7 +1,11 @@
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { isProtectedDataAvailable, ProtectedDataUnavailableError } from '@/lib/protected-data';
 
 import { type SqlValue, type SshDatabase } from './database';
+import { waitForSshClear } from './session/native-teardown';
+import { getSshStorageClearGeneration, reconcileSshStorageClear } from './storage-clear';
 
 /**
  * The device's encrypted database, in the shape the ssh stores query it with.
@@ -12,15 +16,41 @@ import { type SqlValue, type SshDatabase } from './database';
  * app (`encryptedDatabase`).
  */
 export async function sshDatabase(): Promise<SshDatabase> {
+  const authEpoch = currentAuthEpoch();
+  const clearGeneration = getSshStorageClearGeneration();
+  const assertCurrent = (): void => {
+    if (
+      isSignOutActive() ||
+      !isCurrentAuthEpoch(authEpoch) ||
+      getSshStorageClearGeneration() !== clearGeneration
+    ) {
+      throw new Error('SSH storage is unavailable during an account transition');
+    }
+  };
+
+  assertCurrent();
+  await waitForSshClear();
+  assertCurrent();
+  await reconcileSshStorageClear(assertCurrent);
+  assertCurrent();
   const client = await encryptedDatabase();
+  assertCurrent();
   return {
-    getAllSync: <T>(source: string, params: SqlValue[]): T[] =>
-      client.getAllSync<T>(source, ...params),
+    getAllSync: <T>(source: string, params: SqlValue[]): T[] => {
+      assertCurrent();
+      return client.getAllSync<T>(source, ...params);
+    },
     runSync: (source: string, params: SqlValue[]) => {
+      assertCurrent();
       client.runSync(source, ...params);
     },
     withTransactionSync: (task: () => void) => {
-      client.withTransactionSync(task);
+      assertCurrent();
+      client.withTransactionSync(() => {
+        assertCurrent();
+        task();
+      });
+      assertCurrent();
     },
   };
 }

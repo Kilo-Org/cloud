@@ -75,6 +75,8 @@ const state = vi.hoisted(() => ({
   listSessionsError: false,
   forwardsTeardownGates: [] as Promise<void>[],
   forwardsTeardownCalls: 0,
+  encryptedDatabaseGate: null as Promise<undefined> | null,
+  encryptedDatabaseCalls: 0,
   setItemGate: null as Promise<undefined> | null,
   onSetItem: null as (() => void) | null,
   adoptForwards: vi.fn(),
@@ -87,6 +89,24 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../modules/kilo-ssh/src', () => ({}));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: async () => {
+    state.encryptedDatabaseCalls += 1;
+    const gate = state.encryptedDatabaseGate;
+    state.encryptedDatabaseGate = null;
+    if (gate !== null) {
+      await gate;
+    }
+    return {
+      getAllSync: () => [],
+      runSync: vi.fn(),
+      withTransactionSync: (task: () => void) => {
+        task();
+      },
+    };
+  },
+}));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn((key: string) => Promise.resolve(state.secureStore.get(key) ?? null)),
@@ -173,6 +193,8 @@ beforeEach(() => {
   state.listSessionsError = false;
   state.forwardsTeardownGates = [];
   state.forwardsTeardownCalls = 0;
+  state.encryptedDatabaseGate = null;
+  state.encryptedDatabaseCalls = 0;
   state.setItemGate = null;
   state.onSetItem = null;
   state.adoptForwards.mockClear();
@@ -508,6 +530,30 @@ describe('SSH account-boundary teardown owner verification', () => {
     expect(state.forwards).toEqual([]);
     expect(state.adoptForwards).not.toHaveBeenCalled();
     expect(store.sessionById('user-a-app')).toBeNull();
+  });
+
+  it('waits for SQLite SSH storage cleanup even when native SSH is unavailable', async () => {
+    state.sshPackageError = true;
+    const gate = Promise.withResolvers<undefined>();
+    state.encryptedDatabaseGate = gate.promise;
+    const { clearSshSessions } = await import('./teardown');
+    const { waitForSshClear } = await import('./native-teardown');
+
+    const clearing = clearSshSessions();
+    let settled = false;
+    const waiting = (async () => {
+      await waitForSshClear();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(state.encryptedDatabaseCalls).toBe(1);
+    });
+    await tick();
+    expect(settled).toBe(false);
+
+    gate.resolve(undefined);
+    await Promise.all([clearing, waiting]);
+    expect(settled).toBe(true);
   });
 
   it('removes prior-account resources after a failed clear and JavaScript reload', async () => {

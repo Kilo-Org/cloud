@@ -5,6 +5,7 @@ import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
+import { beginSshStorageClear, clearSshStorageBestEffort } from '../storage-clear';
 import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
 import { clearTimer, live, openingNativeSessionIds } from './live';
@@ -33,13 +34,14 @@ type TrackedSessionHandles = Readonly<{
 
 /**
  * Tears down all live SSH sessions, port forwards, SFTP transfers, in-memory
- * credentials, key-unlock state, and persisted session ownership at an account
- * boundary (sign-out, direct account switch, or signed-out launch).
+ * credentials, key-unlock state, persisted session ownership, and the persisted
+ * SQLCipher SSH tables at an account boundary (sign-out, direct account switch,
+ * or signed-out launch).
  *
  * All JavaScript state is cleared synchronously before the first `await`, so a
  * subsequent account never observes prior sessions, credentials, or timers.
- * Native disconnection runs best-effort on the serialized clear barrier and
- * never rejects.
+ * Native disconnection and storage cleanup run best-effort on the serialized
+ * clear barrier and never reject.
  */
 export function clearSshSessions(): Promise<void> {
   const tracked: TrackedSessionHandles[] = [];
@@ -75,9 +77,14 @@ export function clearSshSessions(): Promise<void> {
   resetKeyAccess();
   clearCreatedKeyId();
   const ownerClearToken = beginSshSessionOwnerClear();
+  beginSshStorageClear();
 
   return enqueueSshClear(async () => {
-    const verified = await disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown);
+    const [nativeResult] = await Promise.allSettled([
+      disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown),
+      clearSshStorageBestEffort(),
+    ]);
+    const verified = nativeResult.status === 'fulfilled' && nativeResult.value;
     if (verified) {
       await completeSshSessionOwnerClear(ownerClearToken);
     }

@@ -196,7 +196,7 @@ export function decideHostKey(id: string, decision: SshHostKeyDecision): void {
 export function submitPassword(id: string, password: string): void {
   const entry = live.get(id);
   const hostId = entry?.authHostId ?? null;
-  if (entry === undefined || hostId === null) {
+  if (entry === undefined || hostId === null || !canProceedWithSessionWork(entry)) {
     return;
   }
   entry.passwords.set(hostId, password);
@@ -206,7 +206,7 @@ export function submitPassword(id: string, password: string): void {
 /** Supplies the passphrase the connection's key is waiting on. */
 export function submitPassphrase(id: string, passphrase: string): void {
   const entry = live.get(id);
-  if (entry === undefined) {
+  if (entry === undefined || !canProceedWithSessionWork(entry)) {
     return;
   }
   entry.passphrase = passphrase;

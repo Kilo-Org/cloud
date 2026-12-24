@@ -340,48 +340,30 @@ mod tests {
             permissions: None,
         };
 
-        let within = collect_entries_bounded(
-            ["a", "bb", "ccc"],
-            "/dir",
-            3,
-            10,
-            6,
-            |name| make(name.to_string()),
-        )
+        let within = collect_entries_bounded(["a", "bb", "ccc"], "/dir", 3, 10, 6, |name| {
+            make(name.to_string())
+        })
         .unwrap();
         assert_eq!(within.len(), 3);
 
-        let too_many = collect_entries_bounded(
-            ["a", "b", "c", "d"],
-            "/dir",
-            3,
-            10,
-            100,
-            |name| make(name.to_string()),
-        )
+        let too_many = collect_entries_bounded(["a", "b", "c", "d"], "/dir", 3, 10, 100, |name| {
+            make(name.to_string())
+        })
         .unwrap_err();
         assert_eq!(too_many.category(), "OutputLimit");
 
-        let oversized_name = collect_entries_bounded(
-            ["01234567890"],
-            "/dir",
-            10,
-            10,
-            100,
-            |name| make(name.to_string()),
-        )
-        .unwrap_err();
+        let oversized_name =
+            collect_entries_bounded(["01234567890"], "/dir", 10, 10, 100, |name| {
+                make(name.to_string())
+            })
+            .unwrap_err();
         assert_eq!(oversized_name.category(), "OutputLimit");
 
-        let oversized_total = collect_entries_bounded(
-            ["aaaa", "bbbb", "cccc"],
-            "/dir",
-            10,
-            10,
-            10,
-            |name| make(name.to_string()),
-        )
-        .unwrap_err();
+        let oversized_total =
+            collect_entries_bounded(["aaaa", "bbbb", "cccc"], "/dir", 10, 10, 10, |name| {
+                make(name.to_string())
+            })
+            .unwrap_err();
         assert_eq!(oversized_total.category(), "OutputLimit");
     }
 }

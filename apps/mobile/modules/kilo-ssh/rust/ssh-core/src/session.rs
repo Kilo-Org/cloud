@@ -1096,9 +1096,7 @@ mod tests {
 
     #[test]
     fn keyboard_interactive_rejects_oversized_prompt_count_and_fields() {
-        assert!(
-            validate_keyboard_interactive_round("PAM", "Enter OTP", 1, ["Code:"]).is_ok()
-        );
+        assert!(validate_keyboard_interactive_round("PAM", "Enter OTP", 1, ["Code:"]).is_ok());
 
         let too_many = vec!["p"; MAX_KEYBOARD_INTERACTIVE_PROMPTS + 1];
         let count_err = validate_keyboard_interactive_round(

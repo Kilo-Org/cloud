@@ -391,7 +391,10 @@ mod tests {
 
         let error = finish_download(result, &staged, &local).await.unwrap_err();
         assert_eq!(error.category(), "OutputLimit");
-        assert!(!staged.exists(), ".part staging file must be deleted on cap overflow");
+        assert!(
+            !staged.exists(),
+            ".part staging file must be deleted on cap overflow"
+        );
         assert_eq!(tokio::fs::read(&local).await.unwrap(), b"original");
 
         // Exact-limit stream succeeds and replaces destination.

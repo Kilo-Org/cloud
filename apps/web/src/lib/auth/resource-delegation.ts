@@ -522,6 +522,15 @@ export type VerifiedBrowserReadContext = Pick<
  * tRPC context already verified (authority row, pepper binding, primary user row), so a hot
  * personal read skips a second issuer read. Returns null for any other request; the caller then
  * takes the fresh path. Server-only: callers use it for read-only Worker calls and never return it.
+ *
+ * Accepted revocation window: only the three personal reads (`getWorktreeChanges`,
+ * `getBackgroundActivity`, `getAgentBoard`) use this token, and only for a scoped UTS session.
+ * The authority row, pepper binding and primary user and block state are checked on every
+ * request, and a same-isolate invalidation advances `browserSessionReadEpoch()`. An issuer-side
+ * end or hold made from another isolate follows the `BROWSER_SESSION_READ_REUSE_MS` (30 s) /
+ * `BROWSER_SESSION_READ_STALE_MAX_AGE_MS` (60 s) window every other context-authenticated tRPC
+ * read already has, within the 60 s revocation target. Mutations, organization routes, REST mint
+ * routes and unscoped callers keep `freshIssuerRead: true`.
  */
 export async function createVerifiedBrowserReadControlToken(
   ctx: VerifiedBrowserReadContext

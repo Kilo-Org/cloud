@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
@@ -6,16 +6,20 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
+import { createCloudAgentPersonalReadToken } from '@/lib/cloud-agent-next/request-control-token';
 import {
   createVerifiedBrowserReadControlToken,
   type VerifiedBrowserReadContext,
 } from './resource-delegation';
 
-const mockFreshSessionRead = jest.fn();
+type FreshSessionReadArgs = Parameters<typeof UserServer.getUserFromSessionForCredentialIssuance>;
+
+const mockFreshSessionRead = jest.fn<Promise<unknown>, FreshSessionReadArgs>();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<typeof UserServer>('@kilocode/web-shared/lib/user/server'),
-  getUserFromSessionForCredentialIssuance: mockFreshSessionRead,
+  getUserFromSessionForCredentialIssuance: (...args: FreshSessionReadArgs) =>
+    mockFreshSessionRead(...args),
 }));
 
 const user = {
@@ -148,5 +152,14 @@ describe('createVerifiedBrowserReadControlToken', () => {
   ])('returns null when %s', async (_label, context) => {
     await expect(createVerifiedBrowserReadControlToken(context())).resolves.toBeNull();
     expect(mockFreshSessionRead).not.toHaveBeenCalled();
+  });
+
+  it('falls back to exactly one fresh session read for an ineligible request', async () => {
+    mockFreshSessionRead.mockResolvedValueOnce({ user: null });
+
+    await expect(
+      createCloudAgentPersonalReadToken({ ...eligibleContext(), credential: 'session' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockFreshSessionRead).toHaveBeenCalledTimes(1);
   });
 });

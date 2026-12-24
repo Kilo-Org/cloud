@@ -421,6 +421,46 @@ test('init failure keeps the real exit code and never prints output', () => {
   }
 });
 
+test('failures never use the exit code that means the plan has changes', () => {
+  const badUsage = spawnSync(process.execPath, [SCRIPT, 'plan', '--root', '/missing-root'], {
+    encoding: 'utf8',
+  });
+  assert.equal(badUsage.status, 64);
+
+  const fixture = setup();
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root], { FAKE_INIT_EXIT: '2' });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /^state: unchecked$/m);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('provider permission errors name the status and permission only', () => {
+  const cases = [
+    [
+      `googleapi: Error 403: ${CANARY} does not have storage.buckets.get access to ${CANARY}`,
+      /^error: http_403 permission=storage\.buckets\.get$/m,
+    ],
+    [`GET "https://example.test/${CANARY}": 403 Forbidden {"${CANARY}"}`, /^error: http_403$/m],
+  ];
+  for (const [stderr, expected] of cases) {
+    const fixture = setup();
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root], {
+        FAKE_PLAN_EXIT: '1',
+        FAKE_PLAN_STDERR: stderr,
+      });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, expected);
+      assert.ok(!`${result.stdout}${result.stderr}`.includes(CANARY));
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
 test('TF_LOG set fails the script before running tofu', () => {
   const fixture = setup({ planObject: plan() });
   try {

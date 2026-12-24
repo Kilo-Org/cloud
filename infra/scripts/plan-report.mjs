@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { checkPlanNoDestroy, collectHclKeys, sanitizeAddress } from './check-plan-no-destroy.mjs';
 
 const CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
+// Exit code 2 means "the plan has changes" and nothing else, so failures must never use it.
+const USAGE_EXIT = 64;
 const USAGE =
   'Usage: plan-report.mjs plan --root <dir> [--plan-dir <dir>] | apply --root <dir> --plan-dir <dir>\n';
 
@@ -49,8 +51,9 @@ function runTofu(root, args, logDir, name, stdoutPath = join(logDir, `${name}.st
     fs.closeSync(outFd);
     fs.closeSync(errFd);
   }
-  const code =
+  let code =
     typeof result.status === 'number' ? result.status : result.error?.code === 'ENOENT' ? 127 : 1;
+  if (code === 2 && args[0] !== 'plan') code = 1;
   return { code, stdoutPath, stderrPath };
 }
 
@@ -69,11 +72,13 @@ function classifyFailure(stage, text, keys) {
   const statusMatch =
     /\bError ([45]\d\d)\b/.exec(text) ??
     /\bHTTP ([45]\d\d)\b/.exec(text) ??
-    /\bstatus code: ([45]\d\d)\b/.exec(text);
+    /\bstatus code: ([45]\d\d)\b/.exec(text) ??
+    /: ([45]\d\d) (?:Forbidden|Unauthorized|Not Found|Too Many Requests)\b/.exec(text);
   const status = statusMatch ? Number(statusMatch[1]) : null;
   const permission =
     /Permission '([a-z][A-Za-z]*(?:\.[A-Za-z]+){2,})' denied/.exec(text)?.[1] ??
     /Permission ([a-z][A-Za-z]*(?:\.[A-Za-z]+){2,})\b/.exec(text)?.[1] ??
+    /does not have ([a-z][A-Za-z]*(?:\.[A-Za-z]+){2,}) access\b/.exec(text)?.[1] ??
     null;
   let error = status
     ? `http_${status}`
@@ -283,10 +288,10 @@ function main() {
     const { command, options } = parseArgs(process.argv.slice(2));
     if (command === 'plan') process.exitCode = planCommand(options);
     else if (command === 'apply') process.exitCode = applyCommand(options);
-    else (process.stderr.write(USAGE), (process.exitCode = 2));
+    else (process.stderr.write(USAGE), (process.exitCode = USAGE_EXIT));
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n${USAGE}`);
-    process.exitCode = 2;
+    process.exitCode = USAGE_EXIT;
   }
 }
 

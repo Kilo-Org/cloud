@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
@@ -9,8 +9,10 @@ import {
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
+  claimsForNormalizedDomain,
   domainAuthorityFromClaims,
   isInlineSsoDomain,
+  legacySsoDomainCandidateSql,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -54,10 +56,7 @@ export function ssoAuthorityForUser(
   // Unicode claim row is still matched.
   if (domain.trim() !== domain || !isInlineSsoDomain(domain) || sqlDomain !== normalized)
     return undefined;
-  return domainAuthorityFromClaims(
-    normalized,
-    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
-  );
+  return domainAuthorityFromClaims(normalized, claimsForNormalizedDomain(normalized, claims));
 }
 
 export const userEmailDomain = sql<
@@ -86,7 +85,10 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, userEmailDomain),
+        or(
+          eq(organization_sso_domains.domain, userEmailDomain),
+          legacySsoDomainCandidateSql(organization_sso_domains.domain)
+        ),
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

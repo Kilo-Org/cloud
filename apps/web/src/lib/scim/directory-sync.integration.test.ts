@@ -514,6 +514,77 @@ describe('upsertDirectoryOrganization', () => {
     expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
   });
 
+  test.each([
+    ['xn--0xag', 'xn--0xai'],
+    ['ος', 'οσ'],
+  ])(
+    'does not adopt an unbound root claiming a distinct final-sigma domain (%s)',
+    async (storedLabel, verifiedLabel) => {
+      const base = `adopt-sigma-${suffix}`;
+      const existing = await createOrganization(`Distinct Sigma ${suffix}`, null);
+      trackOrganization(existing.id);
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: existing.id, domain: `${base}.${storedLabel}` });
+      const distinctWorkOsOrganizationId = `org_sigma_${suffix}`;
+      getWorkOsOrganization.mockResolvedValueOnce({
+        id: distinctWorkOsOrganizationId,
+        externalId: null,
+        domains: [
+          { domain: `${base}.${verifiedLabel}`, state: 'verified', verificationStrategy: 'dns' },
+        ],
+      });
+
+      const created = await upsertDirectoryOrganization(`directory_sigma_${suffix}`, {
+        workOSOrganizationId: distinctWorkOsOrganizationId,
+        name: `Directory Root ${suffix}`,
+      });
+      trackOrganization(created.id);
+
+      expect(created.created).toBe(true);
+      expect(created.id).not.toBe(existing.id);
+      const [row] = await db
+        .select({
+          external_org_id: organizations.external_org_id,
+          directory_id: organizations.directory_id,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, existing.id));
+      expect(row).toEqual({ external_org_id: null, directory_id: null });
+    }
+  );
+
+  test('adopts an unbound root whose stored domain is a legacy spelling of the verified domain', async () => {
+    const verifiedDomain = `adopt-legacy-${suffix}.test`;
+    const legacyDomain = `ａｄｏｐｔ-ｌｅｇａｃｙ-${suffix}.test`;
+    const existing = await createOrganization(`Legacy Spelling Adopted ${suffix}`, null);
+    trackOrganization(existing.id);
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: existing.id, domain: legacyDomain });
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain: verifiedDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+
+    const adopted = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Ignored ${suffix}`,
+    });
+    trackOrganization(adopted.id);
+
+    expect(adopted).toEqual({ id: existing.id, created: false });
+    const [row] = await db
+      .select({
+        external_org_id: organizations.external_org_id,
+        directory_id: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, existing.id));
+    expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
+  });
+
   test('does not adopt a root whose matching domain was verified manually', async () => {
     const manuallyVerifiedDomain = `adopt-manual-${suffix}.test`;
     const existing = await createOrganization(`Manual Domain ${suffix}`, null);

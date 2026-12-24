@@ -21,8 +21,24 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('example.xn--p1ai')).toBe('example.xn--p1ai');
   });
 
-  it('canonicalizes uppercase and lowercase IDN spellings identically', () => {
-    expect(normalizeSsoDomain('Example.ΟΣ')).toBe(normalizeSsoDomain('example.ος'));
+  it('preserves distinct final-sigma and normal-sigma A-labels', () => {
+    expect(normalizeSsoDomain('Example.ΟΣ')).toBe('example.xn--0xag');
+    expect(normalizeSsoDomain('example.ος')).toBe('example.xn--0xag');
+    expect(normalizeSsoDomain('example.xn--0xag')).toBe('example.xn--0xag');
+    expect(normalizeSsoDomain('example.οσ')).toBe('example.xn--0xai');
+    expect(normalizeSsoDomain('example.xn--0xai')).toBe('example.xn--0xai');
+  });
+
+  it('canonicalizes non-canonical punycode labels to their UTS #46 A-label', () => {
+    expect(normalizeSsoDomain('xn--MNCHEN-psa.de')).toBe('xn--mnchen-3ya.de');
+    expect(normalizeSsoDomain('xn--munchen-gie.de')).toBe('xn--mnchen-3ya.de');
+    expect(normalizeSsoDomain('xn--mi7ceg5a.com')).toBe('acme.com');
+    expect(normalizeSsoDomain('xn--ph7ceg5a.com')).toBe('acme.com');
+  });
+
+  it('canonicalizes compatibility spellings that fold to ASCII', () => {
+    expect(normalizeSsoDomain('ａｃｍｅ.ｃｏｍ')).toBe('acme.com');
+    expect(normalizeSsoDomain('ﬁ.com')).toBe('fi.com');
   });
 
   it('keeps ASCII domains lowercase and rejects components of URLs', () => {
@@ -87,5 +103,12 @@ describe('ssoDomainStoredForms', () => {
     expect(ssoDomainStoredForms('MÜNCHEN.DE')).toEqual(['xn--mnchen-3ya.de', 'münchen.de']);
     expect(ssoDomainStoredForms('xn--mnchen-3ya.de')).toEqual(['xn--mnchen-3ya.de', 'münchen.de']);
     expect(ssoDomainStoredForms('example.xn--0xai')).toEqual(['example.xn--0xai', 'example.οσ']);
+    expect(ssoDomainStoredForms('example.xn--0xag')).toEqual(['example.xn--0xag', 'example.ος']);
+  });
+
+  it('includes the legacy lowercase spelling of compatibility and final-sigma inputs', () => {
+    expect(ssoDomainStoredForms('Example.ΟΣ')).toEqual(['example.xn--0xag', 'example.ος']);
+    expect(ssoDomainStoredForms('example.ος')).toEqual(['example.xn--0xag', 'example.ος']);
+    expect(ssoDomainStoredForms('ａｃｍｅ.ｃｏｍ')).toEqual(['acme.com', 'ａｃｍｅ.ｃｏｍ']);
   });
 });

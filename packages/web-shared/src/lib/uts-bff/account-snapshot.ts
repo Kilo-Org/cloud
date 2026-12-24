@@ -43,8 +43,10 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
+  claimsForNormalizedDomain,
   domainAuthorityFromClaims,
   isInlineSsoDomain,
+  legacySsoDomainCandidateSql,
   resolveSsoAuthoritiesForDomains,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -698,7 +700,10 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+            ${organization_sso_domains.domain} = (${domainSql})
+            OR ${legacySsoDomainCandidateSql(organization_sso_domains.domain)}
+          )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
@@ -844,16 +849,16 @@ async function readSnapshotRows(
   const fallbackUserIds: string[] = [];
   for (const [userId, domain] of domainByUser) {
     const normalized = normalizeSsoDomain(domain);
+    const matchedClaims =
+      normalized === null ? [] : claimsForNormalizedDomain(normalized, claimsByUser.get(userId));
     if (
       normalized !== null &&
       normalized === domain &&
       isInlineSsoDomain(domain) &&
-      sqlDomainByUser.get(userId) === domain
+      sqlDomainByUser.get(userId) === domain &&
+      matchedClaims.every(claim => claim.domain === domain)
     ) {
-      const authority = domainAuthorityFromClaims(
-        domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
-      );
+      const authority = domainAuthorityFromClaims(domain, matchedClaims);
       const entry = rowsFor(rows, userId);
       entry.sso = authority;
       if (authority.status === 'required') {

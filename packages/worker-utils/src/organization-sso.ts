@@ -14,10 +14,11 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import {
+  isInlineSsoDomain,
   normalizeSsoDomain,
   ssoDomainStoredForms,
 } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -32,6 +33,15 @@ type OrganizationSsoDb = Pick<WorkerDb, 'select'>;
 const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
 
 /**
+ * Rows whose stored domain may not equal its canonical form: a legacy Unicode spelling
+ * (any non-ASCII code point) or a punycode label that can map to a different canonical
+ * A-label. Callers canonicalize matching rows before deciding authority.
+ */
+function legacySsoDomainCandidateSql(domain: SQLWrapper): SQL {
+  return sql`(octet_length(${domain}) <> char_length(${domain}) OR ${domain} LIKE '%xn--%')`;
+}
+
+/**
  * The live organization claims for each of the given normalized domains, as the shared policy
  * decision reads them. A soft-deleted organization claims nothing.
  */
@@ -41,8 +51,11 @@ async function loadLiveDomainAuthorities(
 ): Promise<SsoAuthorityRow[]> {
   const storedForms = [...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain)))];
   if (storedForms.length === 0) return [];
+  const requestedDomains = new Set(
+    domains.map(domain => normalizeSsoDomain(domain) ?? domain.trim().toLowerCase())
+  );
 
-  return db
+  const rows = await db
     .select({
       id: organizations.id,
       domain: organization_sso_domains.domain,
@@ -53,8 +66,15 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(inArray(organization_sso_domains.domain, storedForms), isNull(organizations.deleted_at))
+      and(
+        or(
+          inArray(organization_sso_domains.domain, storedForms),
+          legacySsoDomainCandidateSql(organization_sso_domains.domain)
+        ),
+        isNull(organizations.deleted_at)
+      )
     );
+  return rows.filter(row => requestedDomains.has(authorityDomainKey(row)));
 }
 
 function authorityDomainKey(row: Pick<SsoAuthorityRow, 'domain' | 'matchedDomain'>): string {
@@ -69,10 +89,11 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
 
 /**
  * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. The requested
- * domains are matched against the stored unique `domain` values directly, so the
- * lookup uses the domain unique index and skips the authority scan when the
- * organization has no claimed domains.
+ * parent, aggregated in the same query as the organization row. Exact matches use
+ * the stored unique `domain` values directly, while legacy-format rows (non-ASCII
+ * spellings or punycode labels) are also returned for JavaScript canonical
+ * matching. The lookup skips the authority table when the organization has no
+ * domains.
  */
 function organizationAuthorityRows(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -83,19 +104,32 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
       'parentOrganizationId', authority_org.parent_organization_id,
       'workosOrganizationId', authority_org.external_org_id
     ))
-    FROM (
-      SELECT DISTINCT requested_domain.domain
-      FROM ${organization_sso_domains} requested_domain
-      WHERE requested_domain.organization_id = ${organizationId}
-        OR requested_domain.organization_id = (
-          SELECT requested_org.parent_organization_id
-          FROM ${organizations} requested_org
-          WHERE requested_org.id = ${organizationId}
-        )
-    ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    FROM ${organization_sso_domains} claimed
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM ${organization_sso_domains} requested_domain
+        WHERE requested_domain.organization_id = ${organizationId}
+          OR requested_domain.organization_id = (
+            SELECT requested_org.parent_organization_id
+            FROM ${organizations} requested_org
+            WHERE requested_org.id = ${organizationId}
+          )
+      )
+      AND (
+        claimed.domain IN (
+          SELECT requested_domain.domain
+          FROM ${organization_sso_domains} requested_domain
+          WHERE requested_domain.organization_id = ${organizationId}
+            OR requested_domain.organization_id = (
+              SELECT requested_org.parent_organization_id
+              FROM ${organizations} requested_org
+              WHERE requested_org.id = ${organizationId}
+            )
+        )
+        OR ${legacySsoDomainCandidateSql(sql`claimed.domain`)}
+      )
   ), '[]'::jsonb)`;
 }
 
@@ -145,10 +179,12 @@ async function effectivePolicyForRows(
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. A stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+      // The inline authority read matches stored domains plus legacy-format candidates,
+      // while the previous two-query implementation matched JavaScript-normalized
+      // domains. A stored value whose normalization changes it, or a non-inline domain
+      // whose equivalent stored form can differ, keeps the exact old lookup through the
+      // fallback.
+      if (domain !== rawDomain || !isInlineSsoDomain(domain)) edgeNormalizedDomains.add(domain);
     }
   }
 

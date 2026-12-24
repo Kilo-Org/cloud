@@ -30,7 +30,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import { ssoDomainStoredForms } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  normalizeSsoDomain,
+  ssoDomainStoredForms,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { createHash, randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -41,6 +44,7 @@ import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveSsoAuthorityForDomain,
   findIneligibleHumanMembersForSsoDomains,
+  legacySsoDomainCandidateSql,
   OrganizationSsoDomainMismatchError,
   OrganizationSsoMisconfiguredError,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -273,6 +277,10 @@ type UnboundRootCandidate = {
   domains?: readonly string[];
 };
 
+function ssoDomainMatchKey(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain.trim().toLowerCase();
+}
+
 /**
  * Bind the directory to one unbound root, re-validating it under the locks the
  * write depends on.
@@ -313,6 +321,7 @@ async function adoptUnboundRoot(
       return null;
     }
     if (candidate.domains) {
+      const requiredDomains = new Set(candidate.domains.map(ssoDomainMatchKey));
       const domains = (
         await tx
           .select({ domain: organization_sso_domains.domain })
@@ -320,7 +329,7 @@ async function adoptUnboundRoot(
           .where(eq(organization_sso_domains.organization_id, organization.id))
           .orderBy(organization_sso_domains.domain)
       ).map(row => row.domain);
-      if (!domains.some(domain => candidate.domains?.includes(domain))) return null;
+      if (!domains.some(domain => requiredDomains.has(ssoDomainMatchKey(domain)))) return null;
     }
 
     const [bound] = await tx
@@ -381,9 +390,10 @@ async function adoptDirectoryOrganization(
 
   const domains = dnsVerifiedDomains(workosOrganization);
   if (domains.length === 0) return null;
+  const requiredDomains = new Set(domains.map(ssoDomainMatchKey));
 
-  const candidates = await db
-    .select({ id: organizations.id })
+  const candidateRows = await db
+    .select({ id: organizations.id, domain: organization_sso_domains.domain })
     .from(organizations)
     .innerJoin(
       organization_sso_domains,
@@ -392,26 +402,34 @@ async function adoptDirectoryOrganization(
     .where(
       and(
         unboundRootFilters,
-        inArray(organization_sso_domains.domain, [
-          ...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain))),
-        ])
+        or(
+          inArray(organization_sso_domains.domain, [
+            ...new Set(domains.flatMap(domain => ssoDomainStoredForms(domain))),
+          ]),
+          legacySsoDomainCandidateSql(organization_sso_domains.domain)
+        )
       )
-    )
-    .groupBy(organizations.id)
-    .limit(2);
+    );
 
-  if (candidates.length === 0) return null;
-  if (candidates.length > 1) {
+  const candidateIds = [
+    ...new Set(
+      candidateRows
+        .filter(row => requiredDomains.has(ssoDomainMatchKey(row.domain)))
+        .map(row => row.id)
+    ),
+  ];
+  if (candidateIds.length === 0) return null;
+  if (candidateIds.length > 1) {
     throw new DirectorySyncConflictError(
       'directory_organization_ambiguous',
-      `More than one unbound organization claims a DNS-verified domain of WorkOS organization ${workOsOrganizationId}: ${candidates
-        .map(candidate => candidate.id)
-        .join(', ')}`
+      `More than one unbound organization claims a DNS-verified domain of WorkOS organization ${workOsOrganizationId}: ${candidateIds.join(', ')}`
     );
   }
+  const [candidateId] = candidateIds;
+  if (candidateId === undefined) return null;
 
   return adoptUnboundRoot(directoryId, workOsOrganizationId, {
-    ...candidates[0],
+    id: candidateId,
     domains,
   });
 }

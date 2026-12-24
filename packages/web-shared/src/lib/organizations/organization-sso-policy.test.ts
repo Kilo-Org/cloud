@@ -644,26 +644,79 @@ describe('organization SSO policy', () => {
   });
 
   test('keeps a legacy unicode claim authoritative for equivalent unicode and punycode input', async () => {
-    const organization = await createOrganization({ name: 'Greek Case Organization' }, [
-      'example.οσ',
+    const organization = await createOrganization({ name: 'Unicode Case Organization' }, [
+      'münchen.example',
     ]);
 
     const required = {
       status: 'required',
-      domain: 'example.xn--0xai',
+      domain: 'xn--mnchen-3ya.example',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     };
-    const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ', 'example.xn--0xai']);
-    expect(authorities.get('Example.Οσ')).toEqual(required);
-    expect(authorities.get('example.xn--0xai')).toEqual(required);
-    await expect(resolveSsoAuthorityForDomain('example.xn--0xai')).resolves.toEqual(required);
+    const authorities = await resolveSsoAuthoritiesForDomains([
+      'MÜNCHEN.example',
+      'münchen.example',
+      'xn--mnchen-3ya.example',
+    ]);
+    expect(authorities.get('MÜNCHEN.example')).toEqual(required);
+    expect(authorities.get('münchen.example')).toEqual(required);
+    expect(authorities.get('xn--mnchen-3ya.example')).toEqual(required);
+    await expect(resolveSsoAuthorityForDomain('xn--mnchen-3ya.example')).resolves.toEqual(required);
     await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
       status: 'required',
       organizationId: organization.id,
       source: 'self',
       sourceOrganizationId: organization.id,
-      domains: ['example.xn--0xai'],
+      domains: ['xn--mnchen-3ya.example'],
+    });
+  });
+
+  test('reports ambiguity between canonical and legacy unicode claims', async () => {
+    const canonical = await createOrganization({ name: 'Canonical Unicode Claim' }, [
+      'xn--mnchen-3ya.example',
+    ]);
+    const legacy = await createOrganization({ name: 'Legacy Unicode Claim' }, ['münchen.example']);
+
+    await expect(resolveSsoAuthorityForDomain('xn--mnchen-3ya.example')).resolves.toEqual({
+      status: 'misconfigured',
+      domain: 'xn--mnchen-3ya.example',
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(canonical.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: canonical.id,
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(legacy.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: legacy.id,
+      reason: 'ambiguous_domain',
+    });
+  });
+
+  test('reports ambiguity between a canonical claim and a compatibility spelling', async () => {
+    const canonical = await createOrganization({ name: 'Canonical Compatibility Claim' }, [
+      'compat-legacy.example',
+    ]);
+    const legacy = await createOrganization({ name: 'Legacy Compatibility Claim' }, [
+      'ｃｏｍｐａｔ-ｌｅｇａｃｙ.example',
+    ]);
+
+    await expect(resolveSsoAuthorityForDomain('compat-legacy.example')).resolves.toEqual({
+      status: 'misconfigured',
+      domain: 'compat-legacy.example',
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(canonical.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: canonical.id,
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(legacy.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: legacy.id,
+      reason: 'ambiguous_domain',
     });
   });
 

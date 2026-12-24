@@ -69,8 +69,10 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import {
+  claimsForNormalizedDomain,
   domainAuthorityFromClaims,
   isInlineSsoDomain,
+  legacySsoDomainCandidateSql,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -872,7 +874,10 @@ async function reconcileWorkosSignIn(
                   FROM ${organization_sso_domains}
                   INNER JOIN ${organizations}
                     ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                  WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  WHERE (
+                      ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                      OR ${legacySsoDomainCandidateSql(organization_sso_domains.domain)}
+                    )
                     AND ${organizations.deleted_at} IS NULL
                 )`
           } AS sso_claims
@@ -883,7 +888,7 @@ async function reconcileWorkosSignIn(
           inlineSsoDomain !== null
             ? domainAuthorityFromClaims(
                 inlineSsoDomain,
-                (check.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+                claimsForNormalizedDomain(inlineSsoDomain, check.sso_claims)
               )
             : await resolveSsoAuthorityForDomain(input.domain, tx);
         if (

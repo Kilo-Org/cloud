@@ -222,6 +222,29 @@ describe('findEffectiveOrganizationSsoStatus', () => {
     );
   });
 
+  it('reports ambiguity between canonical punycode and legacy unicode claims', async () => {
+    const label = `worker-legacy-${crypto.randomUUID()}`;
+    const canonical = await createOrganization({ name: 'Worker Canonical Claim' }, [
+      `${label}.xn--mnchen-3ya.example.test`,
+    ]);
+    const legacy = await createOrganization({ name: 'Worker Legacy Claim' }, [
+      `${label}.münchen.example.test`,
+    ]);
+
+    await expect(findEffectiveOrganizationSsoStatus(client.db, canonical.id)).resolves.toBe(
+      'misconfigured'
+    );
+    await expect(findEffectiveOrganizationSsoStatus(client.db, legacy.id)).resolves.toBe(
+      'misconfigured'
+    );
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: canonical.id,
+        amr: ['sso'],
+      })
+    ).resolves.toBe(false);
+  });
+
   it('reports the claiming organization of a released domain as not_required', async () => {
     const organization = await createOrganization({ name: 'Worker Released Domain' }, [domain()]);
     await client.db

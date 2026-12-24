@@ -63,6 +63,26 @@ describe('ssoAuthorityForUser domain fixtures', () => {
     ).toEqual({ status: 'not_required', domain: 'other.example' });
   });
 
+  test('a legacy compatibility claim resolves for the canonical ASCII domain', () => {
+    const legacyClaim: SsoAuthorityRow = {
+      ...claim,
+      domain: 'ａｃｍｅ-ｌｅｇａｃｙ.example',
+      matchedDomain: 'ａｃｍｅ-ｌｅｇａｃｙ.example',
+    };
+    expect(
+      ssoAuthorityForUser(
+        userWithEmail('someone@acme-legacy.example'),
+        [legacyClaim],
+        'acme-legacy.example'
+      )
+    ).toEqual({
+      status: 'required',
+      domain: 'acme-legacy.example',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'org_1',
+    });
+  });
+
   test('a SQL domain that disagrees with the JS domain falls back to the live resolver', () => {
     expect(
       ssoAuthorityForUser(userWithEmail('someone@acme.example'), [claim], 'other.example')

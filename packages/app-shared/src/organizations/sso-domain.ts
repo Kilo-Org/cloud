@@ -10,6 +10,24 @@ export const INVALID_DOMAIN_MESSAGE = 'Please enter a valid domain (e.g. acme.co
 const DOMAIN_LABEL_MAX = 63;
 const DOMAIN_TOTAL_MAX = 253;
 const PUNYCODE_PREFIX = 'xn--';
+const ASCII_HOSTNAME_REGEX = /^[a-z0-9.-]+$/;
+const ASCII_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+/** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
+export const ASCII_SSO_DOMAIN = ASCII_HOSTNAME_REGEX;
+
+/**
+ * Whether a normalized domain is plain ASCII without a punycode label. Callers that match
+ * stored rows must still consider legacy-format rows, because older releases stored
+ * non-ASCII spellings that canonicalize to the same ASCII domain.
+ */
+export function isInlineSsoDomain(domain: string): boolean {
+  return (
+    ASCII_SSO_DOMAIN.test(domain) &&
+    !domain.split('.').some(label => label.startsWith(PUNYCODE_PREFIX))
+  );
+}
+
 const PUNYCODE_BASE = 36;
 const PUNYCODE_T_MIN = 1;
 const PUNYCODE_T_MAX = 26;
@@ -92,9 +110,9 @@ function decodePunycodeLabel(input: string): string | null {
 
 const UNICODE_LABEL_REGEX = /^[\p{L}\p{N}\p{M}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
 
-function isValidPunycodeLabel(label: string): boolean {
+function decodePunycodeLabelChecked(label: string): string | null {
   const decoded = decodePunycodeLabel(label.slice(PUNYCODE_PREFIX.length));
-  if (decoded === null || decoded.length === 0) return false;
+  if (decoded === null || decoded.length === 0) return null;
   // A valid A-label encodes at least one non-ASCII code point and decodes to a
   // label whose characters could form a DNS label.
   let hasNonAscii = false;
@@ -104,7 +122,7 @@ function isValidPunycodeLabel(label: string): boolean {
       break;
     }
   }
-  return hasNonAscii && UNICODE_LABEL_REGEX.test(decoded);
+  return hasNonAscii && UNICODE_LABEL_REGEX.test(decoded) ? decoded : null;
 }
 
 function fromAsciiDomain(domain: string): string | null {
@@ -114,15 +132,14 @@ function fromAsciiDomain(domain: string): string | null {
       labels.push(label);
       continue;
     }
-    const decoded = decodePunycodeLabel(label.slice(PUNYCODE_PREFIX.length));
+    const decoded = decodePunycodeLabelChecked(label);
     if (decoded === null) return null;
     labels.push(decoded);
   }
   return labels.join('.');
 }
 
-function toAsciiDomain(domain: string): string | null {
-  let hostname: string;
+function parseUrlHostname(domain: string): string | null {
   try {
     const url = new URL(`http://${domain}`);
     if (
@@ -136,23 +153,59 @@ function toAsciiDomain(domain: string): string | null {
     ) {
       return null;
     }
-    hostname = url.hostname;
+    return url.hostname;
   } catch {
     return null;
   }
+}
 
-  if (hostname.length > DOMAIN_TOTAL_MAX || !/^[a-z0-9.-]+$/.test(hostname)) return null;
+function isValidAsciiHostname(hostname: string): boolean {
+  if (hostname.length > DOMAIN_TOTAL_MAX || !ASCII_HOSTNAME_REGEX.test(hostname)) return false;
   const labels = hostname.split('.');
-  if (labels.length < 2) return null;
+  if (labels.length < 2) return false;
   for (const label of labels) {
-    if (label.length === 0 || label.length > DOMAIN_LABEL_MAX) return null;
-    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return null;
-    if (label.startsWith(PUNYCODE_PREFIX) && !isValidPunycodeLabel(label)) return null;
+    if (label.length === 0 || label.length > DOMAIN_LABEL_MAX) return false;
+    if (!ASCII_LABEL_REGEX.test(label)) return false;
   }
   const tld = labels.at(-1);
-  if (tld === undefined || tld.length < 2) return null;
+  if (tld === undefined || tld.length < 2) return false;
   // Numeric final labels are IPv4 forms that the URL host parser coerces to addresses.
-  if (/^[0-9]+$/.test(tld)) return null;
+  if (/^[0-9]+$/.test(tld)) return false;
+  return true;
+}
+
+function toAsciiDomain(domain: string): string | null {
+  let hostname = parseUrlHostname(domain);
+  if (hostname === null || !isValidAsciiHostname(hostname)) return null;
+
+  const unicodeLabels: string[] = [];
+  let hasPunycode = false;
+  for (const label of hostname.split('.')) {
+    if (!label.startsWith(PUNYCODE_PREFIX)) {
+      unicodeLabels.push(label);
+      continue;
+    }
+    const decoded = decodePunycodeLabelChecked(label);
+    if (decoded === null) return null;
+    hasPunycode = true;
+    unicodeLabels.push(decoded);
+  }
+
+  if (hasPunycode) {
+    // Re-encode the decoded labels through UTS #46 so every accepted A-label spelling
+    // maps to the same canonical A-label (for example uppercase Unicode, decomposed
+    // sequences, or compatibility characters that fold to ASCII). Distinct A-labels
+    // such as the Greek final-sigma and normal-sigma spellings stay distinct.
+    const canonical = parseUrlHostname(unicodeLabels.join('.'));
+    if (canonical === null || !isValidAsciiHostname(canonical)) return null;
+    hostname = canonical;
+    for (const label of hostname.split('.')) {
+      if (label.startsWith(PUNYCODE_PREFIX) && decodePunycodeLabelChecked(label) === null) {
+        return null;
+      }
+    }
+  }
+
   return hostname;
 }
 
@@ -165,13 +218,21 @@ export function ssoDomainStoredForms(domain: string): string[] {
   const canonical = normalizeSsoDomain(domain);
   if (canonical === null) return [];
   const forms = new Set<string>([canonical]);
-  const legacyRaw = domain.trim().toLowerCase();
-  if (isValidDomain(legacyRaw)) forms.add(legacyRaw);
+  const addIfEquivalent = (candidate: string) => {
+    if (isValidDomain(candidate) && normalizeSsoDomain(candidate) === canonical) {
+      forms.add(candidate);
+    }
+  };
+  // What the previous normalization (`trim().toLowerCase()`) would have stored for
+  // this input, plus the Unicode spelling decoded from the canonical A-label. The
+  // uppercase round trip recovers context-sensitive lowercase forms that the old
+  // normalization wrote and that still canonicalize to the same A-label.
+  addIfEquivalent(domain.trim().toLowerCase());
   const decoded = fromAsciiDomain(canonical);
   if (decoded !== null) {
-    forms.add(decoded);
-    const lower = decoded.toLowerCase();
-    if (isValidDomain(lower)) forms.add(lower);
+    addIfEquivalent(decoded);
+    addIfEquivalent(decoded.toLowerCase());
+    addIfEquivalent(decoded.toUpperCase().toLowerCase());
   }
   return [...forms];
 }

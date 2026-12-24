@@ -16,8 +16,10 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
+  claimsForNormalizedDomain,
   domainAuthorityFromClaims,
   isInlineSsoDomain,
+  legacySsoDomainCandidateSql,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -155,7 +157,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (
+              ${organization_sso_domains.domain} = (${ownerDomainSql})
+              OR ${legacySsoDomainCandidateSql(organization_sso_domains.domain)}
+            )
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -182,7 +187,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         isInlineSsoDomain(normalizedDomain)
           ? domainAuthorityFromClaims(
               normalizedDomain,
-              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              claimsForNormalizedDomain(normalizedDomain, owner.sso_claims)
             ).status === 'required'
           : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
@@ -323,7 +328,10 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (
+                    ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                    OR ${legacySsoDomainCandidateSql(organization_sso_domains.domain)}
+                  )
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -360,7 +368,7 @@ export async function deliverSnapshot(
       inlineSsoDomain !== null
         ? domainAuthorityFromClaims(
             inlineSsoDomain,
-            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+            claimsForNormalizedDomain(inlineSsoDomain, row.sso_claims)
           )
         : await resolveSsoAuthorityForDomain(domain, txForFallback);
     if (snapshot.sso_authority === null)

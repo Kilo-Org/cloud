@@ -1417,6 +1417,106 @@ describe('createSessionManager', () => {
         expect(config.store.get(mgr.atoms.statusIndicator)?.type).toBe('error');
       });
 
+      it('applies a cached page that arrives after the open starts', async () => {
+        const metadata = deferred<FetchedSessionData>();
+        let cached: CachedSessionSnapshotPage | null = null;
+        let notify: ((id: KiloSessionId) => void) | undefined;
+        const unsubscribe = jest.fn();
+        const config = createMockConfig({
+          fetchSession: jest.fn().mockReturnValue(metadata.promise),
+          readCachedSnapshotPage: jest.fn(() => cached),
+          subscribeCachedSnapshotPage: listener => {
+            notify = listener;
+            return unsubscribe;
+          },
+        });
+        const mgr = createSessionManager(config);
+        const opening = mgr.switchSession(kiloId('ses-1'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(config.store.get(mgr.atoms.messagesList)).toHaveLength(0);
+
+        notify?.(kiloId('ses-other'));
+        expect(config.store.get(mgr.atoms.messagesList)).toHaveLength(0);
+
+        cached = cachedPage('ses-1', ['late']);
+        notify?.(kiloId('ses-1'));
+        await Promise.resolve();
+        expect(config.store.get(mgr.atoms.messagesList).map(message => message.info.id)).toEqual([
+          'late',
+        ]);
+        expect(config.store.get(mgr.atoms.isLoading)).toBe(false);
+        expect(config.store.get(mgr.atoms.isRefreshingCachedTranscript)).toBe(true);
+
+        // Repeated cache notifications for the same open keep the page already applied.
+        cached = cachedPage('ses-1', ['replacement']);
+        notify?.(kiloId('ses-1'));
+        await Promise.resolve();
+        expect(config.store.get(mgr.atoms.messagesList).map(message => message.info.id)).toEqual([
+          'late',
+        ]);
+
+        metadata.resolve({ ...defaultFetchedSession, kiloSessionId: kiloId('ses-1') });
+        await opening;
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        mgr.destroy();
+      });
+
+      it('stops watching for a late cached page once the open fails', async () => {
+        const metadata = deferred<FetchedSessionData>();
+        let cached: CachedSessionSnapshotPage | null = null;
+        let notify: ((id: KiloSessionId) => void) | undefined;
+        const unsubscribe = jest.fn();
+        const config = createMockConfig({
+          fetchSession: jest.fn().mockReturnValue(metadata.promise),
+          readCachedSnapshotPage: jest.fn(() => cached),
+          subscribeCachedSnapshotPage: listener => {
+            notify = listener;
+            return unsubscribe;
+          },
+        });
+        const mgr = createSessionManager(config);
+        const opening = mgr.switchSession(kiloId('ses-1'));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        metadata.reject(new Error('fetch failed'));
+        await opening;
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(config.store.get(mgr.atoms.statusIndicator)?.type).toBe('error');
+
+        cached = cachedPage('ses-1', ['late']);
+        notify?.(kiloId('ses-1'));
+        await Promise.resolve();
+        expect(config.store.get(mgr.atoms.messagesList)).toHaveLength(0);
+        expect(config.store.get(mgr.atoms.isRefreshingCachedTranscript)).toBe(false);
+        mgr.destroy();
+      });
+
+      it('stops watching for a late cached page once the open connects', async () => {
+        const unsubscribe = jest.fn();
+        let notify: ((id: KiloSessionId) => void) | undefined;
+        const readCachedSnapshotPage = jest.fn(() => null);
+        const config = createMockConfig({
+          readCachedSnapshotPage,
+          subscribeCachedSnapshotPage: listener => {
+            notify = listener;
+            return unsubscribe;
+          },
+        });
+        const mgr = createSessionManager(config);
+
+        await mgr.switchSession(kiloId('ses-1'));
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+        notify?.(kiloId('ses-1'));
+        await Promise.resolve();
+        expect(readCachedSnapshotPage).toHaveBeenCalledTimes(1);
+
+        mgr.destroy();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+      });
+
       it('defers the error screen until an in-flight cached read settles, then paints its rows', async () => {
         const cache = deferred<SessionSnapshotPage | null>();
         const config = createMockConfig({

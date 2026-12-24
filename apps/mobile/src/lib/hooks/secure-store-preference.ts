@@ -241,6 +241,10 @@ export function createSecureStorePreference<T>(options: {
             // initial read describe what is actually stored.
             dirty = false;
           }
+          // The requested list reverted to the durable value without a disk
+          // write, so subscribers that reconcile requested state must run
+          // again and follow the value the store actually kept.
+          emit();
           break;
         }
         applyPersisted(target, epoch);

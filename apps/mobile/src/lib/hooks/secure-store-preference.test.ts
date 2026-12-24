@@ -393,6 +393,28 @@ describe('createSecureStorePreference', () => {
     expect(store.get()).toBe(false);
   });
 
+  it('emits the reverted value to listeners when the write fails', async () => {
+    getItemAsync.mockResolvedValue(null);
+    setItemAsync.mockRejectedValue(new Error('disk full'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    const seen: boolean[] = [];
+    const unsubscribe = store.subscribe(() => {
+      seen.push(store.getRequested());
+    });
+
+    store.set(true);
+    await store.whenPersisted();
+
+    expect(seen).toEqual([false]);
+    unsubscribe();
+  });
+
   it('applies a choice only once its write lands', async () => {
     getItemAsync.mockResolvedValue(null);
     const writeGate = Promise.withResolvers<undefined>();

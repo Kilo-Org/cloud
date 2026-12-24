@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite keeps the view resolution, its document reader and open bridge against one fake store and SDK harness. */
 import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

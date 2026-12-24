@@ -17,6 +17,7 @@ import { tool } from './remote-mcp.test-helpers';
 
 const world = vi.hoisted(() => ({
   disk: new Map<string, string>(),
+  failWrites: false,
   calls: [] as {
     readonly server: RemoteMcpServer;
     readonly deps: RemoteMcpClientDeps;
@@ -26,6 +27,9 @@ const world = vi.hoisted(() => ({
 vi.mock('expo-secure-store', () => ({
   getItemAsync: (key: string) => Promise.resolve(world.disk.get(key) ?? null),
   setItemAsync: (key: string, value: string) => {
+    if (world.failWrites) {
+      return Promise.reject(new Error('disk refused'));
+    }
     world.disk.set(key, value);
     return Promise.resolve();
   },
@@ -72,7 +76,8 @@ const {
   deleteRemoteMcpServer,
   setRemoteMcpServerEnabled,
 } = await import('./remote-mcp-store');
-const { ensureRemoteMcp, forgetRemoteMcp, remoteServerToolNames } = await import('./remote-mcp');
+const { ensureRemoteMcp, forgetRemoteMcp, remoteMcpState, remoteServerToolNames } =
+  await import('./remote-mcp');
 
 const place = { chatScope: 'user-1:personal', org: { kind: 'personal' } } as const;
 
@@ -82,6 +87,7 @@ afterEach(() => {
 
 beforeEach(() => {
   world.disk.clear();
+  world.failWrites = false;
   world.calls.length = 0;
   forgetRemoteMcp();
   clearRemoteMcpServers();
@@ -147,5 +153,47 @@ describe('two stored-list changes before a write lands', () => {
 
     await ensureRemoteMcp(place, { retry: true });
     expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
+  });
+
+  it('follows the durable list when a write fails and the change reverts', async () => {
+    const alpha = addRemoteMcpServer({
+      name: 'Alpha',
+      url: 'https://alpha.example/mcp',
+      auth: { type: 'none' },
+      enabled: true,
+    });
+    await ensureRemoteMcp(place);
+    await vi.waitFor(() => {
+      expect(world.disk.size).toBeGreaterThan(0);
+    });
+    expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
+
+    world.failWrites = true;
+    setRemoteMcpServerEnabled(alpha.id, false);
+    expect(remoteMcpState()).toEqual([
+      {
+        id: alpha.id,
+        name: alpha.name,
+        url: alpha.url,
+        enabled: false,
+        status: 'idle',
+        toolCount: 0,
+        retryable: false,
+      },
+    ]);
+
+    await vi.waitFor(() => {
+      expect(remoteMcpState()).toEqual([
+        {
+          id: alpha.id,
+          name: alpha.name,
+          url: alpha.url,
+          enabled: true,
+          status: 'idle',
+          toolCount: 0,
+          retryable: false,
+        },
+      ]);
+    });
   });
 });

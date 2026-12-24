@@ -220,9 +220,11 @@ type ReadOnlyClientContext = {
 };
 
 /**
- * Connects one `pg.Client`, opens the read-only transaction preamble, runs `run`, and always
- * rolls back and closes the client. Enforces the elapsed query budget before both the preamble
- * and `run`, and maps thrown errors via `pgErrorResult`.
+ * Connects one `pg.Client`, opens the read-only transaction preamble, and runs `run`. A bounded
+ * `ROLLBACK` runs in `finally` only when the transaction opened and the transport is still usable
+ * and within budget (it is skipped on socket teardown, hard-deadline expiry, wire-limit trips, or
+ * exhausted budget), while `client.end()` always closes the client. Enforces the elapsed query
+ * budget before both the preamble and `run`, and maps thrown errors via `pgErrorResult`.
  */
 async function withReadOnlyClient<R>(options: {
   connectionString: string;
@@ -719,7 +721,9 @@ async function executeReadOnlyQueryInternal(
  * - Server-side per-row size guard (`octet_length <= 256 KiB`) and streaming `WindowAgg` cumulative
  *   wire-byte budget (`ROWS UNBOUNDED PRECEDING` + 1-row `LEAD` lookahead) return the bounded
  *   prefix in a single round-trip while enforcing the 1,000-row and 2 MB response caps.
- * - Always executes `ROLLBACK` and closes the client in `finally`.
+ * - Issues a bounded `ROLLBACK` in `finally` only when the transaction opened and the transport is
+ *   still usable and within budget (skipped on socket teardown, hard-deadline expiry, wire-limit
+ *   trips, or exhausted budget); always closes the client in `finally`.
  */
 export async function executeReadOnlyQuery(
   connectionString: string,

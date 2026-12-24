@@ -2,9 +2,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearGitHubKmsDekCache,
+  createGitHubKmsDekCache,
   CredentialSelectionError,
   GitHubAppCredentialLifecycle,
   GitHubCredentialTemporaryError,
+  invalidateGitHubKmsDekCacheForAuthorization,
   type AuthorizationRow,
 } from './github-app-credential-lifecycle.js';
 import {
@@ -62,8 +65,12 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
+  clearGitHubKmsDekCache();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearGitHubKmsDekCache();
+});
 
 const credentialAad = (kind: string, userId = 'user-1') =>
   `github-user-authorization:v1:${userId}:standard:4242:${kind}`;
@@ -74,6 +81,7 @@ function authorizationRow(encrypted: {
   signing_key?: string;
 }): AuthorizationRow {
   return {
+    id: 'authorization_1',
     kilo_user_id: 'user-1',
     github_app_type: 'standard',
     github_user_id: '4242',
@@ -94,6 +102,51 @@ const reason = (value: CredentialSelectionError['reason']) =>
   expect.objectContaining({ name: 'CredentialSelectionError', reason: value });
 
 describe('GitHub App credential reads', () => {
+  it('reuses an unwrapped KMS DEK across per-request lifecycle instances', async () => {
+    const kms = fakeKmsBinding();
+    const { sts } = forbiddenSts();
+    const row = authorizationRow({
+      access: await kms.seal('access-payload', credentialAad('access')),
+    });
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    await expect(
+      kmsLifecycle({ KMS_GCP: kms.binding, STS: sts }).decrypt(row, 'access')
+    ).resolves.toBe('access-payload');
+    await expect(
+      kmsLifecycle({ KMS_GCP: kms.binding, STS: sts }).decrypt(row, 'access')
+    ).resolves.toBe('access-payload');
+
+    expect(decrypts()).toBe(1);
+
+    invalidateGitHubKmsDekCacheForAuthorization('authorization_1');
+    await expect(
+      kmsLifecycle({ KMS_GCP: kms.binding, STS: sts }).decrypt(row, 'access')
+    ).resolves.toBe('access-payload');
+    expect(decrypts()).toBe(2);
+  });
+
+  it('bounds the per-isolate KMS DEK cache by TTL and LRU without exposing stored buffers', () => {
+    let clock = 1_000;
+    const cache = createGitHubKmsDekCache({ maxEntries: 1, ttlMs: 1_000, now: () => clock });
+    const dek = new Uint8Array(32).fill(7);
+
+    cache.set('first', dek, 'authorization_1');
+    dek.fill(1);
+    const hit = cache.get('first');
+    expect(hit).toBeDefined();
+    expect(Array.from(hit ?? [])).toEqual(Array.from({ length: 32 }, () => 7));
+    hit?.fill(2);
+    expect(Array.from(cache.get('first') ?? [])).toEqual(Array.from({ length: 32 }, () => 7));
+
+    cache.set('second', new Uint8Array(32).fill(9), 'authorization_2');
+    expect(cache.get('first')).toBeUndefined();
+    expect(cache.get('second')).toBeDefined();
+
+    clock += 1_001;
+    expect(cache.get('second')).toBeUndefined();
+  });
+
   it('opens access, refresh, and signing-key KMS rows without loading an RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();

@@ -1134,7 +1134,8 @@ async function selectProvider(
     if (input.openRouterDisabled) return false;
     const models = await getOpenRouterModelsMetadataFromDatabase();
     const modelId = partner.public_id.toLowerCase();
-    if (!Object.hasOwn(models, modelId)) return true;
+    // An empty catalog says nothing; a loaded one without the model makes the gateway refuse it.
+    if (!Object.hasOwn(models, modelId)) return Object.keys(models).length === 0;
     const preferences = compileProviderPreferences(providerConfig);
     // An endpoint without a tag could belong to any provider.
     return models[modelId].endpoints.some(({ tag }) => !tag || preferences.allows(tag));

@@ -1,4 +1,6 @@
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
 import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';
@@ -603,6 +605,22 @@ describe('getProvider skips the partner', () => {
       taskId: 'task-1',
     });
     expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('not after a recent upstream error for a model gone from a loaded OpenRouter catalog', async () => {
+    await insertPartner();
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const providerType = async () => {
+      const { result } = await routeAndRecord({ taskId: 'task-1' });
+      return (await result.routes[0]()).provider.type;
+    };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'other/model': { id: 'other/model', name: 'Other', endpoints: [] },
+    });
+    await expect(providerType()).resolves.toBe('partner');
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({});
+    await expect(providerType()).resolves.toBe('openrouter');
   });
 
   test('not after a recent upstream error when OpenRouter serves none of the allowed providers', async () => {

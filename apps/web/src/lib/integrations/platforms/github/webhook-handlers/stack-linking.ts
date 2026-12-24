@@ -401,10 +401,11 @@ async function persistStackMembership(args: {
   const size = args.pullRequests.length;
   // The successful stack operation is authoritative for every member as of the
   // GitHub response. Prefer GitHub-issued evidence (response Date header, stack
-  // snapshot timestamps) over the triggering webhook's older updated_at; only
-  // fall back to the local clock when the response has no timestamp at all.
-  const operationObservedAt = args.operationObservedAt ?? localSecondObservedAt();
-  const observedAt = latestObservedAt(operationObservedAt, args.fallbackObservedAt);
+  // snapshot timestamps, triggering webhook updated_at) over the local clock;
+  // the local clock is only the last resort so skew cannot make newer updates
+  // look stale.
+  const observedAt =
+    latestObservedAt(args.operationObservedAt, args.fallbackObservedAt) ?? localSecondObservedAt();
   for (const [index, pullRequest] of args.pullRequests.entries()) {
     const stack = normalizeStackMetadata(
       { number: stackNumber, position: index + 1, size },

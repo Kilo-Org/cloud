@@ -5,6 +5,7 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { artifactMirrorRoot } from './artifact-mirror-paths';
 import {
   type ArtifactMirrorManifest,
+  type ArtifactMirrorSession,
   parseArtifactMirrorManifest,
   serializeArtifactMirrorManifest,
 } from './artifact-mirror-manifest';
@@ -53,10 +54,32 @@ export function readArtifactMirror(): ArtifactMirrorManifest | null {
 }
 
 /**
+ * Whether `value` can be used as one literal path segment inside the mirror.
+ * Empty names, the parent/current directory aliases, separators, NUL bytes, and
+ * percent signs (which some URI readers decode) are refused so an id cannot
+ * address anything outside its own folder.
+ */
+export function isSafeMirrorPathSegment(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('/') &&
+    !value.includes('\\') &&
+    !value.includes('\0') &&
+    !value.includes('%')
+  );
+}
+
+/**
  * The folder the mirror keeps for `sessionId`, whether or not it exists yet.
- * `null` when this platform has no browsable container.
+ * `null` when this platform has no browsable container, or when `sessionId` is
+ * not a safe single path segment.
  */
 export function mirrorSessionDir(sessionId: string): Directory | null {
+  if (!isSafeMirrorPathSegment(sessionId)) {
+    return null;
+  }
   const root = artifactMirrorRoot();
   if (root === null) {
     return null;
@@ -90,12 +113,24 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
     return false;
   }
   try {
+    const safeSessions: ArtifactMirrorSession[] = [];
+    for (const session of manifest.sessions) {
+      if (isSafeMirrorPathSegment(session.id)) {
+        safeSessions.push({
+          id: session.id,
+          title: session.title,
+          updatedAt: session.updatedAt,
+          files: session.files.filter(file => isSafeMirrorPathSegment(file.id)),
+        });
+      }
+    }
+    const safeManifest: ArtifactMirrorManifest = { ...manifest, sessions: safeSessions };
     let repaired = ensureDirectory(root);
     const sessionsDirectory = new Directory(root, ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     repaired = ensureDirectory(sessionsDirectory) || repaired;
 
     const liveSessionIds = new Set<string>();
-    for (const session of manifest.sessions) {
+    for (const session of safeManifest.sessions) {
       const sessionDirectory = new Directory(sessionsDirectory, session.id);
       repaired = ensureDirectory(sessionDirectory) || repaired;
       liveSessionIds.add(session.id);
@@ -107,7 +142,7 @@ export function applyArtifactSnapshot(manifest: ArtifactMirrorManifest): boolean
     }
 
     repaired = pruneStaleEntries(sessionsDirectory, liveSessionIds) || repaired;
-    writeManifest(root, manifest);
+    writeManifest(root, safeManifest);
     return repaired;
   } catch {
     // Derived data: the next sync rebuilds it. Never throw into the caller, and

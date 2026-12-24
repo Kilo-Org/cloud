@@ -2,12 +2,17 @@ import { afterEach, beforeEach, expect, test } from '@jest/globals';
 import {
   USAGE_QUEUE_DEPTH_PATH,
   USAGE_WRITER_COUNTS_PATH,
+  UsageWriterObservationSchema,
 } from '@kilocode/app-shared/observability';
-import { fetchO11yJson } from '@/lib/o11y-client';
+import { fetchO11yJson, O11yRequestError } from '@/lib/o11y-client';
+import type * as O11yClient from '@/lib/o11y-client';
 import { ingestSafety } from '@/lib/usage-backfill-ingest';
 import { createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
-jest.mock('@/lib/o11y-client', () => ({ fetchO11yJson: jest.fn() }));
+jest.mock('@/lib/o11y-client', () => ({
+  ...jest.requireActual<typeof O11yClient>('@/lib/o11y-client'),
+  fetchO11yJson: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   getDeferredRedisClient: async () => mockRedis,
 }));
@@ -26,12 +31,14 @@ const mockRedis = {
   }),
 };
 const start = Date.UTC(2026, 1, 1);
-const healthy = { recentSuccesses: 1, rejected: 0, failed: 0 };
+const healthy = { recentSuccesses: 1, estimatedSuccesses: 990, rejected: 0, failed: 0 };
+const atLimit = { ...healthy, rejected: 10 };
+const belowLimit = { ...atLimit, estimatedSuccesses: 991 };
 const telemetry = createBackfillTelemetry();
 const events = jest.fn();
 const query = jest.mocked(fetchO11yJson);
 
-async function probe(seconds: number, backlog = 0, writer = healthy, skew = 0) {
+async function probe(seconds: number, backlog = 0, writer = healthy, skew = 0, budget = 50_000) {
   const now = start + seconds * 1000;
   jest.spyOn(Date, 'now').mockReturnValue(now);
   query.mockImplementation(async ({ path }) => {
@@ -39,13 +46,13 @@ async function probe(seconds: number, backlog = 0, writer = healthy, skew = 0) {
     if (path === USAGE_WRITER_COUNTS_PATH) return { observedAtMs: now, writer };
     throw new Error('Unexpected observation');
   });
-  return (await ingestSafety({ ...telemetry, log: events })).stop;
+  return (await ingestSafety({ ...telemetry, log: events }, now + budget)).stop;
 }
 
 beforeEach(async () => {
   stored = null;
   expect(await probe(0)).toBe('ingest_recovering');
-  expect(await probe(60)).toBe('ingest_recovering');
+  expect(await probe(60)).toBeNull();
   expect(await probe(120)).toBeNull();
   jest.clearAllMocks();
 });
@@ -68,58 +75,172 @@ test('checks depth at each probe but queries the writer once per minute and neve
 });
 
 test.each([
-  [{ ...healthy, rejected: 10 }, 'writer_overloaded'],
+  [atLimit, 'writer_overloaded'],
+  [{ ...healthy, estimatedSuccesses: 1, rejected: 1 }, 'writer_overloaded'],
   [{ ...healthy, failed: 1 }, 'writer_persistence_errors'],
 ] as const)('requires adjacent pressure minutes, not repeated probes: %o', async (bad, reason) => {
   expect(await probe(180, 0, bad)).toBeNull();
   expect(await probe(220, 0, bad)).toBeNull();
-  expect(await probe(240, 0, { ...healthy, rejected: 9 })).toBeNull();
+  expect(await probe(240, 0, belowLimit)).toBeNull();
   expect(await probe(300, 0, bad)).toBeNull();
   expect(await probe(360, 0, bad)).toBe(reason);
 });
 
-test('needs two elapsed healthy minutes below 5k; retries, gaps, and jitter cannot advance recovery', async () => {
+test('counts failures in the denominator and tracks both pressure streaks independently', async () => {
+  const failed = { ...atLimit, failed: 1 }; // 10 / 1001
+  expect(await probe(180, 0, atLimit)).toBeNull();
+  expect(await probe(240, 0, failed)).toBeNull();
+  expect(await probe(300, 0, atLimit)).toBeNull();
+  expect(await probe(360, 0, { ...failed, estimatedSuccesses: 989 })).toBe('writer_overloaded');
+  expect(await probe(420, 0, failed)).toBe('writer_persistence_errors');
+});
+
+test('sub-threshold rejections allow recovery on the second distinct healthy bucket', async () => {
+  expect(await probe(180, 10_000)).toBe('queue_backlog_critical');
+  expect(await probe(239, 4_999, belowLimit)).toBe('queue_backlog_critical');
+  expect(await probe(290, 4_999, belowLimit)).toBe('ingest_recovering');
+  expect(await probe(299, 0, belowLimit)).toBe('ingest_recovering');
+  expect(await probe(300, 0, belowLimit)).toBeNull();
+  expect(await probe(360, 0, belowLimit)).toBeNull();
+});
+
+test('depth, pressure, gaps and stale adjacent buckets break recovery', async () => {
   expect(await probe(180, 10_000)).toBe('queue_backlog_critical');
   expect(await probe(240, 4_999)).toBe('ingest_recovering');
-  expect(await probe(300)).toBe('ingest_recovering');
-  expect(await probe(320, 5_000)).toBe('ingest_recovering');
+  expect(await probe(260, 5_000)).toBe('ingest_recovering');
+  expect(await probe(300, 0, atLimit)).toBe('ingest_recovering');
   expect(await probe(360)).toBe('ingest_recovering');
   expect(await probe(420, 0, { ...healthy, failed: 1 })).toBe('ingest_recovering');
   expect(await probe(480)).toBe('ingest_recovering');
   expect(await probe(605)).toBe('ingest_recovering');
-  expect(await probe(660)).toBe('ingest_recovering');
-  expect(await probe(720)).toBe('ingest_recovering');
-  expect(await probe(725)).toBe('ingest_recovering');
-  expect(await probe(780)).toBeNull();
+  expect(await probe(695)).toBe('ingest_recovering');
+  expect(await probe(699)).toBe('ingest_recovering');
+  expect(await probe(720)).toBeNull();
   expect(events).toHaveBeenLastCalledWith(
     'ingest',
     expect.objectContaining({ recovered: true, stop: null })
   );
 });
 
-test('missing, future, stale and failed probes stop copying and cannot build a healthy streak', async () => {
-  query.mockRejectedValueOnce(new Error('queue unavailable'));
+test('retries transient reads in place without resetting a pass or exposing raw errors', async () => {
+  query.mockRejectedValueOnce(new O11yRequestError('sensitive', 503));
+  expect(await probe(180)).toBeNull();
+  expect(events).toHaveBeenCalledWith(
+    'ingest_monitor_error',
+    expect.objectContaining({ source: 'queue', retry: true, status: 503 })
+  );
+  query
+    .mockResolvedValueOnce({ observedAtMs: start + 240_000, backlog: 0 })
+    .mockRejectedValueOnce(new O11yRequestError('sensitive', 504));
+  expect(await probe(240)).toBeNull();
+  expect(query).toHaveBeenCalledTimes(6);
+  expect(JSON.stringify(events.mock.calls)).not.toContain('sensitive');
+});
+
+test('bounds sustained monitoring failures and requires fresh recovery evidence', async () => {
+  const unavailable = new O11yRequestError('unavailable', 503);
+  query.mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable);
   expect(await probe(180)).toBe('queue_unavailable');
+  query
+    .mockResolvedValueOnce({ observedAtMs: start + 240_000, backlog: 0 })
+    .mockRejectedValueOnce(unavailable)
+    .mockRejectedValueOnce(unavailable);
+  expect(await probe(240)).toBe('writer_unavailable');
+  expect(query).toHaveBeenCalledTimes(5);
+  expect(events).toHaveBeenCalledWith(
+    'ingest_monitor_error',
+    expect.objectContaining({ source: 'writer', attempt: 2, retry: false })
+  );
+  expect(await probe(300)).toBe('ingest_recovering');
+  expect(await probe(360)).toBeNull();
+});
+
+test('leaves the saved pass intact when the run cannot fit a full probe', async () => {
+  const pass = stored;
+  expect(await probe(169, 0, healthy, 0, 400)).toBe('budget');
+  expect(mockRedis.set).not.toHaveBeenCalled();
+  expect(query).not.toHaveBeenCalled();
+  expect(stored).toBe(pass);
+  expect(await probe(180)).toBeNull();
+});
+
+test('does not retry a permanent error, exhausted probe budget, or valid zero traffic', async () => {
+  query.mockRejectedValueOnce(new O11yRequestError('forbidden', 403));
+  expect(await probe(180)).toBe('queue_unavailable');
+  query.mockImplementationOnce(async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(start + 247_900);
+    throw new O11yRequestError('unavailable', 503);
+  });
+  expect(await probe(240)).toBe('queue_unavailable');
+  expect(await probe(300, 0, { ...healthy, estimatedSuccesses: 0, recentSuccesses: 0 })).toBe(
+    'writer_no_recent_success'
+  );
+  expect(query).toHaveBeenCalledTimes(4);
+});
+
+test('missing, future, stale and mismatched probes cannot build a healthy streak', async () => {
   expect(await probe(240, 0, healthy, -90_000)).toBe('ingest_stale');
   expect(await probe(300, 0, healthy, 1)).toBe('ingest_stale');
   expect(await probe(360, 10_000, healthy, 1)).toBe('queue_backlog_critical');
-  expect(await probe(420, 0, { ...healthy, recentSuccesses: 0 })).toBe('writer_unavailable');
+  expect(await probe(420, 0, { ...healthy, recentSuccesses: 0 })).toBe('writer_no_recent_success');
   query
     .mockResolvedValueOnce({ observedAtMs: start + 480_000, backlog: 0 })
-    .mockRejectedValueOnce(new Error('writer unavailable'));
-  expect(await probe(480)).toBe('writer_unavailable');
+    .mockResolvedValueOnce({ observedAtMs: start + 479_999, writer: healthy });
+  expect(await probe(480)).toBe('ingest_stale');
   expect(await probe(540)).toBe('ingest_recovering');
 });
 
-test.each(['not-json', '{}'])(
-  'replaces invalid state (%s) only after restarting recovery',
-  async raw => {
-    stored = raw;
-    expect(await probe(180)).toBe('ingest_recovering');
-    expect(await probe(240)).toBe('ingest_recovering');
-    expect(await probe(300)).toBeNull();
-  }
-);
+test('a slow writer retry cannot reuse a pass that has aged out during the probe', async () => {
+  const observedAtMs = start + 209_000;
+  query
+    .mockResolvedValueOnce({ observedAtMs, backlog: 0 })
+    .mockRejectedValueOnce(new O11yRequestError('unavailable', 503))
+    .mockImplementationOnce(async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(observedAtMs + 1_000);
+      return { observedAtMs, writer: healthy };
+    });
+  expect(await probe(209)).toBe('ingest_recovering');
+  expect(await probe(240)).toBeNull();
+});
+
+test('a retry that crosses a minute boundary cannot combine different writer and queue windows', async () => {
+  query
+    .mockResolvedValueOnce({ observedAtMs: start + 239_999, backlog: 0 })
+    .mockRejectedValueOnce(new O11yRequestError('unavailable', 502));
+  expect(await probe(240)).toBe('ingest_stale');
+  expect(await probe(250)).toBe('ingest_recovering');
+});
+
+test('old worker responses and old Redis passes without a denominator cannot grant a pass', async () => {
+  const writer = { recentSuccesses: 1, rejected: 0, failed: 0 };
+  expect(UsageWriterObservationSchema.safeParse({ observedAtMs: start, writer }).success).toBe(
+    false
+  );
+  stored = JSON.stringify({
+    observedAtMs: start + 120_000,
+    backlog: 0,
+    writer,
+    hold: null,
+    healthySinceMs: start,
+  });
+  expect(await probe(180)).toBe('ingest_recovering');
+});
+
+test.each([
+  'not-json',
+  '{}',
+  JSON.stringify({
+    observedAtMs: start + 180_000,
+    backlog: 0,
+    writer: null,
+    hold: null,
+    healthySinceMs: start,
+  }),
+])('replaces invalid state (%s) only after restarting recovery', async raw => {
+  stored = raw;
+  expect(await probe(180)).toBe('ingest_recovering');
+  expect(await probe(240)).toBeNull();
+});
 
 test('a failed save cannot leave the previous pass available for the next run', async () => {
   mockRedis.eval.mockRejectedValueOnce(new Error('timeout'));

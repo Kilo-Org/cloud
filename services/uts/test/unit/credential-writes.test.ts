@@ -547,6 +547,60 @@ describe('createPat', () => {
       'session',
     ]);
   });
+
+  it('honors personal-domain SSO mode on personal PAT creation (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const domainSso = orgAuthority();
+
+      const observed = await createPat(db, patInput, null, null, undefined, {
+        mode: 'observe',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(observed.outcome).toBe('created');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_create',
+        mode: 'observe',
+        hasProof: false,
+        orgId: ORG,
+      });
+
+      warn.mockClear();
+      state.patInserts = [];
+      audit.events = [];
+      const enforced = await createPat(db, patInput, null, null, undefined, {
+        mode: 'enforce',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(enforced).toEqual({ outcome: 'org_sso_required' });
+      expect(state.patInserts).toHaveLength(0);
+      expect(audit.events).toHaveLength(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_create',
+        mode: 'enforce',
+        hasProof: false,
+        orgId: ORG,
+      });
+
+      warn.mockClear();
+      state.holderRows = [ssoHolder()];
+      const allowedWithProof = await createPat(db, patInput, null, domainSso, undefined, {
+        mode: 'enforce',
+        sessionSso: domainSso,
+        domainSso,
+      });
+      expect(allowedWithProof.outcome).toBe('created');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('createBotKey', () => {

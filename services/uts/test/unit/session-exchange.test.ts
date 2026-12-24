@@ -1,7 +1,7 @@
 import { KILO_WEB_CLIENT_ID, UTS_BROWSER_SESSION_READ_SCOPE } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { exchangeWebCode } from '../../src/bff/session-exchange';
 import type { WebCodeInput } from '../../src/bff/store';
 import type { UtsDb } from '../../src/db/client';
@@ -537,5 +537,78 @@ describe('personal authorization-code exchange authority fence', () => {
     expect(result).toEqual({ outcome: 'invalid_grant' });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.kind).toBe('select');
+  });
+
+  it('honors personal-domain SSO mode on personal web code exchange (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainSso = {
+      kind: 'ok' as const,
+      appOrganizationId: ORGANIZATION,
+      orgName: 'Acme',
+      workosOrganizationId: 'org_workos_1',
+      workosConnectionIds: ['conn_workos_1'],
+      workosConnectionId: 'conn_workos_1',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'required' as const,
+    };
+    const buildTx = () =>
+      fakeTx(call => {
+        if (call.kind === 'insert') return [{ jti: ASSERTION.jti }];
+        if (call.kind === 'select' && call.tables.includes('authorization_codes')) {
+          return [codeRow];
+        }
+        if (call.kind === 'select' && call.tables.includes('browser_sessions')) {
+          return [{ session: projection, at: AT, handleNewerThanCode: false }];
+        }
+        if (call.kind === 'select' && call.tables.includes('accounts')) {
+          return [{ accountActive: true, accountHeld: false, preparedHold: false, stepAt: null }];
+        }
+        if (call.text.includes('pg_try_advisory_xact_lock_shared')) {
+          return { rows: [{ locked: true }], rowCount: 1 };
+        }
+        if (call.text.includes('UPDATE uts.authorization_codes')) {
+          return { rows: [updatedSessionRow], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      });
+
+    try {
+      const observed = await exchangeWebCode(buildTx().tx, codeInput, null, null, {
+        mode: 'observe',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(observed.outcome).toBe('issued');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'web_authorization_code',
+        mode: 'observe',
+        hasProof: false,
+        orgId: ORGANIZATION,
+      });
+
+      warn.mockClear();
+      const enforcedTx = buildTx();
+      const enforced = await exchangeWebCode(enforcedTx.tx, codeInput, null, null, {
+        mode: 'enforce',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(enforced).toEqual({ outcome: 'invalid_grant' });
+      expect(
+        enforcedTx.calls.some(call => call.text.includes('UPDATE uts.authorization_codes'))
+      ).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'web_authorization_code',
+        mode: 'enforce',
+        hasProof: false,
+        orgId: ORGANIZATION,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

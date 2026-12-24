@@ -25,6 +25,11 @@ import {
 import type { MintInput, MintRefusalOutcome, MintResult, PrepareMintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -115,7 +120,8 @@ function orgRoleForMint(
   input: MintInput,
   live: BrowserSessionProjection,
   authority: OrgAuthorityAnswer | null,
-  connectionLive: boolean
+  connectionLive: boolean,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): { outcome: MintRefusalOutcome } | { orgRole: UtsOrgRole | null } {
   const { orgId, inheritedMembership } = input;
   if (inheritedMembership !== undefined && orgId === null) {
@@ -132,6 +138,21 @@ function orgRoleForMint(
     if (inheritedMembership !== undefined && orgRole !== 'admin' && orgRole !== 'owner') {
       return { outcome: 'org_denied' };
     }
+  } else if (
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: live.ssoConnectionId,
+        organization: live.ssoOrganizationId,
+      },
+      {
+        flow: 'browser_token',
+        clientKind: 'first_party',
+        grantId: live.id,
+      }
+    )
+  ) {
+    return { outcome: 'invalid_session' };
   }
   if (!connectionLive) return { outcome: 'invalid_session' };
   if (!roleAllowsScopes([input.scope], orgRole)) return { outcome: 'org_denied' };
@@ -238,7 +259,8 @@ export async function prepareBrowserToken(
   tx: UtsDb,
   input: MintInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<PrepareMintResult> {
   const hash = byteaParameter(input.handleHash);
   const snapshot = await preflightWebSessionStateWithAssertion(
@@ -258,7 +280,11 @@ export async function prepareBrowserToken(
     SELECT (${authorityFenceSql(live.accountId, fenceVersion)}) AS fenced
   `);
   if (rows[0]?.fenced === true) orgAuthorityUnavailable();
-  const org = orgRoleForMint(input, live, authority, snapshot.connectionLive);
+  const effectivePersonal =
+    personal === noPersonalGrantSso && sessionSso !== undefined
+      ? { ...personal, sessionSso }
+      : personal;
+  const org = orgRoleForMint(input, live, authority, snapshot.connectionLive, effectivePersonal);
   if ('outcome' in org) return org;
   const { orgRole } = org;
   const scopes = [input.scope];
@@ -325,7 +351,8 @@ export async function mintBrowserToken(
   tx: UtsDb,
   input: MintInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<MintResult> {
   const { environment, scope, orgId, inheritedMembership } = input;
   // One snapshot classifies the session before the assertion is spent: an ended, expired or
@@ -381,7 +408,11 @@ export async function mintBrowserToken(
     if (current.fenced) orgAuthorityUnavailable();
     sessionDeadline = new Date(current.deadline);
   }
-  const org = orgRoleForMint(input, live, authority, snapshot.connectionLive);
+  const effectivePersonal =
+    personal === noPersonalGrantSso && sessionSso !== undefined
+      ? { ...personal, sessionSso }
+      : personal;
+  const org = orgRoleForMint(input, live, authority, snapshot.connectionLive, effectivePersonal);
   if ('outcome' in org) return org;
   const { orgRole } = org;
   const scopes = [scope];

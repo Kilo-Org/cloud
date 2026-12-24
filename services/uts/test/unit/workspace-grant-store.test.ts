@@ -3,7 +3,7 @@ import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   advisoryHashLockSql,
   advisoryLockNamespaces,
@@ -1262,6 +1262,114 @@ describe('sidebarGrant query and admission optimization', () => {
     expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
     expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(1);
     expect(state.sidebarRetired).toBe(true);
+  });
+
+  it('honors personal-domain SSO mode on personal worktree and sidebar grants (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainSso = {
+      kind: 'ok' as const,
+      appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      orgName: 'Acme',
+      workosOrganizationId: 'org_workos_1',
+      workosConnectionIds: ['conn_workos_1'],
+      workosConnectionId: 'conn_workos_1',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'required' as const,
+    };
+    try {
+      const source: Source = { id: crypto.randomUUID(), issuedAt, kid };
+      state.source = source;
+      state.organizationId = null;
+      state.browserRow = {
+        deadline: new Date('2026-01-02T00:00:00.000Z'),
+        ssoConnectionId: null,
+        ssoOrganizationId: null,
+      };
+      const { destination, input } = worktreeFixture();
+      const observedWorktree = await worktreeGrant(
+        store,
+        environment,
+        input,
+        destination,
+        source,
+        null,
+        null,
+        { mode: 'observe', sessionSso: null, domainSso }
+      );
+      expect(observedWorktree).not.toBeNull();
+      expect(warn).toHaveBeenCalled();
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'worktree_grant',
+        mode: 'observe',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const enforcedWorktree = await worktreeGrant(
+        store,
+        environment,
+        { action: 'renew', binding: input.binding },
+        destination,
+        null,
+        null,
+        null,
+        { mode: 'enforce', sessionSso: null, domainSso }
+      );
+      expect(enforcedWorktree).toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'worktree_grant',
+        mode: 'enforce',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const { parent } = sidebarFixture();
+      const observedSidebar = await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', parent, admission: 'token' },
+        source,
+        null,
+        undefined,
+        undefined,
+        null,
+        { mode: 'observe', sessionSso: null, domainSso }
+      );
+      expect(observedSidebar).not.toBeNull();
+      expect(warn).toHaveBeenCalled();
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'workspace_sidebar_grant',
+        mode: 'observe',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const enforcedStatus = await sidebarGrant(
+        store,
+        environment,
+        { action: 'status', parent },
+        undefined,
+        null,
+        undefined,
+        undefined,
+        null,
+        { mode: 'enforce', sessionSso: null, domainSso }
+      );
+      expect(enforcedStatus).toEqual({ allowed: false });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'workspace_sidebar_grant',
+        mode: 'enforce',
+        hasProof: false,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

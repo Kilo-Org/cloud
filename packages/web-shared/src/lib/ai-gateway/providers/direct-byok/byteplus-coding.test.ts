@@ -22,6 +22,7 @@ describe('BytePlus Coding direct BYOK provider', () => {
       name: 'GLM-5.3-Flash',
       flags: ['vision', 'reasoning'],
       context_length: 1024000,
+      reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
     });
   });
 
@@ -42,13 +43,7 @@ describe('BytePlus Coding direct BYOK provider', () => {
   it('declares the reasoning toggle on the models that expose a thinking switch', async () => {
     const models = await byteplusCoding.models();
 
-    for (const id of [
-      'glm-5.2',
-      'glm-5.3-flash',
-      'deepseek-v4-flash',
-      'deepseek-v4-pro',
-      'deepseek-v4.1-flash',
-    ]) {
+    for (const id of ['glm-5.2', 'deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-v4.1-flash']) {
       expect(models.find(model => model.id === id)?.reasoning_options).toBe(REASONING_TOGGLE);
     }
   });

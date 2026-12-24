@@ -794,8 +794,13 @@ describe('upsertDirectoryOrganization', () => {
     expect(row.directory_id).toBeNull();
   });
 
-  test('captures the event domain as the SSO domain, and re-audits nothing on replay', async () => {
+  test('captures the verified event domain as the SSO domain, and re-audits nothing on replay', async () => {
     const domain = `integrator-${suffix}.okta.com`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain, state: 'verified', verificationStrategy: 'dns' }],
+    });
     const upsert = async () =>
       upsertDirectoryOrganization(directoryId, {
         workOSOrganizationId,
@@ -825,8 +830,121 @@ describe('upsertDirectoryOrganization', () => {
     expect(auditsAfterReplay).toHaveLength(1);
   });
 
+  test('does not capture unverified domains from dsync.activated as SSO authority', async () => {
+    const pendingDomain = `pending-${suffix}.test`;
+    const failedDomain = `failed-${suffix}.test`;
+    const unlistedDomain = `unlisted-${suffix}.test`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        { domain: pendingDomain, state: 'pending', verificationStrategy: 'dns' },
+        { domain: failedDomain, state: 'failed', verificationStrategy: 'dns' },
+      ],
+    });
+
+    const organizationId = trackOrganization(
+      (
+        await upsertDirectoryOrganization(directoryId, {
+          workOSOrganizationId,
+          name: `Unverified Org ${suffix}`,
+          capturedDomains: [pendingDomain, failedDomain, unlistedDomain],
+        })
+      ).id
+    );
+
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([]);
+    await expect(
+      db
+        .select({ id: organization_audit_logs.id })
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationId))
+    ).resolves.toEqual([]);
+
+    // Because none of the unverified domains became SSO authority, a user bind
+    // on those domains cannot bypass `assertDirectoryOwnsEmailDomain`.
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: `victim@${pendingDomain}`,
+        firstName: 'Unverified',
+        lastName: 'User',
+      })
+    ).rejects.toMatchObject({ code: 'domain_not_captured' });
+  });
+
+  test('skips unverified candidates and captures the first verified unclaimed domain', async () => {
+    const pendingDomain = `pending-${suffix}.test`;
+    const failedDomain = `failed-${suffix}.test`;
+    const verifiedDomain = `verified-${suffix}.test`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        { domain: pendingDomain, state: 'pending', verificationStrategy: 'dns' },
+        { domain: failedDomain, state: 'failed', verificationStrategy: 'dns' },
+        { domain: verifiedDomain.toUpperCase(), state: 'verified', verificationStrategy: 'manual' },
+      ],
+    });
+
+    const organizationId = trackOrganization(
+      (
+        await upsertDirectoryOrganization(directoryId, {
+          workOSOrganizationId,
+          name: `Mixed Domains Org ${suffix}`,
+          capturedDomains: [pendingDomain, failedDomain, verifiedDomain],
+        })
+      ).id
+    );
+
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([verifiedDomain]);
+  });
+
+  test('verifies domains through WorkOS before capturing on a re-activation of a bound organization', async () => {
+    const domain = `late-verified-${suffix}.test`;
+    const organizationId = await seedOrganization();
+
+    // First re-activation: WorkOS reports no verified domains -> nothing captured.
+    verifiedDomains.listVerifiedDomains.mockResolvedValueOnce([]);
+    await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `SCIM Org ${suffix}`,
+      capturedDomains: [domain],
+    });
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([]);
+
+    // Second re-activation after WorkOS verifies the domain -> captured.
+    verifiedDomains.listVerifiedDomains.mockResolvedValueOnce([domain]);
+    await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `SCIM Org ${suffix}`,
+      capturedDomains: [domain],
+    });
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([domain]);
+  });
+
+  test('preserves already-stored organization_sso_domains rows on replay without consulting WorkOS', async () => {
+    const existingDomain = `stored-${suffix}.test`;
+    const organizationId = await seedOrganizationWithDomain(existingDomain);
+    verifiedDomains.listVerifiedDomains.mockClear();
+
+    await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `SCIM Org ${suffix}`,
+      capturedDomains: [`new-${suffix}.test`],
+    });
+
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([existingDomain]);
+    expect(verifiedDomains.listVerifiedDomains).not.toHaveBeenCalled();
+  });
+
   test('leaves the SSO domain alone when another organization already holds it', async () => {
     const domain = `contested-${suffix}.test`;
+    getWorkOsOrganization.mockImplementation(async (id: string) => ({
+      id,
+      externalId: null,
+      domains: [{ domain, state: 'verified', verificationStrategy: 'dns' }],
+    }));
     const incumbent = trackOrganization(
       (
         await upsertDirectoryOrganization(`directory_incumbent_${suffix}`, {
@@ -855,6 +973,11 @@ describe('upsertDirectoryOrganization', () => {
 
   test('an event without domains does not clear a captured domain', async () => {
     const domain = `kept-${suffix}.test`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain, state: 'verified', verificationStrategy: 'dns' }],
+    });
     const organizationId = trackOrganization(
       (
         await upsertDirectoryOrganization(directoryId, {
@@ -905,6 +1028,14 @@ describe('upsertDirectoryOrganization', () => {
   test('a reordered or extended domain list does not move a captured domain', async () => {
     const primary = `acme-${suffix}.test`;
     const secondary = `subsidiary-${suffix}.test`;
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        { domain: primary, state: 'verified', verificationStrategy: 'dns' },
+        { domain: secondary, state: 'verified', verificationStrategy: 'dns' },
+      ],
+    });
 
     const organizationId = trackOrganization(
       (
@@ -2377,6 +2508,11 @@ describe('upsertDirectoryUser', () => {
       domain: domainA,
     });
 
+    getWorkOsOrganization.mockResolvedValueOnce({
+      id: `org_other_${suffix}`,
+      externalId: null,
+      domains: [{ domain: domainB, state: 'verified', verificationStrategy: 'dns' }],
+    });
     const organizationB = trackOrganization(
       (
         await upsertDirectoryOrganization(directoryB, {

@@ -18,6 +18,7 @@ import type { Organization } from '@workos-inc/node';
 import {
   dnsVerifiedDomains,
   listVerifiedDomains,
+  verifiedDomainsOf,
   VerifiedDomainLookupError,
   VerifiedDomainOwnerMissingError,
 } from './directory-verified-domains';
@@ -40,6 +41,24 @@ describe('dnsVerifiedDomains', () => {
     } as Organization;
 
     expect(dnsVerifiedDomains(organization)).toEqual(['dns.test']);
+    expect(getOrganization).not.toHaveBeenCalled();
+  });
+});
+
+describe('verifiedDomainsOf', () => {
+  test('returns lowercased verified domains from an already-fetched organization without calling WorkOS', () => {
+    getOrganization.mockClear();
+    const organization = {
+      domains: [
+        domain('DNS.TEST', 'verified', 'dns'),
+        domain('manual.test', 'verified', 'manual'),
+        domain('pending.test', 'pending', 'dns'),
+        domain('failed.test', 'failed', 'dns'),
+        domain('   ', 'verified', 'dns'),
+      ],
+    } as Organization;
+
+    expect(verifiedDomainsOf(organization)).toEqual(['dns.test', 'manual.test']);
     expect(getOrganization).not.toHaveBeenCalled();
   });
 });

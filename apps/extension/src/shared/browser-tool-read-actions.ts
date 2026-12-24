@@ -25,7 +25,7 @@ import type {
   AgentFrameInventory,
   AgentReadScope,
   AgentScreenshotGeometry,
-  WithheldFrame,
+  BrowserAgentFrame,
 } from './browser-agent-frames';
 import {
   captureAgentSnapshotView,
@@ -35,6 +35,7 @@ import {
   frameWithOwnerNode,
   mainFrameOf,
   readAgentFrames,
+  readableFramesOf,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
@@ -604,23 +605,30 @@ const captureScopedSnapshot = async (
 };
 
 /**
- * The frames whose buffered console and network entries stay hidden: every one
- * the call found unreadable when it started, or finds so now. A frame can
- * navigate in between, and its entries belong to either document. Callers copy
- * the buffer before this read, so no entry is newer than the frames it checks.
+ * The frames whose buffered console and network entries an agent may read: the
+ * ones readable both when the call started and now. A frame can navigate in
+ * between, and its entries belong to either document. Callers copy the buffer
+ * before this read, so no entry is newer than the frames it checks.
  */
-const withheldFramesFor = async (
+const allowedAgentFramesFor = async (
   deps: BrowserReadActionDeps
-): Promise<readonly WithheldFrame[]> => {
-  const { agentScope } = deps;
-
-  if (agentScope === undefined) {
-    return [];
+): Promise<readonly BrowserAgentFrame[] | undefined> => {
+  if (deps.agentScope === undefined) {
+    return undefined;
   }
 
-  const inventories = await Promise.all([frameReaderFor(deps)(), readAgentFrames(deps.session)]);
+  const { readableOrigins } = deps.agentScope;
+  const [started, current] = await Promise.all([
+    frameReaderFor(deps)(),
+    readAgentFrames(deps.session),
+  ]);
+  const startedIds = new Set(
+    readableFramesOf(started.frames, readableOrigins).map(frame => frame.id)
+  );
 
-  return inventories.flatMap(({ frames }) => withheldFramesOf(frames, agentScope.readableOrigins));
+  return readableFramesOf(current.frames, readableOrigins).filter(frame =>
+    startedIds.has(frame.id)
+  );
 };
 
 /** The captured region of an element screenshot, in CSS pixels in page coordinates. */
@@ -1426,12 +1434,15 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
     return invalidArguments('browser_console_messages', parsed.error);
   }
 
-  const messages = filterAgentConsoleMessages(
-    filterConsoleMessages(deps.session.consoleMessages({ all: parsed.data.all === true }), {
-      level: parsed.data.level ?? 'info',
-    }),
-    await withheldFramesFor(deps)
+  const rawMessages = filterConsoleMessages(
+    deps.session.consoleMessages({ all: parsed.data.all === true }),
+    { level: parsed.data.level ?? 'info' }
   );
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const messages =
+    allowedFrames === undefined
+      ? rawMessages
+      : filterAgentConsoleMessages(rawMessages, allowedFrames);
 
   if (messages.length === 0) {
     return done(`No console messages.${filenameNote(parsed.data.filename)}`);
@@ -1466,10 +1477,12 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
 
   // The session bounds the list at the current page load (the last main-frame Document request).
   // Every request keeps its position in that full list, so the number printed here resolves in browser_network_request whichever filter was used.
-  const requests = filterAgentNetworkRequests(
-    deps.session.networkRequestsSinceLoad(),
-    await withheldFramesFor(deps)
-  );
+  const rawRequests = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const requests =
+    allowedFrames === undefined
+      ? rawRequests
+      : filterAgentNetworkRequests(rawRequests, allowedFrames);
   const shown = requests.filter(request => {
     if (
       parsed.data.static !== true &&
@@ -1504,10 +1517,12 @@ const browserNetworkRequestHandler: BrowserReadActionHandler = async (arguments_
   }
 
   // Numbers match browser_network_requests: both index the full since-load list, so a static request is reachable too.
-  const requests = filterAgentNetworkRequests(
-    deps.session.networkRequestsSinceLoad(),
-    await withheldFramesFor(deps)
-  );
+  const rawRequests = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const requests =
+    allowedFrames === undefined
+      ? rawRequests
+      : filterAgentNetworkRequests(rawRequests, allowedFrames);
   const { index, number, part, requestId } = parsed.data;
   const position = index ?? number;
 

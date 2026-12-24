@@ -16,6 +16,7 @@ import type * as SsoAuthorityPorts from '../../src/sso-authority/ports';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import type * as SsoAuthorityPrefetch from '../../src/sso-authority/prefetch';
 import type * as WorkspaceGrantStore from '../../src/exchange/workspace-grant-store';
+import { noPersonalGrantSso } from '../../src/grants/personal-sso';
 
 const mocks = vi.hoisted(() => ({
   withIdentityStore: vi.fn(),
@@ -317,7 +318,8 @@ describe('workspace grant prefetch', () => {
       authorityAnswer,
       undefined,
       undefined,
-      ssoAnswer
+      ssoAnswer,
+      noPersonalGrantSso
     );
 
     vi.clearAllMocks();

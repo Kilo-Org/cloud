@@ -1775,34 +1775,47 @@ describe('sensitive field masking', () => {
 });
 
 describe('console and network filtering', () => {
+  const mainOnlyFrames = [
+    { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/dashboard' },
+  ];
   const messages: readonly BrowserConsoleMessage[] = [
     { level: 'error', text: 'from frame', url: 'https://pay.example.com/widget.js' },
     { frameId: 'f1', level: 'log', text: 'attributed to frame', url: 'about:blank' },
+    {
+      frameId: 'detached',
+      level: 'log',
+      text: 'from detached frame',
+      url: 'https://app.example.com/app.js',
+    },
+    {
+      frameId: 'main',
+      level: 'log',
+      text: 'from main context',
+      url: 'https://cdn.example.com/lib.js',
+    },
     { level: 'log', text: 'from page', url: 'https://app.example.com/app.js' },
     { level: 'log', text: 'no source' },
   ];
 
-  it('drops console entries from withheld frames only', () => {
+  it('admits only console entries from active readable frames and fails closed on detached or unknown frames', () => {
     expect(
-      filterAgentConsoleMessages(messages, [
-        { frameId: 'f1', origin: 'https://pay.example.com' },
-      ]).map(message => message.text)
-    ).toStrictEqual(['from page']);
-    expect(filterAgentConsoleMessages(messages, [])).toBe(messages);
+      filterAgentConsoleMessages(messages, mainOnlyFrames).map(message => message.text)
+    ).toStrictEqual(['from main context', 'from page']);
+    expect(filterAgentConsoleMessages(messages, [])).toStrictEqual([]);
   });
 
-  it('drops network requests whose frame is withheld or unattributed', () => {
+  it('admits only network requests from active readable frames and drops detached, withheld, or unattributed records', () => {
     const requests = [
       { frameId: 'f1', requestId: '1', url: 'https://pay.example.com/charge' },
       { frameId: 'main', requestId: '2', url: 'https://app.example.com/app.js' },
       { requestId: '3', url: 'https://cdn.example.com/x.js' },
+      { frameId: 'detached', requestId: '4', url: 'https://pay.example.com/leaked' },
     ];
-    const withheld = [{ frameId: 'f1', origin: 'https://pay.example.com' }];
 
     expect(
-      filterAgentNetworkRequests(requests, withheld).map(request => request.requestId)
+      filterAgentNetworkRequests(requests, mainOnlyFrames).map(request => request.requestId)
     ).toStrictEqual(['2']);
-    expect(filterAgentNetworkRequests(requests, [])).toBe(requests);
+    expect(filterAgentNetworkRequests(requests, [])).toStrictEqual([]);
   });
 });
 

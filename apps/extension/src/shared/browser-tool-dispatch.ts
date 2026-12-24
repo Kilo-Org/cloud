@@ -26,7 +26,10 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedScreenshotGeometry } from './browser-agent-isolated-probe';
 import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
-import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
+import type {
+  BrowserInteractAgentGuard,
+  BrowserToolInteractSession,
+} from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
 import { z } from 'zod';
@@ -52,6 +55,8 @@ export type BrowserToolDispatchSession = BrowserToolPageSession &
  * clock override, and the WebMCP runtime hooks for the two WebMCP tools.
  */
 export interface BrowserToolDispatchOptions {
+  /** Present for CLI agent `act` calls; binds preflight targets and enforces pre-dispatch sensitivity re-checks. */
+  readonly agentInteractGuard?: BrowserInteractAgentGuard | undefined;
   /** Whether the call redeemed an upload or download approval and may hand local file paths to `browser_drop`; absent for panel and workflow callers. */
   readonly allowLocalFilePaths?: boolean | undefined;
   /** The agent caller's grants and group, so the tab actions enforce D9; absent for the panel and workflow callers. */
@@ -292,11 +297,13 @@ export const runKiloBrowserTool = async ({
         navigate: undefined,
         read: access?.readableOrigins,
       }[toolGrantClass(upstreamName)];
+      const approvedSensitive = options?.agentInteractGuard?.approvedSensitive;
       const baseScope =
         scope === undefined
           ? undefined
           : {
               ...scope,
+              ...(approvedSensitive === undefined ? {} : { approvedSensitive }),
               ...(navigateOrigins === undefined ? {} : { navigateOrigins }),
               ...(scriptOrigins === undefined ? {} : { scriptOrigins }),
             };

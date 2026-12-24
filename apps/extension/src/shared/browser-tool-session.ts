@@ -69,6 +69,7 @@ import type {
   ChromeDebuggerEventListener,
   ChromeDebuggerTarget,
   EvalTabResult,
+  TabEvalWorld,
   TabIsolatedWorldCache,
   WebMcpToolDescriptor,
 } from './tab-debugger';
@@ -426,6 +427,13 @@ export interface BrowserToolRefEntry {
 
 /** An agent caller's grants for one call: readable frame origins, and navigate origins when the call can navigate. */
 export interface BrowserToolCallScope {
+  /**
+   * Target argument text already covered by a redeemed sensitive-step token,
+   * or `true` when the token covers the whole call. When absent for an agent
+   * call, scripting actions verify each target atomically in the isolated world
+   * right before acting and fail closed if it became sensitive.
+   */
+  readonly approvedSensitive?: true | string | undefined;
   readonly readableOrigins: readonly string[];
   /** The grants the document a page script runs in must still match; absent when the call runs no granted script. */
   readonly scriptOrigins?: readonly string[] | undefined;
@@ -937,15 +945,89 @@ const toHeaderRecord = (headers: Record<string, unknown>): Record<string, string
     })
   );
 
-// Firefox scripting backend
-//
-// Firefox exposes no `chrome.debugger`, so the debugger-backed session cannot exist there.
-// The scripting session keeps the same tool surface and drives the page with the
-// MAIN-world scripting call through `evalInTabWithScripting`.
-// It reuses the page-helper layer in `agent-workflow-runner.ts` for text-based targeting.
-// This is the same hard platform split the eval path in `tab-debugger.ts` already makes.
+/*
+ * Firefox scripting backend: Firefox exposes no `chrome.debugger`, so the debugger-backed
+ * session cannot exist there. The scripting session keeps the same tool surface and drives
+ * the page with ISOLATED-world scripting calls through `evalInTabWithScripting` so page
+ * script cannot tamper with DOM prototypes or swap targets between gate classification and
+ * execution. Only `browser_evaluate` runs in MAIN world so model-authored code never enters
+ * an extension-privileged world. It reuses the page-helper layer in `agent-workflow-runner.ts`
+ * for text-based targeting, matching the platform split in `tab-debugger.ts`.
+ */
 
 const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
+
+const SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR =
+  'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.';
+
+const SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR =
+  'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.';
+
+const SCRIPTING_SENSITIVE_GUARD_HELPER = `
+const __probeSensitive = ${runIsolatedAgentProbe.toString()};
+const __assertUniqueSelector = (selector) => {
+  if (typeof document.querySelectorAll === 'function') {
+    const matches = document.querySelectorAll(selector);
+    if (matches.length > 1) {
+      throw new Error('The selector matches ' + matches.length + ' elements: ' + selector);
+    }
+  }
+};
+const __assertPlainElement = (el) => {
+  const raw = __probeSensitive('classify', '', el);
+  let parsed = null;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
+  if (
+    parsed === null ||
+    typeof parsed !== 'object' ||
+    !Array.isArray(parsed.fields) ||
+    typeof parsed.paymentFormSubmit !== 'boolean' ||
+    parsed.paymentFormSubmit === true ||
+    parsed.fields.length > 0
+  ) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR)});
+  }
+};
+const __assertPlainFocused = (active) => {
+  const raw = __probeSensitive('focused', '');
+  let parsed = null;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
+  if (parsed.frameId !== undefined) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
+  if (document.activeElement !== null && parsed.probe === undefined) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
+  if (parsed.probe !== undefined) {
+    const probe = parsed.probe;
+    if (
+      probe === null ||
+      typeof probe !== 'object' ||
+      !Array.isArray(probe.fields) ||
+      typeof probe.paymentFormSubmit !== 'boolean' ||
+      probe.paymentFormSubmit === true ||
+      probe.fields.length > 0
+    ) {
+      throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+    }
+  }
+  __assertPlainElement(active);
+};
+`;
+
+const requiresPlainTarget = (
+  scope: BrowserToolCallScope | undefined,
+  targetText?: string
+): boolean => {
+  if (scope === undefined || scope.approvedSensitive === true) {
+    return false;
+  }
+
+  return targetText === undefined || scope.approvedSensitive !== targetText;
+};
 
 /**
  * In-page helpers every scripting action shares. Plain ES5-compatible code:
@@ -1137,18 +1219,23 @@ const buildClickPageScript = ({
   button,
   doubleClick,
   description,
+  guardPlain = false,
   modifiers,
   selector,
 }: {
   readonly button: string;
   readonly doubleClick: boolean;
   readonly description: string;
+  readonly guardPlain?: boolean;
   readonly modifiers: readonly string[];
   readonly selector: string;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const selector = ${scriptJson(selector)};
+${guardPlain ? '__assertUniqueSelector(selector);' : ''}
 const el = __element(selector);
+${guardPlain ? '__assertPlainElement(el);' : ''}
 el.scrollIntoView({ block: 'center', inline: 'center' });
 const button = ${scriptJson(button)};
 const buttonIndex = button === 'middle' ? 1 : (button === 'right' ? 2 : 0);
@@ -1171,26 +1258,33 @@ if (${scriptJson(doubleClick)}) {
 return __finish('Clicked ' + ${scriptJson(description)} + ' with the ' + ${scriptJson(button)} + ' button.');`;
 
 const buildTypePageScript = ({
+  guardPlain = false,
   selector,
   slowly,
   submit,
   text,
 }: {
+  readonly guardPlain?: boolean;
   readonly selector: string;
   readonly slowly: boolean;
   readonly submit: boolean;
   readonly text: string;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const selector = ${scriptJson(selector)};
 const text = ${scriptJson(text)};
+${guardPlain ? '__assertUniqueSelector(selector);' : ''}
 const el = __element(selector);
+${guardPlain ? '__assertPlainElement(el);' : ''}
 el.scrollIntoView({ block: 'center' });
 if (typeof el.focus === 'function') { el.focus(); }
+${guardPlain ? '__assertPlainElement(el);' : ''}
 const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable === true;
 if (!editable) { throw new Error('The matched element is not a fillable input: ' + selector); }
 if (${scriptJson(slowly)}) {
   for (let index = 0; index < text.length; index += 1) {
+    ${guardPlain ? '__assertPlainElement(el);' : ''}
     const character = text.charAt(index);
     if (el.isContentEditable === true) { el.textContent = (el.textContent || '') + character; }
     else { __fillElement(el, (el.value || '') + character); }
@@ -1203,6 +1297,7 @@ if (${scriptJson(slowly)}) {
 }
 let submitted = false;
 if (${scriptJson(submit)}) {
+  ${guardPlain ? '__assertPlainElement(el);' : ''}
   el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
   el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
   if (!(el instanceof HTMLTextAreaElement) && el.form !== null && el.form !== undefined) {
@@ -1260,21 +1355,27 @@ const buildFillFormPageScript = ({
   fields,
 }: {
   readonly fields: readonly {
+    readonly guardPlain?: boolean;
     readonly name: string;
     readonly selector: string;
     readonly type: string;
     readonly value: string | boolean;
   }[];
-}): string =>
-  `${SCRIPTING_PAGE_PREAMBLE}
+}): string => {
+  const needsGuard = fields.some(field => field.guardPlain === true);
+
+  return `${SCRIPTING_PAGE_PREAMBLE}
+${needsGuard ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const fields = ${scriptJson(fields)};
 const outcomes = [];
 for (const field of fields) {
+  if (field.guardPlain === true) { __assertUniqueSelector(field.selector); }
   const el = document.querySelector(field.selector);
   if (el === null) {
     outcomes.push(field.name + ': no element matches ' + field.selector);
     continue;
   }
+  if (field.guardPlain === true) { __assertPlainElement(el); }
   try {
     if (field.type === 'checkbox' || field.type === 'radio') {
       if (Boolean(el.checked) !== Boolean(field.value)) { el.click(); }
@@ -1290,16 +1391,23 @@ for (const field of fields) {
   }
 }
 return __finish('Filled ' + fields.length + ' field(s).\\n' + outcomes.join('\\n'));`;
+};
 
 const buildSelectOptionPageScript = ({
+  guardPlain = false,
   selector,
   values,
 }: {
+  readonly guardPlain?: boolean;
   readonly selector: string;
   readonly values: readonly string[];
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
-const el = __element(${scriptJson(selector)});
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
+const selector = ${scriptJson(selector)};
+${guardPlain ? '__assertUniqueSelector(selector);' : ''}
+const el = __element(selector);
+${guardPlain ? '__assertPlainElement(el);' : ''}
 const values = ${scriptJson(values)};
 if (!(el instanceof HTMLSelectElement)) { throw new Error('The matched element is not a select: ' + ${scriptJson(selector)}); }
 const chosen = [];
@@ -1308,8 +1416,15 @@ el.dispatchEvent(new Event('input', { bubbles: true }));
 el.dispatchEvent(new Event('change', { bubbles: true }));
 return __finish('Selected ' + chosen.join(', ') + '.');`;
 
-const buildPressKeyPageScript = ({ key }: { readonly key: string }): string =>
+const buildPressKeyPageScript = ({
+  guardPlain = false,
+  key,
+}: {
+  readonly guardPlain?: boolean;
+  readonly key: string;
+}): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const key = ${scriptJson(key)};
 const parts = key.split('+');
 const main = parts[parts.length - 1];
@@ -1318,6 +1433,7 @@ const known = /^(Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|A
 if (!known.test(main) && main.length !== 1) { throw new Error('Unknown key: ' + main); }
 const active = document.activeElement || document.body;
 if (active === null) { throw new Error('No element can receive the key.'); }
+${guardPlain ? '__assertPlainFocused(active);' : ''}
 const keyValue = main === 'Space' ? ' ' : main;
 active.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true, key: keyValue }, flags)));
 active.dispatchEvent(new KeyboardEvent('keyup', Object.assign({ bubbles: true, key: keyValue }, flags)));
@@ -1373,6 +1489,7 @@ const runScriptingPageScript = async ({
   scriptingApi,
   tabId,
   timeoutMs = SCRIPTING_ACTION_TIMEOUT_MS,
+  world = 'ISOLATED',
 }: {
   /** The origin the document must still have when the script starts; the script does not run anywhere else. */
   readonly expectedOrigin?: string;
@@ -1381,6 +1498,7 @@ const runScriptingPageScript = async ({
   readonly scriptingApi: BrowserScriptingApi | undefined;
   readonly tabId: number;
   readonly timeoutMs?: number;
+  readonly world?: TabEvalWorld;
 }): Promise<BrowserToolCallResult> => {
   if (scriptingApi === undefined) {
     return { error: 'Page scripting is unavailable in this browser.', ok: false };
@@ -1395,7 +1513,7 @@ const runScriptingPageScript = async ({
     skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
-    world: 'MAIN',
+    world,
   });
 
   if (!result.ok) {
@@ -3449,7 +3567,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       timeoutMs: SCRIPTING_ACTION_TIMEOUT_MS,
-      world: 'MAIN',
+      world: 'ISOLATED',
     });
 
     if (!result.ok) {
@@ -3736,6 +3854,7 @@ export const createBrowserToolSession = ({
       readonly frameId?: number | undefined;
       readonly scriptOrigins: readonly string[] | undefined;
       readonly timeoutMs?: number;
+      readonly world?: TabEvalWorld;
     }
   ): Promise<BrowserToolCallResult> => {
     let expectedOrigin: string | undefined = undefined;
@@ -3769,6 +3888,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.world === undefined ? {} : { world: options.world }),
     });
   };
 
@@ -4267,7 +4387,11 @@ export const createBrowserToolSession = ({
     const { refs } = call;
     const runPageTool = (
       script: string,
-      options: { readonly frameId?: number | undefined; readonly timeoutMs?: number } = {}
+      options: {
+        readonly frameId?: number | undefined;
+        readonly timeoutMs?: number;
+        readonly world?: TabEvalWorld;
+      } = {}
     ): Promise<BrowserToolCallResult> =>
       runDocumentScript(script, { ...options, scriptOrigins: call.scope?.scriptOrigins });
     const baseName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
@@ -4300,6 +4424,7 @@ export const createBrowserToolSession = ({
             button: parsed.data.button ?? 'left',
             description: parsed.data.element ?? resolved.description,
             doubleClick: parsed.data.doubleClick ?? false,
+            guardPlain: requiresPlainTarget(call.scope, parsed.data.target),
             modifiers: parsed.data.modifiers ?? [],
             selector: resolved.selector,
           }),
@@ -4355,9 +4480,10 @@ export const createBrowserToolSession = ({
           ({ frameId, selector } = resolved);
         }
 
+        // Model-authored code must run in MAIN world so it never reaches extension-privileged content-script APIs.
         return runPageTool(
           buildEvaluatePageScript({ functionText: parsed.data.function, selector }),
-          { frameId }
+          { frameId, world: 'MAIN' }
         );
       }
 
@@ -4369,6 +4495,7 @@ export const createBrowserToolSession = ({
         }
 
         const fields: {
+          readonly guardPlain: boolean;
           readonly name: string;
           readonly selector: string;
           readonly type: string;
@@ -4389,6 +4516,7 @@ export const createBrowserToolSession = ({
           const parsedBoolean = booleanValueSchema.safeParse(value);
 
           fields.push({
+            guardPlain: requiresPlainTarget(call.scope, field.target),
             name: field.name,
             selector: resolved.selector,
             type: field.type,
@@ -4539,9 +4667,15 @@ export const createBrowserToolSession = ({
         }
 
         // The key goes to the document that holds the focus: the frame of the last successful type, else the tab's own.
-        return runPageTool(buildPressKeyPageScript({ key: parsed.data.key }), {
-          frameId: callerFocus(call.callerKey).frameId,
-        });
+        return runPageTool(
+          buildPressKeyPageScript({
+            guardPlain: requiresPlainTarget(call.scope),
+            key: parsed.data.key,
+          }),
+          {
+            frameId: callerFocus(call.callerKey).frameId,
+          }
+        );
       }
 
       case 'browser_resize': {
@@ -4579,6 +4713,7 @@ export const createBrowserToolSession = ({
 
         return runPageTool(
           buildSelectOptionPageScript({
+            guardPlain: requiresPlainTarget(call.scope, parsed.data.target),
             selector: resolved.selector,
             values: parsed.data.values,
           }),
@@ -4684,6 +4819,7 @@ export const createBrowserToolSession = ({
 
         const typed = await runPageTool(
           buildTypePageScript({
+            guardPlain: requiresPlainTarget(call.scope, parsed.data.target),
             selector: resolved.selector,
             slowly: parsed.data.slowly ?? false,
             submit: parsed.data.submit ?? false,

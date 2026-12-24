@@ -292,6 +292,10 @@ const createFakeCdp = (): FakeCdp => {
           return { result: { value: JSON.stringify({ hidden: [], values: [] }) } };
         }
 
+        if (expression.includes('activeElement')) {
+          return { result: { value: JSON.stringify(probe) } };
+        }
+
         // The script tools' page probe: this page holds no protected field.
         if (expression.includes('present')) {
           return { result: { value: JSON.stringify({ present: false }) } };
@@ -765,7 +769,7 @@ describe('agent browser calls', () => {
     ]);
   });
 
-  it('keeps the preflight withheldFrames when the post-call frame tree read fails', async () => {
+  it('returns no snapshot when nothing can show that the page stayed the same while it was read', async () => {
     const { cdp, runtime } = await createHarness();
     let frameTreeReads = 0;
 
@@ -774,6 +778,34 @@ describe('agent browser calls', () => {
         frameTreeReads += 1;
 
         if (frameTreeReads === 1) {
+          return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+        }
+
+        throw new Error('Page.getFrameTree failed');
+      },
+    });
+
+    await expect(
+      runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toMatchObject({ kind: 'result', result: { ok: false } });
+  });
+
+  it('keeps the preflight withheldFrames when the post-call frame tree read fails', async () => {
+    const { cdp, runtime } = await createHarness();
+    let frameTreeReads = 0;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': () => {
+        frameTreeReads += 1;
+
+        // The preflight and the snapshot's own check of the frames it read; the post-call report comes third.
+        if (frameTreeReads <= 2) {
           return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
         }
 
@@ -10615,10 +10647,11 @@ describe('the download hold on a real call', () => {
     expect(armed?.kind).toBe('armed');
     expect(downloads.cancelled).toStrictEqual([51, 52]);
 
-    // The re-issued approval still buys the one file the human was shown, not any file of the page.
+    // No request named the step's own file among the two, so the approval is for the one url the human was shown.
+    // The re-issued approval still buys exactly that, not any file of the page.
+    expect(armed?.target).toStrictEqual({ kind: 'exact', url });
     await click([expectStepToken(approved)]);
-    expect(armed?.target.kind).toBe('url');
-    expect(hold.needOf('session-1')?.target).toStrictEqual(armed?.target);
+    expect(hold.needOf('session-1')?.target).toStrictEqual({ kind: 'exact', url });
   });
 
   /**
@@ -12112,5 +12145,52 @@ describe('a download the dialog answer starts', () => {
     // Nothing was refused, and the call did not sit on the 2 s a download gets: only the start grace passed.
     expect(downloads.cancelled).toStrictEqual([]);
     expect(performance.now() - startedAt).toBeLessThan(1500);
+  });
+
+  it('binds debugger interaction to preflight target and blocks if the node becomes sensitive before dispatch', async () => {
+    const { cdp, runtime } = await createHarness();
+    let queryCalls = 0;
+    let classifyCalls = 0;
+
+    cdp.setHandlers({
+      'DOM.querySelectorAll': () => {
+        queryCalls += 1;
+
+        return { nodeIds: [queryCalls === 1 ? 5 : 99] };
+      },
+      'Runtime.callFunctionOn': params => {
+        const declaration = params?.['functionDeclaration'];
+
+        if (typeof declaration === 'string' && declaration.includes("status: 'ready'")) {
+          return { result: { value: { status: 'ready' } } };
+        }
+
+        classifyCalls += 1;
+
+        // First call (preflight) sees a plain input; second call (pre-dispatch re-check) sees it mutated to password.
+        return {
+          result: {
+            value: JSON.stringify(
+              classifyCalls === 1
+                ? { fields: [], paymentFormSubmit: false }
+                : { fields: [{ kind: 'password' }], paymentFormSubmit: false }
+            ),
+          },
+        };
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#field', text: 'hunter2' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_type',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'result', result: { ok: false } });
+    // Target was resolved once during preflight and never re-queried for dispatch.
+    expect(queryCalls).toBe(1);
+    expect(cdp.commands()).not.toContain('Input.insertText');
   });
 });

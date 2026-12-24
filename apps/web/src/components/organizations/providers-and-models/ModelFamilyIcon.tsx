@@ -21,6 +21,16 @@ const LOGOS: Record<ModelFamily, ComponentType | string> = {
   nvidia: 'nvidia',
   kimi: 'kimi',
   minimax: MiniMaxPlanIcon,
+  amazon: 'aws',
+  bytedance: 'bytedance',
+  cohere: 'cohere',
+  ling: 'ling',
+  liquid: 'liquid',
+  longcat: 'longcat',
+  perplexity: 'perplexity',
+  stepfun: 'stepfun',
+  tencent: 'hunyuan',
+  upstage: 'upstage',
 };
 
 function FamilyLogo({ family }: { family: ModelFamily }) {

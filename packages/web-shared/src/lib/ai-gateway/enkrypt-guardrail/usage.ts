@@ -478,6 +478,7 @@ export async function recordEnkryptUsageLocally(
   fromDb: typeof db = db
 ): Promise<EnkryptUsageWriteResponse['status']> {
   const { id, occurredAt } = usageWrite;
+  const organizationId = usageWrite.organizationId.toLowerCase();
   // A benchmark case's policy scans run before the signed permit callback, so the payer is not
   // yet admitted and may never be the one that pays this request. Kilo bears that policy-check
   // overhead: the guardrail still scans, blocks and records telemetry and credits, but the write
@@ -516,7 +517,7 @@ export async function recordEnkryptUsageLocally(
     if (!inserted) return { status: 'duplicate' as const, organizationUsage: null };
     if (chargedMicrodollars === 0) return { status: 'recorded' as const, organizationUsage: null };
     const consumption = await recordOrganizationConsumption(tx, {
-      organizationId: usageWrite.organizationId,
+      organizationId,
       kiloUserId: usageWrite.kiloUserId,
       amountMicrodollars: chargedMicrodollars,
       occurredAt,
@@ -527,7 +528,7 @@ export async function recordEnkryptUsageLocally(
   });
 
   if (outcome.organizationUsage) {
-    scheduleOrganizationLowBalanceAlert(usageWrite.organizationId, outcome.organizationUsage);
+    scheduleOrganizationLowBalanceAlert(organizationId, outcome.organizationUsage);
     scheduleOrganizationUsageAutoTopUp(outcome.organizationUsage);
   }
   return outcome.status;
@@ -651,10 +652,10 @@ export async function recordEnkryptUsageBatchLocally(
 
   const outcome = await fromDb.transaction(async tx => {
     // PostgreSQL uuid equality is case-insensitive, while returned uuid text is lowercase, so
-    // normalize caller keys to compare against the warm lookup rows consistently.
-    const organizationIds = [
-      ...new Set(usageWrites.map(write => write.organizationId.toLowerCase())),
-    ];
+    // normalize caller keys to compare against the warm lookup rows and aggregate debits
+    // consistently.
+    const normalizedOrganizationIds = usageWrites.map(write => write.organizationId.toLowerCase());
+    const organizationIds = [...new Set(normalizedOrganizationIds)];
     const userIds = [...new Set(usageWrites.map(write => write.kiloUserId))];
     const requestedModelKeys = [
       ...new Set(
@@ -744,8 +745,8 @@ export async function recordEnkryptUsageBatchLocally(
     }
     if (
       usageWrites.some(
-        write =>
-          !warmOrganizationIds.has(write.organizationId.toLowerCase()) ||
+        (write, index) =>
+          !warmOrganizationIds.has(normalizedOrganizationIds[index]) ||
           !warmUserIds.has(write.kiloUserId)
       )
     ) {
@@ -866,7 +867,7 @@ export async function recordEnkryptUsageBatchLocally(
         id: usageWrite.id,
         organization_numeric_id: resolved(
           warmOrganizationIds,
-          usageWrite.organizationId.toLowerCase(),
+          normalizedOrganizationIds[index],
           'organization'
         ),
         user_numeric_id: resolved(warmUserIds, usageWrite.kiloUserId, 'user'),
@@ -924,13 +925,14 @@ export async function recordEnkryptUsageBatchLocally(
     >();
     usageWrites.forEach((usageWrite, index) => {
       if (statuses[index] !== 'recorded' || chargedMicrodollars[index] === 0) return;
-      const key = `${usageWrite.organizationId}\0${usageWrite.kiloUserId}`;
+      const organizationId = normalizedOrganizationIds[index];
+      const key = `${organizationId}\0${usageWrite.kiloUserId}`;
       const existing = debits.get(key);
       if (existing) {
         existing.amountMicrodollars += chargedMicrodollars[index];
       } else {
         debits.set(key, {
-          organizationId: usageWrite.organizationId,
+          organizationId,
           kiloUserId: usageWrite.kiloUserId,
           amountMicrodollars: chargedMicrodollars[index],
           occurredAt: usageWrite.occurredAt,

@@ -23,27 +23,43 @@ const state = vi.hoisted(() => ({
   listsCalls: [] as [string | null, boolean | undefined][],
   availableModelsCalls: [] as (string | undefined)[],
   newSessionReposCalls: [] as (string | undefined)[],
+  boundaryOverrides: [] as (string | undefined)[],
   boundary: undefined as BoundaryState | undefined,
 }));
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgBoundary: (organizationIdOverride?: string) => {
-    if (organizationIdOverride === undefined) {
-      return {
-        organizationId: 'context-organization',
-        org: { organizationId: 'context-organization', organizationName: 'Context Organization' },
-        orgs: [
-          { organizationId: 'context-organization', organizationName: 'Context Organization' },
-        ],
-        isResolving: false,
-        isError: false,
-        isFetching: false,
-        refetch: vi.fn(),
-      };
-    }
-    return state.boundary;
-  },
-}));
+vi.mock('@/lib/hooks/use-organization-queries', () => {
+  const contextOrganization = {
+    organizationId: 'context-organization',
+    organizationName: 'Context Organization',
+  };
+  return {
+    useOrgBoundary: (organizationIdOverride?: string) => {
+      state.boundaryOverrides.push(organizationIdOverride);
+      const contextOrganizationId = contextOrganization.organizationId;
+      if (organizationIdOverride === undefined) {
+        return {
+          organizationId: contextOrganizationId,
+          contextOrganizationId,
+          org: contextOrganization,
+          orgs: [contextOrganization],
+          isResolving: false,
+          isError: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        };
+      }
+      if (organizationIdOverride === '') {
+        return {
+          ...state.boundary,
+          organizationId: '',
+          contextOrganizationId,
+          org: undefined,
+        };
+      }
+      return { ...state.boundary, contextOrganizationId };
+    },
+  };
+});
 vi.mock('@/lib/hooks/use-todos', () => ({
   reportNothing: () => undefined,
   useTodoLists: (organizationId: string | null, enabled?: boolean) => {
@@ -68,48 +84,15 @@ vi.mock('expo-router', () => ({
 vi.mock('@/lib/navigation/stack-safe-replace', () => ({
   useStackSafeReplace: () => ({ replace: vi.fn() }),
 }));
-vi.mock('react-native', async () => {
-  const React = await import('react');
-  function TestTextInput({
-    defaultValue = '',
-    onChangeText,
-    ref,
-    ...props
-  }: Readonly<{
-    defaultValue?: string;
-    onChangeText?: (value: string) => void;
-    ref?: unknown;
-    [key: string]: unknown;
-  }>) {
-    const [value, setValue] = React.useState(defaultValue);
-    React.useImperativeHandle(
-      ref as never,
-      () => ({
-        clear: () => {
-          setValue('');
-        },
-      }),
-      []
-    );
-    return React.createElement('TextInput', {
-      ...props,
-      value,
-      onChangeText: (next: string) => {
-        setValue(next);
-        onChangeText?.(next);
-      },
-    });
-  }
-  return {
-    BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
-    I18nManager: { isRTL: false },
-    Keyboard: { dismiss: vi.fn() },
-    Pressable: 'Pressable',
-    ScrollView: 'ScrollView',
-    TextInput: TestTextInput,
-    View: 'View',
-  };
-});
+vi.mock('react-native', () => ({
+  BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
+  I18nManager: { isRTL: false },
+  Keyboard: { dismiss: vi.fn() },
+  Pressable: 'Pressable',
+  ScrollView: 'ScrollView',
+  TextInput: 'TextInput',
+  View: 'View',
+}));
 vi.mock('@/components/sheet-header', async () => {
   const React = await import('react');
   return {
@@ -221,6 +204,7 @@ beforeEach(async () => {
   state.listsCalls = [];
   state.availableModelsCalls = [];
   state.newSessionReposCalls = [];
+  state.boundaryOverrides = [];
   state.boundary = boundaryState();
 });
 
@@ -252,6 +236,22 @@ describe('To-do list settings organization boundary', () => {
     expect(state.back).toHaveBeenCalledOnce();
   });
 
+  it('withholds the edit deep link queries for an unvalidated organization', () => {
+    state.boundary = boundaryState({
+      organizationId: 'foreign-org',
+      org: undefined,
+    });
+
+    mount({ listId: list.id, organizationId: 'foreign-org', list });
+
+    const boundary = renderedTree().findByType('OrganizationBoundary');
+    expect(boundary.props).toMatchObject({ organizationIdOverride: 'foreign-org' });
+    expect(state.availableModelsCalls).toEqual([]);
+    expect(state.newSessionReposCalls).toEqual([]);
+    expect(state.listsCalls.every(([, enabled]) => enabled === false)).toBe(true);
+    expect(state.listsCalls).toContainEqual(['foreign-org', false]);
+  });
+
   it.each([
     ['resolving', boundaryState({ org: undefined, isResolving: true })],
     ['failed', boundaryState({ org: undefined, isError: true })],
@@ -264,6 +264,18 @@ describe('To-do list settings organization boundary', () => {
     expect(state.availableModelsCalls).toEqual([]);
     expect(state.newSessionReposCalls).toEqual([]);
     expect(state.listsCalls.every(([, enabled]) => enabled === false)).toBe(true);
+  });
+
+  it('keeps the form mounted when a cached membership survives a failed refetch', () => {
+    state.boundary = boundaryState({ isError: true });
+
+    mount({ listId: list.id, organizationId: 'org-1', list });
+
+    expect(renderedTree().findAllByType('OrganizationBoundary')).toHaveLength(0);
+    expect(state.availableModelsCalls).toContain('org-1');
+    expect(state.newSessionReposCalls).toContain('org-1');
+    expect(state.listsCalls).toContainEqual(['org-1', true]);
+    expect(header().eyebrow).toBe('Acme');
   });
 
   it('attributes a validated organization and mounts the form', () => {
@@ -282,6 +294,8 @@ describe('To-do list settings organization boundary', () => {
     mount({ listId: null, organizationId: null });
 
     expect(renderedTree().findAllByType('OrganizationBoundary')).toHaveLength(0);
+    expect(state.boundaryOverrides).toContain('');
+    expect(state.boundaryOverrides).not.toContain(undefined);
     expect(state.availableModelsCalls).toContain(undefined);
     expect(state.availableModelsCalls).not.toContain('context-organization');
     expect(state.newSessionReposCalls).toContain(undefined);

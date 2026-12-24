@@ -13,8 +13,9 @@ import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-in
 export function useListSettingsScope(organizationId: string | null, listId: string | null) {
   const { t } = useTranslation();
   const boundary = useOrgBoundary(organizationId ?? '');
-  const boundaryReady =
-    organizationId === null || (!boundary.isResolving && !boundary.isError && boundary.org != null);
+  // A failed background refetch keeps the cached membership list, so only an
+  // unresolved boundary or one with no matching membership withholds content.
+  const boundaryReady = organizationId === null || (!boundary.isResolving && boundary.org != null);
   const lists = useTodoLists(organizationId, boundaryReady && listId !== null);
   let eyebrow = t('common.personal');
   if (organizationId !== null && boundaryReady && boundary.org) {

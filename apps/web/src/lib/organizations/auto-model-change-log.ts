@@ -17,6 +17,10 @@ import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  MODEL_RESTRICTIONS_PLAN,
+  hasEnforcedModelRestrictions,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { getEligibleProviderRoutes } from '@kilocode/web-shared/lib/model-allow.server';
 import {
@@ -81,7 +85,7 @@ export function computeRelevantChangesForOrg(
     removedFromAllowedProviders: [],
   };
   const pinned =
-    organization.plan === 'enterprise' && organization.settings.disable_new_models === true;
+    hasEnforcedModelRestrictions(organization) && organization.settings.disable_new_models === true;
   if (!pinned && hasExplicitDenyAll(organization.settings)) {
     return changes;
   }
@@ -201,7 +205,7 @@ export function isEligibleOrganizationForAutoModelAudit(
   }: OrganizationAutoModelAuditCandidate,
   now: Date = new Date()
 ): boolean {
-  if (organization.plan !== 'enterprise' || organization.deleted_at !== null) return false;
+  if (!hasEnforcedModelRestrictions(organization) || organization.deleted_at !== null) return false;
   if (organization.settings.disable_new_models === true) return true;
   if (!hasActiveOrganizationModelPolicy(organization.settings)) return false;
   if (!billingOrg || !billingOrg.id || billingOrg.deleted_at !== null) return false;
@@ -252,7 +256,7 @@ async function logAutoModelChangesForOrg(organizationId: string, diff: SnapshotD
       .where(
         and(
           eq(organizations.id, organizationId),
-          eq(organizations.plan, 'enterprise'),
+          eq(organizations.plan, MODEL_RESTRICTIONS_PLAN),
           isNull(organizations.deleted_at)
         )
       )
@@ -349,7 +353,7 @@ export async function logAutoModelChangesForAllOrgs(diff: SnapshotDiff): Promise
       .leftJoin(billingOrganization, billingOrganizationJoin())
       .where(
         and(
-          eq(organizations.plan, 'enterprise'),
+          eq(organizations.plan, MODEL_RESTRICTIONS_PLAN),
           isNull(organizations.deleted_at),
           afterId === null ? undefined : gt(organizations.id, afterId)
         )

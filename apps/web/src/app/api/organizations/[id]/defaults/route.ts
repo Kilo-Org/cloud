@@ -13,6 +13,7 @@ import {
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { isOrganizationAutoConfigured } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+import { hasEnforcedModelRestrictions } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   getOrganizationGroupPolicyContext,
   type OrganizationGroupPolicyContext,
@@ -76,26 +77,25 @@ export async function GET(
   // Non-enterprise organizations always evaluate to an unrestricted model
   // grant, so skip the group-policy transaction entirely. Enterprise policy
   // reads are read-only and go to a replica.
-  const policyContext: OrganizationGroupPolicyContext =
-    organization.plan === 'enterprise'
-      ? await getOrganizationGroupPolicyContext({
-          organizationId: policyOrganizationId,
-          // `getAuthorizedOrgContext` also authorizes Kilo admins and parent-organization
-          // owners, who hold no membership row here. They belong to no group, so they
-          // resolve against organization-level policy rather than being rejected.
-          subject: { type: 'member', kiloUserId: user.id, allowNonMember: true },
-          // Evaluate against the organization this request already authorized, so the
-          // deny list and provider allow-list driving these defaults are the ones the
-          // endpoint resolved rather than a second read of the same row.
-          organization,
-          fromDb: readDb,
-        })
-      : {
-          organization,
-          defaultPolicies: [],
-          groups: [],
-          policyRevision: 0,
-        };
+  const policyContext: OrganizationGroupPolicyContext = hasEnforcedModelRestrictions(organization)
+    ? await getOrganizationGroupPolicyContext({
+        organizationId: policyOrganizationId,
+        // `getAuthorizedOrgContext` also authorizes Kilo admins and parent-organization
+        // owners, who hold no membership row here. They belong to no group, so they
+        // resolve against organization-level policy rather than being rejected.
+        subject: { type: 'member', kiloUserId: user.id, allowNonMember: true },
+        // Evaluate against the organization this request already authorized, so the
+        // deny list and provider allow-list driving these defaults are the ones the
+        // endpoint resolved rather than a second read of the same row.
+        organization,
+        fromDb: readDb,
+      })
+    : {
+        organization,
+        defaultPolicies: [],
+        groups: [],
+        policyRevision: 0,
+      };
   const policy = evaluateEffectiveModelAccessPolicy(policyContext);
   const isAllowed = async (modelId: string, providerLookup?: ProviderLookup) =>
     (await getEffectiveModelDecision(policy, modelId, providerLookup)).allowed;

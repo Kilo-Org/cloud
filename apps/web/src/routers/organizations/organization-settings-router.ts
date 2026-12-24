@@ -32,7 +32,10 @@ import {
 } from '@kilocode/app-shared/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
-import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  hasEnforcedModelRestrictions,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
@@ -577,7 +580,7 @@ function requireAdvancedPolicies(organization: Organization | null) {
   if (!organization || organization.deleted_at) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
-  if (organization.plan !== 'enterprise') {
+  if (!hasEnforcedModelRestrictions(organization)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Advanced policies are not available for this organization.',
@@ -658,7 +661,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       }
       const settings = toClientOrganizationSettings(organization.plan, organization.settings);
       return {
-        available: organization.plan === 'enterprise',
+        available: hasEnforcedModelRestrictions(organization),
         disable_openrouter: settings.disable_openrouter ?? false,
         data_region: settings.data_region ?? null,
         disable_new_models: settings.disable_new_models ?? false,
@@ -811,7 +814,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      if (existingOrg.plan !== 'enterprise') {
+      if (!hasEnforcedModelRestrictions(existingOrg)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Model access configuration is not available for this organization.',
@@ -839,7 +842,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
-            if (organization.plan !== 'enterprise') {
+            if (!hasEnforcedModelRestrictions(organization)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Model access configuration is not available for this organization.',
@@ -925,7 +928,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      if (existingOrg.plan !== 'enterprise') {
+      if (!hasEnforcedModelRestrictions(existingOrg)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Model access configuration is not available for this organization.',
@@ -953,7 +956,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
-            if (organization.plan !== 'enterprise') {
+            if (!hasEnforcedModelRestrictions(organization)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Model access configuration is not available for this organization.',

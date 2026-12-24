@@ -5,6 +5,7 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   AuthorityHoldRefusalSchema,
+  orgMembershipRevocationKey,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -518,7 +519,13 @@ it('settles a held membership removal and replays it after the hold commits', as
   });
   expect(await deliver(removal.body)).toEqual({
     outcome: 'applied',
-    feedEntries: [expect.objectContaining({ kind: 'pat', id: orgPat.id })],
+    feedEntries: [
+      expect.objectContaining({ kind: 'pat', id: orgPat.id }),
+      expect.objectContaining({
+        kind: 'subject',
+        id: await orgMembershipRevocationKey(subject, orgId),
+      }),
+    ],
   });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
   // The account stays held until the hold commits.

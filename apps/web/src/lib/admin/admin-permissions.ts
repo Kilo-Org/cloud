@@ -24,7 +24,9 @@ export function userCanUseInternalReadProxy(
   return user.is_admin && user.can_use_internal_read_proxy;
 }
 
-export function userCanAccessFactory(user: Pick<User, 'is_admin' | 'can_access_factory'>): boolean {
+export function userCanAccessKFactory(
+  user: Pick<User, 'is_admin' | 'can_access_factory'>
+): boolean {
   return user.is_admin && user.can_access_factory;
 }
 
@@ -82,6 +84,6 @@ export function canCurrentUserUseInternalReadProxy(kiloUserId: string): Promise<
   return currentUserHasPermission(kiloUserId, userCanUseInternalReadProxy);
 }
 
-export function canCurrentUserAccessFactory(kiloUserId: string): Promise<boolean> {
-  return currentUserHasPermission(kiloUserId, userCanAccessFactory);
+export function canCurrentUserAccessKFactory(kiloUserId: string): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, userCanAccessKFactory);
 }

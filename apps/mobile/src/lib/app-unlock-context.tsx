@@ -13,9 +13,7 @@ import { AppState } from 'react-native';
 import { z } from 'zod';
 
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
-
-// Device-local, not account metadata. The only stored values are enabled/disabled.
-const STORAGE_KEY = 'app-unlock-enabled';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
  * How long the app may stay in the background before the lock engages.
@@ -192,7 +190,8 @@ export function AppUnlockProvider({
       if (nextEnabled !== undefined) {
         publish({ phase: 'saving' });
         try {
-          await SecureStore.setItemAsync(STORAGE_KEY, nextEnabled ? 'enabled' : 'disabled');
+          const preference = nextEnabled ? 'enabled' : 'disabled';
+          await SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference);
           publish({
             enabled: nextEnabled,
             // Saving is not authentication: preserve a newer gate unless now disabled.
@@ -216,7 +215,7 @@ export function AppUnlockProvider({
     // An unreadable or invalid preference fails open to the documented no-key
     // default instead of gating the app behind a Retry tap. This does not
     // weaken authentication: the key holds only enabled/disabled and is
-    // device-local, not account metadata (see STORAGE_KEY); old installations
+    // device-local, not account metadata (see APP_UNLOCK_ENABLED_KEY); old installations
     // without the key are documented disabled; and the session, token owner,
     // refresh, and 401 sign-out paths never consult it — only this
     // convenience device lock defaults to its documented off state when
@@ -230,7 +229,7 @@ export function AppUnlockProvider({
     try {
       // Bounded retries cover the transient post-reboot keychain window; only
       // the final rejection reaches the fail-open below.
-      const raw = await readStoredValueWithRetry(STORAGE_KEY);
+      const raw = await readStoredValueWithRetry(APP_UNLOCK_ENABLED_KEY);
       if (!mounted.current) {
         return;
       }
@@ -266,7 +265,7 @@ export function AppUnlockProvider({
   // start exactly like a healthy read would.
   const reReadAfterFailure = useCallback(async () => {
     try {
-      const raw = await readStoredValueWithRetry(STORAGE_KEY);
+      const raw = await readStoredValueWithRetry(APP_UNLOCK_ENABLED_KEY);
       // Any answer (disabled, absent, or invalid) settles the fail-open; only
       // a rejection keeps the re-read armed for the next foreground. A busy
       // phase (a save in flight) skips the publish, which drops it when
@@ -307,10 +306,11 @@ export function AppUnlockProvider({
         }
         return;
       }
+      const elapsed = interval ? Date.now() - interval.startedAt : null;
       const requiresLock =
-        interval !== null &&
-        interval.generation !== coveredInterval.current &&
-        Date.now() - interval.startedAt >= BACKGROUND_LOCK_MS;
+        elapsed !== null &&
+        interval?.generation !== coveredInterval.current &&
+        (elapsed < 0 || elapsed >= BACKGROUND_LOCK_MS);
       if (requiresLock) {
         publish({ status: 'locked' });
       }
@@ -342,22 +342,12 @@ export function AppUnlockProvider({
       publish({ purpose: null, outcome: null });
     }
   }, [publish]);
-  const setEnabled = useCallback(
-    (enabled: boolean) => {
-      void authenticate(enabled);
-    },
-    [authenticate]
-  );
+  const setEnabled = useCallback((enabled: boolean) => void authenticate(enabled), [authenticate]);
+  const busy =
+    promptMessage === null || state.status === 'preference-loading' || state.phase !== 'idle';
   const value = useMemo<AppUnlockContextValue>(
-    () => ({
-      ...state,
-      busy:
-        promptMessage === null || state.status === 'preference-loading' || state.phase !== 'idle',
-      retry,
-      setEnabled,
-      clearSettingOutcome,
-    }),
-    [promptMessage, state, retry, setEnabled, clearSettingOutcome]
+    () => ({ ...state, busy, retry, setEnabled, clearSettingOutcome }),
+    [state, busy, retry, setEnabled, clearSettingOutcome]
   );
   return <AppUnlockContext value={value}>{children}</AppUnlockContext>;
 }

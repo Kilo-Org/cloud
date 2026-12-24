@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
-import { WORKSPACE_STALE_STATUS_MS } from '@/lib/cloud-agent/workspace-activity';
+import {
+  isWorkspaceOpenRunStatus,
+  isWorkspaceRunningStatus,
+  isWorkspaceStatusStale,
+  isWorkspaceTimestampFresh,
+} from '@/lib/cloud-agent/workspace-activity';
 import { apiSessionToDbSession } from '../store/db-session-atoms';
 import { dbSessionToStoredSession } from './sidebar-session-model';
 import {
@@ -60,9 +65,10 @@ export type SidebarSearchInput = {
   gitUrl?: string | string[];
 };
 
-function getSessionActivityRefetchInterval(
+export function getSessionActivityRefetchInterval(
   sessions: readonly {
     status: string | null;
+    status_updated_at?: string | null;
     updated_at: string;
     latest_run_status?: string | null;
     associatedPr?: { reviewDecisionPending: boolean } | null;
@@ -72,11 +78,15 @@ function getSessionActivityRefetchInterval(
   if (sessions.some(session => session.associatedPr?.reviewDecisionPending)) return 5_000;
   return sessions.some(
     session =>
-      now - Date.parse(session.updated_at) < WORKSPACE_STALE_STATUS_MS &&
-      (session.status === 'busy' ||
-        session.status === 'retry' ||
-        session.latest_run_status === 'queued' ||
-        session.latest_run_status === 'accepted')
+      (isWorkspaceRunningStatus(session.status) &&
+        !isWorkspaceStatusStale(
+          session.status,
+          session.status_updated_at,
+          session.updated_at,
+          now
+        )) ||
+      (isWorkspaceOpenRunStatus(session.latest_run_status) &&
+        isWorkspaceTimestampFresh(session.updated_at, now))
   )
     ? 30_000
     : false;

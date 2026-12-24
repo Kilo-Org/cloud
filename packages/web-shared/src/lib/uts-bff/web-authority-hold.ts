@@ -200,7 +200,10 @@ async function prepareHold(
   if (!requireReadiness) return call(signal);
   try {
     // `guarded` never answers undefined, so undefined means the prepare was never sent.
-    const answer = await withWebAuthorityReadiness(signal, call, { intentId: request.intent_id });
+    const answer = await withWebAuthorityReadiness(signal, call, {
+      intentId: request.intent_id,
+      subject: request.subject,
+    });
     return answer === undefined ? 'not_sent' : answer;
   } catch {
     // The configured transport answers every failure as null, so a throw precedes the send.

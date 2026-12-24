@@ -18,6 +18,8 @@ type SpawnCall = {
   args: string[];
   options: {
     cwd?: string;
+    uid?: number;
+    gid?: number;
     env?: Record<string, string>;
     postGateEnv?: Readonly<Record<string, string>>;
   };
@@ -210,5 +212,90 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect((caught as { name?: string } | undefined)?.name).toBe('AbortError');
     await waitFor(() => stopDeadlines.length === 1);
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  }, 15_000);
+
+  it('spawns Kilo under the unprivileged workload uid/gid when workloadIdentity separates from the wrapper', async () => {
+    const { directory, env } = tempEnvironment();
+    readyLine = 'kilo server listening on https://example.test:43214\n';
+    const currentUid = process.getuid?.() ?? 0;
+    const workloadUid = currentUid === 10001 ? 10002 : 10001;
+    const workloadGid = currentUid === 10001 ? 10002 : 10001;
+
+    const result = await defaultSpawnKiloProcess(
+      {
+        directory,
+        env,
+        workloadIdentity: {
+          uid: workloadUid,
+          gid: workloadGid,
+          user: 'kilo-workload',
+          home: '/home/kilo-workload',
+        },
+      },
+      deps
+    );
+
+    expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0]?.options.uid).toBe(workloadUid);
+    expect(spawnCalls[0]?.options.gid).toBe(workloadGid);
+    expect(spawnCalls[0]?.options.env?.USER).toBe('kilo-workload');
+    expect(spawnCalls[0]?.options.env?.LOGNAME).toBe('kilo-workload');
+    expect(spawnCalls[0]?.options.env?.HOME).toBe(env.HOME);
+    expect(await result.stop(Date.now() + 5_000)).toBe(true);
+  }, 15_000);
+
+  it('falls back to workloadIdentity.home when HOME is absent in spawn env', async () => {
+    const { directory, runtimeDirectory } = tempEnvironment();
+    readyLine = 'kilo server listening on https://example.test:43215\n';
+    const currentUid = process.getuid?.() ?? 0;
+    const workloadUid = currentUid === 10001 ? 10002 : 10001;
+
+    const result = await defaultSpawnKiloProcess(
+      {
+        directory,
+        env: { XDG_RUNTIME_DIR: runtimeDirectory },
+        workloadIdentity: {
+          uid: workloadUid,
+          gid: workloadUid,
+          user: 'kilo-workload',
+          home: '/home/kilo-workload',
+        },
+      },
+      deps
+    );
+
+    expect(spawnCalls[0]?.options.uid).toBe(workloadUid);
+    expect(spawnCalls[0]?.options.gid).toBe(workloadUid);
+    expect(spawnCalls[0]?.options.env?.HOME).toBe('/home/kilo-workload');
+    expect(await result.stop(Date.now() + 5_000)).toBe(true);
+  }, 15_000);
+
+  it('does not set uid/gid when workloadIdentity is root or matches the wrapper uid', async () => {
+    const { directory, env } = tempEnvironment();
+    readyLine = 'kilo server listening on https://example.test:43216\n';
+    const wrapperUid = process.getuid?.() ?? 0;
+
+    for (const uid of [0, wrapperUid]) {
+      const result = await defaultSpawnKiloProcess(
+        {
+          directory,
+          env,
+          workloadIdentity: {
+            uid,
+            gid: uid,
+            user: 'kilo-workload',
+            home: '/home/kilo-workload',
+          },
+        },
+        deps
+      );
+      expect(await result.stop(Date.now() + 5_000)).toBe(true);
+    }
+
+    expect(spawnCalls).toHaveLength(2);
+    for (const call of spawnCalls) {
+      expect(call.options.uid).toBeUndefined();
+      expect(call.options.gid).toBeUndefined();
+    }
   }, 15_000);
 });

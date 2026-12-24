@@ -5,3 +5,5 @@ identity:
   kind: worker-binding
 secrets:
   - FACTORY_CSRF_KEY
+scopes:
+  - github-egress-rest:factory

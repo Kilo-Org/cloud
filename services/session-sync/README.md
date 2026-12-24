@@ -935,8 +935,8 @@ The development web preview is available at `/native-remote` for personal presen
 and `/organizations/:id/native-remote` for organization presence. Both routes remain
 server-gated to development. Mobile waits for its existing organization selection to
 restore before connecting presence; changing scope closes old presence/session
-connections and resets selections and drafts. Creator-index session discovery still
-spans all tenants and is not an organization authorization check.
+connections and resets selections and drafts. Creator-index session discovery is
+scoped strictly to the authenticated sync grant's tenant.
 
 Runner reply `{type:"reply",commandID,body?}` routes only to the originating
 controller as control `reply {commandID,instanceID,payload}`. Routing metadata
@@ -956,11 +956,14 @@ claiming execution failed. Timeout/transport loss does not prove non-execution.
 Late runner `command_not_found` replies are informational: routing has expired
 or the controller left; do not retry the reply. Live request/reply needs no fake/control session.
 
-Session discovery pages the user's personal creator index across all tenants,
+Session discovery pages the user's creator index filtered strictly to the
+authenticated sync grant's tenant (personal or the grant's active organization),
 newest registration first with stable cursor ties, and merges matching presence
-into `live`. It may show a creator's session IDs after leaving an organization,
-but opening still requires a current grant and session ACL. The index is discovery,
-never authorization. Deletion removes entries and durably retries relay purge:
+from that same tenant into `live`. A former organization member cannot obtain an
+organization grant and therefore cannot enumerate former organization session
+IDs, creation timestamps, or live presence through a personal or other-tenant
+grant. Opening a session still requires a current grant and session ACL.
+Deletion removes entries and durably retries relay purge:
 live sockets, mailbox payloads/statuses, replay state, and presence watches are
 cleared, and a permanent fence prevents old tickets from reopening the relay.
 DELETE/account erasure returns `503 tenant_unavailable` while relay purge is

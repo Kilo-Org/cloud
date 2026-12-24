@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { orgMembershipRevocationKey } from '@kilocode/uts-contracts';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
@@ -611,6 +612,42 @@ describe('hostedCliAuth', () => {
     } finally {
       vi.useRealTimers();
       await reader.cancel();
+    }
+  });
+
+  it('closes an org-scoped stream when the (sub, org) membership cutoff is published', async () => {
+    const start = Date.now() + 60_000;
+    const issuedAt = Math.floor(start / 1000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openStream({
+        path: '/kilo/event',
+        org: organizationId,
+        claims: { iat: issuedAt, exp: issuedAt + 600 },
+        frames: ['data: before-removal\n\n', 'data: after-removal\n\n'],
+      });
+      ({ reader } = opened);
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+        'data: before-removal\n\n'
+      );
+
+      await (
+        await fixture
+      ).setRevokedBefore({
+        [await orgMembershipRevocationKey(userId, organizationId)]: issuedAt,
+      });
+      vi.setSystemTime(start + 35_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+      expect(checkTokenRecord).toHaveBeenCalledOnce();
+    } finally {
+      await (await fixture).setRevokedBefore({});
+      vi.useRealTimers();
+      await reader?.cancel();
     }
   });
 });

@@ -54,6 +54,10 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
+  requireGitLabRepositorySelection,
+  requireStoredGitLabReviewConfigScope,
+} from '@/lib/code-reviews/gitlab-repository-scope';
+import {
   excludedBaseBranchesInputSchema,
   refineExclusionRepositoryIdsForPlatform,
   repositoryExcludedBaseBranchesFromStored,
@@ -427,6 +431,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
           [];
         const deduplicatedSelectedRepositoryIds = [...new Set(input.selectedRepositoryIds ?? [])];
 
+        if (platform === PLATFORM.GITLAB) {
+          await requireGitLabRepositorySelection(owner, {
+            selectedRepositoryIds: deduplicatedSelectedRepositoryIds,
+            manuallyAddedRepositories: input.manuallyAddedRepositories ?? [],
+          });
+        }
+
         // Per-repository model overrides are independent of the trigger selection —
         // they apply in both 'all' and 'selected' modes. IDs are numeric for personal
         // (GitHub/GitLab) integrations, enforced by the input schema.
@@ -768,10 +779,18 @@ export const personalReviewAgentRouter = createTRPCRouter({
           thinking_effort: override.thinkingEffort ?? null,
         }));
 
+        const patchesSelection =
+          input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined;
+        if (isGitLab && (patchesSelection || input.manuallyAddedRepositories !== undefined)) {
+          await requireGitLabRepositorySelection(owner, {
+            selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+            manuallyAddedRepositories: merged.manuallyAddedRepositories ?? [],
+          });
+        }
+
         const authorizesScope =
           input.repositorySelectionMode !== undefined ||
-          input.selectedRepositoryIds !== undefined ||
-          input.selectedRepositoryDelta !== undefined ||
+          patchesSelection ||
           input.manuallyAddedRepositories !== undefined;
 
         const writtenConfigRow = await upsertAgentConfigForOwner({
@@ -1019,6 +1038,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return { success: true, webhookSync: null };
     }
 
+    await requireStoredGitLabReviewConfigScope(owner, config.config);
+
     const webhookSync = await reconcileStoredGitLabWebhooks({
       integration,
       userId: ctx.user.id,
@@ -1048,6 +1069,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
       try {
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform ?? 'github';
+
+        if (platform === PLATFORM.GITLAB && input.isEnabled) {
+          const existingConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+          if (existingConfig) {
+            await requireStoredGitLabReviewConfigScope(owner, existingConfig.config);
+          }
+        }
 
         const toggle = await setCodeReviewEnabled({
           owner,

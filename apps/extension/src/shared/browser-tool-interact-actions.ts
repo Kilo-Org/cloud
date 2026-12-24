@@ -8,12 +8,36 @@ import {
   looksLikeBrowserRef,
   STALE_REF_ERROR,
 } from './browser-agent-checks';
-import { RETARGET_TO_CONTROL_FUNCTION } from './browser-agent-probes';
+import {
+  classifyFocusedElement,
+  classifyTargetElement,
+  RETARGET_TO_CONTROL_FUNCTION,
+} from './browser-agent-probes';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { BrowserToolResolvedTarget, BrowserToolUniqueTarget } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
 
+/**
+ * Agent-call binding handed down from `preflightAgentCall`: pins every target
+ * to the concrete CDP node preflight authorized and re-verifies in an isolated
+ * world that unapproved targets did not become sensitive before dispatch.
+ */
+export interface BrowserInteractAgentGuard {
+  /**
+   * Target argument text covered by a redeemed sensitive-step token, or `true`
+   * when the token covers the whole call (e.g. focused key press or OAuth consent).
+   */
+  readonly approvedSensitive?: true | string | undefined;
+  /** Main frame id for isolated-world sensitive re-classification before dispatch. */
+  readonly mainFrameId?: string | undefined;
+  /** Concrete CDP targets resolved and authorized during preflight, keyed by argument text. */
+  readonly verifiedTargets?: ReadonlyMap<string, BrowserToolUniqueTarget> | undefined;
+}
+
 export interface BrowserInteractToolOptions {
+  /** Present for CLI agent `act` calls; enforces preflight target binding and pre-dispatch sensitivity re-checks. */
+  readonly agentInteractGuard?: BrowserInteractAgentGuard | undefined;
   /** Whether a `browser_drop` may hand local filesystem paths to the page; only a call covered by an upload or download approval may. */
   readonly allowLocalFilePaths?: boolean | undefined;
 }
@@ -25,10 +49,13 @@ export interface BrowserInteractToolOptions {
  * independent of the session's platform wiring.
  */
 export interface BrowserToolInteractSession {
+  readonly isolatedProbe?: BrowserToolPageSession['isolatedProbe'];
+  readonly probeWorlds?: BrowserToolPageSession['probeWorlds'];
   readonly resolveTarget: (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
   readonly send: (
     method: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    sessionId?: string
   ) => Promise<Record<string, unknown> | undefined>;
 }
 
@@ -69,10 +96,78 @@ type TargetResolution =
   | { readonly ok: true; readonly target: BrowserToolUniqueTarget }
   | { readonly ok: false; readonly error: string };
 
+const TARGET_CHANGED_SENSITIVE_ERROR =
+  'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.';
+
+const FOCUSED_CHANGED_SENSITIVE_ERROR =
+  'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.';
+
+const isSensitiveExempt = (guard: BrowserInteractAgentGuard, targetText?: string): boolean =>
+  guard.approvedSensitive === true ||
+  (targetText !== undefined && guard.approvedSensitive === targetText);
+
+const verifyTargetStillPlain = async (input: {
+  readonly guard: BrowserInteractAgentGuard | undefined;
+  readonly session: BrowserToolInteractSession;
+  readonly target: BrowserToolUniqueTarget;
+  readonly targetText: string;
+}): Promise<string | undefined> => {
+  const { guard, session, target, targetText } = input;
+
+  if (guard === undefined || isSensitiveExempt(guard, targetText)) {
+    return undefined;
+  }
+
+  const verdict = await classifyTargetElement(session, targetText, guard.mainFrameId, target);
+
+  return verdict.kind === 'plain' ? undefined : TARGET_CHANGED_SENSITIVE_ERROR;
+};
+
+const verifyFocusedStillPlain = async (
+  session: BrowserToolInteractSession,
+  guard: BrowserInteractAgentGuard | undefined,
+  targetText?: string
+): Promise<string | undefined> => {
+  if (guard === undefined || isSensitiveExempt(guard, targetText)) {
+    return undefined;
+  }
+
+  const verdict = await classifyFocusedElement(session, guard.mainFrameId);
+
+  return verdict.kind === 'plain' ? undefined : FOCUSED_CHANGED_SENSITIVE_ERROR;
+};
+
+const verifyTypingTargetAndFocus = async (input: {
+  readonly guard: BrowserInteractAgentGuard | undefined;
+  readonly session: BrowserToolInteractSession;
+  readonly target: BrowserToolUniqueTarget;
+  readonly targetText: string;
+}): Promise<string | undefined> =>
+  (await verifyTargetStillPlain(input)) ??
+  (await verifyFocusedStillPlain(input.session, input.guard, input.targetText));
+
 const resolveTargetOrError = async (
   session: BrowserToolInteractSession,
-  target: string
+  target: string,
+  guard?: BrowserInteractAgentGuard
 ): Promise<TargetResolution> => {
+  if (guard !== undefined) {
+    const bound = guard.verifiedTargets?.get(target);
+
+    if (bound !== undefined) {
+      return { ok: true, target: bound };
+    }
+
+    if (looksLikeBrowserRef(target)) {
+      return { error: STALE_REF_ERROR, ok: false };
+    }
+
+    return {
+      error: `No element matches the selector "${target}". Check the selector, or take a new page snapshot and use a ref from it.`,
+      ok: false,
+    };
+  }
+
   const resolved = await session.resolveTarget(target);
 
   if (resolved?.kind === 'ambiguous') {
@@ -572,7 +667,8 @@ const clickArgsSchema = z.object({
 
 const handleClick = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = clickArgsSchema.safeParse(args);
 
@@ -580,7 +676,11 @@ const handleClick = async (
     return invalidArguments('browser_click', parsed.error.message);
   }
 
-  const resolved = await resolveTargetOrError(session, parsed.data.target);
+  const resolved = await resolveTargetOrError(
+    session,
+    parsed.data.target,
+    options.agentInteractGuard
+  );
 
   if (!resolved.ok) {
     return fail(resolved.error);
@@ -590,6 +690,17 @@ const handleClick = async (
 
   if (!centre.ok) {
     return fail(centre.error);
+  }
+
+  const blocked = await verifyTargetStillPlain({
+    guard: options.agentInteractGuard,
+    session,
+    target: resolved.target,
+    targetText: parsed.data.target,
+  });
+
+  if (blocked !== undefined) {
+    return fail(blocked);
   }
 
   const button: MouseButton = parsed.data.button ?? 'left';
@@ -637,7 +748,10 @@ const TYPING_REFUSAL_FUNCTION = `function (element) {
  * with `input` and `change`, and any other editable field is focused with its
  * whole content selected so the inserted text replaces it.
  */
-const FILL_PREPARE_FUNCTION = `function (value) {
+const DIRECT_FILL_SET_VALUE_TYPES =
+  "['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week']";
+
+const FILL_PREPARE_FUNCTION = `function (value, deferDirectFill) {
   var element = (${RETARGET_TO_CONTROL_FUNCTION})(this);
   if (!element || !element.isConnected) { return { status: 'detached' }; }
   var refuse = function (message) { return { message: message, status: 'refused' }; };
@@ -646,7 +760,7 @@ const FILL_PREPARE_FUNCTION = `function (value) {
   var tag = element.nodeName.toLowerCase();
   if (tag === 'input') {
     var type = element.type.toLowerCase();
-    var setValueTypes = ['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'];
+    var setValueTypes = ${DIRECT_FILL_SET_VALUE_TYPES};
     var typeIntoTypes = ['', 'email', 'number', 'password', 'search', 'tel', 'text', 'url'];
     if (setValueTypes.indexOf(type) === -1 && typeIntoTypes.indexOf(type) === -1) {
       return refuse('Input of type "' + type + '" cannot be filled');
@@ -657,6 +771,9 @@ const FILL_PREPARE_FUNCTION = `function (value) {
     if (setValueTypes.indexOf(type) !== -1) {
       var direct = type === 'color' ? value.trim().toLowerCase() : value.trim();
       element.focus();
+      if (deferDirectFill === true) { return { status: 'direct-ready' }; }
+      if (!element.isConnected) { return { status: 'detached' }; }
+      if (element.type.toLowerCase() !== type) { return refuse('Input type changed during focus'); }
       element.value = direct;
       if (element.value !== direct) { return refuse('Malformed value'); }
       element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -702,7 +819,30 @@ const FOCUS_FOR_TYPING_FUNCTION = `function () {
   return { status: 'ready' };
 }`;
 
+const COMMIT_DIRECT_FILL_FUNCTION = `function (value) {
+  var element = (${RETARGET_TO_CONTROL_FUNCTION})(this);
+  if (!element || !element.isConnected) { return { status: 'detached' }; }
+  var refuse = function (message) { return { message: message, status: 'refused' }; };
+  var refusal = (${TYPING_REFUSAL_FUNCTION})(element);
+  if (refusal !== null) { return refuse(refusal); }
+  if (element.nodeName.toLowerCase() !== 'input') {
+    return refuse('Element is no longer a direct-fill input');
+  }
+  var type = element.type.toLowerCase();
+  var setValueTypes = ${DIRECT_FILL_SET_VALUE_TYPES};
+  if (setValueTypes.indexOf(type) === -1) {
+    return refuse('Input of type "' + type + '" cannot be filled directly');
+  }
+  var direct = type === 'color' ? value.trim().toLowerCase() : value.trim();
+  element.value = direct;
+  if (element.value !== direct) { return refuse('Malformed value'); }
+  element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  element.dispatchEvent(new Event('change', { bubbles: true }));
+  return { status: 'done' };
+}`;
+
 const typingPreparationSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('direct-ready') }),
   z.object({ status: z.literal('done') }),
   z.object({ status: z.literal('ready') }),
   z.object({ message: z.string(), status: z.literal('refused') }),
@@ -722,7 +862,7 @@ const callResolvedNodeFunction = async (
   target: BrowserToolUniqueTarget,
   pageFunction: {
     readonly declaration: string;
-    readonly values: readonly (string | readonly string[])[];
+    readonly values: readonly (string | boolean | readonly string[])[];
   }
 ): Promise<NodeCallResult> => {
   const resolved = await sendOrUndefined(session, 'DOM.resolveNode', nodeParams(target));
@@ -772,7 +912,7 @@ const prepareTyping = async (
   target: BrowserToolUniqueTarget,
   pageFunction: {
     readonly declaration: string;
-    readonly values: readonly (string | readonly string[])[];
+    readonly values: readonly (string | boolean | readonly string[])[];
   }
 ): Promise<TypingPreparation> => {
   const result = await callResolvedNodeFunction(session, target, pageFunction);
@@ -797,7 +937,8 @@ const prepareTyping = async (
  */
 const handleType = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = typeArgsSchema.safeParse(args);
 
@@ -805,7 +946,11 @@ const handleType = async (
     return invalidArguments('browser_type', parsed.error.message);
   }
 
-  const resolved = await resolveTargetOrError(session, parsed.data.target);
+  const resolved = await resolveTargetOrError(
+    session,
+    parsed.data.target,
+    options.agentInteractGuard
+  );
 
   if (!resolved.ok) {
     return fail(resolved.error);
@@ -817,8 +962,22 @@ const handleType = async (
     return fail(centre.error);
   }
 
+  const prePrepareBlocked = await verifyTargetStillPlain({
+    guard: options.agentInteractGuard,
+    session,
+    target: resolved.target,
+    targetText: parsed.data.target,
+  });
+
+  if (prePrepareBlocked !== undefined) {
+    return fail(prePrepareBlocked);
+  }
+
   const { slowly, submit, text } = parsed.data;
-  const prepared =
+  const deferDirectFill =
+    options.agentInteractGuard !== undefined &&
+    !isSensitiveExempt(options.agentInteractGuard, parsed.data.target);
+  let prepared =
     slowly === true
       ? await prepareTyping(session, resolved.target, {
           declaration: FOCUS_FOR_TYPING_FUNCTION,
@@ -826,7 +985,7 @@ const handleType = async (
         })
       : await prepareTyping(session, resolved.target, {
           declaration: FILL_PREPARE_FUNCTION,
-          values: [text],
+          values: [text, deferDirectFill],
         });
 
   if (prepared.status === 'detached') {
@@ -841,8 +1000,52 @@ const handleType = async (
     return fail(prepared.message);
   }
 
+  if (prepared.status === 'ready' || prepared.status === 'direct-ready') {
+    const postFocusBlocked = await verifyTypingTargetAndFocus({
+      guard: options.agentInteractGuard,
+      session,
+      target: resolved.target,
+      targetText: parsed.data.target,
+    });
+
+    if (postFocusBlocked !== undefined) {
+      return fail(postFocusBlocked);
+    }
+  }
+
+  if (prepared.status === 'direct-ready') {
+    prepared = await prepareTyping(session, resolved.target, {
+      declaration: COMMIT_DIRECT_FILL_FUNCTION,
+      values: [text],
+    });
+
+    if (prepared.status === 'detached') {
+      return fail(
+        resolved.target.kind === 'ref'
+          ? STALE_REF_ERROR
+          : `The element is no longer in the page. ${FRESH_SNAPSHOT_HINT}`
+      );
+    }
+
+    if (prepared.status === 'refused') {
+      return fail(prepared.message);
+    }
+  }
+
   if (slowly === true) {
     for (const character of text) {
+      // eslint-disable-next-line no-await-in-loop -- Re-verify before each character in case a key handler shifted focus or mutated the element
+      const stepBlocked = await verifyTypingTargetAndFocus({
+        guard: options.agentInteractGuard,
+        session,
+        target: resolved.target,
+        targetText: parsed.data.target,
+      });
+
+      if (stepBlocked !== undefined) {
+        return fail(stepBlocked);
+      }
+
       const stroke = keyStrokeFor(character);
 
       // Playwright inserts a character the US layout cannot type (e.g. 'é').
@@ -858,6 +1061,17 @@ const handleType = async (
   }
 
   if (submit === true) {
+    const submitBlocked = await verifyTypingTargetAndFocus({
+      guard: options.agentInteractGuard,
+      session,
+      target: resolved.target,
+      targetText: parsed.data.target,
+    });
+
+    if (submitBlocked !== undefined) {
+      return fail(submitBlocked);
+    }
+
     await pressKeyChord(session, 'Enter');
   }
 
@@ -878,7 +1092,8 @@ const HOVER_SETTLE_MS = 100;
 
 const handleHover = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = hoverArgsSchema.safeParse(args);
 
@@ -886,7 +1101,11 @@ const handleHover = async (
     return invalidArguments('browser_hover', parsed.error.message);
   }
 
-  const resolved = await resolveTargetOrError(session, parsed.data.target);
+  const resolved = await resolveTargetOrError(
+    session,
+    parsed.data.target,
+    options.agentInteractGuard
+  );
 
   if (!resolved.ok) {
     return fail(resolved.error);
@@ -928,7 +1147,8 @@ const DRAG_STEPS = 4;
 
 const handleDrag = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = dragArgsSchema.safeParse(args);
 
@@ -936,13 +1156,21 @@ const handleDrag = async (
     return invalidArguments('browser_drag', parsed.error.message);
   }
 
-  const start = await resolveTargetOrError(session, parsed.data.startTarget);
+  const start = await resolveTargetOrError(
+    session,
+    parsed.data.startTarget,
+    options.agentInteractGuard
+  );
 
   if (!start.ok) {
     return fail(start.error);
   }
 
-  const end = await resolveTargetOrError(session, parsed.data.endTarget);
+  const end = await resolveTargetOrError(
+    session,
+    parsed.data.endTarget,
+    options.agentInteractGuard
+  );
 
   if (!end.ok) {
     return fail(end.error);
@@ -958,6 +1186,28 @@ const handleDrag = async (
 
   if (!endCentre.ok) {
     return fail(endCentre.error);
+  }
+
+  const startBlocked = await verifyTargetStillPlain({
+    guard: options.agentInteractGuard,
+    session,
+    target: start.target,
+    targetText: parsed.data.startTarget,
+  });
+
+  if (startBlocked !== undefined) {
+    return fail(startBlocked);
+  }
+
+  const endBlocked = await verifyTargetStillPlain({
+    guard: options.agentInteractGuard,
+    session,
+    target: end.target,
+    targetText: parsed.data.endTarget,
+  });
+
+  if (endBlocked !== undefined) {
+    return fail(endBlocked);
   }
 
   await session.send('Input.dispatchMouseEvent', {
@@ -1059,7 +1309,11 @@ const handleDrop = async (
     return fail(LOCAL_FILE_PATHS_NEED_APPROVAL_ERROR);
   }
 
-  const resolved = await resolveTargetOrError(session, parsed.data.target);
+  const resolved = await resolveTargetOrError(
+    session,
+    parsed.data.target,
+    options.agentInteractGuard
+  );
 
   if (!resolved.ok) {
     return fail(resolved.error);
@@ -1134,12 +1388,24 @@ interface FieldOutcome {
 
 const fillField = async (
   field: z.infer<typeof formFieldSchema>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<FieldOutcome> => {
-  const resolved = await resolveTargetOrError(session, field.target);
+  const resolved = await resolveTargetOrError(session, field.target, options.agentInteractGuard);
 
   if (!resolved.ok) {
     return { detail: resolved.error, name: field.name, ok: false };
+  }
+
+  const blocked = await verifyTargetStillPlain({
+    guard: options.agentInteractGuard,
+    session,
+    target: resolved.target,
+    targetText: field.target,
+  });
+
+  if (blocked !== undefined) {
+    return { detail: blocked, name: field.name, ok: false };
   }
 
   if (field.type === 'checkbox' || field.type === 'radio') {
@@ -1175,6 +1441,17 @@ const fillField = async (
 
       if (!centre.ok) {
         return { detail: centre.error, name: field.name, ok: false };
+      }
+
+      const clickBlocked = await verifyTargetStillPlain({
+        guard: options.agentInteractGuard,
+        session,
+        target: resolved.target,
+        targetText: field.target,
+      });
+
+      if (clickBlocked !== undefined) {
+        return { detail: clickBlocked, name: field.name, ok: false };
       }
 
       await dispatchClick(session, {
@@ -1222,7 +1499,8 @@ const fillField = async (
 
 const handleFillForm = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = fillFormArgsSchema.safeParse(args);
 
@@ -1234,7 +1512,7 @@ const handleFillForm = async (
 
   for (const field of parsed.data.fields) {
     // eslint-disable-next-line no-await-in-loop -- Fields fill in the model's order and each outcome is reported
-    outcomes.push(await fillField(field, session));
+    outcomes.push(await fillField(field, session, options));
   }
 
   const lines = outcomes.map(
@@ -1257,7 +1535,8 @@ const selectOptionArgsSchema = z.object({
 
 const handleSelectOption = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = selectOptionArgsSchema.safeParse(args);
 
@@ -1265,10 +1544,25 @@ const handleSelectOption = async (
     return invalidArguments('browser_select_option', parsed.error.message);
   }
 
-  const resolved = await resolveTargetOrError(session, parsed.data.target);
+  const resolved = await resolveTargetOrError(
+    session,
+    parsed.data.target,
+    options.agentInteractGuard
+  );
 
   if (!resolved.ok) {
     return fail(resolved.error);
+  }
+
+  const blocked = await verifyTargetStillPlain({
+    guard: options.agentInteractGuard,
+    session,
+    target: resolved.target,
+    targetText: parsed.data.target,
+  });
+
+  if (blocked !== undefined) {
+    return fail(blocked);
   }
 
   const result = await callResolvedNodeFunction(session, resolved.target, {
@@ -1305,12 +1599,19 @@ const pressKeyArgsSchema = z.object({ key: z.string().min(1) });
 
 const handlePressKey = async (
   args: Record<string, unknown>,
-  session: BrowserToolInteractSession
+  session: BrowserToolInteractSession,
+  options: BrowserInteractToolOptions = {}
 ): Promise<EvalTabResult> => {
   const parsed = pressKeyArgsSchema.safeParse(args);
 
   if (!parsed.success) {
     return invalidArguments('browser_press_key', parsed.error.message);
+  }
+
+  const blocked = await verifyFocusedStillPlain(session, options.agentInteractGuard);
+
+  if (blocked !== undefined) {
+    return fail(blocked);
   }
 
   const result = await pressKeyChord(session, parsed.data.key.trim());
@@ -1335,28 +1636,28 @@ export const runInteractBrowserTool = async (
   try {
     switch (upstreamName) {
       case 'browser_click': {
-        return await handleClick(args, session);
+        return await handleClick(args, session, options);
       }
       case 'browser_drag': {
-        return await handleDrag(args, session);
+        return await handleDrag(args, session, options);
       }
       case 'browser_drop': {
         return await handleDrop(args, session, options);
       }
       case 'browser_fill_form': {
-        return await handleFillForm(args, session);
+        return await handleFillForm(args, session, options);
       }
       case 'browser_hover': {
-        return await handleHover(args, session);
+        return await handleHover(args, session, options);
       }
       case 'browser_press_key': {
-        return await handlePressKey(args, session);
+        return await handlePressKey(args, session, options);
       }
       case 'browser_select_option': {
-        return await handleSelectOption(args, session);
+        return await handleSelectOption(args, session, options);
       }
       case 'browser_type': {
-        return await handleType(args, session);
+        return await handleType(args, session, options);
       }
       default: {
         return fail(`${name} is not an interaction tool.`);

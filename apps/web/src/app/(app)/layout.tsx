@@ -12,7 +12,7 @@ import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
-import { factoryEnabled } from '@/lib/factory/runtime';
+import { kfactoryEnabled } from '@/lib/kfactory/runtime';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
@@ -31,7 +31,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <div className="flex min-h-screen w-full">
                 {/* An empty sidebar holds its width so the page does not shift when it streams in. */}
                 <Suspense fallback={<Sidebar />}>
-                  <AppSidebar factoryAvailable={factoryEnabled()} />
+                  <AppSidebar kfactoryAvailable={kfactoryEnabled()} />
                 </Suspense>
                 <SidebarInset>
                   <AppTopbar />

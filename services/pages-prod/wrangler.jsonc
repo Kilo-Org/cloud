@@ -51,13 +51,13 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "pages-auth",
-      "database_id": "a0d01d25-7f79-4b1a-b8bb-27630082f219",
+      "database_name": "pages-auth-enam",
+      "database_id": "d07eac28-45e4-49b3-92a3-d306418d0cf8",
     },
     {
       "binding": "PAGES_USAGE",
-      "database_name": "pages-usage",
-      "database_id": "b341a253-7cff-414c-a65a-7c841c2a649a",
+      "database_name": "pages-usage-enam",
+      "database_id": "00bfb60a-e0f6-4751-b140-f19ef18f34ae",
     },
   ],
   "r2_buckets": [{ "binding": "PAGES_ASSETS", "bucket_name": "pages-assets" }],

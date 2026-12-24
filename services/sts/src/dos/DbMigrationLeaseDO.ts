@@ -52,7 +52,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   DbMigrationLeaseGrantSchema,
   PolicyIdentitySchema,
@@ -404,7 +404,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (
       bundledPolicy === null ||
       (input.policyIdentityDigest !== undefined &&
-        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+        input.policyIdentityDigest !== (await mintPolicyIdentityDigest(bundledPolicy)))
     ) {
       return UNAVAILABLE;
     }

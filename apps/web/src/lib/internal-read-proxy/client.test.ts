@@ -17,10 +17,16 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 }));
 
 import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  hashInternalReadProxyMintParams,
+} from '@kilocode/sts-contracts';
+import {
   InternalReadProxyDeadlineExceededError,
   InternalReadProxyStepUpRequiredError,
+  listInternalReadProxyTokens,
   mintInternalReadProxyToken,
   revokeInternalReadProxySubject,
+  revokeInternalReadProxyToken,
 } from './client';
 import type { StaffBrowserContext } from '@/lib/admin/staff-credentials';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -340,5 +346,74 @@ describe('internal-read-proxy web client', () => {
       )
     ).rejects.toBeInstanceOf(InternalReadProxyDeadlineExceededError);
     expect(mockStsWithin).not.toHaveBeenCalled();
+  });
+
+  it('sends canonical readProxyMint binding target on mint and omits it on list/revoke', async () => {
+    const r2Input = {
+      service: 'r2' as const,
+      name: 'R2 debug',
+      ttlDays: 1 as const,
+      permissionGeneration: 1,
+      allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime'] as (
+        | 'kilocode-sessions'
+        | 'cloud-agent-runtime'
+      )[],
+    };
+    const expectedHash = await hashInternalReadProxyMintParams(r2Input);
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            status: 'minted',
+            token: `kilo_irp_r2_${'A'.repeat(43)}`,
+            summary: {
+              tokenId: '11111111-1111-4111-8111-111111111111',
+              service: 'r2',
+              name: 'R2 debug',
+              lastFour: 'AAAA',
+              createdAt: '2026-12-10T00:00:00.000Z',
+              expiresAt: '2026-12-11T00:00:00.000Z',
+              lastUsedAt: null,
+              revokedAt: null,
+              allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime'],
+            },
+          },
+          { status: 201 }
+        )
+      )
+      .mockResolvedValueOnce(Response.json({ status: 'listed', tokens: [] }))
+      .mockResolvedValueOnce(Response.json({ status: 'revoked', revokedCount: 1 }));
+
+    await mintInternalReadProxyToken(ctx, r2Input);
+    expect(mockMintAccountToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target: {
+          scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+          readProxyMint: {
+            service: 'r2',
+            ttl_days: 1,
+            params_hash: expectedHash,
+          },
+        },
+      })
+    );
+
+    await listInternalReadProxyTokens(ctx, { service: 'r2' });
+    expect(mockMintAccountToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target: { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
+      })
+    );
+
+    await revokeInternalReadProxyToken(ctx, {
+      tokenId: '11111111-1111-4111-8111-111111111111',
+      service: 'r2',
+    });
+    expect(mockMintAccountToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target: { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
+      })
+    );
   });
 });

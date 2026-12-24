@@ -305,21 +305,20 @@ export const enableAgentFrameAutoAttach = async (
 export const mainFrameOf = (frames: readonly BrowserAgentFrame[]): BrowserAgentFrame | undefined =>
   frames.find(frame => frame.parentId === undefined);
 
+/** Active frames from the tab's frame inventory whose origin matches a `read` grant. */
+export const readableFramesOf = (
+  frames: readonly BrowserAgentFrame[],
+  readableOrigins: readonly string[]
+): readonly BrowserAgentFrame[] =>
+  frames.filter(frame =>
+    readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin))
+  );
+
 /** Origins (one per frame) whose content the agent may read. */
 export const readableFrameIds = (
   frames: readonly BrowserAgentFrame[],
   readableOrigins: readonly string[]
-): ReadonlySet<string> => {
-  const readable = new Set<string>();
-
-  for (const frame of frames) {
-    if (readableOrigins.some(pattern => originPatternMatches(pattern, frame.origin))) {
-      readable.add(frame.id);
-    }
-  }
-
-  return readable;
-};
+): ReadonlySet<string> => new Set(readableFramesOf(frames, readableOrigins).map(frame => frame.id));
 
 export interface WithheldFrame {
   readonly frameId: string;
@@ -1817,46 +1816,46 @@ export const screenshotScale = (input: {
 /* ------------------------------------------------------------------ */
 
 /**
- * Drops console messages a withheld frame produced. A `Runtime.consoleAPICalled`
- * entry is attributed to the frame of its execution context; a `Log.entryAdded`
- * entry carries its source URL. An entry with neither is dropped while any frame
- * is withheld, because its producer cannot be established.
+ * Keeps only console messages produced by an active readable frame. A
+ * `Runtime.consoleAPICalled` entry is attributed to the frame of its execution
+ * context (`frameId`); a `Log.entryAdded` entry carries its source URL. Entries
+ * from withheld, detached, unknown, or unattributed producers fail closed.
  */
 export const filterAgentConsoleMessages = (
   messages: readonly BrowserConsoleMessage[],
-  withheld: readonly WithheldFrame[]
+  allowedFrames: readonly BrowserAgentFrame[]
 ): readonly BrowserConsoleMessage[] => {
-  if (withheld.length === 0) {
-    return messages;
+  if (allowedFrames.length === 0) {
+    return [];
   }
 
-  const withheldOrigins = new Set(withheld.map(frame => frame.origin));
-  const withheldIds = new Set(withheld.map(frame => frame.frameId));
+  const allowedIds = new Set(allowedFrames.map(frame => frame.id));
+  const allowedOrigins = new Set(allowedFrames.map(frame => frame.origin));
 
   return messages.filter(message => {
     if (message.frameId !== undefined) {
-      return !withheldIds.has(message.frameId);
+      return allowedIds.has(message.frameId);
     }
 
     const origin = toBrowserOrigin(message.url);
 
-    return origin === undefined ? false : !withheldOrigins.has(origin);
+    return origin !== undefined && allowedOrigins.has(origin);
   });
 };
 
-/** Drops network requests issued by a withheld frame, using the frame id the buffer already records. */
+/** Keeps only network requests whose recorded `frameId` belongs to an active readable frame. */
 export const filterAgentNetworkRequests = <Request extends Pick<BrowserNetworkRequest, 'frameId'>>(
   requests: readonly Request[],
-  withheld: readonly WithheldFrame[]
+  allowedFrames: readonly BrowserAgentFrame[]
 ): readonly Request[] => {
-  if (withheld.length === 0) {
-    return requests;
+  if (allowedFrames.length === 0) {
+    return [];
   }
 
-  const withheldIds = new Set(withheld.map(frame => frame.frameId));
+  const allowedIds = new Set(allowedFrames.map(frame => frame.id));
 
   return requests.filter(
-    request => request.frameId !== undefined && !withheldIds.has(request.frameId)
+    request => request.frameId !== undefined && allowedIds.has(request.frameId)
   );
 };
 

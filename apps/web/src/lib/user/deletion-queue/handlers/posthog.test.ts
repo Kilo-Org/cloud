@@ -788,11 +788,23 @@ describe('handlePosthog', () => {
     });
   });
 
-  it('returns posthog_verify_timeout after three pending verification continues and resumes on retry', async () => {
+  it('succeeds and logs posthog_verify_unconfirmed after three pending verification checks without blocking on PostHog weekly deletes', async () => {
     const { request, context } = await setupSubmittedEffect([PERSON_A]);
-    const pendingFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
-      if (url.endsWith(`/persons/${PERSON_A}/`)) return jsonResponse({ uuid: PERSON_A });
+      if (url.endsWith(`/persons/${PERSON_A}/`)) return new Response(null, { status: 404 });
+      if (url.includes('deletion_status/')) {
+        return jsonResponse({
+          results: [
+            {
+              person_uuid: PERSON_A,
+              status: 'pending',
+              created_at: new Date().toISOString(),
+              delete_verified_at: null,
+            },
+          ],
+        });
+      }
       throw new Error(`unexpected fetch ${url}`);
     });
 
@@ -806,26 +818,24 @@ describe('handlePosthog', () => {
 
     const finalStep = await loadStep(request.id);
     const outcome = await handlePosthog({ request, step: finalStep, context });
-    expect(outcome).toEqual({ kind: 'needs_attention', errorCode: 'posthog_verify_timeout' });
-
-    const preservedStep = await loadStep(request.id);
-    expect(preservedStep.progress_json).toEqual(finalStep.progress_json);
-    expect(preservedStep.progress_json.encrypted_resource_ids).toBeTruthy();
-    expect(preservedStep.progress_json.provider_ref).toBe('submitted');
-
-    pendingFetch.mockRestore();
-    const retryFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-      const url = String(input);
-      if (url.endsWith(`/persons/${PERSON_A}/`)) return new Response(null, { status: 404 });
-      if (url.includes('deletion_status/')) return completedDeletionStatus(PERSON_A);
-      throw new Error(`unexpected fetch ${url}`);
-    });
-    await expect(handlePosthog({ request, step: preservedStep, context })).resolves.toMatchObject({
-      kind: 'succeeded',
-    });
+    expect(outcome).toEqual({ kind: 'succeeded', progress: finalStep.progress_json });
+    expect(finalStep.progress_json.encrypted_resource_ids).toBeTruthy();
+    expect(finalStep.progress_json.provider_ref).toBe('submitted');
     expect(
-      retryFetch.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
+      fetchSpy.mock.calls.some(call => String(call[0]).endsWith('/persons/bulk_delete/'))
     ).toBe(false);
+
+    const activity = await db
+      .select()
+      .from(user_deletion_activity)
+      .where(
+        and(
+          eq(user_deletion_activity.request_id, request.id),
+          eq(user_deletion_activity.step_key, UserDeletionStepKey.Posthog),
+          eq(user_deletion_activity.event_type, 'posthog_verify_unconfirmed')
+        )
+      );
+    expect(activity).toHaveLength(1);
   });
 
   it('returns claim_lost without overwriting progress when the claim is lost during verification', async () => {

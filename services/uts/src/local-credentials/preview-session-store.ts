@@ -11,6 +11,11 @@ import type { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, previewSessions, revocations, tickets } from '../db/schema';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
@@ -63,21 +68,35 @@ function canPreview(
     ssoOrganizationId?: string | null;
   },
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   authorityForBoundRow(row.organizationId, authority);
+  if (!roleAllowsScopes(['cloud-agent-next:sessions.preview'], orgAuthorityRole(authority))) {
+    return false;
+  }
+  const proof = {
+    connection: row.ssoConnectionId ?? null,
+    organization: row.ssoOrganizationId ?? null,
+  };
+  if (row.organizationId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    return personalGrantSsoAllows(effectivePersonal, proof, {
+      flow: 'preview_session',
+      clientKind: 'first_party',
+      ...(row.sessionId == null ? {} : { grantId: row.sessionId }),
+    });
+  }
   return (
-    roleAllowsScopes(['cloud-agent-next:sessions.preview'], orgAuthorityRole(authority)) &&
-    originalConnectionLive(sessionSso, {
-      connection: row.ssoConnectionId ?? null,
-      organization: row.ssoOrganizationId ?? null,
-    }) &&
-    (row.organizationId === null ||
-      (orgAuthorityIsMember(authority) &&
-        browserSessionSatisfiesOrgSso(authority, {
-          ssoConnectionId: row.ssoConnectionId ?? null,
-          ssoOrganizationId: row.ssoOrganizationId ?? null,
-        })))
+    originalConnectionLive(sessionSso, proof) &&
+    orgAuthorityIsMember(authority) &&
+    browserSessionSatisfiesOrgSso(authority, {
+      ssoConnectionId: proof.connection,
+      ssoOrganizationId: proof.organization,
+    })
   );
 }
 const entry = and(
@@ -92,7 +111,8 @@ export async function inspectPreviewEntry(
   hash: Buffer,
   resource: string,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   // Only immutable ticket identifiers are read before the selected-organization fence. Mutable
   // session/account/revocation state must be read afterwards, under a fresh snapshot, so a
@@ -118,7 +138,7 @@ export async function inspectPreviewEntry(
         sql`${parentDeadline} > statement_timestamp()`
       )
     );
-  return owner && canPreview(owner, authority, sessionSso)
+  return owner && canPreview(owner, authority, sessionSso, personal)
     ? PreviewSessionOwnerSchema.parse({
         userId: owner.accountId,
         organizationId: owner.organizationId ?? undefined,
@@ -133,7 +153,8 @@ export async function issuePreviewSession(
   credentialHash: Buffer,
   binding: z.infer<typeof PreviewSessionIssueSchema>['binding'],
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   const resource = previewTicketResource(binding);
   const match = and(eq(tickets.ticketHash, ticketHash), eq(tickets.resource, resource), entry);
@@ -173,7 +194,7 @@ export async function issuePreviewSession(
     organizationId: locked.orgId,
     accountId: locked.accountId,
   };
-  if (!parent || !canPreview(parent, authority, sessionSso)) return null;
+  if (!parent || !canPreview(parent, authority, sessionSso, personal)) return null;
   const [consumed] = await tx
     .update(tickets)
     .set({ status: 'consumed', consumedAt: sql`now()` })
@@ -218,7 +239,8 @@ export async function verifyPreviewSession(
   host: string,
   authority: OrgAuthorityAnswer | null,
   binding: { accountId: string; orgId: string | null } | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   if (binding === null) return null;
   if (binding.orgId !== null) await lockSelectedOrgAuthority(db, binding.accountId, authority);
@@ -248,7 +270,7 @@ export async function verifyPreviewSession(
     !row ||
     row.accountId !== binding.accountId ||
     row.organizationId !== binding.orgId ||
-    !canPreview(row, authority, sessionSso)
+    !canPreview(row, authority, sessionSso, personal)
   ) {
     return null;
   }

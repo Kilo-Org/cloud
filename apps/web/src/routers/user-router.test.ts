@@ -48,6 +48,7 @@ import type { User } from '@kilocode/db/schema';
 import type Stripe from 'stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
+import { AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -5117,5 +5118,70 @@ describe('user router - self-serve avatars', () => {
       caller.user.uploadAvatar({ data_base64: makeValidAvatarPngBase64() })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(caller.user.removeAvatar()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('user.toggleAutoTopUp attempt lock preservation', () => {
+  it('preserves an active in-flight attempt_started_at lock when re-enabling personal auto-top-up', async () => {
+    const user = await insertTestUser({ auto_top_up_enabled: false });
+    const inFlightStartedAt = new Date().toISOString();
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      owned_by_organization_id: null,
+      stripe_payment_method_id: 'pm_personal_in_flight_lock',
+      amount_cents: 5000,
+      disabled_reason: 'card_declined',
+      attempt_started_at: inFlightStartedAt,
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.user.toggleAutoTopUp({ currentEnabled: false });
+      expect(result).toEqual({ enabled: true });
+
+      const [updatedUser] = await db
+        .select({ auto_top_up_enabled: kilocode_users.auto_top_up_enabled })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(updatedUser?.auto_top_up_enabled).toBe(true);
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+      });
+      expect(config?.disabled_reason).toBeNull();
+      expect(config?.attempt_started_at).not.toBeNull();
+      expect(new Date(config!.attempt_started_at!).getTime()).toBe(
+        new Date(inFlightStartedAt).getTime()
+      );
+    } finally {
+      await db.delete(auto_top_up_configs).where(eq(auto_top_up_configs.owned_by_user_id, user.id));
+    }
+  });
+
+  it('clears an expired attempt_started_at lock when re-enabling personal auto-top-up', async () => {
+    const user = await insertTestUser({ auto_top_up_enabled: false });
+    const expiredStartedAt = new Date(
+      Date.now() - (AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS + 60) * 1000
+    ).toISOString();
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      owned_by_organization_id: null,
+      stripe_payment_method_id: 'pm_personal_expired_lock',
+      amount_cents: 5000,
+      attempt_started_at: expiredStartedAt,
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.user.toggleAutoTopUp({ currentEnabled: false });
+      expect(result).toEqual({ enabled: true });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+      });
+      expect(config?.attempt_started_at).toBeNull();
+    } finally {
+      await db.delete(auto_top_up_configs).where(eq(auto_top_up_configs.owned_by_user_id, user.id));
+    }
   });
 });

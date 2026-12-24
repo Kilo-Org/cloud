@@ -19,6 +19,15 @@ afterEach(() => {
   }
 });
 
+const CLOUD_AGENT_READ_PATHS = [
+  '/api/trpc/cloudAgentNext.getWorktreeChanges',
+  '/api/trpc/cloudAgentNext.getBackgroundActivity',
+  '/api/trpc/cloudAgentNext.getAgentBoard',
+  '/api/trpc/organizations.cloudAgentNext.getWorktreeChanges',
+  '/api/trpc/organizations.cloudAgentNext.getBackgroundActivity',
+  '/api/trpc/organizations.cloudAgentNext.getAgentBoard',
+] as const;
+
 const HOT_NON_BROWSER_API_PATHS = [
   '/api/profile',
   '/api/profile/balance',
@@ -38,6 +47,7 @@ const HOT_NON_BROWSER_API_PATHS = [
   '/api/trpc/kiloPass.getState',
   '/api/trpc/activeSessions.list',
   '/api/trpc/cliSessionsV2.getSessionMessagesPage',
+  ...CLOUD_AGENT_READ_PATHS,
 ] as const;
 
 const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
@@ -47,7 +57,7 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/users/avatar.webp', true],
   ['/api/uploads', true],
   ['/api/auth/session', true],
-  ['/factory-workflow-approval', true],
+  ['/kfactory-workflow-approval', true],
   ['/admin/users', true],
   ['/admin/users/x.png', true],
   ['/admin/api/users/avatar.webp', true],
@@ -221,6 +231,15 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/trpc/cliSessionsV2.getSessionMessagesPage/extra', true],
   ['/api/trpc/cliSessionsV2.get', true],
   ['/api/trpc/cliSessionsV2.getSessionMessagesPage?source=vscode', true],
+  // Exact Cloud Agent read tRPC exclusions: batch queries skip, `?source=`
+  // re-enables, comma batches and encoded spellings run the proxy.
+  ...CLOUD_AGENT_READ_PATHS.flatMap(path => [
+    [`${path}?batch=1&input=%7B%7D`, false] as const,
+    [`${path}?batch=1&input=%7B%7D&source=vscode`, true] as const,
+    [`${path},admin.users.list`, true] as const,
+    [`/api/trpc/admin.users.list,${path.slice('/api/trpc/'.length)}`, true] as const,
+    [path.replace(/\./g, '%2E'), true] as const,
+  ]),
   // Exact users/notifications exclusion: boundary and encoded routes still run.
   ['/api/users/notifications/extra', true],
   ['/api/users/notifications-other', true],
@@ -302,6 +321,7 @@ describe('proxy matcher', () => {
       'trpc/kiloPass\\.getState/?$',
       'trpc/activeSessions\\.list/?$',
       'trpc/cliSessionsV2\\.getSessionMessagesPage/?$',
+      'trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -312,7 +332,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage)/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard))/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });
@@ -377,8 +397,8 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/uts/sso/initiate/',
     '/pages-auth',
     '/pages-auth/',
-    '/factory-auth',
-    '/factory-auth/?resume=fixture',
+    '/kfactory-auth',
+    '/kfactory-auth/?resume=fixture',
     '/api/auth/callback/google',
     '/api/auth/callback/google/',
     '/api/auth/callback',
@@ -422,7 +442,12 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/trpc/foo',
     '/profile',
     '/users/sign_in',
-    '/factory-workflow-approval-other',
+    '/kfactory-workflow-approval-other',
+    '/factory-auth',
+    '/factory-workflow-approval',
+    '/api/factory-auth/access',
+    '/api/auth/factory/workflow-approval',
+    '/api/internal/factory/workflow-approval',
   ])(
     'applies generic X-Frame-Options and Referrer-Policy on non-HTML-auth route %s',
     async pathname => {
@@ -436,9 +461,9 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/s/abc',
     '/s',
     '/auth/verify-magic-link',
-    '/api/factory-auth/access',
-    '/api/factory-auth/exchange/',
-    '/api/factory-auth/ready',
+    '/api/kfactory-auth/access',
+    '/api/kfactory-auth/exchange/',
+    '/api/kfactory-auth/ready',
   ])('preserves no-referrer and SAMEORIGIN on %s', async pathname => {
     const response = await run(pathname);
     expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
@@ -451,7 +476,7 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     expect(response?.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
   });
 
-  test.each(['/factory-workflow-approval', '/factory-workflow-%61pproval/?request=fixture'])(
+  test.each(['/kfactory-workflow-approval', '/kfactory-workflow-%61pproval/?request=fixture'])(
     'uses same-origin referrers on %s',
     async pathname => {
       const response = await run(pathname);

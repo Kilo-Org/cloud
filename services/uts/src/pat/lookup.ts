@@ -3,6 +3,7 @@ import {
   type UtsBotKeyLookupResult,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import {
   type IdentityStore,
   type WaitUntil,
@@ -11,7 +12,18 @@ import {
 } from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
-import { type SsoAuthority, ssoAuthorityForConnection } from '../sso-authority/ports';
+import {
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from '../grants/personal-domain-sso-mode';
+import { personalGrantSsoAllows } from '../grants/personal-sso';
+import {
+  type OrgAuthority,
+  type SsoAuthority,
+  ssoAuthorityForConnection,
+  ssoAuthorityForDomain,
+} from '../sso-authority/ports';
+import { mailboxDomain } from '../subjects/credential-authority';
 import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
@@ -42,8 +54,44 @@ export type PatRow = {
   orgId: string | null;
   ssoOrg?: string | null;
   ssoConnectionId?: string | null;
+  primaryEmail?: string | null;
   expiresAt: Date;
 };
+
+/** Lookup for an account's primary email when the PAT lookup row does not carry it directly. */
+export type PatAccountEmailLookup = (
+  accountId: string,
+  deadlineMs?: number
+) => Promise<string | null>;
+
+const PrimaryEmailRowSchema = z.object({ primary_email: z.string().nullable() });
+
+/** Reads one account's primary email within the remaining lookup budget. */
+export function accountPrimaryEmailLookup(
+  connectionString: string,
+  context: WaitUntil,
+  table: 'uts_read.accounts' | 'uts.accounts'
+): PatAccountEmailLookup {
+  return async (accountId, deadlineMs) => {
+    const budgetMs = lookupBudgetMs(deadlineMs);
+    return withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const row = await store.maybeOne(
+          { text: `SELECT primary_email FROM ${table} WHERE id = $1`, values: [accountId] },
+          PrimaryEmailRowSchema
+        );
+        return row?.primary_email ?? null;
+      },
+      {
+        connectionTimeoutMillis: budgetMs,
+        connectDeadlineMillis: budgetMs,
+        operationDeadlineMillis: budgetMs,
+      }
+    );
+  };
+}
 
 /** One lookup by the raw SHA-256; throws `IdentityStoreError` when the identity store fails. */
 export type PatLookupStore = (hash: Uint8Array, deadlineMs?: number) => Promise<PatRow | null>;
@@ -70,6 +118,11 @@ export type BotKeyLookupStore = (
  * for a connect that never completes. So the deadline races the whole lookup instead.
  */
 export const PAT_LOOKUP_DEADLINE_MS = 5 * 1000;
+/**
+ * Upper bound on a direct (non-`waitUntil`) observe-mode personal-domain SSO probe, so slow or
+ * throwing Web/replica responses can never exhaust `PAT_LOOKUP_DEADLINE_MS` or return 503.
+ */
+export const PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS = 500;
 
 /**
  * How long a lookup holds its in-flight slot at most: twice its deadline. Workers cancels the work
@@ -288,7 +341,7 @@ async function lookupHash<Row>(
   limiter: LookupLimiter,
   now: number,
   targetKey = '',
-  checkRow?: (row: Row) => Promise<Row | null>
+  checkRow?: (row: Row, remainingMs: number) => Promise<Row | null>
 ): Promise<LookupOutcome<Row>> {
   if (!PAT_HASH_PATTERN.test(hash)) return { status: 'not_found' };
   // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
@@ -453,7 +506,7 @@ async function lookupHash<Row>(
       } else if (checkRow === undefined) {
         outcome = { status: 'row', row: answer };
       } else {
-        const checkedPending = checkRow(answer);
+        const checkedPending = checkRow(answer, remainingMs);
         const checked = await Promise.race([checkedPending, deadline.promise]);
         if (checked === TIMED_OUT) {
           holdLeaseUntilSettled(checkedPending);
@@ -497,6 +550,55 @@ export function patTargetKey(target: PatLookupTarget): string {
  * a disabled, deleted, misconfigured, or rotated connection answers `not_found`, and an
  * authority read that cannot answer within the lookup budget answers retryable unavailable.
  */
+export type PatLookupSsoOptions = {
+  personalDomainSsoMode?: PersonalDomainSsoMode;
+  primaryEmailLookup?: PatAccountEmailLookup;
+  /**
+   * When provided in `observe` mode, personal-domain SSO telemetry runs asynchronously in the
+   * background so personal PAT lookups never pay extra synchronous DB/HTTP latency or 503.
+   */
+  waitUntil?: WaitUntil;
+  /** Override for the bounded fail-open timeout used in direct (non-`waitUntil`) `observe` probes. */
+  observeTimeoutMs?: number;
+};
+
+/** Runs an `observe`-mode personal-domain SSO probe fail-open under a short deadline. */
+async function probeObserveDomainSso(
+  row: PatRow,
+  connection: string | null,
+  organization: string | null,
+  sessionSso: OrgAuthority | null | undefined,
+  ssoAuthority: SsoAuthority | undefined,
+  options: PatLookupSsoOptions
+): Promise<void> {
+  const timeoutMs = options.observeTimeoutMs ?? PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS;
+  const resolveDomain = async (): Promise<OrgAuthority | null | undefined> => {
+    let primaryEmail: string | null | undefined = row.primaryEmail;
+    if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+      primaryEmail = await options.primaryEmailLookup(row.accountId, timeoutMs);
+    }
+    const domain = primaryEmail == null ? null : mailboxDomain(primaryEmail);
+    if (domain === null) return null;
+    if (ssoAuthority === undefined) return undefined;
+    return await ssoAuthorityForDomain(ssoAuthority, domain);
+  };
+  let domainSso: OrgAuthority | null | undefined;
+  const timedOut = Promise.withResolvers<OrgAuthority>();
+  const timer = setTimeout(() => timedOut.resolve({ kind: 'unavailable' }), timeoutMs);
+  try {
+    domainSso = await Promise.race([resolveDomain(), timedOut.promise]);
+  } catch {
+    domainSso = { kind: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
+  personalGrantSsoAllows(
+    { mode: 'observe', sessionSso, domainSso },
+    { connection, organization },
+    { flow: 'pat_lookup', clientKind: 'first_party', grantId: row.patId }
+  );
+}
+
 export async function lookupPatHash(
   hash: string,
   store: PatLookupStore,
@@ -504,18 +606,69 @@ export async function lookupPatHash(
   limiter: LookupLimiter = ISOLATE_LIMITER,
   now: number = Date.now(),
   targetKey?: string,
-  ssoAuthority?: SsoAuthority
+  ssoAuthority?: SsoAuthority,
+  options: PatLookupSsoOptions = {}
 ): Promise<UtsPatLookupResult> {
-  const checkRow = async (row: PatRow): Promise<PatRow | null> => {
+  const mode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
+  const checkRow = async (row: PatRow, remainingMs: number): Promise<PatRow | null> => {
     const connection = row.ssoConnectionId ?? null;
     const organization = row.ssoOrg ?? null;
-    if (connection === null) {
-      if (organization !== null) orgAuthorityUnavailable();
+    if (connection === null && organization !== null) orgAuthorityUnavailable();
+    if (row.orgId !== null) {
+      if (connection === null) return row;
+      if (ssoAuthority === undefined) orgAuthorityUnavailable();
+      const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+      return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
+    }
+    // Personal PAT (`orgId === null`): always enforce a live original SSO connection synchronously.
+    let sessionSso: OrgAuthority | null = null;
+    if (connection !== null) {
+      if (ssoAuthority === undefined) orgAuthorityUnavailable();
+      sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+    }
+    if (!originalConnectionLive(sessionSso, { connection, organization })) return null;
+    // In `observe` mode, personal-domain SSO telemetry MUST stay 100% user-transparent: never
+    // block the PAT lookup response on a second DB query or an 18 s Web HTTP call that could
+    // exhaust `PAT_LOOKUP_DEADLINE_MS` and cause 503s. Run in `waitUntil` when available, or
+    // fail-open under a tight bounded timeout otherwise.
+    if (mode === 'observe') {
+      const needsProbe = row.primaryEmail !== undefined || options.primaryEmailLookup !== undefined;
+      if (needsProbe) {
+        const probe = probeObserveDomainSso(
+          row,
+          connection,
+          organization,
+          sessionSso,
+          ssoAuthority,
+          options
+        );
+        if (options.waitUntil !== undefined) {
+          options.waitUntil.waitUntil(probe.catch(() => undefined));
+        } else {
+          await probe;
+        }
+      }
       return row;
     }
-    if (ssoAuthority === undefined) orgAuthorityUnavailable();
-    const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
-    return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
+    // `enforce` mode: evaluate primary-email domain SSO synchronously and fail closed.
+    let primaryEmail: string | null | undefined = row.primaryEmail;
+    if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+      primaryEmail = await options.primaryEmailLookup(row.accountId, remainingMs);
+    }
+    const domain = primaryEmail == null ? null : mailboxDomain(primaryEmail);
+    const domainSso: OrgAuthority | null | undefined =
+      domain === null
+        ? null
+        : ssoAuthority === undefined
+          ? undefined
+          : await ssoAuthorityForDomain(ssoAuthority, domain);
+    return personalGrantSsoAllows(
+      { mode: 'enforce', sessionSso, domainSso },
+      { connection, organization },
+      { flow: 'pat_lookup', clientKind: 'first_party', grantId: row.patId }
+    )
+      ? row
+      : null;
   };
   const answer = await lookupHash(
     'pat_lookup',

@@ -1,10 +1,14 @@
 import {
   BFF_RESOURCE_SCOPES,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   KILO_CHAT_USE_SCOPE,
   SANDBOX_V1_SCOPES,
+  STS_SECRET_CRUD_SCOPE,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_REVOKE_KID_PARAM,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
@@ -620,6 +624,73 @@ it('encodes recovery_clear on uts:recovery.clear mints only when provided', asyn
 
   expect(sent[0]?.get(UTS_BROWSER_RECOVERY_CLEAR_PARAM)).toBe(JSON.stringify(recoveryClear));
   expect(sent[1]?.has(UTS_BROWSER_RECOVERY_CLEAR_PARAM)).toBe(false);
+});
+
+it('encodes secret_crud_write on sts:secret-crud mints only when provided', async () => {
+  const secretCrudWrite = {
+    request_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    value_sha256: '0123456789abcdef'.repeat(4),
+  };
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    if (init.body instanceof URLSearchParams) sent.push(init.body);
+    return answer(STS_SECRET_CRUD_SCOPE);
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, {
+      scope: STS_SECRET_CRUD_SCOPE,
+      secretCrudWrite,
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, { scope: STS_SECRET_CRUD_SCOPE })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+
+  expect(sent[0]?.get(UTS_BROWSER_SECRET_CRUD_WRITE_PARAM)).toBe(JSON.stringify(secretCrudWrite));
+  expect(sent[1]?.has(UTS_BROWSER_SECRET_CRUD_WRITE_PARAM)).toBe(false);
+});
+
+it('encodes read_proxy_mint on internal-read-proxy:staff.manage mints only when provided', async () => {
+  const readProxyMint = {
+    service: 'r2' as const,
+    ttl_days: 7 as const,
+    params_hash: 'a'.repeat(64),
+  };
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    if (init.body instanceof URLSearchParams) sent.push(init.body);
+    return answer(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE);
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, {
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      readProxyMint,
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, {
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+
+  expect(sent[0]?.get(UTS_BROWSER_READ_PROXY_MINT_PARAM)).toBe(JSON.stringify(readProxyMint));
+  expect(sent[1]?.has(UTS_BROWSER_READ_PROXY_MINT_PARAM)).toBe(false);
 });
 
 function ticketAnswer(audience: string) {

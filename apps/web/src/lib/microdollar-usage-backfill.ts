@@ -226,8 +226,10 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
   };
   while (progress.batches < maxBatches && Date.now() < deadline) {
     if (Date.now() >= nextProbe) {
-      const ingest = await ingestSafety(telemetry);
+      const ingest = await ingestSafety(telemetry, deadline);
+      if (ingest.stop === 'budget') break;
       if (ingest.stop !== null) return { status: 'unsafe', stop: ingest.stop, ...progress };
+      if (Date.now() >= deadline) break;
       const stop = await safeToCopy(db, telemetry);
       // Only operators change paused. End this run and probe again next minute.
       if (stop) return { status: 'unsafe', stop, ...progress };

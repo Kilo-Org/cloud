@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   SUPPORT_NEVER_KEYS,
   SUPPORT_READ_ALLOWLIST,
@@ -75,6 +76,15 @@ describe('support access allowlists', () => {
     expect(read && supportEntrySatisfiesRoles(read, ['owner'])).toBe(false);
     expect(billing && supportEntrySatisfiesRoles(billing, ['billing_manager'])).toBe(true);
     expect(billing && supportEntrySatisfiesRoles(billing, ['member'])).toBe(false);
+    const creditPage = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.creditTransactionsPage',
+      actionClass: 'support_read',
+    });
+    expect(creditPage && supportEntrySatisfiesRoles(creditPage, ORGANIZATION_BILLING_ROLES)).toBe(
+      true
+    );
+    expect(creditPage && supportEntrySatisfiesRoles(creditPage, ['member'])).toBe(false);
     const manage = findSupportAllowEntry({
       surface: 'trpc',
       key: 'organizations.guardrails.get',

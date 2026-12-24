@@ -3,7 +3,10 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import {
   ORGANIZATION_MANAGE_ROLES,
   canManageOrganization,
@@ -81,7 +84,17 @@ const CloudAgentSettingsSchema = z.object({
 const WorkspaceOrderSchema = z.object({ workspaceOrder: workspaceOrderSchema });
 const WebSearchSettingsSchema = z.object({ provider: webSearchPreferenceSchema });
 
-function ownerFromInput(organizationId: string | undefined, userId: string): ProfileOwner {
+const personalCloudAgentSettingsProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
+function ownerFromInput(
+  ctx: Parameters<typeof assertSignedOrganizationScope>[0],
+  organizationId: string | undefined,
+  userId: string
+): ProfileOwner {
+  assertSignedOrganizationScope(ctx, organizationId);
   return organizationId
     ? { type: 'organization', id: organizationId }
     : { type: 'user', id: userId };
@@ -121,6 +134,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.object({ canManage: z.boolean() }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (!input.organizationId) return { canManage: true };
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
       return { canManage: canManageOrganization(role) };
@@ -131,10 +145,12 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     .output(CloudAgentSettingsSchema)
     .query(async ({ ctx, input }) => {
       const organizationId = input.organizationId;
+      const owner = ownerFromInput(ctx, organizationId, ctx.user.id);
       const role = organizationId ? await ensureOrganizationAccess(ctx, organizationId) : undefined;
       const canManage = role ? canManageOrganization(role) : true;
-      const owner = ownerFromInput(organizationId, ctx.user.id);
 
+      const isOrgBoundCredential =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
       const [
         { capabilities, capabilitiesByPlatform },
         settings,
@@ -144,7 +160,13 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         loadSettingsCapabilities(ctx, organizationId),
         getSandboxAllocationSettings(db, owner),
         listBindings(db, owner),
-        getCloudAgentUserSettings(db, ctx.user.id),
+        isOrgBoundCredential
+          ? Promise.resolve({
+              builtinAgents: {},
+              modelContextLimits: {},
+              autoGit: { autoCommit: true, autoBranch: true },
+            })
+          : getCloudAgentUserSettings(db, ctx.user.id),
       ]);
 
       const rows = new Map<string, z.infer<typeof RepositorySettingsRowSchema>>();
@@ -225,10 +247,10 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
+      const owner = ownerFromInput(ctx, input.organizationId, ctx.user.id);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
-      const owner = ownerFromInput(input.organizationId, ctx.user.id);
 
       if (input.allocation === null) {
         await clearContextSandboxAllocation(db, owner);
@@ -253,10 +275,10 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
+      const owner = ownerFromInput(ctx, input.organizationId, ctx.user.id);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
-      const owner = ownerFromInput(input.organizationId, ctx.user.id);
 
       // Validate only a newly chosen allocation. A saved allocation that is left
       // unchanged while the profile is edited or cleared may already be stale or
@@ -285,11 +307,11 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  getBuiltinAgents: baseProcedure
+  getBuiltinAgents: personalCloudAgentSettingsProcedure
     .output(BuiltinAgentSettingsInputSchema)
     .query(({ ctx }) => getBuiltinAgentSettings(db, ctx.user.id)),
 
-  setBuiltinAgents: baseProcedure
+  setBuiltinAgents: personalCloudAgentSettingsProcedure
     .input(z.object({ agents: BuiltinAgentSettingsInputSchema }))
     .output(z.object({ success: z.boolean(), agents: BuiltinAgentSettingsInputSchema }))
     .mutation(async ({ ctx, input }) => {
@@ -297,11 +319,11 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       return { success: true, agents };
     }),
 
-  getModelContextLimits: baseProcedure
+  getModelContextLimits: personalCloudAgentSettingsProcedure
     .output(ModelContextLimitsSchema)
     .query(({ ctx }) => getModelContextLimits(db, ctx.user.id)),
 
-  setModelContextLimits: baseProcedure
+  setModelContextLimits: personalCloudAgentSettingsProcedure
     .input(z.object({ limits: ModelContextLimitsSchema }))
     .output(z.object({ success: z.boolean(), limits: ModelContextLimitsSchema }))
     .mutation(async ({ ctx, input }) => {
@@ -309,20 +331,24 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       return { success: true, limits };
     }),
 
-  getWorkspaceOrder: baseProcedure.output(WorkspaceOrderSchema).query(async ({ ctx }) => {
-    const [settings] = await db
-      .select({ workspaceOrder: cloud_agent_user_settings.workspace_order })
-      .from(cloud_agent_user_settings)
-      .where(eq(cloud_agent_user_settings.kilo_user_id, ctx.user.id))
-      .limit(1);
-    return { workspaceOrder: settings?.workspaceOrder ?? DEFAULT_WORKSPACE_ORDER };
-  }),
+  getWorkspaceOrder: personalCloudAgentSettingsProcedure
+    .output(WorkspaceOrderSchema)
+    .query(async ({ ctx }) => {
+      const [settings] = await db
+        .select({ workspaceOrder: cloud_agent_user_settings.workspace_order })
+        .from(cloud_agent_user_settings)
+        .where(eq(cloud_agent_user_settings.kilo_user_id, ctx.user.id))
+        .limit(1);
+      return { workspaceOrder: settings?.workspaceOrder ?? DEFAULT_WORKSPACE_ORDER };
+    }),
 
-  getWebSearch: baseProcedure.output(WebSearchSettingsSchema).query(async ({ ctx }) => ({
-    provider: await getWebSearchPreference(db, ctx.user.id),
-  })),
+  getWebSearch: personalCloudAgentSettingsProcedure
+    .output(WebSearchSettingsSchema)
+    .query(async ({ ctx }) => ({
+      provider: await getWebSearchPreference(db, ctx.user.id),
+    })),
 
-  setWebSearch: baseProcedure
+  setWebSearch: personalCloudAgentSettingsProcedure
     .input(WebSearchSettingsSchema)
     .output(WebSearchSettingsSchema)
     .mutation(async ({ ctx, input }) => {
@@ -330,7 +356,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       return input;
     }),
 
-  setAutoGit: baseProcedure
+  setAutoGit: personalCloudAgentSettingsProcedure
     .input(autoGitSettingsUpdateSchema)
     .output(autoGitSettingsSchema)
     .mutation(async ({ ctx, input }) => {
@@ -338,7 +364,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       return getAutoGitSettings(db, ctx.user.id);
     }),
 
-  setWorkspaceOrder: baseProcedure
+  setWorkspaceOrder: personalCloudAgentSettingsProcedure
     .input(WorkspaceOrderSchema)
     .output(WorkspaceOrderSchema)
     .mutation(async ({ ctx, input }) => {
@@ -362,10 +388,10 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
+      const owner = ownerFromInput(ctx, input.organizationId, ctx.user.id);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
-      const owner = ownerFromInput(input.organizationId, ctx.user.id);
       await removeRepositorySettings(db, owner, input.repoFullName, input.platform);
       return { success: true };
     }),

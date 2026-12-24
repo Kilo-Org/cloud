@@ -325,10 +325,11 @@ live.get('/sessions', async c => {
   }
   const [listed, presence] = await Promise.allSettled([
     getTenantStub(c.env, { type: 'user', id: auth.userID }).listCreatedSessions({
+      tenant: auth.tenant,
       limit: limit.data,
       before,
     }),
-    getPresenceStub(c.env, auth.userID).list(),
+    getPresenceStub(c.env, auth.userID).list(auth.tenant),
   ]);
   if (listed.status === 'rejected') throw listed.reason;
   const result = listed.value;

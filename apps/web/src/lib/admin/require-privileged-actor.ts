@@ -17,7 +17,7 @@ import {
   type StaffAuthorityContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  userCanAccessFactory,
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -134,7 +134,7 @@ export async function requirePrivilegedActor(
         canManageCredits: userCanManageCredits(currentUser),
         canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
         canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
-        canAccessFactory: userCanAccessFactory(currentUser),
+        canAccessFactory: userCanAccessKFactory(currentUser),
       },
       stepUp,
     }),

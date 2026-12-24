@@ -1,4 +1,8 @@
+import { Buffer } from 'node:buffer';
+import { timingSafeEqual } from 'node:crypto';
 import {
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE,
@@ -821,13 +825,17 @@ async function serveSecretCrudRoutes(
   ) {
     return refused('not_staff');
   }
-  // Exact scope per route; base-scope tokens never carry a decision binding.
+  // Exact scope per route; decision bindings are confined to the routes that verify them.
   const requiredScope = ROUTE_DESCRIPTORS[path].requiredScope;
+  const acceptsWriteBinding = path === STS_SECRET_CRUD_EXECUTE_WRITE_PATH;
   if (
     staff.scope !== requiredScope ||
-    (!staffScopeRequiresDecisionBinding(requiredScope) && staff.decisionBinding !== undefined)
-  )
+    (!staffScopeRequiresDecisionBinding(requiredScope) &&
+      staff.decisionBinding !== undefined &&
+      !(acceptsWriteBinding && staff.decisionBinding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION))
+  ) {
     return refused('scope_mismatch');
+  }
   const now = deps.now ?? Date.now;
   const prodSlug = deps.crud.environmentSlug;
   const client = deps.client;
@@ -933,6 +941,7 @@ async function serveSecretCrudRoutes(
         path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject';
       if (
         staff.decisionBinding === undefined ||
+        staff.decisionBinding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION ||
         staff.decisionBinding.action !== expectedAction ||
         staff.decisionBinding.request_id !== parsed.data.requestId ||
         staff.decisionBinding.nonce !== parsed.data.approvalNonce
@@ -984,6 +993,40 @@ async function serveSecretCrudRoutes(
       const deadlineMs = now() + EXECUTE_WRITE_DEADLINE_MS;
       const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
       const attemptId = crypto.randomUUID();
+      // A bound blind-write token authorizes only the exact request and secret value digest it
+      // names; verify with constant-time comparison before claiming the slot so a replayed
+      // token with a different value is refused 403 without burning the approval. An unbound
+      // token dual-accepts during PR-1 expand and emits a warning so rollout completion is
+      // observable before PR-2 removes the fallback.
+      const writeBinding = staff.decisionBinding;
+      if (writeBinding !== undefined) {
+        if (
+          writeBinding.action !== SECRET_CRUD_EXECUTE_WRITE_ACTION ||
+          writeBinding.request_id !== parsed.data.requestId ||
+          !SECRET_CRUD_VALUE_SHA256_PATTERN.test(writeBinding.value_sha256)
+        ) {
+          return refused('decision_binding_mismatch');
+        }
+        const submittedDigest = Buffer.from(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parsed.data.value))
+        );
+        const expectedDigest = Buffer.from(writeBinding.value_sha256, 'hex');
+        if (
+          submittedDigest.byteLength !== expectedDigest.byteLength ||
+          !timingSafeEqual(submittedDigest, expectedDigest)
+        ) {
+          return refused('decision_binding_mismatch');
+        }
+      } else {
+        console.warn(
+          JSON.stringify({
+            event: 'sts.secret_crud.execute_write.unbound_staff_token',
+            requestId: parsed.data.requestId,
+            staffSub: staff.sub,
+            staffSid: staff.sid,
+          })
+        );
+      }
       // CRUD writes are literals only: a reference value is refused before the slot is
       // claimed, so this route can never create a cross-key dependency (and a refused
       // syntax check never burns the slot or a direct claim).

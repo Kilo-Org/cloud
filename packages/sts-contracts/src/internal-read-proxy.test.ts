@@ -13,10 +13,14 @@ import {
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   InternalReadProxyDbQueryRequestSchema,
   InternalReadProxyDbQueryResultSchema,
+  InternalReadProxyMintBindingTargetSchema,
+  InternalReadProxyMintDecisionBindingSchema,
   InternalReadProxyMintRequestSchema,
   InternalReadProxyServiceErrorSchema,
   InternalReadProxyTokenNameSchema,
+  hashInternalReadProxyMintParams,
   internalReadProxyAuditSource,
+  internalReadProxyMintBindingTarget,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
@@ -940,5 +944,76 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(false);
+  });
+
+  it('computes deterministic canonical mint binding digests across bucket/grant ordering and distinguishes broader scopes', async () => {
+    const dbDefault = await internalReadProxyMintBindingTarget({ service: 'db' });
+    const dbExplicit7 = await internalReadProxyMintBindingTarget({ service: 'db', ttlDays: 7 });
+    expect(dbDefault).toEqual(dbExplicit7);
+    expect(InternalReadProxyMintBindingTargetSchema.safeParse(dbDefault).success).toBe(true);
+    expect(
+      InternalReadProxyMintDecisionBindingSchema.safeParse({
+        action: 'read_proxy_mint',
+        ...dbDefault,
+      }).success
+    ).toBe(true);
+
+    // Bucket and grant ordering + duplicates canonicalize to one digest.
+    const r2BucketsA = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime', 'kilocode-sessions'],
+    });
+    const r2BucketsB = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedBuckets: ['cloud-agent-runtime', 'kilocode-sessions'],
+    });
+    expect(r2BucketsA).toBe(r2BucketsB);
+
+    const r2GrantsA = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 7,
+      allowedGrants: [
+        { bucket: 'kilocode-sessions', prefixes: ['b/', 'a/', 'a/'] },
+        { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+      ],
+    });
+    const r2GrantsB = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 7,
+      allowedGrants: [
+        { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+        { bucket: 'kilocode-sessions', prefixes: ['a/', 'b/'] },
+      ],
+    });
+    expect(r2GrantsA).toBe(r2GrantsB);
+
+    // Any widening in service, ttlDays, buckets, grants, or buckets-vs-grants changes the digest.
+    const broaderService = await hashInternalReadProxyMintParams({ service: 'axiom', ttlDays: 7 });
+    const broaderTtl = await hashInternalReadProxyMintParams({ service: 'db', ttlDays: 30 });
+    const singleBucket = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedBuckets: ['cloud-agent-runtime'],
+    });
+    const wholeBucketGrant = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: [''] }],
+    });
+    const widerPrefixGrant = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 7,
+      allowedGrants: [
+        { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+        { bucket: 'kilocode-sessions', prefixes: [''] },
+      ],
+    });
+    expect(dbDefault.params_hash).not.toBe(broaderService);
+    expect(dbDefault.params_hash).not.toBe(broaderTtl);
+    expect(singleBucket).not.toBe(r2BucketsA);
+    expect(singleBucket).not.toBe(wholeBucketGrant);
+    expect(r2GrantsA).not.toBe(widerPrefixGrant);
   });
 });

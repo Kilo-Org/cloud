@@ -12,6 +12,7 @@ import {
 } from '@/lib/auth/email-signin-eligibility';
 import { ADMISSION_REQUIRED, countAdmissionCondition } from '@/lib/auth/native-admission';
 import { evaluateNativeAdmission } from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
@@ -86,10 +87,23 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   // while clients that send one are gated on it. A malformed or refused proof
   // is a refusal, a provider or decode-budget fault is retryable
   // unavailability, and a present-invalid proof never falls back to proofless.
-  const admissionEvaluation = await evaluateNativeAdmission({ admission }, { allowAbsent: true });
+  const admissionEvaluation = await evaluateNativeAdmission(
+    { admission },
+    { allowAbsent: true, callerAddress: callerAddressFromHeaders(request.headers) }
+  );
   if (admissionEvaluation.kind === 'refused') {
     await enforceResponseFloor(startTime);
     return NextResponse.json({ success: false, error: ADMISSION_REQUIRED }, { status: 403 });
+  }
+  if (admissionEvaluation.kind === 'rate_limited') {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json(
+      { success: false, error: 'SIGNUP-RATE-LIMITED' },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(admissionEvaluation.retryAfterSeconds) },
+      }
+    );
   }
   if (
     admissionEvaluation.kind === 'budget_exhausted' ||

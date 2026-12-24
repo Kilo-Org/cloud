@@ -83,6 +83,7 @@ export type FixtureClaims = {
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  sandbox_grant?: true;
   /** Only on a runtime Session Ingest token. */
   root_session_id?: string | undefined;
   workflow_grant?: true;
@@ -90,6 +91,7 @@ export type FixtureClaims = {
   target?: string;
   /** The durable workflow grant a bot reservation is minted under. */
   workflow_root?: string;
+  automation_runtime?: true;
   /** Overrides the generated JWT id; a bot launch derives its session id from it. */
   jti?: string;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
@@ -112,6 +114,8 @@ export type UtsFixture = {
   setRevokedKids(kids: readonly string[]): Promise<void>;
   /** Replaces the revoked PATs in the next signed feed snapshot. */
   setRevokedPats(patIds: readonly string[]): Promise<void>;
+  /** Replaces the extra revoked_before cutoffs in the next signed feed snapshot. */
+  setRevokedBefore(entries: Readonly<Record<string, number>>): Promise<void>;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -135,10 +139,11 @@ export async function createUtsFixture(
   let revokedSessions: readonly string[] = [];
   let revokedKids: readonly string[] = [];
   let revokedPats: readonly string[] = [];
+  let revokedBefore: Readonly<Record<string, number>> = {};
   async function encodeList() {
     const bytes = encoder.encode(
       JSON.stringify({
-        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
+        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000, ...revokedBefore },
         revoked_sids: [FIXTURE_REVOKED_SESSION, ...revokedSessions],
         revoked_kids: revokedKids,
         revoked_pat_ids: revokedPats,
@@ -225,6 +230,10 @@ export async function createUtsFixture(
     },
     async setRevokedPats(patIds) {
       revokedPats = patIds;
+      list = await encodeList();
+    },
+    async setRevokedBefore(entries) {
+      revokedBefore = entries;
       list = await encodeList();
     },
     mint: claims => signJws(tokenKey, header, payload(claims)),

@@ -21,7 +21,10 @@ import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/
 import { OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { OpenAiChatGptStatusSchema, type OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 
 /**
  * The "Sign in with ChatGPT" BYOK connection. A member's connection is
@@ -73,6 +76,7 @@ async function resolveOwner(
   scope?: 'shared_services'
 ): Promise<OpenAiChatGptOwner> {
   const userId = requireUserId(ctx.user);
+  assertSignedOrganizationScope(ctx, organizationId);
   if (!organizationId) {
     if (scope === 'shared_services') {
       throw new TRPCError({

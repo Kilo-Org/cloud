@@ -1382,6 +1382,255 @@ describe('GitHub installation persistence', () => {
     expect(leavingLink?.disconnectedAt).not.toBeNull();
   });
 
+  test('disconnects former-family links when an allowlisted workflow holder leaves', async () => {
+    const parent = await createTestOrganization('Leaving holder parent', ownerId, 0);
+    const holder = await createTestOrganization('Leaving workflow holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Leaving holder sibling', otherOwnerId, 0);
+    const approvedSibling = await createTestOrganization('Leaving holder approved', ownerId, 0);
+    const stayingSibling = await createTestOrganization('Leaving holder staying', otherOwnerId, 0);
+    const unrelatedOrg = await createTestOrganization('Leaving holder unrelated', ownerId, 0);
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = [parent.id, holder.id].join(',');
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = [
+      holder.id,
+      approvedSibling.id,
+      unrelatedOrg.id,
+    ].join(',');
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(
+        inArray(organizations.id, [holder.id, sibling.id, approvedSibling.id, stayingSibling.id])
+      );
+
+    // Installation 123456 is held by the leaving workflow holder.
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123456'));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: parent.id },
+      { ...data('123456'), kiloUserId: ownerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: sibling.id },
+      { ...data('123456'), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: approvedSibling.id },
+      { ...data('123456'), kiloUserId: ownerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: unrelatedOrg.id },
+      { ...data('123456'), kiloUserId: ownerId }
+    );
+
+    // Installation 234567 is held by the remaining parent and shared within the remaining family.
+    await connectVerifiedGitHubInstallation({ type: 'org', id: parent.id }, data('234567'));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: stayingSibling.id },
+      { ...data('234567'), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      { ...data('234567'), kiloUserId: otherOwnerId }
+    );
+
+    // Remove unrelatedOrg from allowlist to prove scoping uses former family membership.
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = [holder.id, approvedSibling.id].join(
+      ','
+    );
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: holder.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const rows = await db
+      .select({
+        organizationId: platform_integrations.owned_by_organization_id,
+        installationId: platform_integrations.platform_installation_id,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+      })
+      .from(platform_integrations);
+    const disconnectedAtFor = (organizationId: string, installationId: string) =>
+      rows.find(
+        row => row.organizationId === organizationId && row.installationId === installationId
+      )?.disconnectedAt;
+
+    // Former-family non-allowlisted links on the leaving holder's installation are disconnected.
+    expect(disconnectedAtFor(parent.id, '123456')).not.toBeNull();
+    expect(disconnectedAtFor(sibling.id, '123456')).not.toBeNull();
+
+    // The holder's workflow link, allowlisted peer link, and unrelated external link stay active.
+    expect(disconnectedAtFor(holder.id, '123456')).toBeNull();
+    expect(disconnectedAtFor(approvedSibling.id, '123456')).toBeNull();
+    expect(disconnectedAtFor(unrelatedOrg.id, '123456')).toBeNull();
+
+    // Still-valid remaining family link and allowlisted leaving org's own link stay active.
+    expect(disconnectedAtFor(parent.id, '234567')).toBeNull();
+    expect(disconnectedAtFor(stayingSibling.id, '234567')).toBeNull();
+    expect(disconnectedAtFor(holder.id, '234567')).toBeNull();
+  });
+
+  test('disconnects both directions and keeps new-family links when a holder moves', async () => {
+    const oldParent = await createTestOrganization('Old family parent', ownerId, 0);
+    const holder = await createTestOrganization('Moving workflow holder', otherOwnerId, 0);
+    const oldSibling = await createTestOrganization('Old family sibling', otherOwnerId, 0);
+    const newParent = await createTestOrganization('New family parent', ownerId, 0);
+    const newSibling = await createTestOrganization('New family sibling', ownerId, 0);
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = [oldParent.id, holder.id].join(',');
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: oldParent.id })
+      .where(inArray(organizations.id, [holder.id, oldSibling.id]));
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: newParent.id })
+      .where(eq(organizations.id, newSibling.id));
+
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123456'));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: oldSibling.id },
+      { ...data('123456'), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation({ type: 'org', id: oldParent.id }, data('234567'));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      { ...data('234567'), kiloUserId: otherOwnerId }
+    );
+
+    // Move holder into the new family and connect a new-family member to holder's installation.
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: newParent.id })
+      .where(eq(organizations.id, holder.id));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: newSibling.id },
+      { ...data('123456'), kiloUserId: ownerId }
+    );
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: holder.id,
+      previousRootOrganizationId: oldParent.id,
+    });
+
+    const rows = await db
+      .select({
+        organizationId: platform_integrations.owned_by_organization_id,
+        installationId: platform_integrations.platform_installation_id,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+      })
+      .from(platform_integrations);
+    const disconnectedAtFor = (organizationId: string, installationId: string) =>
+      rows.find(
+        row => row.organizationId === organizationId && row.installationId === installationId
+      )?.disconnectedAt;
+
+    expect(disconnectedAtFor(oldSibling.id, '123456')).not.toBeNull();
+    expect(disconnectedAtFor(holder.id, '234567')).not.toBeNull();
+    expect(disconnectedAtFor(holder.id, '123456')).toBeNull();
+    expect(disconnectedAtFor(oldParent.id, '234567')).toBeNull();
+    expect(disconnectedAtFor(newSibling.id, '123456')).toBeNull();
+  });
+
+  test('disconnects former-family child links when a workflow-holding root leaves', async () => {
+    const root = await createTestOrganization('Leaving root holder', ownerId, 0);
+    const child = await createTestOrganization('Leaving root child', otherOwnerId, 0);
+    const approvedChild = await createTestOrganization('Leaving root approved child', ownerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = approvedChild.id;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [child.id, approvedChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: root.id }, data());
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: child.id },
+      { ...data(), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: approvedChild.id },
+      { ...data(), kiloUserId: ownerId }
+    );
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, root.id));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: root.id,
+      previousRootOrganizationId: root.id,
+    });
+
+    const [rootLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, root.id));
+    const [childLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, child.id));
+    const [approvedLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, approvedChild.id));
+    expect(rootLink?.disconnectedAt).toBeNull();
+    expect(childLink?.disconnectedAt).not.toBeNull();
+    expect(approvedLink?.disconnectedAt).toBeNull();
+  });
+
+  test('preserves remaining family and unrelated links when a member org leaves', async () => {
+    const parent = await createTestOrganization('Member leave parent', ownerId, 0);
+    const holder = await createTestOrganization('Member leave holder', otherOwnerId, 0);
+    const leavingChild = await createTestOrganization('Member leave leaver', otherOwnerId, 0);
+    const stayingChild = await createTestOrganization('Member leave stayer', otherOwnerId, 0);
+    const unrelatedHolder = await createTestOrganization('Member leave unrelated', ownerId, 0);
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = leavingChild.id;
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = leavingChild.id;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, leavingChild.id, stayingChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123456'));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data('123456'), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: stayingChild.id },
+      { ...data('123456'), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: unrelatedHolder.id },
+      data('234567')
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data('234567'), kiloUserId: otherOwnerId }
+    );
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: leavingChild.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const rows = await db
+      .select({
+        organizationId: platform_integrations.owned_by_organization_id,
+        installationId: platform_integrations.platform_installation_id,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+      })
+      .from(platform_integrations);
+    const disconnectedAtFor = (organizationId: string, installationId: string) =>
+      rows.find(
+        row => row.organizationId === organizationId && row.installationId === installationId
+      )?.disconnectedAt;
+
+    expect(disconnectedAtFor(leavingChild.id, '123456')).not.toBeNull();
+    expect(disconnectedAtFor(stayingChild.id, '123456')).toBeNull();
+    expect(disconnectedAtFor(holder.id, '123456')).toBeNull();
+    expect(disconnectedAtFor(leavingChild.id, '234567')).toBeNull();
+    expect(disconnectedAtFor(unrelatedHolder.id, '234567')).toBeNull();
+  });
+
   test('admits a secondary without changing an incumbent automation workflow', async () => {
     const organizationA = await createTestOrganization('Automated GitHub A', ownerId, 0);
     const organizationB = await createTestOrganization('Automated GitHub B', otherOwnerId, 0);

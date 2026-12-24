@@ -41,8 +41,8 @@ const TABLE_NAME = Symbol.for('drizzle:Name');
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
     select: () => ({
-      from: (table: { [tableName: symbol]: unknown }) => ({
-        where: (condition?: unknown) => {
+      from: (table: { [tableName: symbol]: unknown }) => {
+        const where = (condition?: unknown) => {
           if (table[TABLE_NAME] === 'kilocode_users' && condition !== undefined) {
             database.accountConditions.push(condition);
           }
@@ -66,8 +66,12 @@ vi.mock('@kilocode/db/client', () => ({
               return database.row ? [database.row] : [];
             },
           };
-        },
-      }),
+        };
+        return {
+          where,
+          innerJoin: () => ({ where }),
+        };
+      },
     }),
     update: () => ({
       set: (values: Record<string, unknown>) => {

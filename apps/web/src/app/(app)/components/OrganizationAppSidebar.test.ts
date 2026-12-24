@@ -31,7 +31,7 @@ jest.mock('@/components/ui/sidebar', () => {
     Sidebar: (props: Record<string, unknown> & { children: React.ReactNode }) =>
       React.createElement(
         'div',
-        { 'data-factory-leaked': String('factoryAvailable' in props) },
+        { 'data-kfactory-leaked': String('kfactoryAvailable' in props) },
         props.children
       ),
     SidebarContent: Content,
@@ -43,10 +43,10 @@ jest.mock('@/components/HeaderLogo', () => () => null);
 jest.mock('./OrganizationSwitcher', () => () => null);
 jest.mock('./SidebarUserFooter', () => ({
   __esModule: true,
-  default: (props: { factoryAvailable?: boolean }) =>
+  default: (props: { kfactoryAvailable?: boolean }) =>
     React.createElement('span', {
       'data-testid': 'sidebar-footer',
-      'data-factory-available': String(props.factoryAvailable),
+      'data-kfactory-available': String(props.kfactoryAvailable),
     }),
 }));
 jest.mock('./SidebarMenuList', () => ({
@@ -58,16 +58,16 @@ jest.mock('./SidebarMenuList', () => ({
 function renderSidebar(
   OrganizationAppSidebar: React.ComponentType<{
     organizationId: string;
-    factoryAvailable?: boolean;
+    kfactoryAvailable?: boolean;
   }>,
-  factoryAvailable?: boolean
+  kfactoryAvailable?: boolean
 ) {
   return renderToStaticMarkup(
     React.createElement(
       OrganizationAppSidebar,
-      factoryAvailable === undefined
+      kfactoryAvailable === undefined
         ? { organizationId: 'test-org' }
-        : { organizationId: 'test-org', factoryAvailable }
+        : { organizationId: 'test-org', kfactoryAvailable }
     )
   );
 }
@@ -144,26 +144,26 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
   });
 
   it.each([false, true])(
-    'forwards factoryAvailable=%s to the footer without leaking it to the sidebar DOM props',
-    async factoryAvailable => {
+    'forwards kfactoryAvailable=%s to the footer without leaking it to the sidebar DOM props',
+    async kfactoryAvailable => {
       mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
 
       const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
-      const html = renderSidebar(OrganizationAppSidebar, factoryAvailable);
+      const html = renderSidebar(OrganizationAppSidebar, kfactoryAvailable);
 
-      expect(html).toContain(`data-factory-available="${String(factoryAvailable)}"`);
-      expect(html).toContain('data-factory-leaked="false"');
+      expect(html).toContain(`data-kfactory-available="${String(kfactoryAvailable)}"`);
+      expect(html).toContain('data-kfactory-leaked="false"');
     }
   );
 
-  it('defaults factoryAvailable to false for the footer', async () => {
+  it('defaults kfactoryAvailable to false for the footer', async () => {
     mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
 
     const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
     const html = renderSidebar(OrganizationAppSidebar);
 
-    expect(html).toContain('data-factory-available="false"');
-    expect(html).toContain('data-factory-leaked="false"');
+    expect(html).toContain('data-kfactory-available="false"');
+    expect(html).toContain('data-kfactory-leaked="false"');
   });
 
   it('keeps owner-level links for an assumed KILO ADMIN override', async () => {
@@ -186,4 +186,23 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).toContain('/organizations/test-org/audit-logs');
     expect(html).toContain('/organizations/test-org/payment-details');
   });
+
+  it.each([
+    { role: 'owner', canViewAuditLogs: true },
+    { role: 'admin', canViewAuditLogs: false },
+    { role: 'billing_manager', canViewAuditLogs: false },
+    { role: 'member', canViewAuditLogs: false },
+  ] as const)(
+    'shows the enterprise Audit Logs link to $role only when owner',
+    async ({ role, canViewAuditLogs }) => {
+      mockUseOrganizationWithMembers.mockReturnValue({
+        data: { callerRole: role, plan: 'enterprise' },
+      });
+
+      const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+      const html = renderSidebar(OrganizationAppSidebar);
+
+      expect(html.includes('/organizations/test-org/audit-logs')).toBe(canViewAuditLogs);
+    }
+  );
 });

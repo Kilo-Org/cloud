@@ -17,12 +17,12 @@ import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interact
 export const maxDuration = 800;
 
 /**
- * Procedures whose answers no shared cache may keep: `factory.uiAccess`, and
+ * Procedures whose answers no shared cache may keep: `kfactory.uiAccess`, and
  * `autoRoutingAnalytics.getDailySavings`, whose baseline model name depends on the caller's
  * staff admission. A batch that contains one of them is marked as a whole.
  */
 const PRIVATE_NO_STORE_PATHS: ReadonlySet<string> = new Set([
-  'factory.uiAccess',
+  'kfactory.uiAccess',
   'autoRoutingAnalytics.getDailySavings',
 ]);
 

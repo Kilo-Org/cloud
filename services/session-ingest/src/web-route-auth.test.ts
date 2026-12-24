@@ -142,6 +142,10 @@ beforeEach(() => {
   } as unknown as DurableObjectStub<UserConnectionDO>);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     getAccess: sessionAccess,
+    getAccessWithEpoch: vi.fn(async (sessionId: string) => ({
+      access: await sessionAccess(sessionId),
+      epoch: 0,
+    })),
     putValidated: vi.fn(async () => undefined),
     invalidateOrganization,
   } as unknown as DurableObjectStub<SessionAccessCacheDO>);

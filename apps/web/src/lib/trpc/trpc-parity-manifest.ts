@@ -259,128 +259,128 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'metered_proxy',
     rationale: 'Metered, billable first-party user/org HTTP proxy to upstream Exa search API.',
   },
-  '/api/factory-auth/access': {
+  '/api/kfactory-auth/access': {
     status: 'excluded',
     reason: 'internal_or_infra',
     rationale:
-      'Loopback-only Factory server call that rechecks a local login and organization access.',
+      'Loopback-only KFactory server call that rechecks a local login and organization access.',
   },
-  '/api/factory-auth/exchange': {
+  '/api/kfactory-auth/exchange': {
     status: 'excluded',
     reason: 'sensitive_native_only',
-    rationale: 'Loopback-only exchange of a one-time browser handoff for a local Factory login.',
+    rationale: 'Loopback-only exchange of a one-time browser handoff for a local KFactory login.',
   },
-  '/api/factory-auth/ready': {
+  '/api/kfactory-auth/ready': {
     status: 'excluded',
     reason: 'internal_or_infra',
-    rationale: 'Authenticated loopback-only readiness probe for local Factory sign-in.',
+    rationale: 'Authenticated loopback-only readiness probe for local KFactory sign-in.',
   },
-  '/api/factory/content/[versionId]': {
+  '/api/kfactory/content/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',
     rationale:
-      'Owner-scoped private content download in the personal Factory API; not a tRPC/MCP capability.',
+      'Owner-scoped private content download in the personal KFactory API; not a tRPC/MCP capability.',
   },
-  '/api/factory/configurations': {
+  '/api/kfactory/configurations': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory configuration API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory configuration API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/configurations/[configurationId]': {
+  '/api/kfactory/configurations/[configurationId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory configuration read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory configuration read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/configurations/[configurationId]/journal': {
+  '/api/kfactory/configurations/[configurationId]/journal': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory configuration journal API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory configuration journal API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/configurations/[configurationId]/profile': {
+  '/api/kfactory/configurations/[configurationId]/profile': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory profile binding API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory profile binding API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/configurations/[configurationId]/publish': {
+  '/api/kfactory/configurations/[configurationId]/publish': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory profile publication API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory profile publication API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/configurations/[configurationId]/revisions/[revisionId]': {
+  '/api/kfactory/configurations/[configurationId]/revisions/[revisionId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped immutable Factory configuration revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped immutable KFactory configuration revision read authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks': {
+  '/api/kfactory/tasks': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory task create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory task create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]': {
+  '/api/kfactory/tasks/[taskId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory task read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory task read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/journal': {
+  '/api/kfactory/tasks/[taskId]/journal': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory task journal API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory task journal API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/preview': {
+  '/api/kfactory/tasks/[taskId]/preview': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory task preview API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory task preview API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/revisions/[revisionId]': {
+  '/api/kfactory/tasks/[taskId]/revisions/[revisionId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped immutable Factory task revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped immutable KFactory task revision read authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/documents': {
+  '/api/kfactory/tasks/[taskId]/documents': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory document create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory document create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/documents/[documentId]': {
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory document read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory document read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/documents/[documentId]/retire': {
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]/retire': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped personal Factory document retirement API authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory document retirement API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]': {
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Owner-scoped immutable Factory document revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped immutable KFactory document revision read authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download': {
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download': {
     status: 'excluded',
     reason: 'binary_or_stream',
     rationale:
-      'Owner-scoped personal Factory document revision download authenticated by personal credentials; not a tRPC/MCP capability.',
+      'Owner-scoped personal KFactory document revision download authenticated by personal credentials; not a tRPC/MCP capability.',
   },
-  '/api/factory/instructions/[versionId]': {
+  '/api/kfactory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',
-    rationale: 'Binary download endpoint for factory instruction artifacts.',
+    rationale: 'Binary download endpoint for KFactory instruction artifacts.',
   },
   '/api/impact-advocate/token': {
     status: 'excluded',

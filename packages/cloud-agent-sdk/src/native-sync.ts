@@ -700,10 +700,12 @@ export class NativeSyncClient {
       throw error;
     }
   }
-  async listSessions(cursor?: string) {
+  async listSessions(cursor?: string, organizationID?: string | null) {
     return listSchema.parse(
       await this.request(
-        `/v1/sessions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+        `/v1/sessions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+        undefined,
+        organizationID ?? undefined
       )
     );
   }

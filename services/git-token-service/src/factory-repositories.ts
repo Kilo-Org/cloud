@@ -163,7 +163,7 @@ export async function factoryRepositories(request: Request, url: URL, env: Cloud
   try {
     const access = accessSchema.parse(
       await fetchFactoryJson(
-        `${KILO_DEV_ORIGIN}/api/factory-auth/access`,
+        `${KILO_DEV_ORIGIN}/api/kfactory-auth/access`,
         {
           method: 'POST',
           headers: { authorization, 'content-type': 'application/json' },

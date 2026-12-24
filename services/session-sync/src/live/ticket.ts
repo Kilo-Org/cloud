@@ -26,6 +26,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   AUTH_CLOCK_SKEW_SECONDS,
   authorizeUtsAccount,
+  exchangeRateLimitKey,
   syncSigningKey,
   verifyGrant,
   type Principal,
@@ -430,6 +431,11 @@ export async function authorizeSocketTicket(
   const token = socketTicket(request);
   const invalid = () => socketTicketError('invalid_ticket', options.invalidMessage, 401);
   if (!token) return invalid();
+  const ipDenied = await rateLimit(
+    env.EXCHANGE_IP_LIMITER,
+    `ticket:${exchangeRateLimitKey(request)}`
+  );
+  if (ipDenied) return ipDenied;
   if (isUtsTicket(token)) {
     const scope = options.scope();
     if (scope instanceof Response) return scope;
@@ -462,6 +468,10 @@ export async function authorizeSocketTicket(
   if (options.legacySessionID !== undefined && ticket.sessionID !== options.legacySessionID) {
     return invalid();
   }
+  const denied =
+    (await rateLimit(env.USER_REQUEST_LIMITER, ticket.userID)) ??
+    (options.authorize ? await options.authorize(ticket) : undefined);
+  if (denied) return denied;
   return { ticket, request };
 }
 

@@ -1198,7 +1198,12 @@ describe('model identifier discovery', () => {
     expect(JSON.parse(result.text)).toEqual({ models: [opus], hasMore: false });
     expect(fetchImpl.mock.calls[0]).toEqual([
       'https://fixture.invalid/api/trpc/models.list?input=%7B%7D',
-      { method: 'GET', headers: { Accept: 'application/json', Authorization: auth.authorization } },
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json', Authorization: auth.authorization },
+        redirect: 'manual',
+        signal: expect.any(AbortSignal),
+      },
     ]);
   });
 

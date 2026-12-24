@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && matrix\.workspace\.name != '@kilocode\/sandbox' && )?startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\) \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)\))?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -308,7 +308,7 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
     });
   assert.deepEqual(callers, ['deploy-workers.yml:upload-cloud-agent-sentry']);
   const caller = workers.jobs['upload-cloud-agent-sentry'];
-  assert.deepEqual(caller.needs.toSorted(), jobs.toSorted());
+  assert.deepEqual(caller.needs.toSorted(), ['admit-manual', ...jobs].toSorted());
   assert.ok(caller.if.includes("github.ref == 'refs/heads/main' &&"));
   assert.doesNotMatch(caller.if, /SENTRY_CI_SECRET_SOURCE|secrets\./);
   assert.equal(caller.secrets, undefined);
@@ -331,7 +331,10 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   });
   assert.equal(upload.permissions['id-token'], 'write');
   assert.equal(upload['continue-on-error'], true);
-  const [lookup, checkout, bundle, consume, warn] = upload.steps;
+  assert.equal(caller.with.manual, "${{ inputs.worker != '' }}");
+  const [authorize, lookup, checkout, bundle, consume, warn] = upload.steps;
+  assert.equal(authorize.name, 'Authorize manual deployment operator');
+  assert.equal(authorize.if, 'inputs.manual');
   assert.equal(lookup.id, 'handoff');
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
@@ -353,17 +356,19 @@ test('Cloud Agent source maps still upload when a sibling matrix deployment fail
       cancelled: false,
       github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
       inputs: {
+        worker: '',
         target_environment: 'production',
         worker_matrix: '["services/cloud-agent-next","services/kilo-chat"]',
       },
       needs: {
+        'admit-manual': { result: 'skipped' },
         'deploy-changed-sts': { result: 'failure' },
       },
     }),
     true
   );
-  const [lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs.upload
-    .steps;
+  const [, lookup, checkout, bundle, consume] = workflow('cloud-agent-sentry-sourcemaps').jobs
+    .upload.steps;
   const dir = mkdtempSync(join(tmpdir(), 'sentry-matrix-'));
   try {
     const output = join(dir, 'output');
@@ -1888,6 +1893,119 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     reconcileWf.jobs['prepare-engine'].steps.find(s => s.id === 'pack').run,
     /scripts\/sync-eas-secrets\.mjs/
   );
+  assert.match(
+    reconcileWf.jobs['prepare-engine'].steps.find(s => s.id === 'pack').run,
+    /services\/sts\/policy/,
+    'reconcile-env-vars prepare-engine must pack trusted services/sts/policy into the verified engine artifact'
+  );
+
+  // validate-env-vars and reconcile-env-vars must load STS secret names from the trusted
+  // Kilo-Org/cloud engine checkout, never from the untrusted target-repo checkout.
+  const validateRun = validateWf.jobs.validate.steps.find(
+    s => s.name === 'Validate manifest, secret-leak guardrails, and tracked files'
+  ).run;
+  assert.match(validateRun, /--sts-policy-dir "\$trusted_sts_policy_dir"/);
+  assert.match(validateRun, /trusted_sts_policy_dir="\$PWD\/engine\/services\/sts\/policy"/);
+  assert.doesNotMatch(validateRun, /target_root\/services\/sts\/policy/);
+  const targetsStep = reconcileSteps.find(s => s.id === 'targets');
+  assert.match(targetsStep.run, /--sts-policy-dir "\$RUNNER_TEMP\/engine\/services\/sts\/policy"/);
+  assert.doesNotMatch(targetsStep.run, /target-repo\/services\/sts\/policy/);
+  assert.match(runStep.run, /--sts-policy-dir "\$RUNNER_TEMP\/engine\/services\/sts\/policy"/);
+  assert.doesNotMatch(runStep.run, /target-repo\/services\/sts\/policy/);
+
+  // reconcile-env-vars must validate source_sha format in prepare-engine and unconditionally verify
+  // source_sha is an ancestor of origin/main in reconcile BEFORE any OIDC token mint, regardless
+  // of event_name (push, schedule, workflow_dispatch, workflow_run).
+  const validateInputsStep = reconcileWf.jobs['prepare-engine'].steps.find(
+    s => s.name === 'Validate reconciliation inputs'
+  );
+  assert.equal(validateInputsStep.env.SOURCE_SHA, '${{ inputs.source_sha }}');
+  assert.match(validateInputsStep.run, /SOURCE_SHA.*\^\[0-9a-f\]\{40\}\$/);
+  const provenanceIndex = reconcileSteps.findIndex(
+    s => s.name === 'Verify target source_sha provenance on main'
+  );
+  const firstMintIndex = reconcileSteps.findIndex(s =>
+    ['gh-token', 'vercel-token', 'eas-bundle'].includes(s.id)
+  );
+  assert.ok(
+    provenanceIndex >= 0 && provenanceIndex < firstMintIndex,
+    'target source_sha main-branch provenance check must run before any OIDC mint'
+  );
+  const provenanceStep = reconcileSteps[provenanceIndex];
+  assert.equal(
+    provenanceStep.if,
+    undefined,
+    'target source_sha provenance check must run unconditionally on every event and mode'
+  );
+  assert.match(
+    provenanceStep.run,
+    /git -C target-repo merge-base --is-ancestor "\$TARGET_SHA" "\$live_main"/
+  );
+});
+
+test('reconcile-env-vars source_sha provenance step refuses non-main commits and accepts main ancestors', t => {
+  const reconcileWf = workflow('reconcile-env-vars');
+  const provenanceStep = reconcileWf.jobs.reconcile.steps.find(
+    s => s.name === 'Verify target source_sha provenance on main'
+  );
+  const dir = mkdtempSync(join(tmpdir(), 'reconcile-provenance-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = join(dir, 'remote.git');
+  const repo = join(dir, 'target-repo');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  execFileSync('git', ['-C', remote, 'config', 'uploadpack.allowfilter', 'true']);
+  execFileSync('git', ['clone', '-q', remote, repo]);
+  const git = (...args) =>
+    execFileSync('git', ['-C', repo, ...args], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      },
+    }).trim();
+  git('checkout', '-qb', 'main');
+  writeFileSync(join(repo, 'a.txt'), 'v1\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'main 1');
+  const mainOld = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'a.txt'), 'v2\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'main 2');
+  git('push', '-q', 'origin', 'main');
+  git('checkout', '-qb', 'evil-branch', mainOld);
+  writeFileSync(join(repo, 'a.txt'), 'evil\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'non-main commit');
+  const evilSha = git('rev-parse', 'HEAD');
+
+  const runProvenance = targetSha =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', provenanceStep.run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GH_TOKEN: 'dummy-token',
+        TARGET_SHA: targetSha,
+      },
+    });
+
+  // Non-main commit checked out into target-repo must be rejected.
+  const evilResult = runProvenance(evilSha);
+  assert.equal(evilResult.status, 1);
+  assert.match(evilResult.stderr, /not an ancestor of origin\/main/);
+
+  // Non-SHA input must be rejected.
+  const badShaResult = runProvenance('refs/heads/evil-branch');
+  assert.equal(badShaResult.status, 1);
+  assert.match(badShaResult.stderr, /must be a 40-hex commit SHA/);
+
+  // Historical main ancestor checked out into target-repo must be accepted.
+  git('checkout', '-q', mainOld);
+  const okResult = runProvenance(mainOld);
+  assert.equal(okResult.status, 0, okResult.stderr);
 });
 
 test('a failed sync-vercel-env blocks both Vercel stage jobs and record-deployment', () => {
@@ -2998,19 +3116,20 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
   assert.doesNotMatch(script, /AFFECTED_DIRS=\$\(jq -r '\.dirs\[\]' <<< "\$affected"\)/);
 
   const mint = workers.jobs['deploy-uts-sts'];
-  assert.deepEqual([mint.needs].flat(), ['deploy-sts-first-sts']);
+  assert.deepEqual([mint.needs].flat(), ['admit-manual', 'deploy-sts-first-sts']);
   assert.match(mint.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.match(mint.if, /inputs\.deploy_uts == 'true'/);
   assert.match(mint.if, /inputs\.worker == 'services\/uts'/);
   assert.equal(mint.uses, './.github/workflows/deploy-uts.yml');
   assert.deepEqual(mint.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    source_sha:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
     manual: "${{ inputs.worker == 'services/uts' }}",
   });
 
   const feed = workers.jobs['deploy-uts-feed-after-uts-sts'];
-  assert.deepEqual([feed.needs].flat(), ['deploy-sts-first-sts', 'deploy-uts-sts']);
+  assert.deepEqual([feed.needs].flat(), ['admit-manual', 'deploy-sts-first-sts', 'deploy-uts-sts']);
   assert.match(
     feed.if,
     /inputs\.deploy_uts != 'true' \|\| needs\.deploy-uts-sts\.result == 'success'/
@@ -3020,7 +3139,8 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
   assert.equal(feed.uses, './.github/workflows/deploy-uts-feed.yml');
   assert.deepEqual(feed.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    source_sha:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
     manual: "${{ inputs.worker == 'services/uts-feed' }}",
   });
 
@@ -3029,9 +3149,15 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
   const feedRuns = (utsSelected, feedSelected, utsResult) =>
     evaluateExpression(feed.if, {
       cancelled: false,
-      github: { repository: 'Kilo-Org/cloud' },
-      inputs: { deploy_sts_first: 'false', deploy_uts: utsSelected, deploy_uts_feed: feedSelected },
+      github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
+      inputs: {
+        worker: '',
+        deploy_sts_first: 'false',
+        deploy_uts: utsSelected,
+        deploy_uts_feed: feedSelected,
+      },
       needs: {
+        'admit-manual': { result: 'skipped' },
         'deploy-sts-first-sts': { result: 'skipped' },
         'deploy-uts-sts': { result: utsResult },
       },
@@ -3109,7 +3235,7 @@ test('audit-relay deploys from its own workflow and STS identity outside the sha
   assert.equal(decideAuditRelay([]), 'false');
 
   const job = workers.jobs['deploy-audit-relay-sts'];
-  assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts']);
+  assert.deepEqual([job.needs].flat(), ['admit-manual', 'deploy-sts-first-sts']);
   assert.match(job.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.match(job.if, /inputs\.deploy_audit_relay == 'true'/);
   assert.match(job.if, /inputs\.worker == 'services\/audit-relay'/);
@@ -3121,7 +3247,8 @@ test('audit-relay deploys from its own workflow and STS identity outside the sha
   });
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    source_sha:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
     manual: "${{ inputs.worker == 'services/audit-relay' }}",
   });
   const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
@@ -3194,7 +3321,7 @@ test('internal-read-proxy deploys from its own workflow and STS identity outside
   assert.equal(decideInternalReadProxy([]), 'false');
 
   const job = workers.jobs['deploy-internal-read-proxy-sts'];
-  assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts']);
+  assert.deepEqual([job.needs].flat(), ['admit-manual', 'deploy-sts-first-sts']);
   assert.match(job.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.match(job.if, /inputs\.deploy_internal_read_proxy == 'true'/);
   assert.match(job.if, /inputs\.worker == 'services\/internal-read-proxy'/);
@@ -3206,7 +3333,8 @@ test('internal-read-proxy deploys from its own workflow and STS identity outside
   });
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    source_sha:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
     manual: "${{ inputs.worker == 'services/internal-read-proxy' }}",
   });
   const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
@@ -3282,7 +3410,7 @@ test('cloud-agent-next deploys from its own workflow and STS identity outside th
   assert.equal(decideCloudAgentNext([]), 'false');
 
   const job = workers.jobs['deploy-cloud-agent-next-sts'];
-  assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts']);
+  assert.deepEqual([job.needs].flat(), ['admit-manual', 'deploy-sts-first-sts']);
   assert.match(job.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.match(job.if, /inputs\.deploy_cloud_agent_next == 'true'/);
   assert.match(job.if, /inputs\.worker == 'services\/cloud-agent-next'/);
@@ -3294,7 +3422,8 @@ test('cloud-agent-next deploys from its own workflow and STS identity outside th
   });
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    source_sha:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
     manual: "${{ inputs.worker == 'services/cloud-agent-next' }}",
   });
   const runs = inputs =>
@@ -3466,9 +3595,10 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
   );
 
   const first = workers.jobs['deploy-sts-first-sts'];
+  assert.deepEqual([first.needs].flat(), ['admit-manual']);
   assert.equal(
     first.if,
-    "github.repository == 'Kilo-Org/cloud' && (inputs.deploy_sts_first == 'true' || inputs.worker == 'services/sts')"
+    "!cancelled() && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && (inputs.worker == '' || needs.admit-manual.result == 'success') && (inputs.deploy_sts_first == 'true' || inputs.worker == 'services/sts')"
   );
   assert.deepEqual(first.permissions, {
     contents: 'read',
@@ -3480,7 +3610,8 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
   assert.equal(first.uses, './.github/workflows/deploy-sts.yml');
   assert.deepEqual(first.with, {
     target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
+    source_sha:
+      "${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}",
     manual: "${{ inputs.worker == 'services/sts' }}",
   });
   assert.equal(first.steps, undefined);
@@ -4355,6 +4486,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // user lookup.
 test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   const install = workflow('install-vercel-cli').jobs.install;
+  assert.deepEqual(install.permissions, {}, 'the CLI install job must hold no permissions');
   const version = install.env.VERCEL_VERSION;
   assert.match(version, /^\d+\.\d+\.\d+$/);
   const [major, minor] = version.split('.').map(Number);
@@ -4362,33 +4494,63 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     major > 68 || (major === 68 && minor >= 7),
     `vercel@${version} predates app-principal scope resolution`
   );
+  // Committed cryptographic integrity pins for both Linux architectures must be
+  // present and distinct so the install job verifies downloaded bytes before
+  // unpacking or executing anything.
+  for (const key of ['VERCEL_TARBALL_INTEGRITY_X64', 'VERCEL_TARBALL_INTEGRITY_ARM64']) {
+    assert.match(
+      install.env[key],
+      /^sha512-[A-Za-z0-9+/]{86}==$/,
+      `${key} must be a pinned SHA-512 SRI integrity digest`
+    );
+  }
+  assert.notEqual(
+    install.env.VERCEL_TARBALL_INTEGRITY_X64,
+    install.env.VERCEL_TARBALL_INTEGRITY_ARM64
+  );
+  for (const key of ['VERCEL_BINARY_SHA256_X64', 'VERCEL_BINARY_SHA256_ARM64']) {
+    assert.match(install.env[key], /^[0-9a-f]{64}$/, `${key} must be a pinned SHA-256 hex digest`);
+  }
+  assert.notEqual(install.env.VERCEL_BINARY_SHA256_X64, install.env.VERCEL_BINARY_SHA256_ARM64);
+
   const installStep = install.steps.find(step => step.name === 'Install Vercel CLI');
-  assert.match(
+  assert.doesNotMatch(
     installStep.run,
-    /npm install --global --prefix "\$VERCEL_CLI_PREFIX" "vercel@\$VERCEL_VERSION"/
+    /\b(?:npm|pnpm)\s+install\b|\bnpx\b/,
+    'install-vercel-cli must not invoke unpinned package-manager installs or lifecycle scripts'
   );
   assert.match(
     installStep.run,
-    /Resolved vercel@\$installed but the pinned version is \$VERCEL_VERSION/
+    /https:\/\/registry\.npmjs\.org\/@vercel\/vc-native-linux-\$\{arch\}\/-\/vc-native-linux-\$\{arch\}-\$\{VERCEL_VERSION\}\.tgz/
   );
+  assert.match(installStep.run, /--proto '=https'/);
+  assert.match(installStep.run, /openssl dgst -sha512 -binary "\$tarball"/);
   // The handoff is the platform package's ELF executable. dist/vc.js downloads a
   // native binary at runtime when that package is missing, so a credential-bearing
   // job must never run the launcher.
-  assert.match(installStep.run, /x86_64\) arch=x64 ;;/);
-  assert.match(installStep.run, /aarch64\|arm64\) arch=arm64 ;;/);
+  assert.match(installStep.run, /x86_64\)/);
+  assert.match(installStep.run, /aarch64\|arm64\)/);
   assert.match(
     installStep.run,
-    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-\$\{arch\}\/bin\/vercel"/
+    /tar -xzf "\$tarball" -C "\$stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
   );
-  assert.match(installStep.run, /\[ ! -x "\$native" \]/);
   assert.match(installStep.run, /7f454c46/);
+  assert.match(installStep.run, /sha256sum --check --strict --quiet/);
   assert.match(installStep.run, /"\$native" --version/);
   assert.match(installStep.run, /rm -rf "\$VERCEL_CLI_PREFIX"/);
-  assert.match(
-    installStep.run,
-    /cp "\$RUNNER_TEMP\/vercel-cli-native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/
-  );
+  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/);
   assert.doesNotMatch(installStep.run, /dist\/vc\.js/);
+  // Integrity verification must happen before extraction, and binary SHA-256
+  // verification must happen before executing --version.
+  assert.ok(
+    installStep.run.indexOf('actual_integrity') < installStep.run.indexOf('tar -xzf'),
+    'tarball integrity must be checked before tar extracts anything'
+  );
+  assert.ok(
+    installStep.run.indexOf('sha256sum --check --strict --quiet') <
+      installStep.run.indexOf('"$native" --version'),
+    'native binary SHA-256 must be checked before executing --version'
+  );
   // The packed tree is the executable alone, so the unpacked `bin/vercel` the
   // stage and promote jobs run is the ELF binary rather than the launcher.
   const packStep = install.steps.find(step => step.id === 'pack');
@@ -4401,6 +4563,136 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     undefined,
     'a second pin would let the deployed CLI drift from the installer'
   );
+
+  // Execute the real install step against local synthetic tarballs to prove
+  // tampered tarballs are refused before extraction, mismatched binaries are
+  // refused before execution, and valid verified archives pack cleanly.
+  const root = mkdtempSync(join(tmpdir(), 'vercel-cli-install-test-'));
+  try {
+    const fakeBin = join(root, 'bin');
+    const runnerTemp = join(root, 'runner-temp');
+    const fixtureDir = join(root, 'fixture');
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    mkdirSync(fixtureDir, { recursive: true });
+
+    const tarMarker = join(root, 'tar-invoked');
+    const realTar = execFileSync('bash', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
+    const realUname = execFileSync('bash', ['-c', 'command -v uname'], { encoding: 'utf8' }).trim();
+    writeFileSync(
+      join(fakeBin, 'uname'),
+      `#!/usr/bin/env bash\nif [ "\${1:-}" = "-m" ]; then echo x86_64; else exec "${realUname}" "$@"; fi\n`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(fakeBin, 'curl'),
+      '#!/usr/bin/env bash\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\ncp "$FAKE_TARBALL" "$out"\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(fakeBin, 'tar'),
+      `#!/usr/bin/env bash\ntouch "${tarMarker}"\nexec "${realTar}" "$@"\n`,
+      { mode: 0o755 }
+    );
+
+    const buildFixtureTarball = (name, pkgVersion, binaryBytes) => {
+      const src = join(fixtureDir, name);
+      mkdirSync(join(src, 'package', 'bin'), { recursive: true });
+      writeFileSync(
+        join(src, 'package', 'package.json'),
+        JSON.stringify({ name: '@vercel/vc-native-linux-x64', version: pkgVersion })
+      );
+      writeFileSync(join(src, 'package', 'bin', 'vercel'), binaryBytes, { mode: 0o755 });
+      const tgzPath = join(fixtureDir, `${name}.tgz`);
+      execFileSync(realTar, ['-czf', tgzPath, '-C', src, 'package']);
+      const tgzBytes = readFileSync(tgzPath);
+      const sri = `sha512-${createHash('sha512').update(tgzBytes).digest('base64')}`;
+      const binSha256 = createHash('sha256').update(binaryBytes).digest('hex');
+      return { tgzPath, sri, binSha256 };
+    };
+
+    const runInstall = envOverrides =>
+      spawnSync('bash', ['-e', '-c', installStep.run], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+          RUNNER_TEMP: runnerTemp,
+          VERCEL_CLI_PREFIX: join(runnerTemp, 'vercel-cli'),
+          VERCEL_VERSION: version,
+          VERCEL_TARBALL_INTEGRITY_ARM64: install.env.VERCEL_TARBALL_INTEGRITY_ARM64,
+          VERCEL_BINARY_SHA256_ARM64: install.env.VERCEL_BINARY_SHA256_ARM64,
+          ...envOverrides,
+        },
+      });
+
+    // 1. A tampered tarball is rejected before tar is ever invoked.
+    const elfStub = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('stub')]);
+    const tampered = buildFixtureTarball('tampered', version, elfStub);
+    const badSri = `sha512-${createHash('sha512').update('different').digest('base64')}`;
+    const refusedTarball = runInstall({
+      FAKE_TARBALL: tampered.tgzPath,
+      VERCEL_TARBALL_INTEGRITY_X64: badSri,
+      VERCEL_BINARY_SHA256_X64: tampered.binSha256,
+    });
+    assert.notEqual(refusedTarball.status, 0, 'tampered tarball must be rejected');
+    assert.match(refusedTarball.stdout + refusedTarball.stderr, /tarball integrity mismatch/);
+    assert.equal(existsSync(tarMarker), false, 'tar must never run on an unverified tarball');
+
+    if (process.platform === 'linux') {
+      // 2. A tarball whose binary SHA-256 differs from the committed pin is rejected
+      // before --version is executed.
+      const refusedBinary = runInstall({
+        FAKE_TARBALL: tampered.tgzPath,
+        VERCEL_TARBALL_INTEGRITY_X64: tampered.sri,
+        VERCEL_BINARY_SHA256_X64: '0'.repeat(64),
+      });
+      assert.notEqual(refusedBinary.status, 0, 'mismatched binary SHA-256 must be rejected');
+      assert.match(refusedBinary.stdout + refusedBinary.stderr, /native binary SHA-256 mismatch/);
+
+      // 3. A valid ELF binary matching both committed digests installs and packs
+      // into the expected vercel-cli.tgz handoff artifact.
+      const envBin = execFileSync('bash', ['-c', 'command -v env'], { encoding: 'utf8' }).trim();
+      const envVersionLine = execFileSync(envBin, ['--version'], { encoding: 'utf8' }).split(
+        '\n'
+      )[0];
+      const fixtureVersion = envVersionLine.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
+      assert.ok(fixtureVersion, `unexpected env --version output: ${envVersionLine}`);
+      const valid = buildFixtureTarball('valid', fixtureVersion, readFileSync(envBin));
+      const ok = runInstall({
+        FAKE_TARBALL: valid.tgzPath,
+        VERCEL_VERSION: fixtureVersion,
+        VERCEL_TARBALL_INTEGRITY_X64: valid.sri,
+        VERCEL_BINARY_SHA256_X64: valid.binSha256,
+      });
+      assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+      const installedBin = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
+      assert.equal(
+        createHash('sha256').update(readFileSync(installedBin)).digest('hex'),
+        valid.binSha256
+      );
+
+      const githubOutput = join(root, 'github-output');
+      writeFileSync(githubOutput, '');
+      const packed = spawnSync('bash', ['-e', '-c', packStep.run], {
+        encoding: 'utf8',
+        env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: githubOutput },
+      });
+      assert.equal(packed.status, 0, packed.stdout + packed.stderr);
+      const tgzPath = join(runnerTemp, 'vercel-cli.tgz');
+      const expectedTgzSha = createHash('sha256').update(readFileSync(tgzPath)).digest('hex');
+      assert.equal(readFileSync(githubOutput, 'utf8').trim(), `sha256=${expectedTgzSha}`);
+      const entries = execFileSync(realTar, ['-tzf', tgzPath], { encoding: 'utf8' })
+        .split('\n')
+        .filter(Boolean);
+      assert.ok(
+        entries.includes('./bin/vercel'),
+        `unexpected packed entries: ${entries.join(', ')}`
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // Every Worker deploy mints its own STS deploy token (services/sts/README.md, "Cloudflare deploy
@@ -4705,6 +4997,7 @@ const satisfiedConditions = {
     target_environment: 'production',
   },
   needs: {
+    'admit-manual': { result: 'success' },
     'deploy-sts-first-sts': { result: 'success' },
     'deploy-session-ingest-sts': { result: 'success' },
     'deploy-session-sync-sts': { result: 'success' },
@@ -5707,7 +6000,7 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
     ])
   );
   const pinned = 'deploy-pinned-version';
-  const jobs = (workflow, inputs, pinResult) => {
+  const jobs = (workflow, inputs, pinResult, admitResult = 'success') => {
     const context = {
       github: {
         ...satisfiedConditions.github,
@@ -5715,6 +6008,7 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
       },
       inputs: { ...defaults, ...inputs },
       needs: {
+        'admit-manual': { result: admitResult },
         [pinned]: { result: pinResult },
         'deploy-sts-first-sts': { result: 'skipped' },
       },
@@ -5751,15 +6045,19 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
     );
   }
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/sts' }, 'skipped'), [
+    'admit-manual',
     'deploy-sts-first-sts',
   ]);
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/uts' }, 'skipped'), [
+    'admit-manual',
     'deploy-uts-sts',
   ]);
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/uts-feed' }, 'skipped'), [
+    'admit-manual',
     'deploy-uts-feed-after-uts-sts',
   ]);
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/audit-relay' }, 'skipped'), [
+    'admit-manual',
     'deploy-audit-relay-sts',
   ]);
   assert.deepEqual(
@@ -5768,12 +6066,252 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
       { deploy_internal_read_proxy: 'false', worker: 'services/internal-read-proxy' },
       'skipped'
     ),
-    ['deploy-internal-read-proxy-sts']
+    ['admit-manual', 'deploy-internal-read-proxy-sts']
   );
   assert.deepEqual(jobs('deploy-workers', { worker: 'services/cloud-agent-next' }, 'skipped'), [
     'upload-cloud-agent-sentry',
+    'admit-manual',
     'deploy-cloud-agent-next-sts',
   ]);
+  // When admit-manual fails, no manual deploy job (shared or dedicated) or Sentry upload runs.
+  for (const worker of [
+    'services/latency-ingest',
+    'services/sts',
+    'services/uts',
+    'services/uts-feed',
+    'services/audit-relay',
+    'services/internal-read-proxy',
+    'services/cloud-agent-next',
+  ]) {
+    assert.deepEqual(
+      jobs('deploy-workers', { worker }, 'skipped', 'failure'),
+      ['admit-manual'],
+      `${worker} must not deploy when admit-manual fails`
+    );
+  }
+});
+
+test('manual deploy-workers dispatch requires an allowlisted operator and selects a CI-green main commit', t => {
+  const admit = workers.jobs['admit-manual'];
+  assert.ok(admit, 'admit-manual job must exist');
+  assert.equal(admit.permissions['id-token'], undefined, 'admit-manual holds no OIDC permission');
+  assert.equal(admit.outputs.source_sha, '${{ steps.select.outputs.source_sha }}');
+  const [authorize] = admit.steps;
+  assert.equal(authorize.name, 'Authorize manual deployment operator');
+  const runAuth = (script, actor, triggering) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: triggering },
+    });
+  const manualDeploy = workers.jobs['deploy-manual-sts'];
+  assert.equal(manualDeploy.needs, 'admit-manual');
+  assert.equal(
+    manualDeploy.steps.find(step => step.name === 'Checkout code').with.ref,
+    '${{ needs.admit-manual.outputs.source_sha }}'
+  );
+  const [manualAuth] = manualDeploy.steps;
+  assert.equal(manualAuth.name, 'Authorize manual deployment operator');
+  for (const script of [authorize.run, manualAuth.run]) {
+    for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+      assert.equal(runAuth(script, operator, operator).status, 0);
+    }
+    for (const [actor, triggering] of [
+      ['untrusted-user', 'iscekic'],
+      ['iscekic', 'untrusted-user'],
+      ['iscekic', ''],
+    ]) {
+      const res = runAuth(script, actor, triggering);
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /Only an authorized Worker deploy operator/);
+    }
+  }
+  // Dedicated workflows also re-check the operator allow-list on manual reruns.
+  for (const file of [
+    'deploy-sts',
+    'deploy-uts',
+    'deploy-uts-feed',
+    'deploy-audit-relay',
+    'deploy-internal-read-proxy',
+    'deploy-cloud-agent-next',
+  ]) {
+    const step = workflow(file).jobs.deploy.steps[0];
+    assert.equal(step.name, 'Authorize pinned deployment operator', file);
+    assert.equal(step.if, "inputs.pinned_version_id != '' || inputs.manual", file);
+    for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+      assert.equal(runAuth(step.run, operator, operator).status, 0, `${file} allows ${operator}`);
+    }
+    for (const [actor, triggering] of [
+      ['untrusted-user', 'iscekic'],
+      ['iscekic', 'untrusted-user'],
+      ['iscekic', ''],
+    ]) {
+      const res = runAuth(step.run, actor, triggering);
+      assert.equal(res.status, 1, `${file} rejects ${actor}/${triggering}`);
+      assert.match(res.stderr, /Only an authorized Worker deploy operator/);
+    }
+  }
+  // Manual Sentry source-map upload reruns also enforce the exact same operator allow-list.
+  const sentryUploadAuth = workflow('cloud-agent-sentry-sourcemaps').jobs.upload.steps[0];
+  assert.equal(sentryUploadAuth.name, 'Authorize manual deployment operator');
+  assert.equal(sentryUploadAuth.if, 'inputs.manual');
+  for (const operator of ['iscekic', 'eshurakov', 'intentionally-left-nil', 'chrarnoldus']) {
+    assert.equal(runAuth(sentryUploadAuth.run, operator, operator).status, 0);
+  }
+  for (const [actor, triggering] of [
+    ['untrusted-user', 'iscekic'],
+    ['iscekic', 'untrusted-user'],
+    ['iscekic', ''],
+  ]) {
+    const res = runAuth(sentryUploadAuth.run, actor, triggering);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Only an authorized Worker deploy operator/);
+  }
+
+  // Exercise the real CI-green commit selector in a temp git repo: selects the latest CI-green
+  // ancestor (skipping an untested tip commit) and fails closed when no CI-green commit exists.
+  const dir = mkdtempSync(join(tmpdir(), 'manual-admit-ci-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      },
+    }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'a.txt'), 'v1\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'green commit');
+  const greenSha = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'diverged', greenSha);
+  writeFileSync(join(dir, 'a.txt'), 'diverged\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'unreachable commit');
+  const unreachableSha = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
+  writeFileSync(join(dir, 'a.txt'), 'v2\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'untested tip');
+  const untestedTip = git('rev-parse', 'HEAD');
+
+  const selectStep = admit.steps.find(step => step.id === 'select');
+  const runSelect = (runsJson, requestedSha = '') => {
+    const outputPath = join(dir, 'output');
+    const summaryPath = join(dir, 'summary');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-eo',
+        'pipefail',
+        '-c',
+        `gh() {
+          if [ "$1" != "api" ] || [ "$2" != "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1" ]; then
+            echo "unexpected gh invocation: $*" >&2
+            return 1
+          fi
+          printf '%s\\n' "$FAKE_RUNS"
+        }
+${selectStep.run}`,
+      ],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GH_TOKEN: 'dummy',
+          REQUESTED_SHA: requestedSha,
+          FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
+        },
+      }
+    );
+    return { result, output: readFileSync(outputPath, 'utf8') };
+  };
+
+  const greenRuns = [
+    {
+      head_sha: untestedTip,
+      head_branch: 'other-branch',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T06:00:00Z',
+    },
+    {
+      head_sha: untestedTip,
+      head_branch: 'main',
+      event: 'workflow_dispatch',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T05:00:00Z',
+    },
+    {
+      head_sha: untestedTip,
+      head_branch: 'main',
+      event: 'push',
+      status: 'in_progress',
+      conclusion: null,
+      created_at: '2026-12-20T04:00:00Z',
+    },
+    {
+      head_sha: unreachableSha,
+      head_branch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T03:00:00Z',
+    },
+    {
+      head_sha: untestedTip,
+      head_branch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'failure',
+      created_at: '2026-12-20T02:00:00Z',
+    },
+    {
+      head_sha: greenSha,
+      head_branch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-20T01:00:00Z',
+    },
+  ];
+  const ok = runSelect(greenRuns);
+  assert.equal(ok.result.status, 0, ok.result.stderr);
+  assert.match(ok.output, new RegExp(`^source_sha=${greenSha}$`, 'm'));
+
+  // Requesting the valid CI-green ancestor explicitly must succeed with that exact SHA.
+  const okRequested = runSelect(greenRuns, greenSha);
+  assert.equal(okRequested.result.status, 0, okRequested.result.stderr);
+  assert.match(okRequested.output, new RegExp(`^source_sha=${greenSha}$`, 'm'));
+
+  // Requesting a non-ancestor green commit or the failed tip explicitly must fail closed.
+  for (const rejectedSha of [untestedTip, unreachableSha]) {
+    const rejected = runSelect(greenRuns, rejectedSha);
+    assert.equal(rejected.result.status, 1);
+    assert.match(rejected.result.stderr, /No successful main CI candidate/);
+  }
+
+  // Malformed REQUESTED_SHA must fail closed before querying runs.
+  const badSha = runSelect(greenRuns, 'not-a-sha');
+  assert.equal(badSha.result.status, 1);
+  assert.match(badSha.result.stderr, /source_sha must be a 40-hex commit SHA/);
+
+  // No successful CI runs at all must fail closed.
+  const none = runSelect([]);
+  assert.equal(none.result.status, 1);
+  assert.match(none.result.stderr, /No successful main CI candidate/);
 });
 
 test('pinned Worker requires an allowlisted operator to start or rerun before any deploy work', () => {

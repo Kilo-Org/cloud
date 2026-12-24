@@ -26,6 +26,9 @@ import {
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { ModelFamilyIcon } from '@/components/organizations/providers-and-models/ModelFamilyIcon';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
+import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import { OrganizationDataRegionSchema } from '@kilocode/db/schema-types';
+import { InferenceRegionFlags } from './InferenceRegionFlags';
 import { ProviderFilters } from './ProviderFilters';
 import type { PolicyFilters } from './policyFilters';
 
@@ -72,6 +75,7 @@ export function ModelsTab({
   routePolicyByModelId,
   providerGrantsByModelId,
   showOpenRouterRequired = false,
+  showRegions = false,
   onToggleModelAllowed,
   onSetModelsAllowed,
   onOpenModelDetails,
@@ -98,6 +102,8 @@ export function ModelsTab({
   /** Names of the enabled providers that grant each model on their own. Omit to hide the column. */
   providerGrantsByModelId?: ReadonlyMap<string, readonly string[]>;
   showOpenRouterRequired?: boolean;
+  /** Show the regions in `routePolicyByModelId`, for organizations that can set an inference region. */
+  showRegions?: boolean;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: string[], nextAllowed: boolean) => void;
   onOpenModelDetails: (modelId: string) => void;
@@ -117,6 +123,10 @@ export function ModelsTab({
     .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
     .map(row => row.modelId);
 
+  const excludedRegion = OrganizationDataRegionSchema.options.find(
+    region => filters?.region === `not-${region}`
+  );
+
   const onlyProviderGrantedCount = providerGrantsByModelId
     ? [...providerGrantsByModelId.keys()].filter(modelId => !allowedModelIds.has(modelId)).length
     : 0;
@@ -130,6 +140,13 @@ export function ModelsTab({
             : 'An enabled model can use any provider, including providers the organization disabled.'}
         </p>
         {routePolicyByModelId && <ListPrivacyDescription list="models" />}
+        {routePolicyByModelId && showRegions && (
+          <p>
+            <strong className="text-foreground font-medium">Regions:</strong> where at least one
+            enabled provider can keep inference for requests paid with Kilo credits. A dash means
+            none is reported. Requests with your own key ignore the inference region.
+          </p>
+        )}
       </div>
 
       {isLoading ? (
@@ -189,7 +206,16 @@ export function ModelsTab({
                     filters={filters}
                     onFiltersChange={onFiltersChange}
                     showOpenRouter={showOpenRouterRequired}
+                    showRegions={showRegions}
                   />
+                  {showRegions && excludedRegion && (
+                    <p className="text-muted-foreground mt-2 text-xs">
+                      If you set the inference region to{' '}
+                      {ORGANIZATION_DATA_REGION_NAMES[excludedRegion]}, requests to these models
+                      paid with Kilo credits are blocked automatically. You do not need to disable
+                      the models here.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -213,6 +239,14 @@ export function ModelsTab({
                         >
                           ZDR
                         </TableHead>
+                        {showRegions && (
+                          <TableHead
+                            scope="col"
+                            className="hidden w-32 text-center @2xl:table-cell"
+                          >
+                            Regions
+                          </TableHead>
+                        )}
                       </>
                     )}
                     <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
@@ -317,6 +351,9 @@ export function ModelsTab({
                           {routePolicy && (
                             <div className="mt-1 flex flex-wrap gap-1 @2xl:hidden">
                               <ProviderPolicyTags provider={routePolicy} />
+                              {showRegions && routePolicy.inferenceRegions.length > 0 && (
+                                <InferenceRegionFlags regions={routePolicy.inferenceRegions} />
+                              )}
                             </div>
                           )}
                           {pendingAutoEnable?.has(row.modelId) && (
@@ -334,10 +371,19 @@ export function ModelsTab({
                           )}
                         </TableCell>
                         {routePolicyByModelId && (
-                          <DataPrivacyCells
-                            policy={routePolicy ?? { trains: true, retainsPrompts: true }}
-                            className="hidden @2xl:table-cell"
-                          />
+                          <>
+                            <DataPrivacyCells
+                              policy={routePolicy ?? { trains: true, retainsPrompts: true }}
+                              className="hidden @2xl:table-cell"
+                            />
+                            {showRegions && (
+                              <TableCell className="hidden text-center @2xl:table-cell">
+                                <InferenceRegionFlags
+                                  regions={routePolicy?.inferenceRegions ?? []}
+                                />
+                              </TableCell>
+                            )}
+                          </>
                         )}
                         <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
                           {providerCount}

@@ -232,7 +232,7 @@ describe('PlatformAdminsContent permission dialog', () => {
       'permission-credit-manager',
       'permission-api-request-log-exporter',
       'permission-internal-read-proxy-user',
-      'permission-factory-access',
+      'permission-kfactory-access',
       'permission-superadmin',
     ]);
 
@@ -247,11 +247,11 @@ describe('PlatformAdminsContent permission dialog', () => {
     expect(container.textContent).toContain('SUPER USER credential');
   });
 
-  it.each(mockAdmins)('shows and changes only Factory access for $id', admin => {
+  it.each(mockAdmins)('shows and changes only KFactory access for $id', admin => {
     const row = rowFor(admin.google_user_email);
-    expect(row.textContent?.includes('Factory access')).toBe(admin.can_access_factory);
+    expect(row.textContent?.includes('KFactory access')).toBe(admin.can_access_factory);
     openPermissions(admin.google_user_email);
-    const control = switchFor('permission-factory-access');
+    const control = switchFor('permission-kfactory-access');
     expect(control.getAttribute('aria-checked')).toBe(String(admin.can_access_factory));
     act(() => control.click());
     act(() => saveButton().click());
@@ -308,9 +308,9 @@ describe('PlatformAdminsContent permission dialog', () => {
     });
   });
 
-  it('invalidates cached Factory access after a permission mutation succeeds', () => {
+  it('invalidates cached KFactory access after a permission mutation succeeds', () => {
     openPermissions('plain@example.com');
-    act(() => switchFor('permission-factory-access').click());
+    act(() => switchFor('permission-kfactory-access').click());
     act(() => saveButton().click());
     mockInvalidateQueries.mockClear();
     mockCancelQueries.mockClear();
@@ -325,10 +325,10 @@ describe('PlatformAdminsContent permission dialog', () => {
     });
 
     expect(mockCancelQueries).toHaveBeenCalledWith({
-      queryKey: ['factory', 'uiAccess'],
+      queryKey: ['kfactory', 'uiAccess'],
     });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['factory', 'uiAccess'],
+      queryKey: ['kfactory', 'uiAccess'],
     });
   });
 });

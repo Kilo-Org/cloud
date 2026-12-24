@@ -65,6 +65,10 @@ class FaultStub {
   };
   private readonly locks = new Map<string, LockEntry>();
   private tokenSequence = 0;
+  lastCombinedSql = '';
+  lastWriteSql = '';
+  existingRequiresReview = false;
+  recentSignIn = true;
   /** The one concurrent writer commit released when the grant reaches its blocking point. */
   releaseConcurrent: (() => void) | undefined;
 
@@ -147,6 +151,7 @@ class FaultStub {
   }
 
   private async runCombined(text: string, token: number) {
+    this.lastCombinedSql = text;
     const sessionCte = this.cteBlock(text, 'live_session');
     const clientCte = this.cteBlock(text, 'live_client');
     let sessionActive = this.state.sessionStatus === 'active';
@@ -170,8 +175,8 @@ class FaultStub {
       }
     }
     // The gate CTE only reads the browser session, not the account row.
-    const recent = sessionActive ? true : null;
-    const passkey = recent === true ? false : null;
+    const recent = sessionActive ? this.recentSignIn : null;
+    const passkey = sessionActive ? false : null;
 
     // A statement without FOR SHARE computes from the stale state, then the concurrent writer
     // commits before the following insert statement runs.
@@ -179,10 +184,16 @@ class FaultStub {
     this.releaseConcurrent = undefined;
     release?.();
 
+    const usableConsentId =
+      existingConsentId !== null &&
+      this.existingRequiresReview &&
+      text.includes('AND NOT requires_review')
+        ? null
+        : existingConsentId;
     return {
       session_active: sessionActive,
       client_active: clientActive,
-      existing_consent_id: existingConsentId,
+      existing_consent_id: usableConsentId,
       recent,
       passkey,
     };
@@ -255,16 +266,27 @@ class FaultStub {
         return { rows: [await this.runCombined(text, token)], rowCount: 1 };
       }
       if (text.includes('WITH pass AS')) {
+        this.lastWriteSql = text;
         // FK inserts acquire only FOR KEY SHARE, which does not conflict with the status UPDATE.
-        pendingConsents.push({ status: 'active' });
+        if (text.includes('INSERT INTO "uts"."third_party_consents"')) {
+          pendingConsents.push({ status: 'active' });
+        }
         return { rows: [{ id: 'gate-pass-1' }], rowCount: 1 };
       }
       if (text.includes('WITH audit_event AS')) return { rows: [], rowCount: 0 };
       throw new Error(`unexpected statement in consent race stub: ${text}`);
     };
 
+    const update = () => ({
+      set: () => ({
+        where: () => ({
+          returning: async () => [],
+        }),
+      }),
+    });
+
     return {
-      tx: { select, execute } as unknown as UtsDb,
+      tx: { select, execute, update } as unknown as UtsDb,
       commit: () => {
         for (const consent of pendingConsents) {
           this.state.consents.set(`granted-${this.token()}`, consent);
@@ -363,4 +385,55 @@ describe('consent grant concurrent revocation races', () => {
       }
     });
   }
+
+  it('excludes requires_review rows from existing_consent, enforces Tier B, and inserts append-only rows', async () => {
+    // 1. Existing requires_review consent cannot bypass Tier B on a later request without recent sign-in.
+    const gated = new FaultStub(900);
+    gated.state.consents.set('existing-consent', { status: 'active' });
+    gated.existingRequiresReview = true;
+    gated.recentSignIn = false;
+    const gatedTx = gated.createGrantTx();
+    const refused = await grantConsent(
+      gatedTx.tx,
+      {
+        sessionTokenHash: new Uint8Array(32).fill(1),
+        clientId: CLIENT_ID,
+        orgId: null,
+        scopes: ['kilo-gateway:inference'],
+        environment: 'development',
+        requiresReview: false,
+      },
+      null
+    );
+    gatedTx.commit();
+    expect(refused).toEqual({ outcome: 'gate_required' });
+    expect(gated.lastCombinedSql).toContain('AND NOT requires_review');
+
+    // 2. Approving a requiresReview request with an existing reusable consent enforces Tier B and
+    // inserts a fresh append-only consent row without mutating the existing row.
+    const stub = new FaultStub(910);
+    stub.state.consents.set('existing-consent', { status: 'active' });
+    const grant = stub.createGrantTx();
+    const result = await grantConsent(
+      grant.tx,
+      {
+        sessionTokenHash: new Uint8Array(32).fill(1),
+        clientId: CLIENT_ID,
+        orgId: null,
+        scopes: ['kilo-gateway:inference'],
+        environment: 'development',
+        requiresReview: true,
+      },
+      null
+    );
+    grant.commit();
+
+    expect(stub.lastCombinedSql).toContain('AND NOT requires_review');
+    expect(stub.lastWriteSql).toContain('INSERT INTO "uts"."third_party_consents"');
+    expect(result.outcome).toBe('granted');
+    if (result.outcome === 'granted') {
+      expect(result.consentId).not.toBe('existing-consent');
+    }
+    expect(stub.activeConsents()).toHaveLength(2);
+  });
 });

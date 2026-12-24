@@ -131,11 +131,11 @@ exist as an org-scoped mirror under `organizations`, for example
 - `debug`
 - `discord`
 - `dolthub`
-- `factory`
 - `feedback`
 - `githubApps`
 - `githubPrReview`
 - `gitlab`
+- `kfactory`
 - `kiloChat`
 - `kiloPass`
 - `kiloclaw`

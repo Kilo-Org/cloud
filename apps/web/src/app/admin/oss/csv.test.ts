@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { parseCsv } from '@/app/admin/oss/csv';
+import { extractRepoName, normalizeGithubUrl, parseCsv } from '@/app/admin/oss/csv';
 
 describe('parseCsv', () => {
   it('parses valid four-column sponsorship rows and deduplicates repos case-insensitively', () => {
@@ -202,5 +202,49 @@ describe('parseCsv', () => {
     expect(result.skippedRows).toHaveLength(1);
     expect(result.skippedRows[0].reason).toMatch(/CSV parse error/);
     expect(result.skippedRows[0].lineNumber).toBe(2);
+  });
+
+  it('normalizes http:// GitHub URLs to https:// and skips unsafe schemes during CSV preview', () => {
+    expect(normalizeGithubUrl('http://github.com/owner/repo')).toBe(
+      'https://github.com/owner/repo'
+    );
+    expect(normalizeGithubUrl('http://www.github.com/owner/repo')).toBe(
+      'https://www.github.com/owner/repo'
+    );
+    expect(normalizeGithubUrl('github.com/owner/repo')).toBe('https://github.com/owner/repo');
+    expect(normalizeGithubUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizeGithubUrl('ftp://github.com/owner/repo')).toBeNull();
+    expect(normalizeGithubUrl('https://evil.example/owner/repo')).toBeNull();
+    expect(extractRepoName('javascript:alert(1)')).toBeNull();
+    expect(extractRepoName('ftp://github.com/owner/repo')).toBeNull();
+
+    const csv = [
+      'github,email,credits,tier',
+      'http://github.com/owner/http-repo,a@example.com,100,1',
+      'http://www.github.com/owner/www-http-repo,b@example.com,200,2',
+      'javascript:alert(1),c@example.com,100,1',
+      'ftp://github.com/owner/ftp-repo,d@example.com,100,1',
+      'https://evil.example/owner/other-host,e@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/http-repo',
+        email: 'a@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+      {
+        githubUrl: 'https://www.github.com/owner/www-http-repo',
+        email: 'b@example.com',
+        creditsDollars: 200,
+        tier: 2,
+      },
+    ]);
+    expect(result.skippedRows).toHaveLength(3);
+    for (const skipped of result.skippedRows) {
+      expect(skipped.reason).toMatch(/Invalid GitHub URL/);
+    }
   });
 });

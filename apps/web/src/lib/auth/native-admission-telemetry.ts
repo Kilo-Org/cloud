@@ -49,6 +49,7 @@ export type NativeTokenOutcome =
   | 'request_rejected'
   | 'rate_limited_before_admission'
   | 'admission_refused'
+  | 'admission_rate_limited'
   | 'admission_provider_fault'
   | 'refused_after_admission'
   | 'failed_after_admission'
@@ -68,8 +69,16 @@ export type NativeAdmissionBranch =
   | 'missing'
   | 'malformed'
   | 'refused'
+  | 'rate_limited'
   | 'provider_fault'
   | 'passed';
+
+/**
+ * Why the admission gate rate-limited the request after it reached the gate,
+ * as opposed to `address_rate_limited` from the pre-admission Vercel Firewall
+ * client-address rule.
+ */
+export type NativeAdmissionRateLimitReason = 'play_integrity_caller_decode_rate_limited';
 
 export type NativeAdmissionRecord = {
   type: 'native_admission';
@@ -85,7 +94,11 @@ export type NativeAdmissionRecord = {
    * admission-shape reason live in one closed union so a reader needs no
    * lookup outside this type.
    */
-  reason?: AdmissionMissingReason | AdmissionRefusalReason | RequestRejectionReason;
+  reason?:
+    | AdmissionMissingReason
+    | AdmissionRefusalReason
+    | NativeAdmissionRateLimitReason
+    | RequestRejectionReason;
   /** The platform a verified admission payload declared, once it parsed. */
   proofPlatform?: AdmissionPlatform;
   /** Which verifier answered, for a verified refusal. */
@@ -113,6 +126,7 @@ type AdmissionState =
   | { state: 'not_attempted'; reason: RequestRejectionReason }
   | { state: 'missing'; reason: AdmissionMissingReason }
   | { state: 'refused'; detail: AdmissionRefusalDetail }
+  | { state: 'rate_limited'; reason: NativeAdmissionRateLimitReason }
   | { state: 'provider_fault' }
   | { state: 'passed'; proofPlatform: AdmissionPlatform };
 
@@ -129,6 +143,8 @@ export type NativeTokenTelemetry = {
   admissionMissing(reason: AdmissionMissingReason): void;
   /** A verifier refused the parsed proof. */
   admissionRefused(detail: AdmissionRefusalDetail): void;
+  /** The admission gate rate-limited the caller itself, after reaching the gate. */
+  admissionCallerRateLimited(): void;
   /** The admission verifier threw, so the request is a retryable fault. */
   admissionProviderFault(): void;
   /** The proof verified. `proofPlatform` is the shape it declared. */
@@ -142,6 +158,7 @@ const NOOP_TELEMETRY: NativeTokenTelemetry = {
   addressRateLimited: () => {},
   admissionMissing: () => {},
   admissionRefused: () => {},
+  admissionCallerRateLimited: () => {},
   admissionProviderFault: () => {},
   admissionPassed: () => {},
   emit: () => {},
@@ -156,6 +173,8 @@ function admissionBranch(state: AdmissionState): NativeAdmissionBranch {
       return state.reason === 'absent' ? 'missing' : 'malformed';
     case 'refused':
       return 'refused';
+    case 'rate_limited':
+      return 'rate_limited';
     case 'provider_fault':
       return 'provider_fault';
     case 'passed':
@@ -168,6 +187,8 @@ function classifyOutcome(state: AdmissionState, status: number): NativeTokenOutc
     case 'missing':
     case 'refused':
       return 'admission_refused';
+    case 'rate_limited':
+      return 'admission_rate_limited';
     case 'provider_fault':
       return 'admission_provider_fault';
     case 'not_attempted':
@@ -203,7 +224,11 @@ function buildRecord(
 
   if (state.state === 'passed') {
     record.proofPlatform = state.proofPlatform;
-  } else if (state.state === 'missing' || state.state === 'not_attempted') {
+  } else if (
+    state.state === 'missing' ||
+    state.state === 'not_attempted' ||
+    state.state === 'rate_limited'
+  ) {
     record.reason = state.reason;
   } else if (state.state === 'refused') {
     record.reason = state.detail.reason;
@@ -256,6 +281,9 @@ export function startNativeTokenTelemetry(request: Request): NativeTokenTelemetr
     },
     admissionRefused(detail) {
       state = { state: 'refused', detail };
+    },
+    admissionCallerRateLimited() {
+      state = { state: 'rate_limited', reason: 'play_integrity_caller_decode_rate_limited' };
     },
     admissionProviderFault() {
       state = { state: 'provider_fault' };

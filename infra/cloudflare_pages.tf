@@ -30,13 +30,42 @@ resource "cloudflare_d1_database" "pages_usage" {
 }
 
 import {
+  to = cloudflare_d1_database.pages_auth_enam
+  id = "e115e769bcdd4c3d66af59d3332cb394/d07eac28-45e4-49b3-92a3-d306418d0cf8"
+}
+
+resource "cloudflare_d1_database" "pages_auth_enam" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-auth-enam"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
+  to = cloudflare_d1_database.pages_usage_enam
+  id = "e115e769bcdd4c3d66af59d3332cb394/00bfb60a-e0f6-4751-b140-f19ef18f34ae"
+}
+
+resource "cloudflare_d1_database" "pages_usage_enam" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-usage-enam"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
   to = cloudflare_r2_bucket.pages_assets
   id = "e115e769bcdd4c3d66af59d3332cb394/pages-assets/default"
 }
 
 resource "cloudflare_r2_bucket" "pages_assets" {
-  account_id = var.cloudflare_account_id
-  name       = "pages-assets"
+  account_id   = var.cloudflare_account_id
+  name         = "pages-assets"
+  jurisdiction = "default"
 
   lifecycle {
     prevent_destroy = true

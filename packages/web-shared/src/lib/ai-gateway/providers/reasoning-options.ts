@@ -33,6 +33,8 @@ export function getFallbackReasoningOptions(model: string): ReasoningOption[] | 
     return effortOptions('minimal', 'low', 'medium', 'high');
   }
   if (isGlmModel(model)) {
+    // Reasoning is mandatory since GLM-5.3.
+    if (/glm-?5\.?[3-9]/.test(model)) return effortOptions('low', 'high', 'max');
     return effortOptions('none', 'high', 'xhigh');
   }
   if (isGrokModel(model)) {
@@ -43,6 +45,12 @@ export function getFallbackReasoningOptions(model: string): ReasoningOption[] | 
   }
   if (isLongCatModel(model) || model.includes('laguna') || model.includes('ling-')) {
     return REASONING_TOGGLE;
+  }
+  if (/minimax-m(?:3\.[1-9]|4)/.test(model)) {
+    return effortOptions('low', 'medium', 'high', 'xhigh', 'max');
+  }
+  if (/mistral-5-/.test(model)) {
+    return effortOptions('low', 'high', 'max');
   }
   if (isMinimaxModel(model) || model.includes('mimo') || isMistralModel(model)) {
     return REASONING_TOGGLE;

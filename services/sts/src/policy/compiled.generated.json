@@ -3086,6 +3086,9 @@
     },
     "secrets": [
       "FACTORY_CSRF_KEY"
+    ],
+    "scopes": [
+      "github-egress-rest:factory"
     ]
   },
   "git-token-service.yaml": {

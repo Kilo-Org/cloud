@@ -134,6 +134,32 @@ describe('GET /api/public/oss-sponsors', () => {
     const body = await response.json();
     expect(body).toEqual([]);
   });
+
+  test('excludes organizations with non-HTTPS or non-GitHub oss_github_url values', async () => {
+    const user = await insertTestUser();
+
+    await createTestOrganization('valid-repo', user.id, 0, {
+      oss_sponsorship_tier: 2,
+      oss_github_url: 'https://github.com/valid-org/valid-repo',
+    } satisfies OrganizationSettings);
+
+    for (const [name, unsafeUrl] of [
+      ['js-repo', 'javascript:alert(1)'],
+      ['ftp-repo', 'ftp://github.com/org/ftp-repo'],
+      ['http-repo', 'http://github.com/org/http-repo'],
+      ['other-host', 'https://evil.example/org/repo'],
+    ] as const) {
+      await createTestOrganization(name, user.id, 0, {
+        oss_sponsorship_tier: 1,
+        oss_github_url: unsafeUrl,
+      } satisfies OrganizationSettings);
+    }
+
+    const response = await GET();
+    const body = await response.json();
+
+    expect(body).toEqual([{ githubUrl: 'https://github.com/valid-org/valid-repo', tier: 2 }]);
+  });
 });
 
 describe('OPTIONS /api/public/oss-sponsors', () => {

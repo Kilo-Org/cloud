@@ -22,7 +22,7 @@ import { useUserOrganizationRole } from '../OrganizationContext';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
-import { providerLocations, sortedCountries } from './ProviderCountry';
+import { headquartersOptions, matchesHeadquarters } from './ProviderCountry';
 import { buildProviderRows } from './providerRows';
 import { buildModelRoutePolicies } from './modelRoutePolicies';
 import { compareModelRows } from './modelOrder';
@@ -309,6 +309,7 @@ function EnterpriseModelAccess({
             // Without an enabled provider the row shows dashes, and there is no route to classify.
             trains: hasByokRules ? (policy?.trains ?? true) : undefined,
             retainsPrompts: hasByokRules ? (policy?.retainsPrompts ?? true) : undefined,
+            inferenceRegions: hasByokRules ? (policy?.inferenceRegions ?? []) : undefined,
             requirements: policy && {
               ...policy,
               openRouterRequired: showGatewayAvailability && policy.openRouterRequired,
@@ -435,8 +436,8 @@ function EnterpriseModelAccess({
     [allowedModelIds, isKiloByokOnlyOffering, openRouterProviders, pendingAutoEnable]
   );
 
-  const providerLocationOptions = useMemo(
-    () => sortedCountries(providerRows.flatMap(providerLocations)),
+  const providerHeadquartersOptions = useMemo(
+    () => headquartersOptions(providerRows),
     [providerRows]
   );
 
@@ -452,6 +453,7 @@ function EnterpriseModelAccess({
           {
             trains: row.trains,
             retainsPrompts: row.retainsPrompts,
+            inferenceRegions: undefined,
             requirements: hasByokRules
               ? {
                   openRouterRequired: showGatewayAvailability && row.openRouterRequired === true,
@@ -466,13 +468,8 @@ function EnterpriseModelAccess({
         return false;
       }
 
-      if (state.providerLocationsFilter.length > 0) {
-        const matchesLocation = providerLocations(row).some(code =>
-          state.providerLocationsFilter.includes(code)
-        );
-        if (!matchesLocation) {
-          return false;
-        }
+      if (!matchesHeadquarters(row, state.providerHeadquartersFilter)) {
+        return false;
       }
 
       if (!normalizedSearch) {
@@ -494,7 +491,7 @@ function EnterpriseModelAccess({
     hasByokRules,
     showGatewayAvailability,
     state.enabledProvidersOnly,
-    state.providerLocationsFilter,
+    state.providerHeadquartersFilter,
     state.providerFilters,
     providerRows,
     state.providerSearch,
@@ -601,6 +598,7 @@ function EnterpriseModelAccess({
               enabledProviderSlugs={enabledProviderSlugs}
               filteredModelRows={filteredModelRows}
               routePolicyByModelId={routePolicyByModelId}
+              showRegions={showGatewayAvailability}
               showOpenRouterRequired={showGatewayAvailability}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
@@ -620,15 +618,15 @@ function EnterpriseModelAccess({
               search={state.providerSearch}
               enabledOnly={state.enabledProvidersOnly}
               filters={state.providerFilters}
-              providerLocationsFilter={state.providerLocationsFilter}
-              providerLocationOptions={providerLocationOptions}
+              providerHeadquartersFilter={state.providerHeadquartersFilter}
+              providerHeadquartersOptions={providerHeadquartersOptions}
               filteredProviderRows={filteredProviderRows}
               enabledProviderSlugs={enabledProviderSlugs}
               enabledModelCountByProviderSlug={enabledModelCountByProviderSlug}
               onSearchChange={actions.setProviderSearch}
               onEnabledOnlyChange={actions.setEnabledProvidersOnly}
               onFiltersChange={actions.setProviderFilters}
-              onProviderLocationsFilterChange={actions.setProviderLocationsFilter}
+              onProviderHeadquartersFilterChange={actions.setProviderHeadquartersFilter}
               onToggleProviderEnabled={handleToggleProviderEnabled}
               onSetProvidersEnabled={(providerSlugs, nextEnabled) => {
                 if (canEditLists)

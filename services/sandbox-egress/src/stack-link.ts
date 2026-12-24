@@ -286,6 +286,68 @@ async function discardUnreadBody(request: Request): Promise<void> {
   if (body !== null && !body.locked) await body.cancel().catch(() => {});
 }
 
+type TrackedBodyStream = {
+  stream: ReadableStream<Uint8Array>;
+  isInFlight: (request: Request) => boolean;
+  abort: () => void;
+};
+
+/**
+ * Streams a buffered decision body upstream in bounded chunks and notifies `onDone` only when the
+ * upstream consumer finishes reading or cancels the upload, so the body-decision slot stays held
+ * even if `input.upstream` resolves early on response headers while the upload is still in flight.
+ */
+function trackedBodyStream(bytes: Uint8Array<ArrayBuffer>, onDone: () => void): TrackedBodyStream {
+  let remaining: Uint8Array<ArrayBuffer> | undefined = bytes;
+  let offset = 0;
+  let started = false;
+  let finished = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    remaining = undefined;
+    onDone();
+  };
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        streamController = controller;
+      },
+      pull(controller) {
+        started = true;
+        if (!remaining || offset >= remaining.byteLength) {
+          controller.close();
+          finish();
+          return;
+        }
+        const end = Math.min(offset + INITIAL_BODY_BUFFER_BYTES, remaining.byteLength);
+        controller.enqueue(remaining.slice(offset, end));
+        offset = end;
+      },
+      cancel() {
+        finish();
+      },
+    },
+    // Pull strictly on consumer demand so unconsumed test requests never mark the stream started
+    // and the final chunk stays in flight until the consumer pulls EOF or cancels.
+    { highWaterMark: 0 }
+  );
+  return {
+    stream,
+    isInFlight: request => (started || request.body?.locked === true) && !finished,
+    abort() {
+      if (finished) return;
+      finish();
+      try {
+        streamController?.close();
+      } catch {
+        // Stream may already be closed or errored.
+      }
+    },
+  };
+}
+
 /**
  * Reads the JSON body of a managed GitHub GraphQL POST so the Worker can apply the capability's
  * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
@@ -734,9 +796,19 @@ export function createStackLink(input: {
       await discardUnreadBody(request);
       return new Response(null, { status: 502 });
     }
-    let reply: Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }> | undefined;
+    let upstreamSettled = false;
+    let bodyDone = false;
+    let abortCleanup: (() => void) | undefined;
+    let tracked: TrackedBodyStream | undefined;
+    let upstreamRequest: Request | undefined;
+    const releaseIfReady = () => {
+      if (!upstreamSettled || !bodyDone) return;
+      abortCleanup?.();
+      abortCleanup = undefined;
+      release?.();
+    };
     try {
-      reply = await ask(
+      const reply = await ask(
         'scm_result',
         grant.sandboxId,
         id => ({
@@ -765,30 +837,60 @@ export function createStackLink(input: {
         if (error instanceof UnsendableRequest) return undefined;
         throw error;
       });
+      const result = reply?.result ?? { kind: 'deny', status: 400 };
+      if (result.kind === 'deny') {
+        await discardUnreadBody(request);
+        return new Response(null, { status: result.status });
+      }
+      const headers = cleanEgressHeaders(request.headers);
+      for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
+      for (const [name, value] of result.headers) {
+        if (value === '') headers.delete(name);
+        else headers.set(name, value);
+      }
+      for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
+      let forwardBody: ReadableStream<Uint8Array> | null = request.body;
+      if (body.kind === 'body') {
+        headers.set('content-length', String(body.bytes.byteLength));
+        tracked = trackedBodyStream(body.bytes, () => {
+          bodyDone = true;
+          releaseIfReady();
+        });
+        forwardBody = tracked.stream;
+      }
+      const options: RequestInit & { duplex: 'half' } = {
+        method: request.method,
+        headers,
+        body: forwardBody,
+        duplex: 'half',
+        redirect: 'manual',
+        signal,
+      };
+      upstreamRequest = new Request(target, options);
+      const response = await input.upstream(upstreamRequest);
+      if (response.status >= 400) tracked?.abort();
+      return response;
+    } catch (error) {
+      tracked?.abort();
+      throw error;
     } finally {
-      release?.();
+      upstreamSettled = true;
+      if (!tracked || !upstreamRequest || !tracked.isInFlight(upstreamRequest)) {
+        bodyDone = true;
+        releaseIfReady();
+      } else {
+        const onAbort = () => {
+          bodyDone = true;
+          releaseIfReady();
+        };
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+          abortCleanup = () => signal.removeEventListener('abort', onAbort);
+        }
+      }
     }
-    const result = reply?.result ?? { kind: 'deny', status: 400 };
-    if (result.kind === 'deny') {
-      await discardUnreadBody(request);
-      return new Response(null, { status: result.status });
-    }
-    const headers = cleanEgressHeaders(request.headers);
-    for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
-    for (const [name, value] of result.headers) {
-      if (value === '') headers.delete(name);
-      else headers.set(name, value);
-    }
-    for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
-    const options: RequestInit & { duplex: 'half' } = {
-      method: request.method,
-      headers,
-      body: body.kind === 'body' ? body.bytes : request.body,
-      duplex: 'half',
-      redirect: 'manual',
-      signal,
-    };
-    return input.upstream(new Request(target, options));
   }
 
   /**

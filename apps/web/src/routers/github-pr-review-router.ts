@@ -12,6 +12,14 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
 import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  OPERATION_PERSISTENCE_FAILED_MESSAGE as PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE as PR_REPLAY_FAILED_MESSAGE,
+  OPERATION_RESULT_UNREADABLE_MESSAGE as PR_LEDGER_RESULT_UNREADABLE_MESSAGE,
+  OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
+  PR_AMBIGUOUS_MESSAGE,
+  PR_CONFLICT_MESSAGE,
   prIntentFingerprint,
   type PrLedgerIntent,
   type ReviewSide,
@@ -1390,30 +1398,6 @@ const PR_LEDGER_DOMAIN = 'pr' as const;
 // `operation_in_progress` instead of re-executing.
 const PR_LEDGER_LEASE_SECONDS = 120;
 
-// Client-facing CONFLICT markers. `operation_in_progress` keeps the existing
-// mobile pending/retry UI; `operation_key_reuse_mismatch` refuses a key reused
-// for a DIFFERENT intent/resource/request without any effect or replay.
-const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-const PR_AMBIGUOUS_MESSAGE = "Couldn't confirm — check the PR before retrying.";
-const PR_REPLAY_FAILED_MESSAGE = 'This action did not complete. Please try again.';
-const PR_CONFLICT_MESSAGE = 'GitHub reported a conflict for this PR';
-const PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
-// The GitHub effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-// Surface a retryable server error; a same-key retry reconciles and settles.
-const PR_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
-// The `reconcile_pending` write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold. Return a
-// distinct non-retryable error so the client cannot blind-retry the same key.
-const PR_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
-// A settled row whose stored canonical result does not match its intent's
-// result shape cannot be replayed. Reporting a partial object as a success
-// would tell the client an action completed with fields the provider never
-// confirmed, so the row is surfaced as an unreadable result instead.
-const PR_LEDGER_RESULT_UNREADABLE_MESSAGE =
-  'We could not read the recorded result of this action. Please try again.';
 // Retryable copy for an inbox page GitHub did not answer inside the mobile
 // procedure budget. Fixed text: never GitHub's own message.
 const INBOX_UNAVAILABLE_MESSAGE = 'Your review inbox took too long to load. Try again.';

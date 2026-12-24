@@ -39,6 +39,7 @@ const {
   resumePendingWorktreeDeletionsMock,
   fetchAwsByocConnectionMock,
   getPgDbMock,
+  getWorkerDbMock,
   loggerInfoMock,
   loggerWarnMock,
   loggerErrorMock,
@@ -55,6 +56,7 @@ const {
   reconcilePersonalSessionDeletesMock: vi.fn().mockResolvedValue(undefined),
   resumePendingWorktreeDeletionsMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
+  getWorkerDbMock: vi.fn(),
   loggerInfoMock: vi.fn(),
   loggerWarnMock: vi.fn(),
   loggerErrorMock: vi.fn(),
@@ -162,15 +164,7 @@ vi.mock('./router/handlers/worktree-deletion.js', () => ({
 }));
 
 vi.mock('@kilocode/db/client', () => ({
-  getWorkerDb: () => ({
-    select: () => ({
-      from: () => ({
-        where: () => ({
-          limit: async () => [{ api_token_pepper: null, blocked_reason: null }],
-        }),
-      }),
-    }),
-  }),
+  getWorkerDb: (...args: unknown[]) => getWorkerDbMock(...args),
 }));
 
 const {
@@ -288,6 +282,15 @@ beforeEach(() => {
   loggerWithFieldsMock.mockClear();
   loggerWithTagsMock.mockClear();
   getPgDbMock.mockReset();
+  getWorkerDbMock.mockReset().mockReturnValue({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [{ api_token_pepper: null, blocked_reason: null }],
+        }),
+      }),
+    }),
+  });
   requireCurrentSessionAccessMock.mockReset().mockResolvedValue({
     kiloSessionId: 'ses_12345678901234567890123456',
     organizationId: null,
@@ -2595,6 +2598,307 @@ describe('server /kilo facade route', () => {
     expect(request.headers.get('cookie')).toBe('session=secret');
     expect(request.headers.get('x-kilo-facade-user-id')).toBe('usr_attacker');
     expect(request.headers.get('x-kilo-facade-auth-token')).toBe('attacker-token');
+  });
+
+  function mockLegacyAuthDb(state: {
+    pepper?: string | null;
+    blockedAt?: string | null;
+    blockedReason?: string | null;
+    deviceSessionActive?: boolean;
+    orgAccessible?: boolean;
+    error?: Error | null;
+  }) {
+    getWorkerDbMock.mockImplementation(() => ({
+      select: (fields: Record<string, unknown> = {}) => ({
+        from: () => {
+          const membershipChain = {
+            leftJoin: () => membershipChain,
+            where: () => ({
+              limit: async () => {
+                if (state.error) throw state.error;
+                return state.orgAccessible ? [{ directRole: 'member', inheritedRole: null }] : [];
+              },
+            }),
+          };
+          return {
+            ...membershipChain,
+            where: () => ({
+              limit: async () => {
+                if (state.error) throw state.error;
+                return [
+                  {
+                    api_token_pepper: state.pepper ?? null,
+                    blocked_at: state.blockedAt ?? null,
+                    blocked_reason: state.blockedReason ?? null,
+                    ...('device_session_active' in fields
+                      ? {
+                          device_session_active: state.deviceSessionActive ?? true,
+                          checked_at: new Date(),
+                        }
+                      : {}),
+                  },
+                ];
+              },
+            }),
+          };
+        },
+      }),
+    }));
+  }
+
+  async function openLegacyKiloStream(options: {
+    path?: '/kilo/event' | '/kilo/global/event' | '/kilo/cloud-agent/event';
+    claims?: Record<string, unknown>;
+    frames: string[];
+  }) {
+    const env = createEnv();
+    const cancelled = vi.fn();
+    const upstream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const frame of options.frames) {
+          controller.enqueue(new TextEncoder().encode(frame));
+        }
+      },
+      cancel: cancelled,
+    });
+    env.USER_KILO_FACADE.idFromName.mockReturnValue('facade-id');
+    env.USER_KILO_FACADE.get.mockReturnValue({
+      fetch: vi.fn(
+        async () => new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } })
+      ),
+    });
+    const token = jwt.sign(
+      {
+        version: 3,
+        kiloUserId: 'usr_facade',
+        apiTokenPepper: null,
+        ...options.claims,
+      },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    const response = await fetchWorker(
+      new Request(`http://worker.test${options.path ?? '/kilo/event'}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    if (!response.body) throw new Error('Expected a stream');
+    return { response, cancelled, reader: response.body.getReader() };
+  }
+
+  it('keeps a valid 30-day legacy /kilo stream open across revalidation without per-frame DB lookups', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-23T00:00:00.000Z'));
+    const decoder = new TextDecoder();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        claims: { exp: now + 30 * 24 * 60 * 60 },
+        frames: ['data: one\n\n', 'data: two\n\n', 'data: three\n\n'],
+      });
+      ({ reader } = opened);
+      expect(decoder.decode((await reader.read()).value)).toBe('data: one\n\n');
+      // Advance briefly to verify 30-day expiry (> 2^31 - 1 ms) does not overflow setTimeout.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(decoder.decode((await reader.read()).value)).toBe('data: two\n\n');
+      expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(decoder.decode((await reader.read()).value)).toBe('data: three\n\n');
+      expect(getWorkerDbMock).toHaveBeenCalledTimes(2);
+      expect(opened.cancelled).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
+  });
+
+  it.each(['/kilo/event', '/kilo/global/event', '/kilo/cloud-agent/event'] as const)(
+    'closes %s on the next frame after legacy token expiration without revalidating the DB',
+    async path => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const start = Date.parse('2026-12-23T00:00:00.000Z');
+      vi.setSystemTime(start);
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        const opened = await openLegacyKiloStream({
+          path,
+          claims: { exp: Math.floor(start / 1000) + 5 },
+          frames: ['data: connected\n\n', 'data: after-expiry\n\n'],
+        });
+        ({ reader } = opened);
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+        expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+        vi.setSystemTime(start + 6_000);
+        expect(await reader.read()).toMatchObject({ done: true });
+        expect(opened.cancelled).toHaveBeenCalledOnce();
+        expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        await reader?.cancel();
+      }
+    }
+  );
+
+  it('closes an idle legacy /kilo stream at token expiration without waiting for another frame', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const start = Date.parse('2026-12-23T00:00:00.000Z');
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        claims: { exp: Math.floor(start / 1000) + 5 },
+        frames: ['data: connected\n\n'],
+      });
+      ({ reader } = opened);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      const idle = reader.read();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await idle).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
+  });
+
+  it.each(['/kilo/event', '/kilo/global/event', '/kilo/cloud-agent/event'] as const)(
+    'closes %s when the legacy token pepper is rotated',
+    async path => {
+      const state = { pepper: 'pepper-1' };
+      mockLegacyAuthDb(state);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const start = Date.parse('2026-12-23T00:00:00.000Z');
+      vi.setSystemTime(start);
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        const opened = await openLegacyKiloStream({
+          path,
+          claims: { apiTokenPepper: 'pepper-1', exp: Math.floor(start / 1000) + 3600 },
+          frames: ['data: connected\n\n', 'data: after-pepper-rotation\n\n'],
+        });
+        ({ reader } = opened);
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+        state.pepper = 'pepper-2';
+        vi.setSystemTime(start + 31_000);
+        expect(await reader.read()).toMatchObject({ done: true });
+        expect(opened.cancelled).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+        await reader?.cancel();
+      }
+    }
+  );
+
+  it('closes an idle legacy /kilo stream after the account is blocked without waiting for a frame', async () => {
+    const state: { blockedReason: string | null } = { blockedReason: null };
+    mockLegacyAuthDb(state);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const start = Date.parse('2026-12-23T00:00:00.000Z');
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        frames: ['data: connected\n\n'],
+      });
+      ({ reader } = opened);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      state.blockedReason = 'revoked';
+      const idle = reader.read();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await idle).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
+  });
+
+  it('closes a legacy /kilo stream after device session revocation', async () => {
+    const state = { deviceSessionActive: true };
+    mockLegacyAuthDb(state);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.parse('2026-12-23T00:00:00.000Z');
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        claims: {
+          deviceSessionId: '22222222-2222-4222-8222-222222222222',
+          exp: Math.floor(start / 1000) + 3600,
+        },
+        frames: ['data: connected\n\n', 'data: after-device-revocation\n\n'],
+      });
+      ({ reader } = opened);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      state.deviceSessionActive = false;
+      vi.setSystemTime(start + 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
+  });
+
+  it('closes a legacy /kilo stream after organization membership removal', async () => {
+    const state = { orgAccessible: true };
+    mockLegacyAuthDb(state);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.parse('2026-12-23T00:00:00.000Z');
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        claims: {
+          organizationId: '11111111-1111-4111-8111-111111111111',
+          exp: Math.floor(start / 1000) + 3600,
+        },
+        frames: ['data: connected\n\n', 'data: after-org-removal\n\n'],
+      });
+      ({ reader } = opened);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      state.orgAccessible = false;
+      vi.setSystemTime(start + 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
+  });
+
+  it('fails closed when legacy /kilo stream revalidation hits a database error', async () => {
+    const state: { error: Error | null } = { error: null };
+    mockLegacyAuthDb(state);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.parse('2026-12-23T00:00:00.000Z');
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openLegacyKiloStream({
+        path: '/kilo/event',
+        frames: ['data: connected\n\n', 'data: after-db-error\n\n'],
+      });
+      ({ reader } = opened);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: connected\n\n');
+      state.error = new Error('database unavailable');
+      vi.setSystemTime(start + 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader?.cancel();
+    }
   });
 });
 

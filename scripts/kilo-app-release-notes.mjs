@@ -130,8 +130,7 @@ const VERSION_BUMP_FILES = new Set(['apps/mobile/app.config.ts', 'apps/mobile/CH
 
 const VERSION_RE = /^ {2}version: '([0-9][0-9.]*)',$/m;
 const PR_SUBJECT_RE = /\(#(\d+)\)$/;
-const DIFF_CHANGE_RE = /^[+-][^+-]/;
-const DIFF_VERSION_RE = /^[+-] {2}version: '/;
+const DIFF_VERSION_RE = /^[+-] {2}version: '[0-9][0-9.]*',$/;
 
 const [INITIAL_NOTE, NO_CHANGES_NOTE] = AREA_MAP.noChangeNotes;
 const INITIAL_MARKER = `- ${INITIAL_NOTE}`;
@@ -868,6 +867,40 @@ export async function requestCuratedNotes(candidates, options = {}) {
 }
 
 /**
+ * Extract every added/removed content line from a unified diff (or bare `+/-`
+ * diff lines in unit tests). When hunk headers (`@@ `) are present, only lines
+ * inside hunks are collected so file headers (`--- a/...`, `+++ b/...`) are
+ * ignored while content lines starting with `+` or `-` (such as `++expr`) are
+ * never skipped.
+ */
+function diffChangedLines(diffText) {
+  const lines = diffText.split('\n');
+  if (/^@@ /m.test(diffText)) {
+    const changed = [];
+    let inHunk = false;
+    for (const line of lines) {
+      if (line.startsWith('@@ ')) {
+        inHunk = true;
+        continue;
+      }
+      if (line.startsWith('diff --git ')) {
+        inHunk = false;
+        continue;
+      }
+      if (inHunk && (line.startsWith('+') || line.startsWith('-'))) {
+        changed.push(line);
+      }
+    }
+    return changed;
+  }
+  return lines.filter(
+    line =>
+      (line.startsWith('+') && !line.startsWith('+++ ')) ||
+      (line.startsWith('-') && !line.startsWith('--- '))
+  );
+}
+
+/**
  * A version-bump commit changed only apps/mobile/app.config.ts (plus the
  * changelog section the workflow lands on the same branch, so the squashed
  * merge carries both) and its app.config.ts diff touches no line other than
@@ -882,8 +915,16 @@ export function isVersionBumpCommit(changedFiles, diffText) {
   if (!changedFiles.every(file => VERSION_BUMP_FILES.has(file))) {
     return false;
   }
-  const changed = diffText.split('\n').filter(line => DIFF_CHANGE_RE.test(line));
-  return changed.every(line => DIFF_VERSION_RE.test(line));
+  const changed = diffChangedLines(diffText);
+  const removed = changed.filter(line => line.startsWith('-'));
+  const added = changed.filter(line => line.startsWith('+'));
+  return (
+    changed.length === 2 &&
+    removed.length === 1 &&
+    added.length === 1 &&
+    DIFF_VERSION_RE.test(removed[0]) &&
+    DIFF_VERSION_RE.test(added[0])
+  );
 }
 
 /** The heading a user reads: the store build identity the section describes. */

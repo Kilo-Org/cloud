@@ -16,6 +16,7 @@ import {
   FEED_SHARD_COUNT,
   FEED_WAIT_AFTER_MS,
   createVerifier,
+  orgMembershipRevocationKey,
   type VerifyResult,
 } from '../src/index';
 import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
@@ -1248,5 +1249,167 @@ describe('a cancelled request', () => {
     expect(results.every(result => result.ok)).toBe(true);
     // At most one fetch per retry wait: the cold fetch plus one per started 5 s.
     expect(h.feed.calls - 1).toBeLessThanOrEqual(Math.ceil(windowMs / FEED_RETRY_MS));
+  });
+});
+
+describe('organization membership revocation cutoff', () => {
+  it('revokes org-scoped tokens carrying a live personal sid without revoking personal or other-org tokens', async () => {
+    const orgO = '11111111-1111-4111-8111-11111111111a';
+    const orgP = '22222222-2222-4222-8222-222222222222';
+    const personalSid = '33333333-3333-4333-8333-333333333333';
+    const issuedAt = nowSeconds();
+
+    const orgOToken = await sign(
+      h.uts,
+      utsClaims({ sub: 'user-1', org: orgO, sid: personalSid, iat: issuedAt })
+    );
+    const orgPToken = await sign(
+      h.uts,
+      utsClaims({ sub: 'user-1', org: orgP, sid: personalSid, iat: issuedAt })
+    );
+    const personalToken = await sign(
+      h.uts,
+      utsClaims({ sub: 'user-1', sid: personalSid, iat: issuedAt })
+    );
+    const otherUserOrgOToken = await sign(
+      h.uts,
+      utsClaims({
+        sub: 'user-2',
+        org: orgO,
+        sid: '44444444-4444-4444-8444-444444444444',
+        iat: issuedAt,
+      })
+    );
+
+    // Populate the positive verification cache before membership removal.
+    expect(
+      await h.verifier.verify(bearer(orgOToken), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
+    ).toMatchObject({ ok: true });
+
+    // Membership removal writes a `(user-1, orgO)` cutoff without revoking `personalSid`.
+    const cutoff = issuedAt;
+    const orgOKey = await orgMembershipRevocationKey('user-1', orgO.toUpperCase());
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[orgOKey, cutoff]]),
+    };
+    advance(FEED_WAIT_AFTER_MS + 1);
+
+    // Previously cached org-O token is evicted and refused.
+    expect(
+      await h.verifier.verify(bearer(orgOToken), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
+    ).toMatchObject({ ok: false, status: 401, reason: 'revoked_subject' });
+
+    // Personal token, other-org token, and another user's org-O token remain valid.
+    expect(
+      await h.verifier.verify(bearer(personalToken), { issuer: 'uts', scope: SCOPE }, h.ctx)
+    ).toMatchObject({ ok: true });
+    expect(
+      await h.verifier.verify(bearer(orgPToken), { issuer: 'uts', scope: SCOPE, org: orgP }, h.ctx)
+    ).toMatchObject({ ok: true });
+    expect(
+      await h.verifier.verify(
+        bearer(otherUserOrgOToken),
+        { issuer: 'uts', scope: SCOPE, org: orgO },
+        h.ctx
+      )
+    ).toMatchObject({ ok: true });
+
+    // Re-added user minting a fresh org-O token strictly after the cutoff succeeds immediately.
+    const readdedOrgOToken = await sign(
+      h.uts,
+      utsClaims({
+        sub: 'user-1',
+        org: orgO,
+        sid: personalSid,
+        iat: cutoff + 1,
+        exp: cutoff + 601,
+      })
+    );
+    expect(
+      await h.verifier.verify(
+        bearer(readdedOrgOToken),
+        { issuer: 'uts', scope: SCOPE, org: orgO },
+        h.ctx
+      )
+    ).toMatchObject({ ok: true });
+  });
+
+  it('bounds long subject keys within 255 characters and still enforces org cutoff', async () => {
+    const orgO = '11111111-1111-4111-8111-111111111111';
+    const longSubject = `user-${'a'.repeat(240)}`;
+    const key = await orgMembershipRevocationKey(longSubject, orgO);
+    expect(key.length).toBeLessThanOrEqual(255);
+
+    const token = await sign(h.uts, utsClaims({ sub: longSubject, org: orgO }));
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[key, nowSeconds()]]),
+    };
+    expect(
+      await h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
+    ).toMatchObject({ ok: false, status: 401, reason: 'revoked_subject' });
+  });
+
+  it('enforces org membership cutoffs in checkUtsTokenRecord and checkBrowserSession', async () => {
+    const orgO = '11111111-1111-4111-8111-111111111111';
+    const orgP = '22222222-2222-4222-8222-222222222222';
+    const sid = '33333333-3333-4333-8333-333333333333';
+    const issuedAt = nowSeconds() - 10;
+    const cutoff = issuedAt;
+    const orgOKey = await orgMembershipRevocationKey('user-1', orgO);
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[orgOKey, cutoff]]),
+    };
+
+    const tokenRecord = { sub: 'user-1', sid, issuedAt, kid: h.uts.kid };
+    const sessionRecord = { sub: 'user-1', sid, issuedAt };
+
+    // Records scoped to the removed org are rejected with revoked_session.
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: orgO }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: orgO }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+
+    // Personal records, other-org records, and records issued after the cutoff stay live.
+    expect(await h.verifier.checkUtsTokenRecord(tokenRecord, h.ctx)).toEqual({ ok: true });
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: orgP }, h.ctx)).toEqual({
+      ok: true,
+    });
+    expect(
+      await h.verifier.checkUtsTokenRecord(
+        { ...tokenRecord, org: orgO, issuedAt: cutoff + 1 },
+        h.ctx
+      )
+    ).toEqual({ ok: true });
+    expect(await h.verifier.checkBrowserSession(sessionRecord, h.ctx)).toEqual({ ok: true });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: orgP }, h.ctx)).toEqual({
+      ok: true,
+    });
+    expect(
+      await h.verifier.checkBrowserSession(
+        { ...sessionRecord, org: orgO, issuedAt: cutoff + 1 },
+        h.ctx
+      )
+    ).toEqual({ ok: true });
+
+    // Empty org string is refused fail-closed as malformed record.
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: '' }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_record',
+    });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: '' }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_session_record',
+    });
   });
 });

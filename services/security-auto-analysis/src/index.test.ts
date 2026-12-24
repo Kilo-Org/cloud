@@ -610,6 +610,14 @@ describe('security analysis callback ingress', () => {
       actorUserId: 'user-123',
       retrySandboxOnly: true,
     });
+    expect(createSecurityAgentCommand).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        commandType: 'start_analysis',
+        findingId: FINDING_ID,
+        resultMetadata: { actorUserId: 'user-123' },
+      })
+    );
   });
 
   it('accepts apply auto-remediation commands by enqueuing command orchestration', async () => {

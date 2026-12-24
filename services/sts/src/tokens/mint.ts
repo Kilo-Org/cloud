@@ -19,7 +19,7 @@ import { mintDoCapability } from '../dos/capability-auth';
 import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
@@ -152,7 +152,7 @@ export async function serveMint(
     // or mismatched digests.
     const outcome = await callWithDeadline(async () => {
       const [identityDigest, capability] = await Promise.all([
-        policyIdentityDigest(policy),
+        mintPolicyIdentityDigest(policy),
         mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard)),
       ]);
       return await getTokenSignerStub(env, config, shard).mint(

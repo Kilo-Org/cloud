@@ -379,10 +379,10 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `DATABASE_CA` - CA certificate content (PEM) for TLS connections to Postgres; used by `packages/db/src/database-url.ts` in tests and scripts. When unset, the connection string's `sslmode` parameter decides: `require`/`prefer`/`no-verify` encrypt, `verify-ca`/`verify-full` also verify the server certificate against the system trust store, `disable` or no `sslmode` keeps TLS off for local development. [SERVER]
 - `DATABASE_URL` - Generic/alternate Postgres URL used by E2E tests and some services (`cloud-agent-next`, `kiloclaw`). `[SECRET]`
 - `DATA_EXPORT_POSTGRES_URL` - Connection string for the separate, read-only data export database, loaded out of band and read by `apps/web/src/lib/data-export/db.ts`. Optional: when unset, data export reads are disabled and the application still starts. `[SECRET]`
-- `FACTORY_DATABASE_URL` - Optional pooled TLS connection to the dedicated `factory` PostgreSQL database as `factory_app`. Production Web STS only, no shared DB fallback. See the [Factory operator runbook](docs/factory-operations.md). `[SECRET]`
+- `FACTORY_DATABASE_URL` - Optional pooled TLS connection to the dedicated `factory` PostgreSQL database as `factory_app`. Production Web STS only, no shared DB fallback. See the [KFactory operator runbook](docs/kfactory-operations.md). `[SECRET]`
 - `FACTORY_MIGRATION_DATABASE_URL` - Direct owner connection to the dedicated `factory` database for migrations only. Operator shell only, never deployed. `[SECRET]`
-- `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for Factory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
-- `FACTORY_ENABLED` - Off by default. `true` allows browser and owner-scoped personal API access to Factory only for active platform admins with **Factory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
+- `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for KFactory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
+- `FACTORY_ENABLED` - Off by default. `true` allows browser and owner-scoped personal API access to KFactory only for active platform admins with **KFactory access** set in `/admin/admins` > **Manage**. Vercel requires both Production labels. This does not enable dispatch.
 - `DATA_EXPORT_DATABASE_CA` - Optional CA certificate content (PEM) for the data export database, for when it does not share the primary's CA. Falls back to `DATABASE_CA`; remote connections require TLS either way. [SERVER]
 
 ### Redis & Queue
@@ -970,6 +970,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
 | `KWF_IOS_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for KWF iOS uploads. |
+| `KWF_PR_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-gcp-pr-warm-16vcpu` | Warm GCE Spot 16-vCPU runner label for same-repo PR CI jobs ('disabled' falls back to Blacksmith). |
 | `KWF_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-gcp-warm-16vcpu` | Warm GCE Spot 16-vCPU runner label for merge_group and main CI jobs. |
 | `LINEAR_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2862ce1d510393e7b853f24d11cc12ec` | Production non-secret Vercel config for LINEAR_CLIENT_ID. |
 | `LINKEDIN_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `78089xi7ptev4z` | Production non-secret Vercel config for LINKEDIN_CLIENT_ID. |
@@ -1245,7 +1246,8 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
-| `UTS_WEB_AUTHORITY_HOLD` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority hold draining and writer fencing. |
+| `UTS_WEB_AUTHORITY_HEARTBEAT` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority readiness heartbeat renewal from cron. |
+| `UTS_WEB_AUTHORITY_HOLD` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority hold draining and readiness renewal. |
 | `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
 | `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |
 | `VERCEL_PROJECT_ID` | `github:repo` | — | `prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg` | Default Vercel project ID used by deployment workflows. |

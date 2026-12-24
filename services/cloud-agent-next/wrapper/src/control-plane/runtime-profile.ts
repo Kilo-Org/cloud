@@ -22,6 +22,8 @@ import {
 } from '../runtime-skills.js';
 import { writeRuntimeInstructions } from '../runtime-instructions.js';
 import {
+  chownTrustedEntryAt,
+  chownTrustedTreeAt,
   closePinnedDescriptor,
   copyTrustedDirectoryAt,
   ensureTrustedChildDirectory,
@@ -34,6 +36,7 @@ import {
   verifyTrustedHome,
   writeTrustedFileAt,
   type TrustedDirectoryPin,
+  type TrustedOwner,
 } from './sandbox-files.js';
 
 type RuntimeProfile = Pick<
@@ -258,7 +261,15 @@ export async function materializeRuntimeProfile(
     .catch(() => undefined)
     .then(async () => {
       await stageRuntimeProfile(home, profile, installOptions);
-      await writeRuntimeInstructions(home, profile.runtimeInstructions, { replaceExisting: true });
+      await writeRuntimeInstructions(home, profile.runtimeInstructions, {
+        replaceExisting: true,
+        ...(installOptions.trustedUid === undefined
+          ? {}
+          : { trustedUid: installOptions.trustedUid }),
+        ...(installOptions.trustedOwner === undefined
+          ? {}
+          : { trustedOwner: installOptions.trustedOwner }),
+      });
     });
   profileWrites.set(home, write);
   try {
@@ -315,37 +326,47 @@ function walkTrustedSubdirectories(
 function ensureTrustedSubdirectories(
   parentFd: number,
   parentPath: string,
-  segments: readonly string[]
+  segments: readonly string[],
+  allowedUid?: number,
+  owner?: TrustedOwner
 ): number | null {
   return walkTrustedSubdirectories(
     parentFd,
     parentPath,
     segments,
     (currentFd, segment, lexicalParent) =>
-      ensureTrustedChildDirectory(currentFd, segment, { lexicalParent })
+      ensureTrustedChildDirectory(currentFd, segment, {
+        lexicalParent,
+        ...(allowedUid === undefined ? {} : { allowedUid }),
+        ...(owner === undefined ? {} : { owner }),
+      })
   );
 }
 
 function openTrustedSubdirectory(
   parentFd: number,
   parentPath: string,
-  segments: readonly string[]
+  segments: readonly string[],
+  allowedUid?: number
 ): number | null {
   return walkTrustedSubdirectories(
     parentFd,
     parentPath,
     segments,
     (currentFd, segment, lexicalParent) =>
-      openTrustedChildDirectory(currentFd, segment, { lexicalParent })
+      openTrustedChildDirectory(currentFd, segment, {
+        lexicalParent,
+        ...(allowedUid === undefined ? {} : { allowedUid }),
+      })
   );
 }
 
-function verifyHomeIdentity(homePin: TrustedDirectoryPin): void {
+function verifyHomeIdentity(homePin: TrustedDirectoryPin, allowedUid?: number): void {
   const info = fstatSync(homePin.fd);
   if (!info.isDirectory() || info.dev !== homePin.dev || info.ino !== homePin.ino) {
     throw profilePathError(`Refusing replaced home ${homePin.path}`);
   }
-  verifyTrustedHome(homePin.path, homePin);
+  verifyTrustedHome(homePin.path, homePin, allowedUid === undefined ? {} : { allowedUid });
 }
 
 function assertPrivateStaging(info: Stats, label: string): void {
@@ -355,8 +376,12 @@ function assertPrivateStaging(info: Stats, label: string): void {
   }
 }
 
-function verifyStaging(homePin: TrustedDirectoryPin, staging: StagingPin): void {
-  verifyHomeIdentity(homePin);
+function verifyStaging(
+  homePin: TrustedDirectoryPin,
+  staging: StagingPin,
+  allowedUid?: number
+): void {
+  verifyHomeIdentity(homePin, allowedUid);
   const pinnedInfo = fstatSync(staging.fd);
   assertPrivateStaging(pinnedInfo, staging.path);
   if (pinnedInfo.dev !== staging.identity.dev || pinnedInfo.ino !== staging.identity.ino) {
@@ -415,17 +440,18 @@ function ensureTrustedPnpmCache(
   if (segments.length === 0) {
     throw profilePathError('Refusing untrusted pnpm cache path');
   }
-  const fd = ensureTrustedSubdirectories(homePin.fd, homePin.path, segments);
+  const fd = ensureTrustedSubdirectories(homePin.fd, homePin.path, segments, options?.trustedUid);
   if (fd === null) throw profilePathError('Missing pnpm cache directory');
   return { path: cacheDir, fd };
 }
 
-function assertTrustedHomeSkillsIfPresent(homePin: TrustedDirectoryPin): void {
-  const kilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+function assertTrustedHomeSkillsIfPresent(homePin: TrustedDirectoryPin, allowedUid?: number): void {
+  const kilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode'], allowedUid);
   if (kilocodeFd === null) return;
   try {
     const skillsFd = openTrustedChildDirectory(kilocodeFd, 'skills', {
       lexicalParent: path.join(homePin.path, '.kilocode'),
+      ...(allowedUid === undefined ? {} : { allowedUid }),
     });
     if (skillsFd !== null) closePinnedDescriptor(skillsFd);
   } finally {
@@ -433,8 +459,8 @@ function assertTrustedHomeSkillsIfPresent(homePin: TrustedDirectoryPin): void {
   }
 }
 
-function removeHomeSkills(homePin: TrustedDirectoryPin): void {
-  const kilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+function removeHomeSkills(homePin: TrustedDirectoryPin, allowedUid?: number): void {
+  const kilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode'], allowedUid);
   if (kilocodeFd === null) return;
   try {
     removeTrustedEntryAt(kilocodeFd, 'skills');
@@ -443,13 +469,23 @@ function removeHomeSkills(homePin: TrustedDirectoryPin): void {
   }
 }
 
-function restorePreviousSkills(homePin: TrustedDirectoryPin, staging: StagingPin): void {
+function restorePreviousSkills(
+  homePin: TrustedDirectoryPin,
+  staging: StagingPin,
+  allowedUid?: number
+): void {
   const backupFd = openTrustedChildDirectory(staging.fd, 'previous-skills', {
     lexicalParent: staging.path,
+    ...(allowedUid === undefined ? {} : { allowedUid }),
   });
   if (backupFd === null) throw profilePathError('Missing previous skills backup');
   closePinnedDescriptor(backupFd);
-  const homeKilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+  const homeKilocodeFd = openTrustedSubdirectory(
+    homePin.fd,
+    homePin.path,
+    ['.kilocode'],
+    allowedUid
+  );
   if (homeKilocodeFd === null) throw profilePathError('Missing home skills directory');
   try {
     renameTrustedEntryAt(staging.fd, 'previous-skills', homeKilocodeFd, 'skills');
@@ -458,18 +494,30 @@ function restorePreviousSkills(homePin: TrustedDirectoryPin, staging: StagingPin
   }
 }
 
-function swapStagedSkills(homePin: TrustedDirectoryPin, staging: StagingPin): void {
+function swapStagedSkills(
+  homePin: TrustedDirectoryPin,
+  staging: StagingPin,
+  allowedUid?: number,
+  owner?: TrustedOwner
+): void {
   const stagedKilocodeFd = openTrustedSubdirectory(staging.fd, staging.path, ['.kilocode']);
   if (stagedKilocodeFd === null) throw profilePathError('Missing staged skills directory');
   let homeKilocodeFd: number | null = null;
   try {
-    homeKilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+    homeKilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode'], allowedUid);
     if (homeKilocodeFd === null) throw profilePathError('Missing home skills directory');
     const stagedSkillsFd = openTrustedChildDirectory(stagedKilocodeFd, 'skills', {
       lexicalParent: path.join(staging.path, '.kilocode'),
     });
     if (stagedSkillsFd === null) throw profilePathError('Missing staged skills directory');
     closePinnedDescriptor(stagedSkillsFd);
+    // Assign ownership inside the private staging directory before atomic rename into HOME.
+    if (owner !== undefined) {
+      chownTrustedTreeAt(stagedKilocodeFd, 'skills', owner, {
+        lexicalParent: path.join(staging.path, '.kilocode'),
+        allowedUid,
+      });
+    }
     renameTrustedEntryAt(stagedKilocodeFd, 'skills', homeKilocodeFd, 'skills');
   } finally {
     if (homeKilocodeFd !== null) closePinnedDescriptor(homeKilocodeFd);
@@ -487,7 +535,9 @@ async function stageRuntimeProfile(
   options?: RuntimeSkillInstallOptions
 ): Promise<void> {
   options?.signal?.throwIfAborted();
-  const homePin = pinTrustedHome(home);
+  const owner = options?.trustedOwner;
+  const allowedUid = owner?.uid ?? options?.trustedUid;
+  const homePin = pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid });
   let stagingPath = '';
   let stagingFd: number | null = null;
   let staging: StagingPin | null = null;
@@ -504,7 +554,7 @@ async function stageRuntimeProfile(
       cacheFd = cache.fd;
       skillOptions = { ...(options ?? {}), pnpmCacheDir: cache.path, pnpmCacheFd: cache.fd };
     }
-    verifyHomeIdentity(homePin);
+    verifyHomeIdentity(homePin, allowedUid);
     stagingPath = await fs.mkdtemp(path.join(homePin.path, '.profile-'));
     const openedStagingFd = openTrustedChildDirectory(homePin.fd, path.basename(stagingPath), {
       lexicalParent: homePin.path,
@@ -520,13 +570,13 @@ async function stageRuntimeProfile(
       fd: stagingFd,
       identity: { dev: stagingInfo.dev, ino: stagingInfo.ino },
     };
-    verifyStaging(homePin, staging);
+    verifyStaging(homePin, staging, allowedUid);
 
     await writeRuntimeSkills(staging.path, profile.runtimeSkills, {
       ...skillOptions,
       homeFd: staging.fd,
     });
-    verifyStaging(homePin, staging);
+    verifyStaging(homePin, staging, allowedUid);
 
     const stagedSkillsFd = ensureTrustedSubdirectories(staging.fd, staging.path, [
       '.kilocode',
@@ -534,16 +584,27 @@ async function stageRuntimeProfile(
     ]);
     if (stagedSkillsFd !== null) closePinnedDescriptor(stagedSkillsFd);
     const hasConfig = await writeRuntimeProfileConfig(staging, profile);
-    verifyStaging(homePin, staging);
+    verifyStaging(homePin, staging, allowedUid);
     const backup = path.join(staging.path, 'previous-skills');
-    const kilocodeFd = ensureTrustedSubdirectories(homePin.fd, homePin.path, ['.kilocode']);
+    const kilocodeFd = ensureTrustedSubdirectories(
+      homePin.fd,
+      homePin.path,
+      ['.kilocode'],
+      allowedUid,
+      owner
+    );
     if (kilocodeFd !== null) closePinnedDescriptor(kilocodeFd);
-    assertTrustedHomeSkillsIfPresent(homePin);
-    verifyStaging(homePin, staging);
+    assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
+    verifyStaging(homePin, staging, allowedUid);
     options?.signal?.throwIfAborted();
     let hadSkills = false;
     let copiedSkills = false;
-    const backupHomeKilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+    const backupHomeKilocodeFd = openTrustedSubdirectory(
+      homePin.fd,
+      homePin.path,
+      ['.kilocode'],
+      allowedUid
+    );
     if (backupHomeKilocodeFd === null) throw profilePathError('Missing home skills directory');
     try {
       renameTrustedEntryAt(backupHomeKilocodeFd, 'skills', staging.fd, 'previous-skills');
@@ -552,10 +613,11 @@ async function stageRuntimeProfile(
       if (!(error instanceof Error && 'code' in error)) throw error;
       if (error.code === 'EXDEV') {
         // A directory restored into a container image layer can refuse rename.
-        verifyStaging(homePin, staging);
-        assertTrustedHomeSkillsIfPresent(homePin);
+        verifyStaging(homePin, staging, allowedUid);
+        assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
         const sourceFd = openTrustedChildDirectory(backupHomeKilocodeFd, 'skills', {
           lexicalParent: path.join(homePin.path, '.kilocode'),
+          ...(allowedUid === undefined ? {} : { allowedUid }),
         });
         if (sourceFd === null) throw error;
         try {
@@ -573,24 +635,24 @@ async function stageRuntimeProfile(
     }
     try {
       if (copiedSkills) {
-        verifyStaging(homePin, staging);
-        assertTrustedHomeSkillsIfPresent(homePin);
-        removeHomeSkills(homePin);
+        verifyStaging(homePin, staging, allowedUid);
+        assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
+        removeHomeSkills(homePin, allowedUid);
       }
-      verifyStaging(homePin, staging);
-      assertTrustedHomeSkillsIfPresent(homePin);
-      swapStagedSkills(homePin, staging);
+      verifyStaging(homePin, staging, allowedUid);
+      assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
+      swapStagedSkills(homePin, staging, allowedUid, owner);
       options?.signal?.throwIfAborted();
-      await commitRuntimeProfileConfig(hasConfig, homePin, staging);
+      await commitRuntimeProfileConfig(hasConfig, homePin, staging, allowedUid, owner);
     } catch (error) {
       try {
-        verifyStaging(homePin, staging);
-        assertTrustedHomeSkillsIfPresent(homePin);
-        removeHomeSkills(homePin);
+        verifyStaging(homePin, staging, allowedUid);
+        assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
+        removeHomeSkills(homePin, allowedUid);
         if (hadSkills) {
-          verifyStaging(homePin, staging);
-          assertTrustedHomeSkillsIfPresent(homePin);
-          restorePreviousSkills(homePin, staging);
+          verifyStaging(homePin, staging, allowedUid);
+          assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
+          restorePreviousSkills(homePin, staging, allowedUid);
         }
       } catch (rollbackError) {
         preserveBackup = true;
@@ -610,7 +672,7 @@ async function stageRuntimeProfile(
     try {
       if (staging !== null && !preserveBackup) {
         try {
-          verifyStaging(homePin, staging);
+          verifyStaging(homePin, staging, allowedUid);
           removeStagingDirectory(homePin, staging);
         } catch (cleanupError) {
           // A replaced HOME or staging directory must not mask the failure that
@@ -633,12 +695,14 @@ async function stageRuntimeProfile(
 function removeTrustedConfigIfPresent(
   configFd: number,
   lexicalParent: string,
-  beforeRemove?: () => void
+  beforeRemove?: () => void,
+  allowedUid?: number
 ): void {
   try {
     const existingFd = openTrustedFileAt(configFd, 'profile.json', {
       mode: 'read',
       lexicalParent,
+      ...(allowedUid === undefined ? {} : { allowedUid }),
     });
     closePinnedDescriptor(existingFd);
   } catch (error) {
@@ -648,10 +712,16 @@ function removeTrustedConfigIfPresent(
   unlinkTrustedFileAt(configFd, 'profile.json', { lexicalParent });
 }
 
-function assertTrustedConfigFile(configFd: number, lexicalParent: string, message: string): void {
+function assertTrustedConfigFile(
+  configFd: number,
+  lexicalParent: string,
+  message: string,
+  allowedUid?: number
+): void {
   const fileFd = openTrustedFileAt(configFd, 'profile.json', {
     mode: 'read',
     lexicalParent,
+    ...(allowedUid === undefined ? {} : { allowedUid }),
   });
   try {
     if (!fstatSync(fileFd).isFile()) throw profilePathError(message);
@@ -663,21 +733,39 @@ function assertTrustedConfigFile(configFd: number, lexicalParent: string, messag
 async function commitRuntimeProfileConfig(
   hasConfig: boolean,
   homePin: TrustedDirectoryPin,
-  staging: StagingPin
+  staging: StagingPin,
+  allowedUid?: number,
+  owner?: TrustedOwner
 ): Promise<void> {
-  verifyStaging(homePin, staging);
+  verifyStaging(homePin, staging, allowedUid);
   const configPath = path.join(homePin.path, '.config', 'kilo');
   if (!hasConfig) {
-    const configFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.config', 'kilo']);
+    const configFd = openTrustedSubdirectory(
+      homePin.fd,
+      homePin.path,
+      ['.config', 'kilo'],
+      allowedUid
+    );
     if (configFd === null) return;
     try {
-      removeTrustedConfigIfPresent(configFd, configPath, () => verifyStaging(homePin, staging));
+      removeTrustedConfigIfPresent(
+        configFd,
+        configPath,
+        () => verifyStaging(homePin, staging, allowedUid),
+        allowedUid
+      );
     } finally {
       closePinnedDescriptor(configFd);
     }
     return;
   }
-  const homeConfigFd = ensureTrustedSubdirectories(homePin.fd, homePin.path, ['.config', 'kilo']);
+  const homeConfigFd = ensureTrustedSubdirectories(
+    homePin.fd,
+    homePin.path,
+    ['.config', 'kilo'],
+    allowedUid,
+    owner
+  );
   if (homeConfigFd === null) throw profilePathError('Missing profile config directory');
   let stagedConfigFd: number | null = null;
   try {
@@ -686,7 +774,12 @@ async function commitRuntimeProfileConfig(
       throw profilePathError('Missing staged profile config directory');
     }
     try {
-      assertTrustedConfigFile(homeConfigFd, configPath, 'Refusing non-file profile config');
+      assertTrustedConfigFile(
+        homeConfigFd,
+        configPath,
+        'Refusing non-file profile config',
+        allowedUid
+      );
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
@@ -696,7 +789,10 @@ async function commitRuntimeProfileConfig(
       stagedConfigPath,
       'Refusing non-file staged profile config'
     );
-    verifyStaging(homePin, staging);
+    verifyStaging(homePin, staging, allowedUid);
+    if (owner !== undefined) {
+      chownTrustedEntryAt(stagedConfigFd, 'profile.json', owner);
+    }
     renameTrustedEntryAt(stagedConfigFd, 'profile.json', homeConfigFd, 'profile.json');
   } finally {
     if (stagedConfigFd !== null) closePinnedDescriptor(stagedConfigFd);

@@ -20,6 +20,7 @@ import {
   type CloudMessage,
 } from '@/components/cloud-agent-next/legacy-session-types';
 import { toSharedTranscriptMessages } from '@/app/s/[sessionId]/shared-transcript';
+import { applyWebhookRequestLogsCursor } from '@/lib/webhook-request-logs-cursor';
 
 export type WebhookRequestTranscript =
   | { version: 'v2'; messages: StoredMessage[]; incompleteMessageCount?: number }
@@ -31,6 +32,10 @@ export type WebhookRequestLogs = {
   transcript: WebhookRequestTranscript;
   processStatus: CapturedRequest['processStatus'];
   logsReady: boolean;
+  incremental?: boolean;
+  fromIndex?: number;
+  logFromIndex?: number;
+  nextCursor?: string;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -312,7 +317,7 @@ export async function getWebhookRequestLogs(
   organizationId: string | undefined,
   triggerId: string,
   requestId: string,
-  options?: { executionUserId?: string }
+  options?: { executionUserId?: string; cursor?: string }
 ): Promise<WebhookRequestLogs> {
   const executionUserId = options?.executionUserId;
   const result = await getWorkerRequest(userId, organizationId, triggerId, requestId);
@@ -375,15 +380,18 @@ export async function getWebhookRequestLogs(
     }
     if (content === null) return empty;
     const transcriptMessages = convertToCloudMessages(parseV1Messages(content));
-    return {
-      ...empty,
-      logs: v1CloudMessagesToLogEntries(transcriptMessages),
-      transcript: {
-        version: 'v1',
-        messages: organizationId ? sanitizeV1Transcript(transcriptMessages) : transcriptMessages,
+    return applyWebhookRequestLogsCursor(
+      {
+        ...empty,
+        logs: v1CloudMessagesToLogEntries(transcriptMessages),
+        transcript: {
+          version: 'v1',
+          messages: organizationId ? sanitizeV1Transcript(transcriptMessages) : transcriptMessages,
+        },
+        logsReady: true,
       },
-      logsReady: true,
-    };
+      options?.cursor
+    );
   }
 
   if (!v2 || duplicateV2) return empty;
@@ -410,19 +418,22 @@ export async function getWebhookRequestLogs(
     read.source === 'sync'
       ? (read.messages as unknown as StoredMessage[])
       : toSharedTranscriptMessages(read.messages);
-  return {
-    ...empty,
-    logs: v2SnapshotToLogEntries({
-      messages: read.messages,
-      incompleteMessageCount: read.incompleteMessageCount,
-    }),
-    transcript: {
-      version: 'v2',
-      messages: organizationId ? sanitizeV2Transcript(transcriptMessages) : transcriptMessages,
-      ...(read.incompleteMessageCount > 0
-        ? { incompleteMessageCount: read.incompleteMessageCount }
-        : {}),
+  return applyWebhookRequestLogsCursor(
+    {
+      ...empty,
+      logs: v2SnapshotToLogEntries({
+        messages: read.messages,
+        incompleteMessageCount: read.incompleteMessageCount,
+      }),
+      transcript: {
+        version: 'v2',
+        messages: organizationId ? sanitizeV2Transcript(transcriptMessages) : transcriptMessages,
+        ...(read.incompleteMessageCount > 0
+          ? { incompleteMessageCount: read.incompleteMessageCount }
+          : {}),
+      },
+      logsReady: true,
     },
-    logsReady: true,
-  };
+    options?.cursor
+  );
 }

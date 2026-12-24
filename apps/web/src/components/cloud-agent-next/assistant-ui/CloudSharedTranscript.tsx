@@ -5,7 +5,6 @@ import { MessagePrimitive } from '@assistant-ui/react';
 import { isCompactionPart, type StoredMessage } from '../types';
 import {
   groupAssistantParts,
-  groupConsecutiveAssistantMessages,
   readKiloV1BackgroundTaskResult,
 } from '../shared-transcript-presentation';
 import { BackgroundResultCard } from '../BackgroundResultCard';
@@ -15,7 +14,7 @@ import { CloudReadOnlyThread } from './CloudThread';
 import { useCloudMessagePresentation } from './cloud-presentation-context';
 import { AgentWorkGroup } from './AgentWorkGroup';
 
-function SharedMessage() {
+const SharedMessage = React.memo(function SharedMessage() {
   const presentation = useCloudMessagePresentation();
   const parts = presentation.parts.map(part => part.source);
   if (presentation.sources[0]?.info.role === 'user') {
@@ -62,9 +61,9 @@ function SharedMessage() {
       })}
     </MessagePrimitive.Root>
   );
-}
+});
 
-export function CloudSharedTranscript({
+export const CloudSharedTranscript = React.memo(function CloudSharedTranscript({
   messages,
   unavailable = false,
 }: {
@@ -82,8 +81,8 @@ export function CloudSharedTranscript({
   return (
     <CloudReadOnlyThread
       messages={messages}
-      messageGroups={groupConsecutiveAssistantMessages(messages)}
+      groupingMode="consecutive-assistant"
       messageComponent={SharedMessage}
     />
   );
-}
+});

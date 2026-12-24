@@ -65,13 +65,17 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
+  hasNonInteractiveOrganizationSsoExemption,
+  personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
+  type OrganizationSsoCredentialContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoProof,
   interactiveSsoProof,
+  NO_SSO_PROOF,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
@@ -164,10 +168,12 @@ export type OrganizationAccessContext = Pick<
   | 'utsInteractiveSso'
   | 'browserSso'
   | 'fromDb'
+  | 'cloudAgentAuthority'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  botId?: string;
   /**
    * Set by a REST or server-component caller. Its staff branch then admits
    * through `requireStaffAuthorityForRequest` with `headersList` and
@@ -206,6 +212,7 @@ export function organizationRestAccessContext(
     tokenSource: auth.tokenSource,
     internalApiUse: auth.internalApiUse,
     credential: auth.credential,
+    ...(auth.botId !== undefined && { botId: auth.botId }),
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
     ...(auth.signedOrganizationId !== undefined && {
@@ -1020,29 +1027,32 @@ export { assertOrganizationSso };
  * instead of one read per organization, and the same admission rule per organization.
  */
 export async function assertOrganizationsSso(
-  ctx: Pick<
-    OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
-  >,
+  ctx: OrganizationSsoCredentialContext,
   organizationIds: readonly string[]
 ): Promise<void> {
   if (organizationIds.length === 0) return;
-  const sso = ctx.utsInteractiveSso;
+  const normalized = personalUtsBearerSsoContext(ctx);
+  const sso = normalized.utsInteractiveSso;
   let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+  if (normalized.userBearerFamily === 'uts') {
+    if (sso === undefined) {
+      // An organization-bound non-interactive UTS bearer keeps grant-based admission.
+      return;
+    }
     proof = interactiveSsoProof({
       amr: sso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
+      tokenOrganizationId: normalized.signedOrganizationId,
       workosOrganizationId: sso.ssoOrganizationId,
     });
-  } else {
-    // Browser credentials: one live policy read for the batch, enforced
-    // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
+  } else if (normalized.browserSso !== undefined) {
     proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+      kiloSourceOrganizationId: normalized.browserSso.ssoOrganizationId,
+      workosOrganizationId: normalized.browserSso.workosOrganizationId,
     });
+  } else if (hasNonInteractiveOrganizationSsoExemption(normalized)) {
+    return;
+  } else {
+    proof = NO_SSO_PROOF;
   }
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;

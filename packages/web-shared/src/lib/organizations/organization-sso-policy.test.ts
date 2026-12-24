@@ -7,6 +7,7 @@ import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizat
 import {
   assertOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
+  type OrganizationSsoCredentialContext,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
   resolveSsoAuthoritiesForDomains,
@@ -123,6 +124,79 @@ describe('organization SSO policy', () => {
     } finally {
       primarySelect.mockRestore();
     }
+  });
+
+  test('refuses a legacy Kilo API bearer on an SSO-required organization', async () => {
+    const organization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+
+    await expect(assertOrganizationSso({}, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('refuses a personal non-interactive UTS bearer on an SSO-required organization', async () => {
+    const organization = await createOrganization({ name: 'Personal Bearer SSO Organization' }, [
+      'personal-bearer.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits legacy and personal non-interactive bearers without an SSO policy', async () => {
+    const organization = await createOrganization({ name: 'No SSO Organization' });
+
+    await expect(assertOrganizationSso({}, organization.id)).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, organization.id)
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for an organization-bound non-interactive UTS bearer', async () => {
+    const organization = await createOrganization({ name: 'Bound Bearer SSO Organization' }, [
+      'bound-bearer.example',
+    ]);
+
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('exempts explicit non-interactive workload, bot, and service credentials', async () => {
+    const organization = await createOrganization({ name: 'Non-Interactive SSO Organization' }, [
+      'non-interactive.example',
+    ]);
+    const contexts: OrganizationSsoCredentialContext[] = [
+      { credential: 'delegated_workload' },
+      { credential: 'service_assertion' },
+      { internalApiUse: true },
+      { delegatedWorkload: true },
+      { cloudAgentAuthority: {} },
+      { botId: 'bot-1' },
+      { user: { is_bot: true } },
+    ];
+
+    for (const ctx of contexts) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
+  test('fails closed when the organization SSO policy cannot be read for a legacy bearer', async () => {
+    const failingClient = {
+      select: () => {
+        throw new Error('policy unavailable');
+      },
+    } as unknown as typeof db;
+
+    await expect(
+      assertOrganizationSso({}, crypto.randomUUID(), failingClient)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 
   test("reads the claiming organization's WorkOS binding", async () => {

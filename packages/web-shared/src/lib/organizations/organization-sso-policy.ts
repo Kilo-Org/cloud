@@ -15,6 +15,8 @@ import {
   browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
+  NO_SSO_PROOF,
+  type SsoProof,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
@@ -420,6 +422,35 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
   return { ...ctx, utsInteractiveSso: { amr: undefined } };
 }
 
+/** Credential fields the organization SSO guards read beyond the SSO provenance itself. */
+export type OrganizationSsoCredentialContext = InteractiveOrganizationSsoContext & {
+  user?: { is_bot?: boolean; id?: string };
+  botId?: string;
+  cloudAgentAuthority?: unknown;
+  delegatedWorkload?: boolean;
+  internalApiUse?: boolean;
+  credential?: string;
+};
+
+/**
+ * Only explicit non-interactive workload, bot, and service credentials are exempt from the
+ * organization SSO policy when they carry no browser provenance. Every other credential,
+ * including legacy Kilo API bearers, answers to the target's live policy with no SSO proof.
+ */
+export function hasNonInteractiveOrganizationSsoExemption(
+  ctx: OrganizationSsoCredentialContext
+): boolean {
+  return (
+    ctx.user?.is_bot === true ||
+    ctx.botId !== undefined ||
+    ctx.cloudAgentAuthority !== undefined ||
+    ctx.delegatedWorkload === true ||
+    ctx.internalApiUse === true ||
+    ctx.credential === 'delegated_workload' ||
+    ctx.credential === 'service_assertion'
+  );
+}
+
 /**
  * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
  * the procedure or route names it: a personal bearer carries no route organization, so the bearer
@@ -428,34 +459,34 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
  * A failed policy read refuses with a retryable 503 rather than failing open.
  */
 export async function assertOrganizationSso(
-  ctx: InteractiveOrganizationSsoContext,
+  ctx: OrganizationSsoCredentialContext,
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
-    // Browser credentials carry verified SSO provenance instead of a bearer
-    // `amr`: enforce the target organization's live policy against it. A
-    // non-SSO organization admits every browser credential.
-    if (ctx.browserSso === undefined) return;
-    let policy: EffectiveOrganizationSsoPolicy;
+  const normalized = personalUtsBearerSsoContext(ctx);
+  const sso = normalized.utsInteractiveSso;
+  if (normalized.userBearerFamily === 'uts') {
+    if (sso === undefined) {
+      // An organization-bound non-interactive UTS bearer keeps grant-based admission.
+      return;
+    }
+    let admitted: boolean;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
+      admitted = await admitsInteractiveOrganizationCredential(fromDb, {
+        organizationId,
+        amr: sso.amr,
+        ...(normalized.signedOrganizationId !== undefined && {
+          tokenOrganizationId: normalized.signedOrganizationId,
+        }),
+        ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+      });
     } catch {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Organization SSO policy is unavailable',
       });
     }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
+    if (!admitted) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization requires SSO sign-in',
@@ -463,23 +494,27 @@ export async function assertOrganizationSso(
     }
     return;
   }
-  let admitted: boolean;
-  try {
-    admitted = await admitsInteractiveOrganizationCredential(fromDb, {
-      organizationId,
-      amr: sso.amr,
-      ...(ctx.signedOrganizationId !== undefined && {
-        tokenOrganizationId: ctx.signedOrganizationId,
-      }),
-      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+  let proof: SsoProof;
+  if (normalized.browserSso !== undefined) {
+    proof = browserSsoProof({
+      kiloSourceOrganizationId: normalized.browserSso.ssoOrganizationId,
+      workosOrganizationId: normalized.browserSso.workosOrganizationId,
     });
+  } else if (hasNonInteractiveOrganizationSsoExemption(normalized)) {
+    return;
+  } else {
+    proof = NO_SSO_PROOF;
+  }
+  let policy: EffectiveOrganizationSsoPolicy;
+  try {
+    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
   }
-  if (!admitted) {
+  if (!admitsSsoPolicy(policy, proof)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',

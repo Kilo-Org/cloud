@@ -11,6 +11,7 @@ jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
+  assertOrganizationsSso,
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
@@ -2227,6 +2228,17 @@ describe('organization credential binding', () => {
     };
   }
 
+  function apiBearerCtx(user: User, extra: Partial<TRPCContext> = {}): TRPCContext {
+    return {
+      user,
+      authViaToken: true,
+      credential: 'human_bearer',
+      tokenSource: null,
+      ip: null,
+      ...extra,
+    };
+  }
+
   async function ownedOrganization(userId: string) {
     return createTestOrganization(`binding-${crypto.randomUUID()}`, userId, 0);
   }
@@ -2511,6 +2523,73 @@ describe('organization credential binding', () => {
       ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }), [
         organization.id,
       ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('refuses a legacy Kilo API bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(apiBearerCtx(user), [organization.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('refuses a personal non-interactive UTS bearer in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(ensureOrganizationsAccess(utsCtx(user), [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('admits legacy and personal non-interactive bearers without an SSO policy in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      ensureOrganizationsAccess(apiBearerCtx(user), [organization.id])
+    ).resolves.toBeUndefined();
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user), [organization.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for an organization-bound non-interactive bearer in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: organization.id }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('exempts explicit non-interactive workload, bot, and service credentials in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    for (const extra of [
+      { credential: 'delegated_workload' as const },
+      { credential: 'service_assertion' as const },
+      { internalApiUse: true },
+      { delegatedWorkload: true },
+    ]) {
+      await expect(
+        ensureOrganizationsAccess(apiBearerCtx(user, extra), [organization.id])
+      ).resolves.toBeUndefined();
+    }
+    await expect(
+      assertOrganizationsSso({ user, botId: 'bot-1' }, [organization.id])
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationsSso({ user: { ...user, is_bot: true } }, [organization.id])
     ).resolves.toBeUndefined();
   });
 

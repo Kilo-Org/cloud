@@ -328,23 +328,14 @@ export async function fetchIssuerJwksWithStatus(
   let joinPolls = DISCOVERY_INFLIGHT_MAX_POLLS;
   const joinDeadline = Date.now() + DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS;
 
-  const maybeJoinedResult = (
-    cached: DiscoveryMetadata | undefined,
-    result: IssuerJwksResult
-  ): IssuerJwksResult => {
-    if (
-      !joinedLeader ||
-      joinedCommitSeq === null ||
-      result.refreshed ||
-      cached === undefined ||
-      cached.jwksUri === ''
-    ) {
+  const maybeJoinedResult = (jwksUri: string, result: IssuerJwksResult): IssuerJwksResult => {
+    if (!joinedLeader || joinedCommitSeq === null || result.refreshed || jwksUri === '') {
       return result;
     }
     // Only report fresh keys when the canonical key set this result serves was committed after
     // this call joined the leader (the leader may have only fetched discovery metadata and hit a
     // key set that was already fresh).
-    const committedAfterJoin = peekJwksCommitSeq(cached.jwksUri) > joinedCommitSeq;
+    const committedAfterJoin = peekJwksCommitSeq(jwksUri) > joinedCommitSeq;
     return committedAfterJoin ? { ...result, refreshed: true } : result;
   };
 
@@ -367,7 +358,7 @@ export async function fetchIssuerJwksWithStatus(
         // discovery failure, or an active canonical refusal/backoff) is served or refused by the
         // canonical loader without refetching discovery or engaging a separate cooldown.
         return maybeJoinedResult(
-          cached,
+          jwksUri,
           await loadCachedDiscovery(cached, jwksUri, requestedForce && failureActive)
         );
       }
@@ -377,7 +368,7 @@ export async function fetchIssuerJwksWithStatus(
           // A canonical refusal/backoff (including an invalidation by another consumer) blocks the
           // issuer before discovery is refetched, even after this metadata aged out.
           return maybeJoinedResult(
-            cached,
+            jwksUri,
             await loadCachedDiscovery(cached, jwksUri, requestedForce)
           );
         }
@@ -422,7 +413,7 @@ export async function fetchIssuerJwksWithStatus(
       if (cachedAction !== null) {
         const { cached: actionCached, jwksUri, forceRefresh } = cachedAction;
         return maybeJoinedResult(
-          actionCached,
+          jwksUri,
           await loadCachedDiscovery(actionCached, jwksUri, forceRefresh)
         );
       }
@@ -469,7 +460,11 @@ export async function fetchIssuerJwksWithStatus(
       if (!loaded.ok) {
         throw new Error(loaded.cachedFailure ? ISSUER_CACHED_FAILURE : loaded.reason);
       }
-      return { jwks: { keys: [...loaded.keys] }, issuer: declared, refreshed: loaded.refreshed };
+      return maybeJoinedResult(jwksUri, {
+        jwks: { keys: [...loaded.keys] },
+        issuer: declared,
+        refreshed: loaded.refreshed,
+      });
     } finally {
       if (discoveryInFlight.get(discoveryUrl) === slot) discoveryInFlight.delete(discoveryUrl);
     }

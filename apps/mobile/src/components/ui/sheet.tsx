@@ -192,23 +192,24 @@ export function Sheet({
   const dormantRef = useRef(false);
   // A lock dismissal the app settles by timeout keeps its host and content for
   // the unlock presentation, so the same native instance can still report that
-  // settled dismissal later. That report belongs to a presentation the app has
-  // already ended: while this flag is set, reports are ignored until a new
-  // dismissal is handed over. Clearing it is what makes a genuine dismissal of
-  // the re-presented sheet live again; reports arriving before that are stale.
+  // settled dismissal while dormant. While locked, such a report belongs to a
+  // presentation the app has already ended and is ignored. Once unlock
+  // re-presents the sheet, clear the guard so a genuine native dismissal of the
+  // re-presented sheet is not mistaken for the settled one.
   const dormantReportGuardRef = useRef(false);
   const nativeSheetRef = useRef<BottomSheetMethods>(null);
   const [recoveringPresentation, setRecoveringPresentation] = useState(false);
   const previousEffectiveVisibleRef = useRef(effectiveVisible);
-  // A new dismissal occurrence or a caller close supersedes the settled lock
-  // dismissal. Clear the guard synchronously during render so a report fired
-  // from the native host's own effect cannot be mistaken for the stale one.
+  // A new dismissal occurrence, a caller close, or re-presenting for unlock
+  // supersedes the settled lock dismissal. Clear the guard synchronously during
+  // render so a report fired from the native host's own effect cannot be
+  // mistaken for the stale one.
   if (!visible) {
     dormantReportGuardRef.current = false;
   }
   const wasEffectiveVisible = previousEffectiveVisibleRef.current;
   previousEffectiveVisibleRef.current = effectiveVisible;
-  if (wasEffectiveVisible && !effectiveVisible) {
+  if (wasEffectiveVisible !== effectiveVisible) {
     dormantReportGuardRef.current = false;
   }
 
@@ -508,8 +509,8 @@ export function Sheet({
       settleDismiss(presentationRef.current);
       // A dormant lock dismissal keeps its host and content for the unlock
       // presentation; replacing the instance would remount the draft. Guard the
-      // settled dismissal so a late native report through that same instance is
-      // ignored instead of ending the re-presented sheet.
+      // settled dismissal so a late native report while still locked is ignored
+      // instead of ending the dormant host.
       if (dormantRef.current && stateRef.current.visible) {
         dormantReportGuardRef.current = true;
         return;

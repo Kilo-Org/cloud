@@ -467,6 +467,50 @@ describe('organizations trpc router', () => {
   });
 
   describe('withMembers role-gated DTO', () => {
+    it('shows each manager only the invitation links of roles they may invite', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const org = await createOrganization('Invite Link Org', owner.id);
+      const invitedRoles = ['owner', 'admin', 'member'] as const;
+      await db.insert(organization_invitations).values(
+        invitedRoles.map(role => ({
+          organization_id: org.id,
+          email: `invited-${role}-${crypto.randomUUID()}@example.com`,
+          role,
+          invited_by: owner.id,
+          token: `invite-${role}-${crypto.randomUUID()}`,
+          expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        }))
+      );
+
+      try {
+        for (const [callerRole, visibleRoles] of [
+          ['admin', ['admin', 'member']],
+          ['billing_manager', ['member']],
+        ] as const) {
+          const manager = await insertTestUser({ is_admin: false });
+          await addUserToOrganization(org.id, manager.id, callerRole);
+          const caller = await createCallerForUser(manager.id);
+          const { members } = await caller.organizations.withMembers({ organizationId: org.id });
+
+          const invited = members.filter(m => m.status === 'invited');
+          expect(invited.map(m => m.role).sort()).toEqual([...invitedRoles].sort());
+          for (const field of ['inviteToken', 'inviteUrl']) {
+            expect(
+              invited
+                .filter(m => field in m)
+                .map(m => m.role)
+                .sort()
+            ).toEqual(visibleRoles);
+          }
+        }
+      } finally {
+        await db
+          .delete(organization_invitations)
+          .where(eq(organization_invitations.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
+    });
+
     it('returns the narrow member shape for members and the full shape for owners', async () => {
       const owner = await insertTestUser({
         google_user_email: `dto-owner-${crypto.randomUUID()}@example.com`,

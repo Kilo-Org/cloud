@@ -25,19 +25,32 @@ const CAPABILITY_SLASH = String.raw`(?:\/|${ENCODED_PERCENT}2[fF])`;
 // forms, so redaction never consumes the following path or query.
 const CAPABILITY_BOUNDARY = String.raw`${ENCODED_PERCENT}(?:2[fF]|26|3[fF]|23)`;
 const CAPABILITY_SEGMENT = String.raw`(?:(?!${CAPABILITY_BOUNDARY})[^/?#&\s"'])+`;
+
+/**
+ * A route name in every spelling the router decodes to it: each character literal or
+ * percent-encoded, so `/%73hare/` is matched like `/share/`.
+ */
+function routeName(name: string): string {
+  return Array.from(name, char => {
+    const hex = char.charCodeAt(0).toString(16);
+    const anyCaseHex = hex.replace(/[a-f]/g, digit => `[${digit}${digit.toUpperCase()}]`);
+    return `(?:${char}|${ENCODED_PERCENT}${anyCaseHex})`;
+  }).join('');
+}
+
 const SHARE_PATH_SEGMENT = new RegExp(
-  `(^|${CAPABILITY_SLASH})(s|share)(${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
+  `(^|${CAPABILITY_SLASH})(?:(${routeName('s')})|(${routeName('share')}))(${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
   'g'
 );
 // The legacy device-auth poll path carries the user code, which returns the
 // device token once a person approves it.
 const DEVICE_AUTH_CODE_SEGMENT = new RegExp(
-  `(${CAPABILITY_SLASH}device-auth${CAPABILITY_SLASH}codes${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
+  `(${CAPABILITY_SLASH}${routeName('device-auth')}${CAPABILITY_SLASH}${routeName('codes')}${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
   'g'
 );
 // The invitation link carries the token that joins its holder to an organization.
 const INVITE_TOKEN_SEGMENT = new RegExp(
-  `(${CAPABILITY_SLASH}users${CAPABILITY_SLASH}accept-invite${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
+  `(${CAPABILITY_SLASH}${routeName('users')}${CAPABILITY_SLASH}${routeName('accept-invite')}${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
   'g'
 );
 const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:/i;
@@ -74,8 +87,16 @@ function redactCapabilityPaths(value: string): string {
   return value
     .replace(
       SHARE_PATH_SEGMENT,
-      (_match, prefix: string, route: string, slash: string) =>
-        `${prefix}${route}${slash}${route === 's' ? ':share_token' : ':share_id'}`
+      (
+        _match,
+        prefix: string,
+        current: string | undefined,
+        legacy: string | undefined,
+        slash: string
+      ) =>
+        current === undefined
+          ? `${prefix}${legacy}${slash}:share_id`
+          : `${prefix}${current}${slash}:share_token`
     )
     .replace(DEVICE_AUTH_CODE_SEGMENT, '$1:code')
     .replace(INVITE_TOKEN_SEGMENT, '$1:token');

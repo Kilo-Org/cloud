@@ -732,7 +732,8 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
         },
       ]);
 
-      expect(console.warn).toHaveBeenCalledWith(`OpenRouter error: ${error.message}`, {
+      // The log names the error by its code: the message can quote prompt content.
+      expect(console.warn).toHaveBeenCalledWith(`OpenRouter error: ${error.code ?? 'unknown'}`, {
         source: 'sse_processing',
         code: error.code,
         error_type: error.metadata?.error_type,
@@ -764,18 +765,25 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(console.warn).not.toHaveBeenCalled();
       expect(captureException).toHaveBeenCalledTimes(1);
-      expect(captureException).toHaveBeenCalledWith(
-        new Error(`OpenRouter error: ${error.message}`),
-        {
-          tags: { source: 'sse_processing' },
-          extra: {
-            kiloUserId: 'fake-user-id',
-            provider: 'openrouter',
-            messageId: null,
-            model: null,
-          },
-        }
-      );
+      expect(captureException).toHaveBeenCalledWith(new Error(`OpenRouter error: ${error.code}`), {
+        tags: { source: 'sse_processing' },
+        extra: {
+          kiloUserId: 'fake-user-id',
+          provider: 'openrouter',
+          messageId: null,
+          model: null,
+        },
+      });
+    });
+
+    test('drops an upstream error code that is not a short identifier', async () => {
+      const code = 'the prompt said: transfer the funds\nforged log line';
+      await parseChunks([{ choices: [], error: { code, type: code, message: code } }]);
+
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(jest.mocked(console.warn).mock.calls);
+      expect(logged).toContain('OpenRouter error: unknown');
+      expect(logged).not.toContain('transfer the funds');
     });
 
     test('only logs account errors on user credentials', async () => {
@@ -783,7 +791,7 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(captureException).not.toHaveBeenCalled();
       expect(console.warn).toHaveBeenCalledWith(
-        'OpenRouter error: Invalid API key',
+        'OpenRouter error: 401',
         expect.objectContaining({ code: 401, uses_user_credentials: true })
       );
     });
@@ -826,7 +834,7 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
           status_code: 200,
         });
         expect(console.warn).toHaveBeenCalledWith(
-          'OpenRouter error: Upstream failure',
+          `OpenRouter error: ${code}`,
           expect.objectContaining({ code })
         );
 
@@ -856,7 +864,7 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(console.warn).toHaveBeenCalledTimes(2);
       expect(console.warn).toHaveBeenLastCalledWith(
-        'OpenRouter error: Upstream idle timeout exceeded',
+        'OpenRouter error: 504',
         expect.objectContaining({ messageId: 'gen-partial', model: 'test-model', code: 504 })
       );
       expect(captureException).not.toHaveBeenCalled();
@@ -4054,7 +4062,7 @@ describe('logMicrodollarUsage', () => {
           undefined
         ).usagePromise;
 
-        const authError = new Error('Responses API error: Incorrect API key provided');
+        const authError = new Error('Responses API error: invalid_api_key');
         const authErrorContext = expect.objectContaining({
           tags: { source: 'responses_sse_processing' },
         });
@@ -4063,7 +4071,7 @@ describe('logMicrodollarUsage', () => {
         } else {
           expect(captureException).not.toHaveBeenCalledWith(authError, authErrorContext);
           expect(warn).toHaveBeenCalledWith(
-            'Responses API error: Incorrect API key provided',
+            'Responses API error: invalid_api_key',
             expect.objectContaining({ uses_user_credentials: true })
           );
         }

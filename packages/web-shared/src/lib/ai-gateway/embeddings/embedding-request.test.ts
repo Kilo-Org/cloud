@@ -1,5 +1,29 @@
 import { describe, it, expect } from '@jest/globals';
-import { buildUpstreamBody, validateEmbeddingDimensions } from './embedding-request';
+import {
+  buildUpstreamBody,
+  validateEmbeddingDimensions,
+  validateEmbeddingInput,
+} from './embedding-request';
+
+describe('validateEmbeddingInput', () => {
+  it.each([
+    ['text', 'hello'],
+    ['one long token array', Array.from({ length: 8000 }, () => 1)],
+    ['the most items one request can have', Array.from({ length: 2048 }, () => 'a')],
+    ['content objects', [{ content: [{ type: 'text', text: 'a' }] }]],
+  ])('accepts %s', (_name, input) => {
+    expect(validateEmbeddingInput(input)).toBeUndefined();
+  });
+
+  it.each([
+    ['too many texts', Array.from({ length: 2049 }, () => 'a')],
+    ['too many token arrays', Array.from({ length: 2049 }, () => [1])],
+    ['an object', { text: 'a' }],
+    ['a number', 1],
+  ])('refuses %s', (_name, input) => {
+    expect(validateEmbeddingInput(input)).toContain('`input`');
+  });
+});
 
 describe('buildUpstreamBody', () => {
   it('should forward supported fields and strip native Mistral fields', () => {

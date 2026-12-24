@@ -9,6 +9,7 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { generateContentMethod } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   isValidGenerateContentBody,
   normalizeGenerateContentBody,
@@ -123,7 +124,7 @@ export function readLlmProxyHeaders(request: NextRequest) {
 }
 
 function hasModelId(request: GatewayRequest): request is ValidatedGatewayRequest {
-  return typeof request.body.model === 'string' && request.body.model.trim().length > 0;
+  return typeof request.body.model === 'string' && isWellFormedModelId(request.body.model.trim());
 }
 
 function normalizeGatewayBody(path: LlmProxyPath, rawBody: unknown): GatewayRequest {

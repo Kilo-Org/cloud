@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { SERVICE_FEE_DESCRIPTION } from '@kilocode/web-shared/lib/service-fees/constants';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -444,7 +445,7 @@ export async function sendKiloPassOrgBlockedEmail(
     to,
     templateName: 'kiloPassOrgBlocked',
     templateVars: {
-      organization_name: props.organizationName,
+      organization_name: renderNonAutolinkedText(props.organizationName),
       manage_url: `${NEXTAUTH_URL}/organizations/${props.organizationId}/subscriptions/kilo-pass`,
     },
   });
@@ -492,7 +493,7 @@ export async function sendOrganizationInviteEmail(
     templateName: 'orgInvitation',
     templateVars: {
       organization_name: renderNonAutolinkedText(data.organizationName),
-      inviter_name: data.inviterName,
+      inviter_name: renderNonAutolinkedText(data.inviterName),
       accept_invite_url: data.acceptInviteUrl,
     },
   });
@@ -665,9 +666,9 @@ export async function sendNewSignInMethodEmail(
       ...securityNoticeVars(email, request),
       ...newSignInMethodChangeVars(change),
       provider_name: providerName,
-      linked_identity: displayName
-        ? `${displayName} (${linkedIdentity.email})`
-        : linkedIdentity.email,
+      linked_identity: renderNonAutolinkedText(
+        displayName ? `${displayName} (${linkedIdentity.email})` : linkedIdentity.email
+      ),
     },
   });
 }
@@ -986,11 +987,11 @@ export async function sendBalanceAlertEmail(props: SendBalanceAlertEmailProps): 
     });
     if (result.sent) {
       logExceptInTest(
-        `[sendBalanceAlertEmail] Sent to ${email} for org ${organizationId} (threshold: $${minimum_balance})`
+        `[sendBalanceAlertEmail] Sent for org ${organizationId} (threshold: $${minimum_balance})`
       );
     } else {
       warnExceptInTest(
-        `[sendBalanceAlertEmail] Failed to send to ${email} for org ${organizationId}: reason=${result.reason}`
+        `[sendBalanceAlertEmail] Failed to send for org ${organizationId}: reason=${result.reason}`
       );
     }
     return result;
@@ -1072,19 +1073,19 @@ export async function sendSpendAlertEmail(
       const result = await send({ to: email, templateName: 'spendAlert', templateVars });
       if (result.sent) {
         outcome.delivered.push(email);
-        logExceptInTest(`[sendSpendAlertEmail] Sent to ${email} for scope ${scopeId}`);
+        logExceptInTest(`[sendSpendAlertEmail] Sent for scope ${scopeId}`);
       } else {
         outcome.undeliverable.push(email);
         warnExceptInTest(
-          `[sendSpendAlertEmail] Failed to send to ${email} for scope ${scopeId}: reason=${result.reason}`
+          `[sendSpendAlertEmail] Failed to send for scope ${scopeId}: reason=${result.reason}`
         );
       }
     } catch (error) {
       outcome.retryable.push(email);
+      // The provider's message can quote the recipient, so log only the error's identity.
       warnExceptInTest(
-        `[sendSpendAlertEmail] Transport failure for ${email} on scope ${scopeId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`
+        `[sendSpendAlertEmail] Transport failure on scope ${scopeId}`,
+        sanitizedErrorDiagnostics(error)
       );
     }
   };
@@ -1237,11 +1238,13 @@ export async function sendAccountDeletionSupportNotification(
   userEmail: string,
   userId: string
 ): Promise<void> {
+  // An account email comes from an identity provider; a line break would add a mail header.
+  const email = userEmail.replace(/\p{Cc}/gu, '');
   await sendViaMailgun({
     to: SUPPORT_EMAIL,
-    subject: `Account Deletion Request — ${userEmail}`,
-    html: `<p>User <strong>${userEmail}</strong> (ID: <code>${userId}</code>) has requested account deletion from the mobile app.</p>`,
-    replyTo: userEmail,
+    subject: `Account Deletion Request — ${email}`,
+    html: `<p>User <strong>${escapeHtml(email)}</strong> (ID: <code>${escapeHtml(userId)}</code>) has requested account deletion from the mobile app.</p>`,
+    replyTo: email,
     category: 'accountDeletionSupport',
   });
 }

@@ -117,6 +117,24 @@ describe('fetchMetadata', () => {
     );
   });
 
+  it('stops reading a response that never ends', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let cancelled = false;
+    fetchSpy.mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => controller.enqueue(chunk),
+          cancel() {
+            cancelled = true;
+          },
+        })
+      )
+    );
+
+    await expect(fetchMetadata(source)).rejects.toThrow('response exceeds');
+    expect(cancelled).toBe(true);
+  });
+
   it('rejects a body that does not parse', async () => {
     fetchSpy.mockResolvedValue(Response.json({ models: 'not-a-list' }));
 

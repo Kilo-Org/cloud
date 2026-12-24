@@ -1216,6 +1216,15 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
+    // Invite acceptance decides from the inviter's current row: staff without a
+    // membership may still grant any role through an invitation they sent.
+    id: 'internal.webShared.organizationsInviteAuthority',
+    file: 'packages/web-shared/src/lib/organizations/organizations.ts',
+    actionClass: 'support_write',
+    surface: 'trpc',
+    reads: [{ snippet: 'isKiloAdmin:kilocode_users.is_admin', use: 'guard' }],
+  },
+  {
     id: 'internal.webShared.organizationsUtils',
     file: 'packages/web-shared/src/routers/organizations/utils.ts',
     actionClass: 'support_write',

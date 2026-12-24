@@ -4,6 +4,7 @@ import {
   NOTIFICATION_PREFERENCE_DEFAULTS,
   NotificationPreferenceUpdateSchema,
 } from '@kilocode/notifications';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -1956,11 +1957,7 @@ export const userRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
+        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
       }
       const transactions = await db
         .select({
@@ -2007,11 +2004,7 @@ export const userRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
+        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
       }
       const transaction = await db.query.credit_transactions.findFirst({
         where: and(
@@ -2047,11 +2040,7 @@ export const userRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, [
-          'owner',
-          'admin',
-          'billing_manager',
-        ]);
+        await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
       }
       const transaction = await db.query.credit_transactions.findFirst({
         where: and(

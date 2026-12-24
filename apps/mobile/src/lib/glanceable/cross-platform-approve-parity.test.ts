@@ -50,6 +50,9 @@ const mocks = vi.hoisted(() => ({
     whenLanguagePreferenceLoaded: vi.fn<() => Promise<void>>(),
     getResolvedLanguage: vi.fn<() => SupportedLanguage>(),
   },
+  liveActivity: {
+    whenLoaded: vi.fn<() => Promise<void>>(),
+  },
   getInstances: vi.fn(),
   toastError: vi.fn(),
   setPendingDeepLink: vi.fn(),
@@ -82,6 +85,10 @@ vi.mock('@/lib/glanceable/approve-ask', () => ({
 vi.mock('@/lib/hooks/use-language-preference', () => ({
   whenLanguagePreferenceLoaded: mocks.language.whenLanguagePreferenceLoaded,
   getResolvedLanguage: mocks.language.getResolvedLanguage,
+}));
+vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
+  getLiveActivityEnabled: () => true,
+  whenLiveActivityPreferenceLoaded: mocks.liveActivity.whenLoaded,
 }));
 
 vi.mock('@/glanceable-ios/ios-sink', () => ({
@@ -171,6 +178,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.language.getResolvedLanguage.mockReturnValue('en');
+  mocks.liveActivity.whenLoaded.mockResolvedValue(undefined);
   mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
   mocks.readWaitingAsk.mockResolvedValue(ASK);
   mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });

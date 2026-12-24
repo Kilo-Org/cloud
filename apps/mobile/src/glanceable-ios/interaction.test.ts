@@ -2,10 +2,6 @@
 import { type UserInteractionEvent } from 'expo-widgets';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  _resetLiveActivitySwitchForTests,
-  setLiveActivityEnabledValue,
-} from '@/lib/glanceable/live-activity-switch';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -31,6 +27,8 @@ const mocks = vi.hoisted(() => ({
     `${sessionId}\u0000${approvalKey ?? ''}`,
   readStoredValue: vi.fn<(key: string) => Promise<string | null>>(),
   readSessionCardScopes: vi.fn(),
+  liveActivityEnabled: true,
+  whenLiveActivityPreferenceLoaded: vi.fn<() => Promise<void>>(),
   /** The approving flag as the sink would hold it, read at each render. */
   approving: false,
   renderedApproving: [] as boolean[],
@@ -66,6 +64,12 @@ vi.mock('@/lib/glanceable/approve-ask', () => ({
 vi.mock('@/lib/glanceable/waiting-ask', () => ({
   readWaitingAsk: mocks.readWaitingAsk,
   recordWaitingAsk: mocks.recordWaitingAsk,
+}));
+// The press resolves the Live Activity switch itself; the real store needs the
+// native SecureStore module, which this test does not load.
+vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
+  getLiveActivityEnabled: () => mocks.liveActivityEnabled,
+  whenLiveActivityPreferenceLoaded: mocks.whenLiveActivityPreferenceLoaded,
 }));
 // The persisted glanceable holds the scope key the mirrored ask is fenced
 // against; the real store needs the native SecureStore module.
@@ -123,7 +127,8 @@ function callOrder(mock: { mock: { invocationCallOrder: number[] } }): number {
 describe('handleGlanceableInteraction', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    _resetLiveActivitySwitchForTests();
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(undefined);
     mocks.approving = false;
     mocks.renderedApproving = [];
     mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
@@ -245,13 +250,27 @@ describe('handleGlanceableInteraction', () => {
   });
 
   it('refuses to approve when the Live Activity switch is off', async () => {
-    setLiveActivityEnabledValue(false);
+    mocks.liveActivityEnabled = false;
 
     await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
 
+    expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
     expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+  });
+
+  it('waits for the stored Live Activity switch before deciding', async () => {
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockImplementation(async () => {
+      await Promise.resolve();
+      mocks.liveActivityEnabled = false;
+    });
+
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
   it('clears Approving… silently and keeps Approve when the answer is locked', async () => {
@@ -433,7 +452,8 @@ describe('handleGlanceableInteraction on a session card', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    _resetLiveActivitySwitchForTests();
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(undefined);
     mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
     mocks.findSessionCard.mockImplementation(id =>
       id === SESSION_ACTIVITY_ID ? card(WAITING) : null
@@ -556,12 +576,17 @@ describe('handleGlanceableInteraction on a session card', () => {
   });
 
   it('refuses a session-card press when the Live Activity switch is off', async () => {
-    setLiveActivityEnabledValue(false);
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockImplementation(async () => {
+      await Promise.resolve();
+      mocks.liveActivityEnabled = false;
+    });
 
     await expect(
       handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
     ).resolves.toEqual({ kind: 'none' });
 
+    expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.beginSessionCardPress).not.toHaveBeenCalled();
   });

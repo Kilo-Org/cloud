@@ -9,17 +9,20 @@ import {
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
  * The SecureStore items of the Home widget, the glanceable mirror, the followed
- * session cards, and the two identity hints the glanceable fences compare.
+ * session cards, the two identity hints the glanceable fences compare, and the
+ * App Lock preference.
  *
  * None of them is a credential: they carry counts, statuses, timestamps, an
- * opaque scope key and two account ids. A push and a background task mirror,
- * read and fence them while the phone is locked, so the widget store writes them
- * `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, and an install that stored them under
- * the expo-secure-store default (`WHEN_UNLOCKED`) is upgraded by
- * `migrateWidgetStoreAccessibility` the first time the app runs unlocked.
+ * opaque scope key, two account ids and one device preference. A push and a
+ * background task mirror, read and fence them while the phone is locked, so the
+ * widget store writes them `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, and an install
+ * that stored them under the expo-secure-store default (`WHEN_UNLOCKED`) is
+ * upgraded by `migrateWidgetStoreAccessibility` the first time the app runs
+ * unlocked.
  */
 
 export const HOME_WIDGET_DATA_KEY = 'home-widget-data';
@@ -37,22 +40,30 @@ const WIDGET_STORE_KEYS = [
   GLANCEABLE_LEGACY_SCOPE_KEY,
   SESSION_CARD_SCOPE_KEY,
   SESSION_TOKEN_IDENTITY_KEY,
+  // The App Lock preference is read by a background approval while the device
+  // is locked, so it carries the same lock-readable class as the widget items.
+  APP_UNLOCK_ENABLED_KEY,
   // The two identity hints are written by `lib/auth/account-metadata-write` with
   // this store's class; the upgrade owns that class for every item, so it
   // upgrades them too.
   ...LOCK_READABLE_METADATA_KEYS,
 ] as const;
 
-// The identity hints have an owner with its own per-key serializer.
-const lockReadableKeys: ReadonlySet<string> = new Set(LOCK_READABLE_METADATA_KEYS);
+// The identity hints and the App Lock preference have owners with their own
+// per-key serializer.
+const lockReadableKeys: ReadonlySet<string> = new Set([
+  ...LOCK_READABLE_METADATA_KEYS,
+  APP_UNLOCK_ENABLED_KEY,
+]);
 
 /**
  * Upgrade one item, on the chain its owner serializes on.
  *
- * The two identity hints belong to `lib/auth/account-metadata-write`, whose
- * writes and deletes chain on `chainSave`, so their rewrite joins that chain: a
- * sign-out delete or an organization save that lands meanwhile is either the
- * value this read repeats or the value that wins after it, never an older id
+ * The two identity hints belong to `lib/auth/account-metadata-write`, and the
+ * App Lock preference belongs to `lib/app-unlock-context`; their writes chain
+ * on `chainSave`, so their rewrite joins that chain: a sign-out delete, an
+ * organization save, or a preference toggle that lands meanwhile is either the
+ * value this read repeats or the value that wins after it, never an older value
  * restored over it. The other items have no writer outside this module and are
  * serialized by `upgradeGatedValue`'s own per-key queue.
  */

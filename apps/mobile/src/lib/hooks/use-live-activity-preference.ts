@@ -47,6 +47,11 @@ export function getLiveActivityEnabled(): boolean {
   return store.getRequested();
 }
 
+/** Await the stored switch. For callers with no React tree, including a background press. */
+export async function whenLiveActivityPreferenceLoaded(): Promise<void> {
+  await store.whenLoaded();
+}
+
 export function useLiveActivityPreference() {
   const liveActivityEnabled = useSyncExternalStore(store.subscribe, store.get);
   const hasLoaded = useSyncExternalStore(store.subscribe, store.getHasLoaded);

@@ -6,17 +6,14 @@ import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
+import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ackSessionAttention } from '@/lib/session-attention';
-import {
-  ACTIVE_USER_ID_KEY,
-  APP_UNLOCK_ENABLED_KEY,
-  ORGANIZATION_STORAGE_KEY,
-} from '@/lib/storage-keys';
+import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
@@ -398,10 +395,14 @@ export async function runWidgetApprove(
   try {
     // Biometric App Lock runs outside the mounted tree on the widget's headless
     // path, so approve must refuse in place and hand the press to the app. A
-    // failed preference read fails closed rather than approving blind.
-    const appUnlock = await readStoredValueReported(APP_UNLOCK_ENABLED_KEY);
+    // preference the keychain cannot confirm leaves the action failed rather
+    // than answering blind.
+    const appUnlock = await readAppUnlockPreference();
     if (appUnlock === 'enabled') {
       return { kind: 'locked' };
+    }
+    if (appUnlock === 'unreadable') {
+      return { kind: 'failed' };
     }
     // The scope read is a storage call, so it belongs inside the container: a
     // rejection must settle the widget on its failure line instead of leaving

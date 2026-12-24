@@ -50,6 +50,29 @@ describe('live-activity preference store', () => {
     expect(getLiveActivityEnabled()).toBe(false);
   });
 
+  it('waits for the disk read before reporting the switch', async () => {
+    const pending = Promise.withResolvers<string | null>();
+    getItemAsync.mockReturnValue(pending.promise);
+    const { getLiveActivityEnabled, whenLiveActivityPreferenceLoaded } =
+      await import('./use-live-activity-preference');
+    let settled = false;
+    const loaded = whenLiveActivityPreferenceLoaded();
+    const observed = (async () => {
+      await loaded;
+      settled = true;
+    })();
+
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    expect(getLiveActivityEnabled()).toBe(true);
+
+    pending.resolve('false');
+    await observed;
+
+    expect(settled).toBe(true);
+    expect(getLiveActivityEnabled()).toBe(false);
+  });
+
   it('round-trips a set through the same store a get sees', async () => {
     getItemAsync.mockResolvedValue(null);
     const { getLiveActivityEnabled, setLiveActivityEnabled } =

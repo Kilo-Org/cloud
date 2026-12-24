@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { readStoredValue } from '@/lib/auth/secure-store-value';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -34,6 +33,7 @@ const mocks = vi.hoisted(() => {
   const trpc: Record<string, unknown> = {};
   return {
     secure: new Map<string, string>(),
+    appUnlock: vi.fn<() => Promise<'enabled' | 'disabled' | 'unreadable'>>(),
     trpc,
     // The raise's app-owned notification, retired by an approve. Mocked because
     // the real module loads expo-notifications, which this pure suite cannot.
@@ -59,6 +59,9 @@ vi.mock('@/lib/auth/secure-store-value', () => ({
     await Promise.resolve();
     return mocks.secure.get(key) ?? null;
   }),
+}));
+vi.mock('@/lib/auth/app-unlock-preference', () => ({
+  readAppUnlockPreference: mocks.appUnlock,
 }));
 
 vi.mock('@/lib/trpc', () => ({ trpcClient: mocks.trpc }));
@@ -218,6 +221,7 @@ describe('runWidgetApprove', () => {
   beforeEach(async () => {
     mocks.secure.clear();
     mocks.secure.set(USER_KEY, 'user-1');
+    mocks.appUnlock.mockResolvedValue('disabled');
     mocks.dismissNeedsInputNotification.mockReset();
     mocks.blankEpoch = 0;
     mocks.orgLost = false;
@@ -267,7 +271,7 @@ describe('runWidgetApprove', () => {
   });
 
   it('returns locked without approving when Biometric App Lock is enabled', async () => {
-    mocks.secure.set(APP_UNLOCK_ENABLED_KEY, 'enabled');
+    mocks.appUnlock.mockResolvedValue('enabled');
     const rpc = wireTrpc({
       sessions: [{ id: 'waiting', status: 'permission' }],
       cloudAgentSessionId: 'workspace_agent_1',
@@ -291,7 +295,7 @@ describe('runWidgetApprove', () => {
   });
 
   it('approves in place when Biometric App Lock is disabled', async () => {
-    mocks.secure.set(APP_UNLOCK_ENABLED_KEY, 'disabled');
+    mocks.appUnlock.mockResolvedValue('disabled');
     const rpc = wireTrpc({
       sessions: [{ id: 'waiting', status: 'permission' }],
       cloudAgentSessionId: 'workspace_agent_1',
@@ -310,20 +314,19 @@ describe('runWidgetApprove', () => {
     release();
   });
 
-  it('fails closed without calling tRPC when the App Lock preference cannot be read', async () => {
+  it('reports failed without calling tRPC when the App Lock preference cannot be confirmed', async () => {
     const rpc = wireTrpc({
       sessions: [{ id: 'waiting', status: 'permission' }],
       cloudAgentSessionId: 'workspace_agent_1',
       permissions: [{ id: 'perm-1' }],
     });
-    vi.mocked(readStoredValue).mockClear();
-    vi.mocked(readStoredValue).mockRejectedValueOnce(new Error('keychain locked'));
+    mocks.appUnlock.mockClear();
+    mocks.appUnlock.mockResolvedValueOnce('unreadable');
 
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
       kind: 'failed',
     });
-    expect(readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
-    expect(readStoredValue).toHaveBeenCalledTimes(1);
+    expect(mocks.appUnlock).toHaveBeenCalledTimes(1);
     expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
     expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
   });

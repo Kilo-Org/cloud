@@ -2,11 +2,9 @@ import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agent
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
 import { ackSessionAttention } from '@/lib/session-attention';
-import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -210,15 +208,13 @@ export async function runGlanceableApprove(
 ): Promise<GlanceableApproveResult> {
   // Biometric App Lock runs outside the mounted app tree on the Live Activity
   // and Live Update paths, so approve must refuse in place and let the app
-  // authenticate. A failed preference read fails closed rather than approving
-  // blind.
-  try {
-    const appUnlock = await readStoredValue(APP_UNLOCK_ENABLED_KEY);
-    if (appUnlock === 'enabled') {
-      return { kind: 'locked' };
-    }
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
+  // authenticate. A preference the keychain cannot confirm leaves the approval
+  // unanswered rather than approving blind.
+  const appUnlock = await readAppUnlockPreference();
+  if (appUnlock === 'enabled') {
+    return { kind: 'locked' };
+  }
+  if (appUnlock === 'unreadable') {
     return { kind: 'retryable' };
   }
   if (options.target !== undefined) {

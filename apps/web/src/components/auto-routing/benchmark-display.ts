@@ -220,7 +220,7 @@ export function benchmarkRequestErrorCopy(error: unknown): BenchmarkFailureCopy 
     if (code === 'CONFLICT') {
       return {
         title: 'This estimate is no longer valid',
-        description: `${error.message} Get a fresh estimate. Nothing was charged and no benchmark ran.`,
+        description: `${error.message} Get a fresh estimate before trying again.`,
         retryable: false,
       };
     }

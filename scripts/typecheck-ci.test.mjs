@@ -2399,30 +2399,184 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 
-// The account database job runs the root `drizzle` script, which executes
-// drizzle-kit inside packages/db, and one session-sync suite whose workspace
-// imports are @kilocode/db and @kilocode/worker-utils, both declared by the
-// service. The install names those closures, and packages/db stays listed
-// because the migrate step resolves drizzle-kit there. A step that starts
-// reading another workspace widens the filter; it does not restore the full
+// The account database job runs both Postgres suites: the root `drizzle`
+// script executes drizzle-kit inside packages/db, session-sync's workspace
+// imports are @kilocode/db and @kilocode/worker-utils, and the auto-routing
+// label store test imports @kilocode/db, @kilocode/worker-utils and its two
+// contracts packages. The install names both closures and the database
+// closure the migrate step resolves in packages/db. The session suite keeps
+// the default `postgres` database; the label store gets its own migrated
+// `manual_request_labels_test` database through a step-scoped URL. The
+// database root imports reach app-shared, its transitive workspace packages
+// and the other lookup contracts, while the migration command and CI inputs
+// live at the root. Those paths are all part of the label store selector.
+// Widen a filter when a step reads another workspace; do not restore the full
 // install.
 const sessionSyncPostgresInstall =
-  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+const autoRoutingFilterPaths = [
+  'services/auto-routing/**',
+  'packages/db/**',
+  'packages/ai-gateway-secure-proxy-contracts/**',
+  'packages/app-shared/**',
+  'packages/auto-routing-contracts/**',
+  'packages/kiloclaw-instance-tiers/**',
+  'packages/organization-entitlement/**',
+  'packages/session-ingest-contracts/**',
+  'packages/usage-contracts/**',
+  'packages/worker-utils/**',
+  '.github/workflows/ci.yml',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'patches/**',
+];
 
-test('the session-sync Postgres job installs the closure its steps read', () => {
+test('the shared Postgres job selects each suite from its own paths and database', () => {
   const job = ciJobs['session-sync-postgres'];
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.session_sync == 'true' || needs.changes.outputs.auto_routing_postgres == 'true'",
+    'the shared job runs for either filter'
+  );
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [sessionSyncPostgresInstall],
-    'one install links the session-sync closure, the database closure and the root project'
+    'one install links both closures, the database closure and the root project'
   );
-  const run = job.steps.find(step => step.name === 'Run session-sync account database tests');
   assert.equal(
-    run.run,
-    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
-    'the migrate and suite commands are unchanged'
+    job.services.postgres.image,
+    'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f',
+    'the existing PG16 service is reused'
   );
+  assert.deepEqual(job.services.postgres.env, { POSTGRES_HOST_AUTH_METHOD: 'trust' });
+  assert.equal(
+    job.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres',
+    'the session database stays the job-level target'
+  );
+
+  const sessionRun = job.steps.find(
+    step => step.name === 'Run session-sync account database tests'
+  );
+  assert.equal(sessionRun.if, "needs.changes.outputs.session_sync == 'true'");
+  assert.equal(
+    sessionRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
+    'the session migrate and suite commands are unchanged'
+  );
+
+  const createDatabase = job.steps.find(
+    step => step.name === 'Create the manual request label test database'
+  );
+  assert.equal(createDatabase.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(createDatabase.env.POSTGRES_CONTAINER, '${{ job.services.postgres.id }}');
+  assert.equal(
+    createDatabase.run,
+    'docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test',
+    'the label store database is separate from the session database'
+  );
+
+  const autoRoutingRun = job.steps.find(
+    step => step.name === 'Run auto-routing manual request label tests'
+  );
+  assert.equal(autoRoutingRun.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(
+    autoRoutingRun.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test',
+    'only the auto-routing step targets its migrated database'
+  );
+  assert.equal(
+    autoRoutingRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres',
+    'the shared DB change migrates and runs the label store suite'
+  );
+  assert.ok(
+    job.steps.indexOf(sessionRun) < job.steps.indexOf(autoRoutingRun),
+    'shared DB changes run the session suite then the label store suite'
+  );
+
+  assert.equal(ciJobs['auto-routing-postgres'], undefined, 'no separate auto-routing job remains');
+  assert.ok(
+    ciJobs.test.needs.includes('session-sync-postgres'),
+    'either suite failure fails the required test check'
+  );
+  assert.equal(
+    ciJobs.test.needs.includes('auto-routing-postgres'),
+    false,
+    'the removed job is not required'
+  );
+
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(
+    manifestFilters.auto_routing_postgres,
+    autoRoutingFilterPaths,
+    'the local filter starts the label store suite for the service, the database and the packages it reads'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.auto_routing_postgres,
+    '${{ steps.filters.outputs.auto_routing_postgres }}'
+  );
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
+  const sessionPaths = manifestFilters.session_sync;
+  assert.equal(matches(sessionPaths, 'services/session-sync/src/auth.ts'), true);
+  assert.equal(
+    matches(manifestFilters.auto_routing_postgres, 'services/session-sync/src/auth.ts'),
+    false
+  );
+  assert.equal(
+    matches(
+      manifestFilters.auto_routing_postgres,
+      'services/auto-routing/src/manual-request-label-store.ts'
+    ),
+    true
+  );
+  assert.equal(
+    matches(sessionPaths, 'services/auto-routing/src/manual-request-label-store.ts'),
+    false
+  );
+  for (const path of [
+    'packages/db/src/schema.ts',
+    'packages/worker-utils/src/usage-id.ts',
+    '.github/workflows/ci.yml',
+    'pnpm-lock.yaml',
+  ]) {
+    assert.equal(matches(sessionPaths, path), true, `session input: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store input: ${path}`
+    );
+  }
+  for (const path of [
+    'packages/app-shared/package.json',
+    'packages/app-shared/src/moderation/types.ts',
+    'packages/app-shared/src/organizations/index.ts',
+    'packages/ai-gateway-secure-proxy-contracts/src/index.ts',
+    'packages/kiloclaw-instance-tiers/src/catalog.ts',
+    'packages/organization-entitlement/src/index.ts',
+    'packages/session-ingest-contracts/src/index.ts',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/example.patch',
+  ]) {
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store closure input: ${path}`
+    );
+  }
+  for (const path of ['apps/web/src/app/page.tsx', 'packages/trpc/src/index.ts']) {
+    assert.equal(matches(sessionPaths, path), false, `unrelated to session-sync: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      false,
+      `unrelated to the label store: ${path}`
+    );
+  }
 });
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,

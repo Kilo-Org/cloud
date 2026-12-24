@@ -6,7 +6,10 @@ import {
   FeedReadsListSchema,
   FeedReadsListsSchema,
   UTS_FEED_COUNT,
+  UTS_FEED_HEAD_HEDGE_DELAY_MS,
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
+  UTS_FEED_HEAD_TIMEOUT_MS,
+  UTS_FEED_OBJECT_TIMEOUT_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   encodeBase64Url,
   feedListHash,
@@ -19,8 +22,13 @@ import {
 import type { FeedConfig } from './env';
 import { callWithFeedRpcProof, timedRpcCall, type TimedRpcResult } from './rpc';
 
-/** The shared head age bound, kept under its Worker-local name for existing importers. */
-export { UTS_FEED_HEAD_MAX_SERVED_AGE_MS as FEED_HEAD_MAX_SERVED_AGE_MS };
+/** The shared head age bound and read timeouts, kept under their Worker-local names. */
+export {
+  UTS_FEED_HEAD_HEDGE_DELAY_MS as FEED_HEAD_HEDGE_DELAY_MS,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS as FEED_HEAD_MAX_SERVED_AGE_MS,
+  UTS_FEED_HEAD_TIMEOUT_MS as FEED_HEAD_TIMEOUT_MS,
+  UTS_FEED_OBJECT_TIMEOUT_MS as FEED_OBJECT_TIMEOUT_MS,
+};
 
 /**
  * The feed Worker's side of the revocation feed (design 5.6, "Reading"): it reads a head from the
@@ -29,25 +37,20 @@ export { UTS_FEED_HEAD_MAX_SERVED_AGE_MS as FEED_HEAD_MAX_SERVED_AGE_MS };
  * the bytes match the hash.
  */
 
-/** A feed object gets this long to answer a list read before the next one is read. */
-export const FEED_OBJECT_TIMEOUT_MS = 1000;
-
 /**
- * A feed object gets this long to answer a head read. The verifier gives the whole head stage
- * 2.5 s; when both objects are healthy, hedging starts after `FEED_HEAD_HEDGE_DELAY_MS` (1.7 s
- * worst case), and a sequential fallback onto a skipped object reserves `HTTPS_READ_OVERHEAD_MS`
- * below the slot deadline (2.0 s worst case) so both paths stay well inside the 2.5 s budget.
+ * A feed object gets this long to answer a list read before the next one is read. A feed object
+ * gets `UTS_FEED_HEAD_TIMEOUT_MS` to answer a head read: the verifier gives the whole head stage
+ * 2.5 s; when both objects are healthy, hedging starts after `UTS_FEED_HEAD_HEDGE_DELAY_MS`
+ * (1.7 s worst case), and a sequential fallback onto a skipped object reserves
+ * `HTTPS_READ_OVERHEAD_MS` below the slot deadline (2.0 s worst case) so both paths stay well
+ * inside the 2.5 s budget.
  */
-export const FEED_HEAD_TIMEOUT_MS = 1400;
-
-/** How long a head read waits for the start feed before also reading the next object. */
-export const FEED_HEAD_HEDGE_DELAY_MS = 300;
 
 /** Response/network margin kept below `HTTPS_READ_DEADLINE_MS` for sequential fallbacks. */
 const HTTPS_READ_OVERHEAD_MS = 500;
 
 /** 2 x 1 s list attempts plus 500 ms overhead: within the verifier's 2.5 s stage. */
-const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + HTTPS_READ_OVERHEAD_MS;
+const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * UTS_FEED_OBJECT_TIMEOUT_MS + HTTPS_READ_OVERHEAD_MS;
 
 /** A feed object that failed is skipped for this long, unless every object failed. */
 export const FEED_FAILED_OBJECT_MS = 30 * 1000;
@@ -641,8 +644,8 @@ async function headFromObjects(
     // fallback still fits inside the slot's remaining budget.
     let timeoutMs =
       next === 0 && order[1] !== undefined && isHealthyFeed(state, order[1], Date.now())
-        ? FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS
-        : FEED_HEAD_TIMEOUT_MS;
+        ? UTS_FEED_HEAD_HEDGE_DELAY_MS + UTS_FEED_HEAD_TIMEOUT_MS
+        : UTS_FEED_HEAD_TIMEOUT_MS;
     if (deadline !== undefined) {
       const budget = deadline - Date.now() - HTTPS_READ_OVERHEAD_MS;
       if (budget <= 0) return false;
@@ -746,7 +749,7 @@ async function headFromObjects(
       isHealthyFeed(state, nextFeed, Date.now())
     ) {
       const hedged = Promise.withResolvers<typeof HEDGE_ELAPSED>();
-      const timer = setTimeout(() => hedged.resolve(HEDGE_ELAPSED), FEED_HEAD_HEDGE_DELAY_MS);
+      const timer = setTimeout(() => hedged.resolve(HEDGE_ELAPSED), UTS_FEED_HEAD_HEDGE_DELAY_MS);
       try {
         const first = attempts[0];
         if (first === undefined) break;
@@ -1353,7 +1356,7 @@ async function listsFromCacheOrObjects(
       // Keep enough of the fill deadline for both feed-object attempts, even when cache probes
       // are slow: after this cutoff the remaining hashes go straight to the objects.
       const probeDeadline =
-        deadline - UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS - ZONE_CACHE_PROBE_MARGIN_MS;
+        deadline - UTS_FEED_COUNT * UTS_FEED_OBJECT_TIMEOUT_MS - ZONE_CACHE_PROBE_MARGIN_MS;
       const probed = await probeZoneCacheLists(config, hashes, budget, probeDeadline);
       if (probed === LISTS_TOO_LARGE) return LISTS_TOO_LARGE;
       if (probed.abandoned !== undefined) {
@@ -1398,7 +1401,7 @@ async function readListsFromObject(
           reads.lists(feed, requested, ...auth)
         ),
       FeedReadsListsSchema,
-      FEED_OBJECT_TIMEOUT_MS,
+      UTS_FEED_OBJECT_TIMEOUT_MS,
       'uts_feed.list',
       { context: { feed }, timeoutLogLevel: 'none' }
     );
@@ -1413,7 +1416,7 @@ async function readListsFromObject(
         reads.list(feed, only, ...auth)
       ),
     FeedReadsListSchema,
-    FEED_OBJECT_TIMEOUT_MS,
+    UTS_FEED_OBJECT_TIMEOUT_MS,
     'uts_feed.list',
     { context: { feed }, timeoutLogLevel: 'none' }
   );
@@ -1457,7 +1460,7 @@ async function listsFromObjects(
   const allMisconfigured = new Set(remaining);
   for (const feed of order) {
     if (remaining.length === 0) break;
-    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline) {
+    if (deadline !== undefined && Date.now() + UTS_FEED_OBJECT_TIMEOUT_MS > deadline) {
       for (const hash of remaining) {
         allNotFound.delete(hash);
         allMisconfigured.delete(hash);

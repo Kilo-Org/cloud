@@ -2,6 +2,9 @@ import {
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   FeedReadsListsSchema,
+  UTS_FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
+  UTS_FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  UTS_FEED_OBJECT_CALL_DEADLINE_MS,
   UtsFeedIndexSchema,
   utsRpcAuthBucketEndMs,
   withRpcResult,
@@ -28,16 +31,16 @@ import { admitFeedRpcCaller, planFeedRpcAdmission } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
 /** Let a cold or cross-region head object use most of the feed Worker's 1.4 s head window. */
-export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
+export { UTS_FEED_HEAD_OBJECT_CALL_DEADLINE_MS as FEED_HEAD_OBJECT_CALL_DEADLINE_MS };
 
 /**
  * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
  * the feed Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so cold prep cannot overrun it.
  */
-export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
+export { UTS_FEED_HEAD_TOTAL_CALL_DEADLINE_MS as FEED_HEAD_TOTAL_CALL_DEADLINE_MS };
 
 /** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+export { UTS_FEED_OBJECT_CALL_DEADLINE_MS as FEED_OBJECT_CALL_DEADLINE_MS };
 
 type Refused = { status: 'refused' };
 
@@ -200,7 +203,7 @@ export async function feedCall<
       : null;
   if (mintPromise !== null) void mintPromise.catch(() => undefined);
   const headDeadlineAt =
-    method === 'head' ? startedAt + FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
+    method === 'head' ? startedAt + UTS_FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
   const prepare = async (signal?: AbortSignal): Promise<Prepared> => {
     const admission = await admissionPromise;
     if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
@@ -243,8 +246,8 @@ export async function feedCall<
     const now = Date.now();
     const deadlineAt =
       headDeadlineAt !== undefined
-        ? Math.min(headDeadlineAt, now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS)
-        : now + FEED_OBJECT_CALL_DEADLINE_MS;
+        ? Math.min(headDeadlineAt, now + UTS_FEED_HEAD_OBJECT_CALL_DEADLINE_MS)
+        : now + UTS_FEED_OBJECT_CALL_DEADLINE_MS;
     if (deadlineAt <= now) return { status: 'unavailable' };
     return await withCallScope({ deadlineAt }, async signal => {
       if (signal.aborted) throw signal.reason;

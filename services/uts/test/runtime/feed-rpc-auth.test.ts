@@ -3,6 +3,9 @@ import {
   FEED_DEPLOYMENTS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  UTS_FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
+  UTS_FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  UTS_FEED_OBJECT_CALL_DEADLINE_MS,
   UTS_RPC_AUTH_BUCKET_MS,
   mintFeedRpcProof,
   type FeedRpcOperation,
@@ -13,7 +16,9 @@ import { doRpcSecretSource, invalidateDoRpcAuthCache } from '../../src/dos/rpc-a
 import type { Env } from '../../src/env';
 import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../src/feed-rpc-auth';
 import {
+  FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
   FeedReads,
   feedCall,
   invalidateFeedReadsAuthCaches,
@@ -131,6 +136,14 @@ beforeEach(resetAuthState);
 afterEach(() => {
   vi.restoreAllMocks();
   resetAuthState();
+});
+
+describe('shared cross-worker feed deadline budgets', () => {
+  it('re-exports the canonical uts-contracts deadline budgets', () => {
+    expect(FEED_HEAD_OBJECT_CALL_DEADLINE_MS).toBe(UTS_FEED_HEAD_OBJECT_CALL_DEADLINE_MS);
+    expect(FEED_HEAD_TOTAL_CALL_DEADLINE_MS).toBe(UTS_FEED_HEAD_TOTAL_CALL_DEADLINE_MS);
+    expect(FEED_OBJECT_CALL_DEADLINE_MS).toBe(UTS_FEED_OBJECT_CALL_DEADLINE_MS);
+  });
 });
 
 describe('UTS feed RPC caller admission', () => {

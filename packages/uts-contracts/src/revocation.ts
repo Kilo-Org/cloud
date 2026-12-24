@@ -103,6 +103,34 @@ export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
 export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
 
 /**
+ * The cross-worker revocation feed read budgets, in milliseconds. The feed Worker's outer
+ * timeouts bound each object attempt and the mint Worker's `FeedReads` inner call deadlines;
+ * deriving the inner call budgets from the outer timeouts keeps them from silently drifting past
+ * the caller's timeout.
+ */
+
+/** A feed object gets this long to answer a list read before the next one is read. */
+export const UTS_FEED_OBJECT_TIMEOUT_MS = 1_000;
+
+/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
+export const UTS_FEED_OBJECT_CALL_DEADLINE_MS = UTS_FEED_OBJECT_TIMEOUT_MS - 200;
+
+/** A feed object gets this long to answer a head read. */
+export const UTS_FEED_HEAD_TIMEOUT_MS = 1_400;
+
+/** How long a head read waits for the start feed before also reading the next object. */
+export const UTS_FEED_HEAD_HEDGE_DELAY_MS = 300;
+
+/**
+ * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
+ * the feed Worker's head timeout so cold prep cannot overrun it.
+ */
+export const UTS_FEED_HEAD_TOTAL_CALL_DEADLINE_MS = UTS_FEED_HEAD_TIMEOUT_MS - 50;
+
+/** Let a cold or cross-region head object use most of the feed Worker's head window. */
+export const UTS_FEED_HEAD_OBJECT_CALL_DEADLINE_MS = UTS_FEED_HEAD_TIMEOUT_MS - 300;
+
+/**
  * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:
  * `newest` is its `Age` (since the newest signer keys were read), `oldest` its
  * `Kilo-Key-Set-Oldest-Age` (since the oldest held keys were read). A verifier counts the

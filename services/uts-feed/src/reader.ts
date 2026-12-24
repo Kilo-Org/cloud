@@ -10,6 +10,7 @@ import {
   FEED_SHARD_COUNT,
   FeedListHashSchema,
   LATENCY_INGEST_SERVICE_NAME,
+  UTS_FEED_COUNT,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
   WidgetGrantRevocationsSchema,
@@ -24,6 +25,7 @@ import { readConfig, type Env } from './env';
 import { verifyFeedToken } from './https-auth';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import {
+  FEED_OBJECT_TIMEOUT_MS,
   FEED_RETRY_AFTER_SECONDS,
   inlineHeldListBytes,
   serveHead,
@@ -32,13 +34,14 @@ import {
 } from './revocation';
 import { callWithFeedRpcProof, timedRpcCall } from './rpc';
 
-/**
- * A widget-grant status read gives up after this long: twice a feed object's answer window
- * (`FEED_OBJECT_TIMEOUT_MS` in `./revocation`), since the read runs one primary-store lookup,
- * never a second object. A result that lands later is only disposed.
- */
 const MAX_AUTHORIZATION_LENGTH = 16_384;
-export const WIDGET_READ_GUARD_MS = 2_000;
+
+/**
+ * A widget-grant status read gives up after this long: one feed object's answer window per feed
+ * object, since the read runs one primary-store lookup, never a second object. A result that
+ * lands later is only disposed.
+ */
+export const WIDGET_READ_GUARD_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS;
 
 /**
  * The key set this isolate holds (reading the mint Worker's `SignerKeys` as the key-set route

@@ -12,8 +12,12 @@ import {
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_FEED_COUNT,
+  UTS_FEED_HEAD_HEDGE_DELAY_MS,
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
+  UTS_FEED_HEAD_TIMEOUT_MS,
   UTS_FEED_LIST_BODY_LIMIT,
+  UTS_FEED_OBJECT_TIMEOUT_MS,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -246,6 +250,15 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('shared cross-worker feed timeouts', () => {
+  it('re-exports the canonical uts-contracts timeouts and derives the widget guard', () => {
+    expect(FEED_HEAD_HEDGE_DELAY_MS).toBe(UTS_FEED_HEAD_HEDGE_DELAY_MS);
+    expect(FEED_HEAD_TIMEOUT_MS).toBe(UTS_FEED_HEAD_TIMEOUT_MS);
+    expect(FEED_OBJECT_TIMEOUT_MS).toBe(UTS_FEED_OBJECT_TIMEOUT_MS);
+    expect(WIDGET_READ_GUARD_MS).toBe(UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS);
+  });
 });
 
 describe('head', () => {

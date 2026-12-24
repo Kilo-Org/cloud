@@ -6,6 +6,7 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { SshBackupLoading } from '@/components/ssh/backup-loading';
 import {
+  SshBackupAdditions,
   SshBackupConflicts,
   SshBackupOutcome,
   SshBackupSummary,
@@ -116,6 +117,7 @@ export function SshBackupImportScreen({ dev }: { dev?: string }) {
             {state.nothingNew ? (
               <Text className="text-sm text-muted-foreground">{t('ssh.backup.nothingNew')}</Text>
             ) : null}
+            <SshBackupAdditions plan={shownPlan} />
             <Button
               className={STATE_ACTION_CLASS}
               disabled={state.busy || state.nothingNew}

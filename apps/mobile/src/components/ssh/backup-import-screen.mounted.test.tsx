@@ -32,6 +32,7 @@ vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'ScrollVi
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/ssh/backup-loading', () => ({ SshBackupLoading: 'SshBackupLoading' }));
 vi.mock('@/components/ssh/backup-summary', () => ({
+  SshBackupAdditions: 'SshBackupAdditions',
   SshBackupConflicts: 'SshBackupConflicts',
   SshBackupOutcome: 'SshBackupOutcome',
   SshBackupSummary: 'SshBackupSummary',
@@ -110,7 +111,8 @@ it('leads with the import outcome and keeps the nothing-new outcome and action b
     rendered.indexOf('ssh.backup.nothingNew')
   );
   expect(rendered.indexOf('ssh.backup.nothingNew')).toBeLessThan(
-    rendered.indexOf('SshBackupConflicts')
+    rendered.indexOf('SshBackupAdditions')
   );
+  expect(rendered.indexOf('SshBackupAdditions')).toBeLessThan(rendered.indexOf('ssh.backup.apply'));
   expect(rendered.indexOf('ssh.backup.apply')).toBeLessThan(rendered.indexOf('SshBackupConflicts'));
 });

@@ -63,6 +63,22 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
           <Text variant="mono" className="text-xs text-muted-foreground" numberOfLines={1}>
             {target}
           </Text>
+          {draft.jumpTarget === null ? null : (
+            <Text className="text-xs text-muted-foreground">
+              {t('ssh.hosts.viaJump', { label: draft.jumpTarget })}
+            </Text>
+          )}
+          {draft.forwards.map((forward, index) => (
+            <Text
+              key={`${forward.direction}-${forward.bindHost}-${String(forward.bindPort)}-${String(index)}`}
+              variant="mono"
+              className="text-xs text-muted-foreground"
+            >
+              {`${t(
+                forward.direction === 'local' ? 'ssh.forwards.localLine' : 'ssh.forwards.remoteLine'
+              )} ${forward.bindHost}:${forward.bindPort} → ${forward.destinationHost}:${forward.destinationPort}`}
+            </Text>
+          ))}
           {draft.warnings.map((warning, index) => (
             <Text
               key={`${warning.kind}-${String(index)}`}

@@ -101,6 +101,11 @@ describe('validateReturnPath', () => {
       expect(validateReturnPath('/claw%3F/../admin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
     });
 
+    it('rejects dot segments hidden behind percent-encoded slashes', () => {
+      expect(validateReturnPath('/claw/%2e%2e%2fadmin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+      expect(validateReturnPath('/claw%2F..%2Fadmin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+    });
+
     it('accepts a normal path with query params', () => {
       expect(validateReturnPath('/claw/new?step=calendar', STRICT_RETURN_PATH_OPTIONS)).toBe(
         '/claw/new?step=calendar'

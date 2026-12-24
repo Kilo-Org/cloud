@@ -87,6 +87,7 @@ describe('google oauth state', () => {
     expect(isSafeGoogleOAuthReturnTo('/claw/new#section')).toBe(false);
     expect(isSafeGoogleOAuthReturnTo('/claw/../admin')).toBe(false);
     expect(isSafeGoogleOAuthReturnTo('/claw/%2e%2e/admin')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('/claw%2F..%2Fadmin')).toBe(false);
     expect(isSafeGoogleOAuthReturnTo(`/${'a'.repeat(2048)}`)).toBe(false);
   });
 

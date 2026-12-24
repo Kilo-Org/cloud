@@ -20,24 +20,20 @@ function containsUnsafeReturnPathCharacter(candidate: string): boolean {
 }
 
 function hasUnsafePathTraversal(candidate: string): boolean {
+  // Split off the raw query/fragment first so an encoded `?` cannot truncate
+  // the path, then decode the whole path before splitting so dot segments
+  // hidden behind encoded slashes (e.g. `%2e%2e%2f`) are still caught.
+  const rawPath = candidate.split(/[?#]/, 1)[0] ?? '';
+  let decodedPath: string;
   try {
-    // Validate the entire value for malformed percent-encoding, then split
-    // the raw path before decoding so an encoded `?` cannot truncate it.
+    // Validate the entire value for malformed percent-encoding too.
     decodeURIComponent(candidate);
+    decodedPath = decodeURIComponent(rawPath);
   } catch {
     return true;
   }
 
-  const rawPath = candidate.split(/[?#]/, 1)[0] ?? '';
-  return rawPath.split('/').some(segment => {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      return true;
-    }
-    return decoded === '.' || decoded === '..';
-  });
+  return decodedPath.split('/').some(segment => segment === '.' || segment === '..');
 }
 
 export function validateReturnPath(

@@ -54,50 +54,75 @@ export function closeAfterResponseWithUnreadBody(
 ): void {
   response.shouldKeepAlive = false;
   const socket = request.socket;
-  if (socket && !socket.destroyed) {
-    // Node's internal `onResponseFinish` invokes `socket.destroySoon()` before our `finish`
-    // listener runs, destroying the socket immediately on write finish without waiting for peer
-    // EOF. Half-close cleanly here and let the bounded grace window below destroy the socket.
-    socket.destroySoon = () => {
-      if (!socket.destroyed && !socket.writableEnded) socket.end();
-    };
-  }
-  response.once('finish', () => {
-    const active = request.socket ?? socket;
-    if (!active || active.destroyed) return;
-    let drained = 0;
-    const onData = (chunk: Buffer | string) => {
-      drained += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
-      if (drained > UNREAD_SOCKET_MAX_DRAIN_BYTES) forceDestroy();
-    };
-    const cleanup = () => {
-      clearTimeout(timer);
-      active.removeListener('data', onData);
-      active.removeListener('end', forceDestroy);
-      active.removeListener('finish', forceDestroy);
-      active.removeListener('close', cleanup);
-    };
-    const forceDestroy = () => {
-      cleanup();
-      if (!active.destroyed) active.destroy();
-    };
-    const timer = setTimeout(forceDestroy, UNREAD_SOCKET_CLOSE_GRACE_MS);
+  if (!socket || socket.destroyed) return;
+
+  // Node's internal `onResponseFinish` invokes `socket.destroySoon()` before our `finish`
+  // listener runs, destroying the socket immediately on write finish without waiting for peer
+  // EOF. Half-close cleanly here and let the bounded grace window below destroy the socket.
+  socket.destroySoon = () => {
+    if (!socket.destroyed && !socket.writableEnded) socket.end();
+  };
+
+  let drained = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cleanedUp = false;
+
+  const armTimer = () => {
+    if (cleanedUp || timer !== undefined) return;
+    timer = setTimeout(forceDestroy, UNREAD_SOCKET_CLOSE_GRACE_MS);
     timer.unref?.();
-    active.once('close', cleanup);
-    if (active.readableEnded) {
-      if (active.writableFinished) {
-        forceDestroy();
-      } else {
-        active.once('finish', forceDestroy);
-        if (!active.writableEnded) active.end();
-      }
+  };
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimeout(timer);
+    socket.removeListener('data', onData);
+    socket.removeListener('end', onPeerEnd);
+    socket.removeListener('finish', forceDestroy);
+    socket.removeListener('close', cleanup);
+    response.removeListener('finish', onResponseFinish);
+  };
+
+  const forceDestroy = () => {
+    cleanup();
+    if (!socket.destroyed) socket.destroy();
+  };
+
+  const onPeerEnd = () => {
+    if (socket.writableFinished) {
+      forceDestroy();
+    } else {
+      socket.once('finish', forceDestroy);
+      if (response.writableFinished && !socket.writableEnded) socket.end();
+    }
+  };
+
+  const onData = (chunk: Buffer | string) => {
+    drained += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+    if (drained > UNREAD_SOCKET_MAX_DRAIN_BYTES) forceDestroy();
+  };
+
+  const onResponseFinish = () => {
+    if (cleanedUp || socket.destroyed) return;
+    armTimer();
+    if (socket.readableEnded) {
+      onPeerEnd();
+      if (!socket.writableEnded && !socket.destroyed) socket.end();
       return;
     }
-    active.on('data', onData);
-    active.once('end', forceDestroy);
-    if (!active.writableEnded) active.end();
-    active.resume();
-  });
+    if (!socket.writableEnded) socket.end();
+    socket.resume();
+  };
+
+  // Start bounded unread-body draining and grace timeout immediately so a large early response
+  // cannot deadlock behind a backpressured client upload before `response` emits `finish`.
+  socket.once('close', cleanup);
+  socket.on('data', onData);
+  socket.once('end', onPeerEnd);
+  response.once('finish', onResponseFinish);
+  armTimer();
+  socket.resume();
 }
 
 /** Forward origin-form requests without hop-by-hop headers. */

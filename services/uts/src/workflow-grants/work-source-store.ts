@@ -1,8 +1,10 @@
 import {
+  SecurityPrincipalRequestSchema,
   UTS_GIT_FORGE_PURPOSE,
   UTS_GIT_FORGE_WORKLOAD,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
+  WorkGrantLinkSchema,
   utsScopeEntry,
   webhookBotUserId,
 } from '@kilocode/uts-contracts';
@@ -24,7 +26,13 @@ import {
 } from '../grants/personal-sso';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import { liveHandleAuthorityTarget, workSourceChain } from '../sso-authority/prefetch';
+import {
+  liveHandleAuthorityTarget,
+  workSourceChain,
+  workSourceExchangeCandidate,
+  type WorkSourceExchangeBinding,
+  type WorkSourceExchangeCandidate,
+} from '../sso-authority/prefetch';
 import {
   orgMembershipOf,
   resolveOrgAuthorityOrNull,
@@ -66,10 +74,20 @@ type RootLookup = {
   actor: string;
   rule: WorkGrantExchangeRule;
 };
+export type WorkGrantLinkValidator = (
+  input: z.infer<typeof WorkGrantLinkSchema>
+) => Promise<'valid' | 'not_found' | 'unavailable'>;
+
+export type SecurityPrincipalResolver = (
+  input: z.infer<typeof SecurityPrincipalRequestSchema>
+) => Promise<{ status: 'resolved'; subject: string } | { status: 'not_found' | 'unavailable' }>;
+
 type ExchangeInput = RootLookup & {
   target: string;
   resolvedSubject: string | null;
   linkValidated: boolean;
+  validateLink?: WorkGrantLinkValidator;
+  resolvePrincipal?: SecurityPrincipalResolver;
 };
 
 const Exchanged = z.discriminatedUnion('outcome', [
@@ -87,6 +105,7 @@ const Exchanged = z.discriminatedUnion('outcome', [
     org_id: z.uuid().nullable(),
   }),
   z.object({ outcome: z.literal('resolve_principal'), org_id: z.uuid() }),
+  z.object({ outcome: z.literal('unavailable') }),
   z.object({ outcome: z.literal('invalid_grant') }),
 ]);
 
@@ -165,13 +184,7 @@ function authorityAdmits(
   return selectedOrgAuthorityIsCurrent(authority.answer, proof);
 }
 
-async function liveSource(
-  tx: UtsDb,
-  input: RootLookup,
-  authority: SourceAuthority,
-  ancestorAuthority?: SourceAuthority,
-  exchange?: ExchangeInput
-): Promise<LiveSource | null> {
+function sourceQuery(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput) {
   const { environment, grantId, actor, rule } = input;
   const grant = grantRow;
   const identity = and(
@@ -179,8 +192,7 @@ async function liveSource(
     eq(grant.requestingWorkload, actor),
     eq(grant.status, 'active')
   );
-
-  const query = tx
+  return tx
     .select({
       target: sources.target,
       orgId: grant.orgId,
@@ -218,22 +230,17 @@ async function liveSource(
           and ${revocations.revokedBefore} >= ${grant.createdAt})`
       )
     );
-  if (exchange !== undefined) {
-    // Take the ancestor lock before the child, then recheck the child after waiting.
-    const [matched] = await query;
-    if (matched === undefined) return null;
-    if (matched.parentGrantId !== null) {
-      // The ancestor's authority was read before the transaction; a deeper chain refuses.
-      if (ancestorAuthority === undefined) return null;
-      if (
-        (await liveSource(tx, { ...input, grantId: matched.parentGrantId }, ancestorAuthority)) ===
-        null
-      )
-        return null;
-    }
-  }
-  const [current] = await query.for('share', { of: grant });
-  if (current === undefined) return null;
+}
+
+async function verifyLiveSource(
+  tx: UtsDb,
+  current: LiveSource,
+  authority: SourceAuthority,
+  rule: WorkGrantExchangeRule,
+  exchanging: boolean,
+  grantId: string,
+  admitted: boolean | undefined
+): Promise<LiveSource | null> {
   if (await subjectAuthorityHeld(tx, current.authorizer)) return null;
   if (
     current.orgId !== null &&
@@ -247,9 +254,87 @@ async function liveSource(
     })
   )
     return null;
-  return authorityAdmits(current, authority, rule, exchange !== undefined, grantId)
-    ? current
-    : null;
+  if (admitted === false) return null;
+  if (admitted === undefined && !authorityAdmits(current, authority, rule, exchanging, grantId))
+    return null;
+  return current;
+}
+
+async function liveSource(
+  tx: UtsDb,
+  input: RootLookup,
+  authority: SourceAuthority
+): Promise<LiveSource | null> {
+  const [current] = await sourceQuery(tx, input).for('share', { of: grantRow });
+  if (current === undefined) return null;
+  return await verifyLiveSource(
+    tx,
+    current,
+    authority,
+    input.rule,
+    false,
+    input.grantId,
+    undefined
+  );
+}
+
+/**
+ * Locks the exchange's source rows parent-before-child, without a redundant unlocked pre-read.
+ * The candidate pre-read already matched the grant, so only the transactional fences, account
+ * revocation and row locks remain here.
+ */
+async function lockExchangeSource(
+  tx: UtsDb,
+  input: ExchangeInput,
+  authority: SourceAuthority,
+  ancestorAuthority: SourceAuthority | undefined,
+  candidate: WorkSourceExchangeCandidate,
+  admitted: boolean,
+  parentAdmitted: boolean | undefined
+): Promise<LiveSource | null> {
+  const parentGrantId = candidate.source.parentGrantId;
+  if (parentGrantId !== null) {
+    if (
+      ancestorAuthority === undefined ||
+      candidate.parent === null ||
+      parentAdmitted === undefined
+    )
+      return null;
+    const [parent] = await sourceQuery(tx, { ...input, grantId: parentGrantId }).for('share', {
+      of: grantRow,
+    });
+    if (parent === undefined) return null;
+    if (
+      parent.orgId !== candidate.parent.orgId ||
+      parent.principal !== candidate.parent.principal ||
+      parent.ssoConnectionId !== candidate.parent.ssoConnectionId ||
+      parent.ssoOrganizationId !== candidate.parent.ssoOrganizationId
+    )
+      return null;
+    if (
+      (await verifyLiveSource(
+        tx,
+        parent,
+        ancestorAuthority,
+        input.rule,
+        false,
+        parentGrantId,
+        parentAdmitted
+      )) === null
+    )
+      return null;
+  }
+  const [current] = await sourceQuery(tx, input, input).for('share', { of: grantRow });
+  if (current === undefined) return null;
+  if (current.parentGrantId !== parentGrantId) return null;
+  if (
+    current.orgId !== candidate.source.orgId ||
+    current.principal !== candidate.source.principal ||
+    current.ssoConnectionId !== candidate.source.ssoConnectionId ||
+    current.ssoOrganizationId !== candidate.source.ssoOrganizationId
+  )
+    return null;
+  return await verifyLiveSource(tx, current, authority, input.rule, true, input.grantId, admitted);
 }
 
 export async function lockLiveWorkSourceRoot(
@@ -280,6 +365,61 @@ type SourceAuthority = {
 type ChainEntry = SourceAuthority & { accountId: string; orgId: string | null };
 
 /**
+ * Resolves the authority of each binding in a chain, once per identical binding, so a derived
+ * child that repeats its parent's account, organization and SSO proof does not duplicate RPCs.
+ */
+async function resolveChainAuthorities(
+  ports: AuthorityPorts,
+  chain: readonly WorkSourceExchangeBinding[],
+  personalMode: PersonalDomainSsoMode
+): Promise<ChainEntry[]> {
+  const cache = new Map<string, Promise<SourceAuthority>>();
+  const resolve = (binding: WorkSourceExchangeBinding): Promise<SourceAuthority> => {
+    const key = JSON.stringify([
+      binding.accountId,
+      binding.orgId,
+      binding.ssoConnectionId,
+      binding.primaryEmail,
+    ]);
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    const pending = (async (): Promise<SourceAuthority> => {
+      if (binding.orgId === null) {
+        const personal = await resolvePersonalGrantSso(
+          ports,
+          {
+            accountId: binding.accountId,
+            orgId: null,
+            ssoConnectionId: binding.ssoConnectionId,
+            primaryEmail: binding.primaryEmail,
+          },
+          personalMode
+        );
+        return {
+          answer: null,
+          sessionSso: personal.sessionSso ?? null,
+          personal,
+        };
+      }
+      const [answer, sessionSso] = await Promise.all([
+        resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+        sessionSsoAuthority(ports.sso, binding.ssoConnectionId),
+      ]);
+      return { answer, sessionSso };
+    })();
+    cache.set(key, pending);
+    return pending;
+  };
+  return await Promise.all(
+    chain.map(async binding => ({
+      ...(await resolve(binding)),
+      accountId: binding.accountId,
+      orgId: binding.orgId,
+    }))
+  );
+}
+
+/**
  * The authority chain a work source check walks, read on the request's connection before its
  * transaction: the grant itself and, when it derives from another, that ancestor.
  */
@@ -290,28 +430,15 @@ async function chainAuthorities(
   personalMode: PersonalDomainSsoMode
 ): Promise<ChainEntry[]> {
   const chain = await store.drizzle(db => workSourceChain(db, grantId));
-  return await Promise.all(
-    chain.map(async ({ accountId, orgId, ssoConnectionId, primaryEmail }) => {
-      if (orgId === null) {
-        const personal = await resolvePersonalGrantSso(
-          ports,
-          { accountId, orgId: null, ssoConnectionId, primaryEmail: primaryEmail ?? null },
-          personalMode
-        );
-        return {
-          accountId,
-          orgId: null,
-          answer: null,
-          sessionSso: personal.sessionSso ?? null,
-          personal,
-        };
-      }
-      const [answer, sessionSso] = await Promise.all([
-        resolveOrgAuthorityOrNull(ports, accountId, orgId),
-        sessionSsoAuthority(ports.sso, ssoConnectionId),
-      ]);
-      return { accountId, orgId, answer, sessionSso };
-    })
+  return await resolveChainAuthorities(
+    ports,
+    chain.map(binding => ({
+      accountId: binding.accountId,
+      orgId: binding.orgId,
+      ssoConnectionId: binding.ssoConnectionId,
+      primaryEmail: binding.primaryEmail ?? null,
+    })),
+    personalMode
   );
 }
 
@@ -546,38 +673,170 @@ export function workSources(
       });
     },
     async exchange(input) {
-      const { environment, grantId, actor, rule, resolvedSubject, linkValidated } = input;
+      const { environment, grantId, actor, rule, target, linkValidated } = input;
+      const { validateLink, resolvePrincipal } = input;
+      let resolvedSubject = input.resolvedSubject;
       return withIdentityStore(connectionString, context, async store => {
-        const [authority, ancestor] = await chainAuthorities(store, ports, grantId, personalMode);
+        const candidate = await store.drizzle(db =>
+          workSourceExchangeCandidate(db, {
+            environment,
+            grantId,
+            actor,
+            target,
+            rule: {
+              purpose: rule.purpose,
+              source: rule.source,
+              subjectAudience: rule.subjectAudience,
+              principal: rule.principal,
+              targetScope: rule.targetScope,
+            },
+          })
+        );
+        if (candidate === null) return { outcome: 'invalid_grant' };
+        const source = candidate.source;
+        const [authority, ancestor] = await resolveChainAuthorities(
+          ports,
+          candidate.chain,
+          personalMode
+        );
         if (authority === undefined) return { outcome: 'invalid_grant' };
-        // The subject's live membership is read before the transaction; a failed read refuses.
-        const membership = await exchangedMembership(ports, authority.orgId, rule, resolvedSubject);
+        if (source.parentGrantId !== null && (ancestor === undefined || candidate.parent === null))
+          return { outcome: 'invalid_grant' };
+
+        let parentAdmitted: boolean | undefined;
+        if (source.parentGrantId !== null && candidate.parent !== null && ancestor !== undefined) {
+          if (
+            !originalConnectionLive(ancestor.sessionSso, {
+              connection: candidate.parent.ssoConnectionId,
+              organization: candidate.parent.ssoOrganizationId,
+            })
+          )
+            return { outcome: 'invalid_grant' };
+          parentAdmitted = authorityAdmits(
+            candidate.parent,
+            ancestor,
+            rule,
+            false,
+            source.parentGrantId
+          );
+          if (!parentAdmitted) return { outcome: 'invalid_grant' };
+        }
+        if (
+          !originalConnectionLive(authority.sessionSso, {
+            connection: source.ssoConnectionId,
+            organization: source.ssoOrganizationId,
+          })
+        )
+          return { outcome: 'invalid_grant' };
+        const admitted = authorityAdmits(source, authority, rule, true, grantId);
+        if (!admitted) return { outcome: 'invalid_grant' };
+
+        let membership: OrgMembership | null = null;
+        if (source.principal === 'webhook_bot') {
+          if (source.orgId === null) return { outcome: 'invalid_grant' };
+          membership = await exchangedMembership(ports, source.orgId, rule, null);
+          if (!membershipAdmits(membership)) return { outcome: 'invalid_grant' };
+        } else if (
+          source.principal === 'security_actor' &&
+          source.orgId !== null &&
+          resolvedSubject !== null
+        ) {
+          membership = await exchangedMembership(ports, source.orgId, rule, resolvedSubject);
+          if (!membershipAdmits(membership)) return { outcome: 'invalid_grant' };
+        }
+
+        let validated = linkValidated;
+        let pendingLink: {
+          parentGrantId: string;
+          root: string | null;
+          orgId: string | null;
+        } | null = null;
+        if (source.parentGrantId !== null && !validated) {
+          if (validateLink === undefined) {
+            pendingLink = {
+              parentGrantId: source.parentGrantId,
+              root: source.root,
+              orgId: source.orgId,
+            };
+          } else {
+            const link = WorkGrantLinkSchema.safeParse({
+              grant_id: source.parentGrantId,
+              root: source.root,
+              org: source.orgId,
+              target,
+              scope: rule.targetScope,
+            });
+            if (!link.success) return { outcome: 'invalid_grant' };
+            const validation = await validateLink(link.data);
+            if (validation === 'unavailable') return { outcome: 'unavailable' };
+            if (validation !== 'valid') return { outcome: 'invalid_grant' };
+            validated = true;
+          }
+        }
+
+        let pendingResolve = false;
+        if (
+          pendingLink === null &&
+          source.principal === 'security_actor' &&
+          source.orgId !== null &&
+          resolvedSubject === null
+        ) {
+          if (resolvePrincipal === undefined) {
+            pendingResolve = true;
+          } else {
+            const request = SecurityPrincipalRequestSchema.parse({
+              org: source.orgId,
+              target: target.split(':', 2).join(':'),
+              grant_id: grantId,
+            });
+            const resolved = await resolvePrincipal(request);
+            if (resolved.status === 'unavailable') return { outcome: 'unavailable' };
+            if (resolved.status !== 'resolved') return { outcome: 'invalid_grant' };
+            resolvedSubject = resolved.subject;
+            membership = await exchangedMembership(ports, source.orgId, rule, resolvedSubject);
+            if (!membershipAdmits(membership)) return { outcome: 'invalid_grant' };
+          }
+        }
+
         return store.transaction<WorkSourceExchange>(async tx => {
-          const source = await liveSource(tx, input, authority, ancestor, input);
-          if (source === null) return { outcome: 'invalid_grant' };
-          if (source.parentGrantId !== null && !linkValidated) {
-            if (source.root === null) throw new Error('Validated ancestor has no root target');
+          const live = await lockExchangeSource(
+            tx,
+            input,
+            authority,
+            ancestor,
+            candidate,
+            admitted,
+            parentAdmitted
+          );
+          if (live === null) return { outcome: 'invalid_grant' };
+          if (pendingLink !== null) {
+            if (live.parentGrantId === null || live.root === null)
+              throw new Error('Validated ancestor has no root target');
             return {
               outcome: 'validate_link',
-              parent_grant_id: source.parentGrantId,
-              root: source.root,
-              org_id: source.orgId,
+              parent_grant_id: live.parentGrantId,
+              root: live.root,
+              org_id: live.orgId,
             };
           }
+          if (pendingResolve) {
+            if (live.orgId === null) return { outcome: 'invalid_grant' };
+            return { outcome: 'resolve_principal', org_id: live.orgId };
+          }
 
-          let subject = source.authorizer;
+          let subject = live.authorizer;
           if (
-            source.principal === 'webhook_bot' ||
-            (source.principal === 'security_actor' && source.orgId !== null)
+            live.principal === 'webhook_bot' ||
+            (live.principal === 'security_actor' && live.orgId !== null)
           ) {
-            const orgId = source.orgId;
+            const orgId = live.orgId;
             if (orgId === null) return { outcome: 'invalid_grant' };
             const effectiveSubject =
-              source.principal === 'webhook_bot' ? webhookBot(orgId) : resolvedSubject;
+              live.principal === 'webhook_bot' ? webhookBot(orgId) : resolvedSubject;
             if (effectiveSubject === null) return { outcome: 'resolve_principal', org_id: orgId };
             // The token's subject is reassigned to this effective subject, so fence its
             // prefetched membership here (shared subject lock + prepared hold + version), not
-            // only the authorizer fenced in `liveSource`.
+            // only the authorizer fenced in the live source lock.
             if (
               await membershipAuthorityFenced(
                 tx,
@@ -595,9 +854,9 @@ export function workSources(
                 and(
                   eq(accounts.id, effectiveSubject),
                   eq(accounts.status, 'active'),
-                  sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${source.createdAt}::timestamptz)`,
+                  sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${live.createdAt}::timestamptz)`,
                   sql`not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
-                and ${revocations.subjectId} = ${accounts.id} and ${revocations.revokedBefore} >= ${source.createdAt}::timestamptz)`
+                and ${revocations.subjectId} = ${accounts.id} and ${revocations.revokedBefore} >= ${live.createdAt}::timestamptz)`
                 )
               );
             if (eligible === undefined || !membershipAdmits(membership))
@@ -616,7 +875,7 @@ export function workSources(
               grantId,
               purpose: rule.purpose,
               requestingWorkload: actor,
-              org: source.orgId,
+              org: live.orgId,
               scopes: [rule.targetScope],
               audiences: [rule.targetScope.slice(0, rule.targetScope.indexOf(':'))],
               tokenRefs: [tokenId],
@@ -626,8 +885,8 @@ export function workSources(
             outcome: 'issued',
             token_id: tokenId,
             subject_id: subject,
-            org_id: source.orgId,
-            parent_grant_id: source.parentGrantId,
+            org_id: live.orgId,
+            parent_grant_id: live.parentGrantId,
           };
         });
       });

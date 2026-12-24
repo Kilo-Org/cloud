@@ -652,6 +652,11 @@ final class ArtifactMirror: @unchecked Sendable {
     guard defaults.bool(forKey: lockEnabledKey) else {
       return false
     }
+    // Probe the foreground session before reading visibility. A launch clears
+    // visibility before it takes the session lock, so a session observed live
+    // here cleared before this visibility read; a probe that sees no live
+    // session cannot pair with a stale unlocked value.
+    let hostLive = hostSessionIsLive()
     guard defaults.bool(forKey: lockVisibleKey) else {
       return true
     }
@@ -660,7 +665,7 @@ final class ArtifactMirror: @unchecked Sendable {
       let elapsed = now.timeIntervalSince1970 - backgroundedAt
       return elapsed < 0 || elapsed >= interval
     }
-    return !hostSessionIsLive()
+    return !hostLive
   }
 
   /**

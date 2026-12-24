@@ -361,10 +361,12 @@ describe('artifacts File Provider extension contract', () => {
     const backgroundedGuard = lockBody.indexOf(
       'if let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double {'
     );
-    const liveProbe = lockBody.indexOf('return !hostSessionIsLive()');
+    const hostProbe = lockBody.indexOf('let hostLive = hostSessionIsLive()');
     expect(backgroundedGuard).toBeGreaterThan(visibleGuard);
-    expect(liveProbe).toBeGreaterThan(backgroundedGuard);
-    expect(lockBody.slice(visibleGuard, backgroundedGuard)).not.toContain('hostSessionIsLive()');
+    expect(hostProbe).toBeGreaterThan(-1);
+    expect(visibleGuard).toBeGreaterThan(hostProbe);
+    expect(lockBody).toContain('return !hostLive');
+    expect(lockBody.match(/hostSessionIsLive\(\)/gu)).toHaveLength(1);
     const liveBody = swiftFunctionBody('private static func hostSessionIsLive() -> Bool {');
     expect(liveBody).toContain('flock(descriptor, LOCK_SH | LOCK_NB)');
     expect(liveBody).toContain('flock(descriptor, LOCK_UN)');
@@ -430,6 +432,9 @@ describe('artifacts File Provider extension contract', () => {
     expect(visibleBody).toContain('if isAppBackgrounded {');
     expect(visibleBody).toContain('defaults.removeObject(forKey: Self.lockBackgroundedAtKey)');
     expect(visibleBody).toContain('ensureBackgroundedAt(defaults: defaults, now: now)');
+    expect(visibleBody.indexOf('defaults.set(visible, forKey: Self.lockVisibleKey)')).toBeLessThan(
+      visibleBody.indexOf('acquireHostSessionLock()')
+    );
     const startBody = swiftFunctionBodyIn(
       providerModuleSource,
       'private func startHostSession() {'
@@ -483,12 +488,12 @@ describe('artifacts File Provider extension contract', () => {
     expect(endBody).toContain('let changed = applyVisibility(false)');
     expect(endBody).toContain('releaseHostSessionLock()');
     expect(endBody).toContain('notifyArtifactsChanged()');
-    const sessionBody = swiftFunctionBodyIn(
+    const acquireBody = swiftFunctionBodyIn(
       providerModuleSource,
       'private func acquireHostSessionLock() {'
     );
-    expect(sessionBody).toContain('flock(descriptor, LOCK_EX | LOCK_NB)');
-    expect(sessionBody).not.toContain('fcntl(');
+    expect(acquireBody).toContain('flock(descriptor, LOCK_EX | LOCK_NB)');
+    expect(acquireBody).not.toContain('fcntl(');
   });
 });
 

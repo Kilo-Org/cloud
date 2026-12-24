@@ -287,6 +287,10 @@ public final class ArtifactsProviderModule: Module {
         ensureBackgroundedAt(defaults: defaults, now: now)
       } else {
         defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+        // A foreground launch whose startup acquisition missed the brief retry
+        // window takes the session lock here instead of leaving the extension
+        // without a live session for the rest of this foreground run.
+        acquireHostSessionLock()
       }
     } else if isAppBackgrounded {
       ensureBackgroundedAt(defaults: defaults, now: now)

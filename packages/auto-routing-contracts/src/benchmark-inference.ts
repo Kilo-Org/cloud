@@ -109,12 +109,16 @@ export function benchmarkCaseCapabilityParts(invocation: BenchmarkCaseInvocation
   ];
 }
 
+export const BENCHMARK_PAYER_TYPES = ['user', 'organization'] as const;
+export const BenchmarkPayerTypeSchema = z.enum(BENCHMARK_PAYER_TYPES);
+export type BenchmarkPayerType = z.infer<typeof BenchmarkPayerTypeSchema>;
+
 /**
  * Who pays one model request. `null` is the platform covering it: the gateway then bills the
  * platform-supported benchmark identity and reports zero payer, never a user.
  */
 export const BenchmarkPayerSchema = z.object({
-  type: z.enum(['user', 'organization']),
+  type: BenchmarkPayerTypeSchema,
   id: z.string().min(1).max(128),
 });
 export type BenchmarkPayer = z.infer<typeof BenchmarkPayerSchema>;
@@ -400,7 +404,7 @@ export const BenchmarkUsageReceiptSchema = z.object({
   /** `recorded` means a committed `microdollar_usage` row exists; `pending` means it does not. */
   status: z.enum(['recorded', 'pending']),
   microdollars: z.int().nonnegative().nullable(),
-  payerType: z.enum(['user', 'organization']).nullable(),
+  payerType: BenchmarkPayerTypeSchema.nullable(),
   payerId: z.string().nullable(),
   projectId: z.string().nullable(),
   /** The concrete model the case signed, so the Worker can associate the receipt to its row. */

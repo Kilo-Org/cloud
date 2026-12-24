@@ -16,6 +16,7 @@ import {
   currentGeneration,
   setTelemetryDecision,
 } from '@/lib/telemetry/controller';
+import { discardDeferredEvent, flushDeferredEvent } from '@/lib/telemetry/deferred-event';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 
 type AnalyticsConsentGateState = {
@@ -74,6 +75,7 @@ async function startTelemetry(epoch: number, email: string | undefined): Promise
     if (email !== undefined && live.identifiedEmail !== email) {
       identifyUser(email);
     }
+    flushDeferredEvent();
     return;
   }
   if (live) {
@@ -93,6 +95,7 @@ async function startTelemetry(epoch: number, email: string | undefined): Promise
   if (email) {
     identifyUser(email);
   }
+  flushDeferredEvent();
 }
 
 export function useAnalyticsConsentGate({
@@ -137,6 +140,7 @@ export function useAnalyticsConsentGate({
     }
     if (!optionalConsent) {
       setTelemetryDecision(accountId, false);
+      discardDeferredEvent();
       const epoch = currentEpoch();
       resetAppsFlyerState();
       void startTelemetry(epoch, email);

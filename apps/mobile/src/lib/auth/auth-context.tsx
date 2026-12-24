@@ -21,7 +21,7 @@ import { clearChatsForSignOut, releaseChatsForAccountSwitch } from '@/lib/chat/s
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
 import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
 import { clearPendingConsentOutcome } from '@/lib/consent';
-import { resetAppsFlyerState, trackEvent } from '@/lib/appsflyer';
+import { resetAppsFlyerState } from '@/lib/appsflyer';
 import {
   clearAccountBoundPendingDeepLink,
   getPendingDeepLinkSnapshot,
@@ -88,6 +88,7 @@ import {
   SESSION_FILTERS_KEY,
 } from '@/lib/storage-keys';
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { Platform } from 'react-native';
@@ -129,6 +130,27 @@ function clearAccountPreferences(): void {
   clearCondenseToolCallsPreference();
   clearCollapsedConnectCtasPreference();
   clearToolSummaryTranslationPreference();
+}
+
+/**
+ * Clears the leaving account's telemetry identity, consent gate, and
+ * best-effort analytics clients at every account boundary.
+ */
+async function clearAccountTelemetry(): Promise<void> {
+  clearTelemetryDecision();
+  clearPendingConsentOutcome();
+  clearSentryUser();
+  resetAppsFlyerState();
+  try {
+    await discardPostHog();
+  } catch {
+    // Optional analytics teardown is best effort.
+  }
+  try {
+    purgePostHogPersistence();
+  } catch {
+    // Optional telemetry storage purge is best effort.
+  }
 }
 
 /** The longest an account boundary waits for the device-wide clears it started. */
@@ -353,6 +375,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // and before the active user id goes: the token cleanup this starts
           // reads it to name the account whose registrations it retires.
           writeSignedOutSnapshotAndEnd();
+          // Revoke the leaving account's ownership and clear its account-bound
+          // deep link before any credential persist or clear can observe it.
+          beginAuthenticatedOwner();
+          clearAccountBoundPendingDeepLink();
+          setCurrentDeepLinkUserId(null);
+          setActiveSshAccountUserId(null);
           // Fence the leaving account's queued writes before any account-metadata
           // or session-scoped clears, so none of them can put a cleared value back.
           bumpAuthEpoch();
@@ -370,6 +398,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           clearAccountPreferences();
           await Promise.allSettled([
             clearToolSummaryTranslations(),
+            clearSessionAttentionForSignOut(),
+            clearCacheScopeForSignOut(readCachedUserId(queryClient)),
+            clearAccountTelemetry(),
             clearSessionScopedStateBounded(),
           ]);
         });
@@ -388,7 +419,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         isSignedOutReference.current = false;
         setSessionEnded(false);
-        trackEvent('login');
+        // The incoming account's consent decision has not loaded yet; the
+        // consent gate emits this once that decision allows optional analytics.
+        deferEventUntilConsentDecision('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
         utsStore.publishMobileGrant(session, epoch);
@@ -489,20 +522,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();
-          clearTelemetryDecision();
-          clearPendingConsentOutcome();
-          clearSentryUser();
-          resetAppsFlyerState();
-          try {
-            await discardPostHog();
-          } catch {
-            // Optional analytics teardown is best effort.
-          }
-          try {
-            purgePostHogPersistence();
-          } catch {
-            // Optional telemetry storage purge is best effort.
-          }
+          await clearAccountTelemetry();
         } finally {
           bumpAuthEpoch();
           beginAuthenticatedOwner();

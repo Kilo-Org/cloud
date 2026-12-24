@@ -7,9 +7,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from './auth-context';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
-import { setPendingDeepLink } from '@/lib/deep-link-launch';
+import {
+  clearAccountBoundPendingDeepLink,
+  setCurrentDeepLinkUserId,
+  setPendingDeepLink,
+} from '@/lib/deep-link-launch';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
+import { discardPostHog } from '@/lib/analytics/posthog';
+import { clearPendingConsentOutcome } from '@/lib/consent';
+import { resetAppsFlyerState } from '@/lib/appsflyer';
+import { clearCacheScopeForSignOut } from '@/lib/persist/read-cache';
+import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
+import { clearTelemetryDecision } from '@/lib/telemetry/controller';
+import { deferEventUntilConsentDecision } from '@/lib/telemetry/deferred-event';
+import { clearSentryUser } from '@/lib/sentry-context';
+import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import {
@@ -94,7 +107,6 @@ vi.mock('@/lib/chat/remote-mcp-store', () => ({ clearRemoteMcpServers: vi.fn() }
 vi.mock('@/lib/consent', () => ({ clearPendingConsentOutcome: vi.fn() }));
 vi.mock('@/lib/appsflyer', () => ({
   resetAppsFlyerState: vi.fn(),
-  trackEvent: vi.fn(),
 }));
 vi.mock('@/lib/deep-link-launch', () => ({
   clearAccountBoundPendingDeepLink: vi.fn(),
@@ -193,6 +205,11 @@ vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
+vi.mock('@/lib/telemetry/deferred-event', () => ({
+  deferEventUntilConsentDecision: vi.fn(),
+  flushDeferredEvent: vi.fn(),
+  discardDeferredEvent: vi.fn(),
+}));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
 vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
@@ -550,6 +567,92 @@ describe('AuthProvider account boundary', () => {
     });
 
     expect(events).toEqual(['memory', 'stored', 'persisted']);
+  });
+
+  it('clears leaving-account attention, cache, telemetry, and ownership before persisting the incoming grant', async () => {
+    const auth = await mount();
+    const events: string[] = [];
+    const push = (name: string) => {
+      events.push(name);
+    };
+    const pushAsync = (name: string) => async () => {
+      await Promise.resolve();
+      push(name);
+    };
+
+    vi.mocked(clearSessionAttentionForSignOut).mockImplementationOnce(
+      pushAsync('session-attention')
+    );
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(pushAsync('cache-scope'));
+    vi.mocked(clearTelemetryDecision).mockImplementationOnce(() => {
+      push('telemetry-decision');
+    });
+    vi.mocked(clearPendingConsentOutcome).mockImplementationOnce(() => {
+      push('pending-consent');
+    });
+    vi.mocked(clearSentryUser).mockImplementationOnce(() => {
+      push('sentry');
+    });
+    vi.mocked(resetAppsFlyerState).mockImplementationOnce(() => {
+      push('appsflyer');
+    });
+    vi.mocked(discardPostHog).mockImplementationOnce(pushAsync('posthog-discard'));
+    vi.mocked(purgePostHogPersistence).mockImplementationOnce(() => {
+      push('posthog-purge');
+    });
+    vi.mocked(clearAccountBoundPendingDeepLink).mockImplementationOnce(() => {
+      push('deep-link-clear');
+    });
+    vi.mocked(setCurrentDeepLinkUserId)
+      .mockImplementationOnce(() => {
+        push('deep-link-user-clear');
+      })
+      .mockImplementationOnce(() => undefined);
+    hoisted.setActiveSshAccountUserId
+      .mockImplementationOnce(() => {
+        push('ssh-owner-clear');
+      })
+      .mockImplementationOnce(() => undefined);
+    vi.mocked(deferEventUntilConsentDecision).mockImplementationOnce(() => {
+      push('login-event');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        push('persisted');
+      }
+    );
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    const persistedAt = events.indexOf('persisted');
+    expect(persistedAt).toBeGreaterThan(-1);
+    for (const name of [
+      'session-attention',
+      'cache-scope',
+      'telemetry-decision',
+      'pending-consent',
+      'sentry',
+      'appsflyer',
+      'posthog-discard',
+      'posthog-purge',
+      'deep-link-clear',
+      'deep-link-user-clear',
+      'ssh-owner-clear',
+    ]) {
+      const index = events.indexOf(name);
+      expect(index, name).toBeGreaterThan(-1);
+      expect(index, name).toBeLessThan(persistedAt);
+    }
+    expect(events.indexOf('login-event')).toBeGreaterThan(persistedAt);
+    expect(events.indexOf('login-event')).toBeGreaterThan(events.indexOf('posthog-purge'));
+    expect(clearSessionAttentionForSignOut).toHaveBeenCalledTimes(1);
+    expect(clearCacheScopeForSignOut).toHaveBeenCalledTimes(1);
+    expect(clearAccountBoundPendingDeepLink).toHaveBeenCalledTimes(1);
+    expect(setCurrentDeepLinkUserId).toHaveBeenCalledWith(null);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
   });
 
   it('fences the leaving account’s queued writes before the clears run', async () => {

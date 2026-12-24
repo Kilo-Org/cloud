@@ -1170,6 +1170,28 @@ describe('DashboardScreen sync control terminal states', () => {
     );
   });
 
+  it('names a repository outside the integration and hands the reader to the GitHub App page', () => {
+    triggerSync.isError = true;
+    triggerSync.error = mapSecuritySyncOperationError(
+      Object.assign(new Error('Repository not found in your GitHub integration'), {
+        data: { code: 'FORBIDDEN', upstreamCode: 'security_github_repository_not_found' },
+      })
+    );
+    const root = renderScreen();
+
+    expect(syncDisabledStates(root.root)).toEqual([true]);
+    expect(renderedTexts(root.root)).toContain(
+      i18n.t('securityAgent.commandFailure.repositoryUnavailable')
+    );
+    expect(renderedTexts(root.root)).not.toContain(i18n.t('securityAgent.mutations.actionBlocked'));
+    expect(renderedTexts(root.root)).toContain(i18n.t('securityAgent.repositories.manageAccess'));
+
+    pressSyncRetry(root.root);
+
+    expect(manageAccess.handlePress).toHaveBeenCalledTimes(1);
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
   it('names a broken GitHub connection and hands the reader to the GitHub App page', () => {
     triggerSync.isError = true;
     triggerSync.error = preconditionError('security_sync_missing_permission');

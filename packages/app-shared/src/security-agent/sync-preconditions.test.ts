@@ -19,6 +19,9 @@ describe('securitySyncPreconditionForCode', () => {
     expect(
       securitySyncPreconditionForCode(SECURITY_SYNC_PRECONDITION_CODES.missingPermission)
     ).toBe('missingPermission');
+    expect(securitySyncPreconditionForCode(SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE)).toBe(
+      'repositoryNotFound'
+    );
   });
 
   it('answers null for a missing or unknown code', () => {
@@ -36,17 +39,15 @@ describe('securitySyncPreconditionForCode', () => {
 });
 
 describe('isSecurityGitHubIntegrationErrorCode', () => {
-  it.each(SECURITY_GITHUB_INTEGRATION_ERROR_CODES)(
-    'recognizes canonical GitHub integration code %s',
-    code => {
+  it('pins the canonical GitHub integration codes and recognizes each one', () => {
+    expect(SECURITY_GITHUB_INTEGRATION_ERROR_CODES).toEqual([
+      'security_sync_integration_inactive',
+      'security_sync_missing_permission',
+      'security_github_repository_not_found',
+    ]);
+    for (const code of SECURITY_GITHUB_INTEGRATION_ERROR_CODES) {
       expect(isSecurityGitHubIntegrationErrorCode(code)).toBe(true);
     }
-  );
-
-  it('includes the repository-not-found code alongside the integration preconditions', () => {
-    expect(SECURITY_GITHUB_INTEGRATION_ERROR_CODES).toContain(
-      SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE
-    );
   });
 
   it('excludes non-GitHub preconditions and unknown codes', () => {

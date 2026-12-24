@@ -4,16 +4,21 @@
  * The server rejects a manual sync, or enabling the agent, with
  * `PRECONDITION_FAILED` when the Security Agent cannot run: no repository in
  * scope, a missing or inactive GitHub integration, or an installation without
- * the `vulnerability_alerts` permission. The English message each rejection
- * carries is the web surface's copy; a device that has to translate it cannot
- * match on that sentence. The rejection's cause is an `UpstreamApiError`, which
- * the tRPC error formatter exposes to every client as `data.upstreamCode`, so
- * the mobile ledger maps this code onto catalog copy instead.
+ * the `vulnerability_alerts` permission. A manual sync whose target repository
+ * is not in the owner's GitHub integration is rejected with `FORBIDDEN` but
+ * carries the same kind of stable upstream code, since the reader's fix is the
+ * same: update the GitHub App's repository access. The English message each
+ * rejection carries is the web surface's copy; a device that has to translate
+ * it cannot match on that sentence. The rejection's cause is an
+ * `UpstreamApiError`, which the tRPC error formatter exposes to every client
+ * as `data.upstreamCode`, so the mobile ledger maps this code onto catalog
+ * copy instead.
  */
 export const SECURITY_SYNC_PRECONDITION_CODES = {
   noRepositories: 'security_sync_no_repositories',
   integrationInactive: 'security_sync_integration_inactive',
   missingPermission: 'security_sync_missing_permission',
+  repositoryNotFound: 'security_github_repository_not_found',
 } as const;
 
 export type SecuritySyncPrecondition = keyof typeof SECURITY_SYNC_PRECONDITION_CODES;
@@ -26,7 +31,8 @@ export type SecuritySyncPreconditionCode =
  * owner's GitHub integration. The UI treats this like the integration
  * preconditions above and guides the user to reconnect or update the scope.
  */
-export const SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE = 'security_github_repository_not_found';
+export const SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE =
+  SECURITY_SYNC_PRECONDITION_CODES.repositoryNotFound;
 
 /**
  * Upstream codes that mark a GitHub integration failure the UI can remediate

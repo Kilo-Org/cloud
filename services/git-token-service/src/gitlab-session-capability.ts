@@ -64,10 +64,29 @@ type GitLabMutationRoute = {
   segments: readonly (string | GitLabRouteSegmentMatcher)[];
 };
 
+const MAX_GITLAB_ROUTE_SEGMENT_DECODE_DEPTH = 4;
+
 const stripGitLabFormatSuffix = (segment: string): string => segment.replace(/\.[A-Za-z0-9]+$/, '');
 
 const normalizeGitLabRouteSegment = (segment: string): string =>
   stripGitLabFormatSuffix(segment).toLowerCase();
+
+// Decode repeatedly so route matching observes the same segment value through
+// multiple decoding layers before the allowlists evaluate it.
+function decodeGitLabRouteSegment(segment: string): string | null {
+  let decoded = segment;
+  for (let depth = 0; depth < MAX_GITLAB_ROUTE_SEGMENT_DECODE_DEPTH; depth++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return null;
+    }
+    if (next === decoded) return decoded;
+    decoded = next;
+  }
+  return null;
+}
 
 const numericRouteSegment: GitLabRouteSegmentMatcher = segment =>
   /^\d+$/.test(stripGitLabFormatSuffix(segment));
@@ -104,8 +123,6 @@ const GITLAB_PROJECT_MUTATION_ROUTES: Record<string, readonly GitLabMutationRout
       'notes',
       numericRouteSegment
     ),
-    mutationRoute(['POST'], 'issues', numericRouteSegment, 'links'),
-    mutationRoute(['DELETE'], 'issues', numericRouteSegment, 'links', numericRouteSegment),
     mutationRoute(['POST'], 'issues', numericRouteSegment, 'time_estimate'),
     mutationRoute(['POST'], 'issues', numericRouteSegment, 'reset_time_estimate'),
     mutationRoute(['POST'], 'issues', numericRouteSegment, 'add_spent_time'),
@@ -229,7 +246,7 @@ const GITLAB_MERGE_REQUEST_DENIED_SUBPATHS = new Set([
   'rebase',
 ]);
 
-const GITLAB_ISSUE_DENIED_SUBPATHS = new Set(['move', 'clone', 'promote_to_epic']);
+const GITLAB_ISSUE_DENIED_SUBPATHS = new Set(['move', 'clone', 'promote_to_epic', 'links']);
 
 function isDeniedGitLabProjectSubpath(
   family: string,
@@ -379,12 +396,18 @@ export function validateGitLabSessionCapabilityPath(
     const [rawProjectSelector, ...rawSegments] = pathname.slice(projectApiPrefix.length).split('/');
     if (!rawProjectSelector) return { failure: 'invalid_upstream_url', authSurface: 'api' };
     let decodedProjectSelector: string;
-    let decodedSegments: string[];
     try {
       decodedProjectSelector = decodeURIComponent(rawProjectSelector);
-      decodedSegments = rawSegments.map(segment => decodeURIComponent(segment));
     } catch {
       return { failure: 'invalid_upstream_url', authSurface: 'api' };
+    }
+    const decodedSegments: string[] = [];
+    for (const rawSegment of rawSegments) {
+      const decodedSegment = decodeGitLabRouteSegment(rawSegment);
+      if (decodedSegment === null) {
+        return { failure: 'invalid_upstream_url', authSurface: 'api' };
+      }
+      decodedSegments.push(decodedSegment);
     }
     const selectorMatches =
       decodedProjectSelector === session.projectPath ||
@@ -395,8 +418,7 @@ export function validateGitLabSessionCapabilityPath(
     // family or route matching. Empty segments (e.g. `//variables` or a
     // trailing slash), backslashes, and dot-segment traversal are refused, and
     // the family segment must be a single identifier with an optional format
-    // suffix (rejecting decoded slashes/backslashes, nested percent-encoding,
-    // and leading dots).
+    // suffix (rejecting decoded slashes/backslashes and leading dots).
     if (
       decodedSegments.some(segment => {
         if (segment === '' || segment.includes('\\')) return true;

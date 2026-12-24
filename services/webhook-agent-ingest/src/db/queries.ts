@@ -1,5 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
@@ -20,6 +21,8 @@ export type UserForToken = Pick<
   typeof kilocode_users.$inferSelect,
   'id' | 'blocked_at' | 'blocked_reason' | 'api_token_pepper'
 >;
+
+export type RegisteredWebhookTrigger = { id: string; execution_user_id: string | null };
 
 export type BotUserForToken = {
   id: string;
@@ -84,6 +87,31 @@ export async function findActiveSandboxIdForInstance(
     )
     .limit(1);
   return rows[0]?.sandbox_id ?? null;
+}
+
+export async function findRegisteredWebhookTrigger(
+  db: WorkerDb,
+  params: { triggerId: string; userId?: string | null; orgId?: string | null }
+): Promise<RegisteredWebhookTrigger | null> {
+  const ownerCondition = params.orgId
+    ? eq(cloud_agent_webhook_triggers.organization_id, params.orgId)
+    : params.userId
+      ? and(
+          eq(cloud_agent_webhook_triggers.user_id, params.userId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      : null;
+  if (!ownerCondition) return null;
+
+  const rows = await db
+    .select({
+      id: cloud_agent_webhook_triggers.id,
+      execution_user_id: cloud_agent_webhook_triggers.execution_user_id,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(and(eq(cloud_agent_webhook_triggers.trigger_id, params.triggerId), ownerCondition))
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 export async function findUserForToken(db: WorkerDb, userId: string): Promise<UserForToken | null> {

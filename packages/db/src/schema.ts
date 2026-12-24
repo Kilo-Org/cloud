@@ -6844,6 +6844,9 @@ export const cloud_agent_webhook_triggers = pgTable(
     organization_id: uuid('organization_id').references(() => organizations.id, {
       onDelete: 'cascade',
     }),
+    // Creator identity an organization trigger runs as; null for personal
+    // triggers and organization triggers that run as the organization bot.
+    execution_user_id: text('execution_user_id'),
     target_type: text('target_type').notNull().default('cloud_agent'),
     cloud_agent_session_id: text('cloud_agent_session_id'),
     // KiloClaw Chat target: which instance to send messages to
@@ -6883,6 +6886,7 @@ export const cloud_agent_webhook_triggers = pgTable(
     index('IDX_cloud_agent_webhook_triggers_org').on(table.organization_id),
     index('IDX_cloud_agent_webhook_triggers_active').on(table.is_active),
     index('IDX_cloud_agent_webhook_triggers_profile').on(table.profile_id),
+    index('IDX_cloud_agent_webhook_triggers_execution_user').on(table.execution_user_id),
     // Owner check constraint - exactly one must be set
     check(
       'CHK_cloud_agent_webhook_triggers_owner',

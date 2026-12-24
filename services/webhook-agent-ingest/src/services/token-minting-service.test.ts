@@ -4,17 +4,23 @@ import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kil
 import { createRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import { TokenMintingService } from './token-minting-service.js';
 
-const { findUserForToken, organizationExists, ensureBotUserForOrg, isDirectOrgMember } = vi.hoisted(
-  () => ({
-    findUserForToken: vi.fn(),
-    organizationExists: vi.fn(),
-    ensureBotUserForOrg: vi.fn(),
-    isDirectOrgMember: vi.fn(),
-  })
-);
+const {
+  findRegisteredWebhookTrigger,
+  findUserForToken,
+  organizationExists,
+  ensureBotUserForOrg,
+  isDirectOrgMember,
+} = vi.hoisted(() => ({
+  findRegisteredWebhookTrigger: vi.fn(),
+  findUserForToken: vi.fn(),
+  organizationExists: vi.fn(),
+  ensureBotUserForOrg: vi.fn(),
+  isDirectOrgMember: vi.fn(),
+}));
 
 vi.mock('../db/queries.js', () => ({
   getWorkerDb: vi.fn(() => ({})),
+  findRegisteredWebhookTrigger,
   findUserForToken,
   organizationExists,
   ensureBotUserForOrg,
@@ -57,6 +63,8 @@ function service() {
 
 describe('webhook token minting', () => {
   beforeEach(() => {
+    findRegisteredWebhookTrigger.mockReset();
+    findRegisteredWebhookTrigger.mockResolvedValue({ id: 'trigger-row', execution_user_id: null });
     findUserForToken.mockReset();
     organizationExists.mockReset();
     ensureBotUserForOrg.mockReset();
@@ -183,6 +191,45 @@ describe('webhook token minting', () => {
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });
 
+  it('rejects creator minting when the trigger is no longer registered', async () => {
+    findRegisteredWebhookTrigger.mockResolvedValue(null);
+    await expect(
+      service().mintToken({ orgId: 'org-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
+    ).rejects.toThrow('Creator execution trigger is not registered');
+    expect(findUserForToken).not.toHaveBeenCalled();
+    expect(ensureBotUserForOrg).not.toHaveBeenCalled();
+  });
+
+  it('rejects creator minting when the registered trigger runs as another user', async () => {
+    findRegisteredWebhookTrigger.mockResolvedValue({
+      id: 'trigger-row',
+      execution_user_id: 'other-user',
+    });
+    await expect(
+      service().mintToken({ orgId: 'org-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
+    ).rejects.toThrow('registered to another user');
+    expect(findUserForToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects personal minting when the trigger is no longer registered', async () => {
+    findRegisteredWebhookTrigger.mockResolvedValue(null);
+    await expect(service().mintToken({ userId: 'user-1', triggerId: 'trigger-1' })).rejects.toThrow(
+      'Trigger not found: trigger-1'
+    );
+    expect(findUserForToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects organization bot minting when the trigger runs as a creator', async () => {
+    findRegisteredWebhookTrigger.mockResolvedValue({
+      id: 'trigger-row',
+      execution_user_id: 'creator-1',
+    });
+    await expect(service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' })).rejects.toThrow(
+      'Webhook trigger not registered: trigger-1'
+    );
+    expect(ensureBotUserForOrg).not.toHaveBeenCalled();
+  });
+
   it('rejects creator identity on a personal trigger', async () => {
     await expect(
       service().mintToken({ userId: 'user-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
@@ -223,6 +270,11 @@ describe('webhook token minting', () => {
 });
 
 describe('null-pepper personal webhook compatibility', () => {
+  beforeEach(() => {
+    findRegisteredWebhookTrigger.mockReset();
+    findRegisteredWebhookTrigger.mockResolvedValue({ id: 'trigger-row', execution_user_id: null });
+  });
+
   it('preserves null pepper in webhook and runtime tokens', async () => {
     findUserForToken.mockResolvedValue({
       id: 'oauth/personal',

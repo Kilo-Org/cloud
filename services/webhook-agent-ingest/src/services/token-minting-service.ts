@@ -4,6 +4,7 @@ import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-author
 import { WEBHOOK_BOT_TYPE } from '@kilocode/uts-contracts';
 import {
   getWorkerDb,
+  findRegisteredWebhookTrigger,
   findUserForToken,
   organizationExists,
   ensureBotUserForOrg,
@@ -79,6 +80,21 @@ export class TokenMintingService {
           'Creator execution organization not found or deleted'
         );
       }
+      const registered = await findRegisteredWebhookTrigger(db, {
+        triggerId: params.triggerId,
+        orgId: params.orgId,
+      });
+      if (!registered) {
+        throw new CreatorExecutionAuthorizationError('Creator execution trigger is not registered');
+      }
+      if (
+        registered.execution_user_id !== null &&
+        registered.execution_user_id !== params.executionUserId
+      ) {
+        throw new CreatorExecutionAuthorizationError(
+          'Creator execution trigger is registered to another user'
+        );
+      }
       const user = await findUserForToken(db, params.executionUserId);
       if (!user) {
         throw new CreatorExecutionAuthorizationError('Creator execution user not found');
@@ -105,6 +121,13 @@ export class TokenMintingService {
 
     if (params.userId) {
       logger.info('Token minting: lookup personal user', { userId: params.userId });
+      const registered = await findRegisteredWebhookTrigger(db, {
+        triggerId: params.triggerId,
+        userId: params.userId,
+      });
+      if (!registered || registered.execution_user_id !== null) {
+        throw new PersonalExecutionAuthorizationError(`Trigger not found: ${params.triggerId}`);
+      }
       const user = await findUserForToken(db, params.userId);
 
       if (!user) {
@@ -137,6 +160,14 @@ export class TokenMintingService {
       const orgExists = await organizationExists(db, params.orgId);
       if (!orgExists) {
         throw new Error(`Organization not found: ${params.orgId}`);
+      }
+
+      const registered = await findRegisteredWebhookTrigger(db, {
+        triggerId: params.triggerId,
+        orgId: params.orgId,
+      });
+      if (!registered || registered.execution_user_id !== null) {
+        throw new Error(`Webhook trigger not registered: ${params.triggerId}`);
       }
 
       logger.info('Token minting: ensuring bot user', { orgId: params.orgId });

@@ -58,7 +58,8 @@ const mockGetWorkerTrigger = jest.fn(
   async (
     _userId: string | undefined,
     _organizationId: string | undefined,
-    _triggerId: string
+    _triggerId: string,
+    _options?: { budgetMs?: number; signal?: AbortSignal }
   ): Promise<WorkerTriggerLookup> => ({ found: false })
 );
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
@@ -67,8 +68,9 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   getWorkerTrigger: (
     userId: string | undefined,
     organizationId: string | undefined,
-    triggerId: string
-  ) => mockGetWorkerTrigger(userId, organizationId, triggerId),
+    triggerId: string,
+    options?: { budgetMs?: number; signal?: AbortSignal }
+  ) => mockGetWorkerTrigger(userId, organizationId, triggerId, options),
 }));
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
@@ -762,6 +764,128 @@ it('refuses recovery when an organization trigger cannot be verified', async () 
       .from(cloud_agent_webhook_triggers)
       .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
   ).toEqual([{ triggerId }]);
+});
+
+it('bounds and cancels queued organization trigger verification after a failure', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery bounded trigger scan ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const triggerIds = Array.from({ length: 6 }, (_, index) => `bounded-org-${index}-${user.id}`);
+  await db.insert(cloud_agent_webhook_triggers).values(
+    triggerIds.map(triggerId => ({
+      trigger_id: triggerId,
+      organization_id: organization.id,
+      github_repo: 'owner/repo',
+    }))
+  );
+  let calls = 0;
+  let capturedSignal: AbortSignal | undefined;
+  mockGetWorkerTrigger.mockImplementation(
+    async (_userId, _organizationId, _triggerId, options): Promise<WorkerTriggerLookup> => {
+      calls += 1;
+      capturedSignal = options?.signal;
+      expect(options).toEqual(
+        expect.objectContaining({ budgetMs: expect.any(Number), signal: expect.any(AbortSignal) })
+      );
+      if (calls === 1) {
+        return { found: 'error', error: 'worker unavailable', status: 503 };
+      }
+      return await new Promise<WorkerTriggerLookup>((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('lookup aborted')), {
+          once: true,
+        });
+      });
+    }
+  );
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).rejects.toThrow(
+    'Unable to verify organization webhook trigger'
+  );
+
+  expect(calls).toBeLessThan(triggerIds.length);
+  expect(capturedSignal?.aborted).toBe(true);
+});
+
+it('deletes a persisted creator-run organization trigger without scanning the worker', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery persisted creator trigger ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const triggerId = `persisted-creator-org-${user.id}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: triggerId,
+    organization_id: organization.id,
+    execution_user_id: user.id,
+    github_repo: 'owner/repo',
+  });
+  mockGetWorkerTrigger.mockResolvedValue({
+    found: 'error',
+    error: 'worker unavailable',
+    status: 503,
+  });
+  mockDeleteWorkerTrigger.mockClear().mockResolvedValue({ success: true });
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  expect(
+    await db
+      .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+      .from(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+  ).toEqual([]);
+  expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    triggerId,
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
+});
+
+it('deletes a creator-run organization trigger added after the verification scan query', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery concurrent creator trigger ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const scannedTriggerId = `scanned-org-${user.id}`;
+  const addedTriggerId = `added-org-${user.id}`;
+  await db.insert(cloud_agent_webhook_triggers).values({
+    trigger_id: scannedTriggerId,
+    organization_id: organization.id,
+    github_repo: 'owner/repo',
+  });
+  mockGetWorkerTrigger.mockImplementationOnce(async () => {
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: addedTriggerId,
+      organization_id: organization.id,
+      execution_user_id: user.id,
+      github_repo: 'owner/repo',
+    });
+    return { found: true, config: { executionUserId: user.id } };
+  });
+  mockDeleteWorkerTrigger.mockClear().mockResolvedValue({ success: true });
+
+  await expect(withAuthority(() => resetAccountToMagicLink(user.id))).resolves.not.toBeNull();
+
+  expect(
+    await db
+      .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+      .from(cloud_agent_webhook_triggers)
+      .where(eq(cloud_agent_webhook_triggers.organization_id, organization.id))
+  ).toEqual([]);
+  expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    addedTriggerId,
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
 });
 
 it('closes revoked device sessions before flushing trigger cleanup', async () => {

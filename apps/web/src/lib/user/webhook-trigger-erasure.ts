@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import {
   claimDueWebhookTriggerErasures,
@@ -16,7 +16,7 @@ import {
   type WebhookTriggerErasureOutboxPayload,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 export type WebhookTriggerErasureOptions = {
   deadlineMs?: number;
@@ -38,29 +38,41 @@ export type CreatorRunOrganizationTrigger = {
   organizationId: string;
 };
 
+export type CreatorRunTriggerScanOptions = { deadlineMs?: number; signal?: AbortSignal };
+
 export const WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS = 30_000;
 
 const DEFAULT_CLAIM_LIMIT = 100;
 const CREATOR_RUN_TRIGGER_SCAN_CONCURRENCY = 4;
 const DEADLINE_EXCEEDED_MESSAGE =
   'Account deletion deadline exceeded while cleaning up webhook triggers';
+const CREATOR_RUN_TRIGGER_SCAN_DEADLINE_MESSAGE =
+  'Account recovery deadline exceeded while verifying organization webhook triggers';
 
-function remainingBudgetMs(deadlineMs: number | undefined): number | undefined {
+function remainingBudgetMs(
+  deadlineMs: number | undefined,
+  exceededMessage = DEADLINE_EXCEEDED_MESSAGE
+): number | undefined {
   if (deadlineMs === undefined) return undefined;
   const remaining = deadlineMs - Date.now();
-  if (remaining <= 0) throw new Error(DEADLINE_EXCEEDED_MESSAGE);
+  if (remaining <= 0) throw new Error(exceededMessage);
   return Math.min(CONTROL_PLANE_UPSTREAM_BUDGET_MS, remaining);
 }
 
 function workerCallOptions(
   deadlineMs: number | undefined,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  exceededMessage?: string
 ): { budgetMs?: number; signal?: AbortSignal } {
-  const budgetMs = remainingBudgetMs(deadlineMs);
+  const budgetMs = remainingBudgetMs(deadlineMs, exceededMessage);
   return {
     ...(budgetMs !== undefined ? { budgetMs } : {}),
     ...(signal ? { signal } : {}),
   };
+}
+
+function scanAbortReason(firstError: unknown, signal: AbortSignal): unknown {
+  return firstError ?? signal.reason ?? new Error(CREATOR_RUN_TRIGGER_SCAN_DEADLINE_MESSAGE);
 }
 
 function isWebhookTriggerErasurePayload(
@@ -88,58 +100,128 @@ function isWebhookTriggerErasurePayload(
 }
 
 /**
- * Finds organization triggers in the account's organizations whose live worker
- * configuration runs as that account. Their registry rows can then be removed
- * atomically with a credential reset, queuing worker deletion through the
- * outbox.
+ * Finds organization triggers that run as the account: rows carrying its
+ * persisted execution identity, plus legacy rows in its organizations whose
+ * live worker configuration names it. Only rows without a persisted identity
+ * need a worker lookup. The scan is bounded by a deadline and cancels queued
+ * lookups after the first failure.
  */
 export async function findCreatorRunOrganizationTriggers(
-  userId: string
+  userId: string,
+  options: CreatorRunTriggerScanOptions = {}
 ): Promise<CreatorRunOrganizationTrigger[]> {
+  options.signal?.throwIfAborted();
   const rows = await db
     .select({
       id: cloud_agent_webhook_triggers.id,
       triggerId: cloud_agent_webhook_triggers.trigger_id,
       organizationId: cloud_agent_webhook_triggers.organization_id,
+      executionUserId: cloud_agent_webhook_triggers.execution_user_id,
     })
     .from(cloud_agent_webhook_triggers)
     .where(
       and(
         isNotNull(cloud_agent_webhook_triggers.organization_id),
-        inArray(
-          cloud_agent_webhook_triggers.organization_id,
-          db
-            .select({ organizationId: organization_memberships.organization_id })
-            .from(organization_memberships)
-            .where(eq(organization_memberships.kilo_user_id, userId))
+        or(
+          eq(cloud_agent_webhook_triggers.execution_user_id, userId),
+          and(
+            isNull(cloud_agent_webhook_triggers.execution_user_id),
+            inArray(
+              cloud_agent_webhook_triggers.organization_id,
+              db
+                .select({ organizationId: organization_memberships.organization_id })
+                .from(organization_memberships)
+                .where(eq(organization_memberships.kilo_user_id, userId))
+            )
+          )
         )
       )
     );
   if (rows.length === 0) return [];
 
-  const { getWorkerTrigger } = await import('@/lib/webhook-agent/webhook-agent-client');
-  const limit = pLimit(CREATOR_RUN_TRIGGER_SCAN_CONCURRENCY);
-  const matches = await Promise.all(
-    rows.map(row =>
-      limit(async (): Promise<CreatorRunOrganizationTrigger | null> => {
-        const organizationId = row.organizationId;
-        if (organizationId === null) return null;
-        const result = await getWorkerTrigger(undefined, organizationId, row.triggerId);
-        if (result.found === 'error') {
-          throw new Error(
-            `Unable to verify organization webhook trigger ${row.triggerId}: ${result.error}`
-          );
-        }
-        if (!result.found || (result.config.executionUserId ?? null) !== userId) return null;
-        return {
-          id: row.id,
-          triggerId: row.triggerId,
-          organizationId,
-        };
-      })
-    )
+  const persisted = rows.filter(row => row.executionUserId === userId);
+  const legacyRows = rows.filter(row => row.executionUserId === null);
+  if (legacyRows.length === 0) {
+    options.signal?.throwIfAborted();
+    return persisted.flatMap(row =>
+      row.organizationId === null
+        ? []
+        : [{ id: row.id, triggerId: row.triggerId, organizationId: row.organizationId }]
+    );
+  }
+
+  const deadlineMs = options.deadlineMs ?? Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS;
+  const parentSignal = options.signal;
+  const controller = new AbortController();
+  const abortFromParent = () => controller.abort(parentSignal?.reason);
+  if (parentSignal) {
+    if (parentSignal.aborted) abortFromParent();
+    else parentSignal.addEventListener('abort', abortFromParent, { once: true });
+  }
+  let firstError: unknown;
+  const deadlineTimer = setTimeout(
+    () => controller.abort(new Error(CREATOR_RUN_TRIGGER_SCAN_DEADLINE_MESSAGE)),
+    Math.max(0, deadlineMs - Date.now())
   );
-  return matches.filter((row): row is CreatorRunOrganizationTrigger => row !== null);
+
+  try {
+    const { getWorkerTrigger } = await import('@/lib/webhook-agent/webhook-agent-client');
+    const limit = pLimit(CREATOR_RUN_TRIGGER_SCAN_CONCURRENCY);
+    const matches = await Promise.all(
+      legacyRows.map(row =>
+        limit(async (): Promise<CreatorRunOrganizationTrigger | null> => {
+          if (controller.signal.aborted) {
+            throw scanAbortReason(firstError, controller.signal);
+          }
+          const organizationId = row.organizationId;
+          if (organizationId === null) return null;
+          try {
+            const options = workerCallOptions(
+              deadlineMs,
+              controller.signal,
+              CREATOR_RUN_TRIGGER_SCAN_DEADLINE_MESSAGE
+            );
+            const result = await untilAborted(
+              getWorkerTrigger(undefined, organizationId, row.triggerId, options),
+              controller.signal
+            );
+            if (result.found === 'error') {
+              throw new Error(
+                `Unable to verify organization webhook trigger ${row.triggerId}: ${result.error}`
+              );
+            }
+            if (!result.found || (result.config.executionUserId ?? null) !== userId) return null;
+            return {
+              id: row.id,
+              triggerId: row.triggerId,
+              organizationId,
+            };
+          } catch (error) {
+            if (firstError === undefined) firstError = error;
+            if (!controller.signal.aborted) controller.abort(firstError);
+            throw firstError;
+          }
+        })
+      )
+    );
+    const verified = matches.filter((row): row is CreatorRunOrganizationTrigger => row !== null);
+    const byId = new Map<string, CreatorRunOrganizationTrigger>();
+    for (const row of persisted) {
+      if (row.organizationId === null) continue;
+      byId.set(row.id, {
+        id: row.id,
+        triggerId: row.triggerId,
+        organizationId: row.organizationId,
+      });
+    }
+    for (const row of verified) byId.set(row.id, row);
+    return [...byId.values()];
+  } catch (error) {
+    throw firstError ?? error;
+  } finally {
+    clearTimeout(deadlineTimer);
+    parentSignal?.removeEventListener('abort', abortFromParent);
+  }
 }
 
 /**

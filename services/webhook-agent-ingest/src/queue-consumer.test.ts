@@ -29,6 +29,13 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 // they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
+const mockFindRegisteredWebhookTrigger =
+  vi.fn<
+    (
+      db: unknown,
+      params: { triggerId: string; userId?: string | null; orgId?: string | null }
+    ) => Promise<{ id: string; execution_user_id: string | null } | null>
+  >();
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
@@ -41,6 +48,10 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
+  findRegisteredWebhookTrigger: (
+    db: unknown,
+    params: { triggerId: string; userId?: string | null; orgId?: string | null }
+  ) => mockFindRegisteredWebhookTrigger(db, params),
   getWorkerDb: () => ({}),
 }));
 
@@ -57,6 +68,14 @@ import { handleWebhookDeliveryBatch, processKiloclawChatMessage } from './queue-
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { logger } from './util/logger';
+
+beforeEach(() => {
+  mockFindRegisteredWebhookTrigger.mockReset();
+  mockFindRegisteredWebhookTrigger.mockResolvedValue({
+    id: 'trigger-row',
+    execution_user_id: null,
+  });
+});
 
 type UpdateCall = { requestId: string; patch: Record<string, unknown> };
 
@@ -705,7 +724,31 @@ describe('creator Cloud Agent dispatch', () => {
 describe('processKiloclawChatMessage', () => {
   beforeEach(() => {
     mockFindActiveSandboxIdForInstance.mockReset();
+    mockFindRegisteredWebhookTrigger.mockReset();
+    mockFindRegisteredWebhookTrigger.mockResolvedValue({
+      id: 'trigger-row',
+      execution_user_id: null,
+    });
     mockPostMessageAsUser.mockReset();
+  });
+
+  it('fails the request without delivering when the trigger is no longer registered', async () => {
+    mockFindRegisteredWebhookTrigger.mockResolvedValue(null);
+    const { stub, updateCalls } = makeStub();
+
+    await processKiloclawChatMessage(
+      stub,
+      makeWebhook(),
+      makeRequest(),
+      makeTriggerConfig(),
+      makeEnv()
+    );
+
+    expect(updateCalls).toHaveLength(1);
+    expect(updateCalls[0].patch).toMatchObject({ process_status: 'failed' });
+    expect(updateCalls[0].patch.error_message).toContain('no longer registered');
+    expect(mockFindActiveSandboxIdForInstance).not.toHaveBeenCalled();
+    expect(mockPostMessageAsUser).not.toHaveBeenCalled();
   });
 
   it('flips status to failed when the instance lookup returns null', async () => {

@@ -123,7 +123,7 @@ async function lockMailboxMethod(
  */
 export async function resetAccountToMagicLink(
   kiloUserId: string,
-  options?: { allowSuperadmin?: boolean }
+  options?: { allowSuperadmin?: boolean; signal?: AbortSignal }
 ): Promise<MagicLinkRecoveryResult | null> {
   const allowSuperadmin = options?.allowSuperadmin === true;
   const [recoveryTarget] = await db
@@ -199,24 +199,24 @@ export async function resetAccountToMagicLink(
         )
       )
       .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
-    const erasedOrganizationTriggers =
-      creatorRunOrganizationTriggers.length > 0
-        ? await tx
-            .delete(cloud_agent_webhook_triggers)
-            .where(
-              and(
-                isNotNull(cloud_agent_webhook_triggers.organization_id),
-                inArray(
-                  cloud_agent_webhook_triggers.id,
-                  creatorRunOrganizationTriggers.map(trigger => trigger.id)
-                )
+    const creatorRunTriggerIds = creatorRunOrganizationTriggers.map(trigger => trigger.id);
+    const erasedOrganizationTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          isNotNull(cloud_agent_webhook_triggers.organization_id),
+          creatorRunTriggerIds.length > 0
+            ? or(
+                eq(cloud_agent_webhook_triggers.execution_user_id, kiloUserId),
+                inArray(cloud_agent_webhook_triggers.id, creatorRunTriggerIds)
               )
-            )
-            .returning({
-              triggerId: cloud_agent_webhook_triggers.trigger_id,
-              organizationId: cloud_agent_webhook_triggers.organization_id,
-            })
-        : [];
+            : eq(cloud_agent_webhook_triggers.execution_user_id, kiloUserId)
+        )
+      )
+      .returning({
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+        organizationId: cloud_agent_webhook_triggers.organization_id,
+      });
     const organizationTriggerErasures = erasedOrganizationTriggers.flatMap(row =>
       row.organizationId === null
         ? []
@@ -341,7 +341,10 @@ export async function resetAccountToMagicLink(
   // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
   // refuse the reset; after the prepare, `apply` lets UTS contain a late mailbox conflict.
   const holdRequired = await requiresWebAuthorityHold(kiloUserId);
-  const creatorRunOrganizationTriggers = await findCreatorRunOrganizationTriggers(kiloUserId);
+  const creatorRunOrganizationTriggers = await findCreatorRunOrganizationTriggers(kiloUserId, {
+    deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+    signal: options?.signal,
+  });
   let planned = false;
   const outcome = holdRequired
     ? await runHeldWebAuthorityMutation({

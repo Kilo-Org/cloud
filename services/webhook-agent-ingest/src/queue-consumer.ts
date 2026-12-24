@@ -6,7 +6,11 @@ import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
-import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
+import {
+  findActiveSandboxIdForInstance,
+  findRegisteredWebhookTrigger,
+  getWorkerDb,
+} from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
@@ -178,6 +182,16 @@ export async function processKiloclawChatMessage(
   }
   const userId = triggerConfig.userId;
 
+  const workerDb = getWorkerDb(env.HYPERDRIVE.connectionString);
+  const registered = await findRegisteredWebhookTrigger(workerDb, {
+    triggerId: triggerConfig.triggerId,
+    userId,
+  });
+  if (!registered || registered.execution_user_id !== null) {
+    await failRequest(stub, webhook.requestId, 'Webhook trigger is no longer registered');
+    return;
+  }
+
   const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
     body: request.body,
     method: request.method,
@@ -194,7 +208,7 @@ export async function processKiloclawChatMessage(
   });
 
   const sandboxId = await findActiveSandboxIdForInstance(
-    getWorkerDb(env.HYPERDRIVE.connectionString),
+    workerDb,
     triggerConfig.kiloclawInstanceId,
     userId
   );

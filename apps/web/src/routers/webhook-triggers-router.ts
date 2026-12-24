@@ -40,11 +40,12 @@ import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isUniqueViolation } from '@/lib/db-errors';
+import { getPostgresErrorCode, isUniqueViolation } from '@/lib/db-errors';
 import {
   cloud_agent_webhook_triggers,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  kilocode_users,
   organization_memberships,
   agent_environment_profiles,
   kiloclaw_instances,
@@ -378,6 +379,7 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     target_type: config.targetType,
     cloud_agent_session_id: config.cloudAgentSessionId ?? null,
     kiloclaw_instance_id: config.kiloclawInstanceId ?? null,
+    ...(config.executionUserId !== undefined ? { execution_user_id: config.executionUserId } : {}),
     activation_mode: config.activationMode,
     cron_expression: config.cronExpression ?? null,
     cron_timezone: config.cronTimezone ?? 'UTC',
@@ -390,14 +392,37 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
 async function projectTriggerRegistry(
   dbTriggerId: string,
   config: TriggerConfigResponse
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const updated = await db
     .update(cloud_agent_webhook_triggers)
     .set({
       ...triggerRegistryProjection(config),
       updated_at: new Date().toISOString(),
     })
-    .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
+    .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId))
+    .returning({ id: cloud_agent_webhook_triggers.id });
+  return updated.length > 0;
+}
+
+async function removeWorkerTriggerAfterRegistryLoss(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string
+): Promise<void> {
+  try {
+    const removed = await deleteWorkerTrigger(userId, organizationId, triggerId);
+    if (!removed.success) {
+      console.warn('Worker trigger cleanup after registry removal failed', {
+        triggerId,
+        error: removed.error ?? 'unknown error',
+      });
+    }
+  } catch (error) {
+    console.warn('Worker trigger cleanup after registry removal failed', {
+      triggerId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 async function readLiveTriggerConfig(
@@ -1225,26 +1250,37 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Without a worker the insert below could only be rolled back, so nothing is written.
       if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
 
-      // Insert into PostgreSQL first - unique constraint is source of truth
+      // Insert into PostgreSQL first - unique constraint is source of truth.
+      // Lock the acting account row so a credential reset either observes and
+      // removes this trigger or owns the row while the insert is refused.
       let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
       try {
-        const [inserted] = await db
-          .insert(cloud_agent_webhook_triggers)
-          .values({
-            trigger_id: input.triggerId,
-            user_id: input.organizationId ? null : userId,
-            organization_id: input.organizationId ?? null,
-            target_type: input.targetType,
-            cloud_agent_session_id: input.cloudAgentSessionId ?? null,
-            activation_mode: input.activationMode,
-            kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
-            github_repo: input.githubRepo ?? null,
-            is_active: true,
-            profile_id: input.profileId ?? null,
-            cron_expression: input.cronExpression ?? null,
-            cron_timezone: input.cronTimezone ?? 'UTC',
-          })
-          .returning();
+        const insertedRows = await db.transaction(async tx => {
+          await tx
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, userId))
+            .for('update', { noWait: true });
+          return tx
+            .insert(cloud_agent_webhook_triggers)
+            .values({
+              trigger_id: input.triggerId,
+              user_id: input.organizationId ? null : userId,
+              organization_id: input.organizationId ?? null,
+              execution_user_id: input.organizationId && input.runAsCreator ? userId : null,
+              target_type: input.targetType,
+              cloud_agent_session_id: input.cloudAgentSessionId ?? null,
+              activation_mode: input.activationMode,
+              kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
+              github_repo: input.githubRepo ?? null,
+              is_active: true,
+              profile_id: input.profileId ?? null,
+              cron_expression: input.cronExpression ?? null,
+              cron_timezone: input.cronTimezone ?? 'UTC',
+            })
+            .returning();
+        });
+        const [inserted] = insertedRows;
         dbRecord = inserted;
       } catch (error) {
         // Unique constraint violation = trigger already exists
@@ -1252,6 +1288,12 @@ export const webhookTriggersRouter = createTRPCRouter({
           throw new TRPCError({
             code: 'CONFLICT',
             message: `Trigger Name "${input.triggerId}" already exists`,
+          });
+        }
+        if (getPostgresErrorCode(error) === '55P03') {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Trigger creation is temporarily unavailable. Retry.',
           });
         }
         throw error;
@@ -1332,7 +1374,17 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbRecord.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbRecord.id, authoritativeConfig);
+      if (!(await projectTriggerRegistry(dbRecord.id, authoritativeConfig))) {
+        await removeWorkerTriggerAfterRegistryLoss(
+          input.organizationId ? undefined : userId,
+          input.organizationId,
+          input.triggerId
+        );
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Trigger was removed before creation completed',
+        });
+      }
 
       const inboundUrl = buildInboundUrl(
         input.organizationId ? undefined : userId,
@@ -1527,7 +1579,14 @@ export const webhookTriggersRouter = createTRPCRouter({
         dbTrigger.id,
         workerResult.config
       );
-      await projectTriggerRegistry(dbTrigger.id, updatedConfig);
+      if (!(await projectTriggerRegistry(dbTrigger.id, updatedConfig))) {
+        await removeWorkerTriggerAfterRegistryLoss(
+          input.organizationId ? undefined : userId,
+          input.organizationId,
+          input.triggerId
+        );
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
+      }
 
       if (input.organizationId && executionUserId && executionUserId !== userId) {
         await createAuditLog({

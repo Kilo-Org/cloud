@@ -3,7 +3,11 @@ import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { organization_audit_logs, type User } from '@kilocode/db/schema';
+import {
+  cloud_agent_webhook_triggers,
+  organization_audit_logs,
+  type User,
+} from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
@@ -76,9 +80,14 @@ const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTri
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
+const mockDbInsertValues = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
+const mockDbUpdateReturning = jest.fn(async (): Promise<Array<Record<string, unknown>>> => [
+  { id: '00000000-0000-4000-8000-000000000002' },
+]);
 const mockDbDelete = jest.fn();
+const mockSelectFor = jest.fn();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
@@ -100,32 +109,37 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
       cloud_agent_environment_vars: unknown;
       cloud_agent_worktrees: unknown;
     };
-  return {
-    db: {
-      query: { kilocode_users: { findFirst: mockFindAdmin } },
-      select: () => ({
-        from: (table: unknown) => ({
-          leftJoin: () => ({ where: () => ({ limit: mockSelectChat }) }),
-          where: (condition?: SQL) => {
-            let result: Promise<Array<Record<string, unknown>>>;
-            if (table === cliSessions) result = mockSelectV1Sessions();
-            else if (table === cli_sessions_v2) result = mockSelectV2Sessions();
-            else if (table === cloud_agent_worktrees) result = mockSelectManifest();
-            else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
-            else result = mockSelectWhere(condition);
-            const builder = {
-              limit: () => result,
-              // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
-              // it limits, and the suite must model that builder shape.
-              orderBy: () => builder,
-              then: result.then.bind(result),
-            };
-            return builder;
-          },
-        }),
+  const dbMock = {
+    query: { kilocode_users: { findFirst: mockFindAdmin } },
+    select: () => ({
+      from: (table: unknown) => ({
+        leftJoin: () => ({ where: () => ({ limit: mockSelectChat }) }),
+        where: (condition?: SQL) => {
+          let result: Promise<Array<Record<string, unknown>>>;
+          if (table === cliSessions) result = mockSelectV1Sessions();
+          else if (table === cli_sessions_v2) result = mockSelectV2Sessions();
+          else if (table === cloud_agent_worktrees) result = mockSelectManifest();
+          else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
+          else result = mockSelectWhere(condition);
+          const builder = {
+            limit: () => result,
+            // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
+            // it limits, and the suite must model that builder shape.
+            orderBy: () => builder,
+            for: (strength: string, options?: unknown) => {
+              mockSelectFor(strength, options);
+              return builder;
+            },
+            then: result.then.bind(result),
+          };
+          return builder;
+        },
       }),
-      insert: mockDbInsert.mockImplementation(() => ({
-        values: () => ({
+    }),
+    insert: mockDbInsert.mockImplementation((table: unknown) => ({
+      values: (values: unknown) => {
+        mockDbInsertValues(table, values);
+        return {
           returning: () =>
             Promise.resolve([
               {
@@ -133,17 +147,30 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
                 created_at: '2026-01-01T00:00:00.000Z',
               },
             ]),
-        }),
-      })),
-      update: mockDbUpdate.mockImplementation(() => ({
-        set: (values: unknown) => {
-          mockDbUpdateSet(values);
-          return { where: () => Promise.resolve() };
-        },
-      })),
-      delete: mockDbDelete.mockImplementation(() => ({
-        where: () => Promise.resolve(),
-      })),
+        };
+      },
+    })),
+    update: mockDbUpdate.mockImplementation(() => ({
+      set: (values: unknown) => {
+        mockDbUpdateSet(values);
+        const result = Promise.resolve();
+        return {
+          where: () => ({
+            returning: () => mockDbUpdateReturning(),
+            then: result.then.bind(result),
+          }),
+        };
+      },
+    })),
+    delete: mockDbDelete.mockImplementation(() => ({
+      where: () => Promise.resolve(),
+    })),
+  };
+  return {
+    db: {
+      ...dbMock,
+      transaction: async (callback: (tx: typeof dbMock) => Promise<unknown>): Promise<unknown> =>
+        callback(dbMock),
     },
   };
 });
@@ -1788,11 +1815,13 @@ describe('webhook trigger variant inputs', () => {
       profileId: null,
       cronExpression: null,
       cronTimezone: 'UTC',
+      executionUserId: user.id,
     };
     const expectedProjection = {
       target_type: 'cloud_agent',
       cloud_agent_session_id: null,
       kiloclaw_instance_id: null,
+      execution_user_id: user.id,
       activation_mode: 'webhook',
       cron_expression: null,
       cron_timezone: 'UTC',
@@ -1813,6 +1842,40 @@ describe('webhook trigger variant inputs', () => {
     mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true, config: projected });
     await createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' });
     expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
+  });
+
+  it('persists the creator execution identity and serializes creation on the account row', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+
+    await createCaller({ user }).create({
+      ...createInput,
+      organizationId,
+      runAsCreator: true,
+      webhookAuth: { header: 'x-secret', secret: creatorSecret },
+    });
+
+    expect(mockSelectFor).toHaveBeenCalledWith('update', { noWait: true });
+    expect(mockDbInsertValues).toHaveBeenCalledWith(
+      cloud_agent_webhook_triggers,
+      expect.objectContaining({ organization_id: organizationId, execution_user_id: user.id })
+    );
+  });
+
+  it('removes the worker trigger when the registry row disappears during creation', async () => {
+    mockDbUpdateReturning.mockResolvedValueOnce([]);
+    mockDeleteWorkerTrigger.mockResolvedValue({ success: true });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(user.id, undefined, createInput.triggerId);
   });
 
   it('cleans up and returns NOT_FOUND when a create fallback read confirms the worker trigger is missing', async () => {
@@ -2625,11 +2688,17 @@ describe('optional profiles and body validation', () => {
         runAsCreator: creator,
         ...(creator ? { webhookAuth: { header: 'x-secret', secret: creatorSecret } } : {}),
       });
-      const calls = mockSelectWhere.mock.calls;
-      const query = calls[calls.length - 1]?.[0];
       const { PgDialect } = await import('drizzle-orm/pg-core');
-      if (!query) throw new Error('Expected profile ownership condition');
-      const rendered = new PgDialect().sqlToQuery(query);
+      const rendered = mockSelectWhere.mock.calls
+        .map(([condition]) => condition)
+        .filter((condition): condition is SQL => condition !== undefined)
+        .map(condition => new PgDialect().sqlToQuery(condition))
+        .filter(
+          query =>
+            query.sql.includes('owned_by_user_id') || query.sql.includes('owned_by_organization_id')
+        )
+        .at(-1);
+      if (!rendered) throw new Error('Expected profile ownership condition');
       expect(rendered.sql).toContain(creator ? 'owned_by_user_id' : 'owned_by_organization_id');
       expect(rendered.params).toContain(creator ? user.id : organizationId);
     }

@@ -1,10 +1,13 @@
+/* eslint-disable max-lines -- the audit report screen keeps its query branching, report header/summary, finding sections, and error and empty states together */
+import { FlashList } from '@shopify/flash-list';
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import { type TFunction } from 'i18next';
+import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { FileText, ShieldOff } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -18,10 +21,11 @@ import { ReportSummary } from '@/components/security-agent/audit-report-summary'
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { TabScreenScrollView } from '@/components/tab-screen';
+import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-screen';
 import { i18n } from '@/i18n';
 import { formatCalendarDate, formatDate } from '@/lib/format';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
+import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
 
@@ -161,7 +165,15 @@ function ReportHeader({ report }: Readonly<{ report: SecurityAgentAuditReport }>
   );
 }
 
-function FindingSection({ finding }: Readonly<{ finding: SecurityFindingAuditSection }>) {
+function FindingSection({
+  finding,
+  expanded,
+  onToggle,
+}: Readonly<{
+  finding: SecurityFindingAuditSection;
+  expanded: boolean;
+  onToggle: () => void;
+}>) {
   const { t } = useTranslation();
   const meta = [
     t(SEVERITY_LABEL_KEYS[finding.severity]),
@@ -169,7 +181,12 @@ function FindingSection({ finding }: Readonly<{ finding: SecurityFindingAuditSec
   ].join(' · ');
 
   return (
-    <CollapsibleSection title={finding.title}>
+    <CollapsibleSection
+      title={finding.title}
+      expanded={expanded}
+      onToggle={onToggle}
+      animateLayout={false}
+    >
       {/* The body formats one timestamp and one actor label per event, so it is
           built only while the section is expanded. */}
       {() => (
@@ -198,11 +215,80 @@ function FindingSection({ finding }: Readonly<{ finding: SecurityFindingAuditSec
   );
 }
 
+const listStyle = { flex: 1 } satisfies ViewStyle;
+// The page gutter lives on the content container; the side insets stay as
+// margins on the list itself, matching the scroll container's frame.
+const listContentContainerStyle = {
+  paddingHorizontal: SCREEN_GUTTER_DP,
+} satisfies ViewStyle;
+
+function FindingSeparator() {
+  return <View className="h-6" />;
+}
+
 function AuditReportView({
   report,
   onRetry,
 }: Readonly<{ report: SecurityAgentAuditReport; onRetry?: () => void }>) {
   const { t } = useTranslation();
+  // Finding expansion is owned here, keyed by findingId, so recycled cells
+  // never inherit another finding's expanded state.
+  const [expandedFindingIds, setExpandedFindingIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
+  const bottomPadding = useTabBarBottomPadding();
+
+  const toggleFinding = useCallback((findingId: string) => {
+    setExpandedFindingIds(current => {
+      const next = new Set(current);
+      if (next.has(findingId)) {
+        next.delete(findingId);
+      } else {
+        next.add(findingId);
+      }
+      return next;
+    });
+  }, []);
+
+  const renderFinding = useCallback(
+    ({ item: finding }: { item: SecurityFindingAuditSection | undefined }) => {
+      if (!finding) {
+        return null;
+      }
+      return (
+        <FindingSection
+          finding={finding}
+          expanded={expandedFindingIds.has(finding.findingId)}
+          onToggle={() => {
+            toggleFinding(finding.findingId);
+          }}
+        />
+      );
+    },
+    [expandedFindingIds, toggleFinding]
+  );
+
+  // Keep the header element stable across finding toggles: expanding a row only
+  // changes the list data, so the header's date and timestamp formatting does
+  // not run again for every toggle.
+  const header: ReactNode = useMemo(
+    () => (
+      <View className="gap-6 pt-3 pb-6">
+        {onRetry ? (
+          <QueryError
+            placement="top"
+            message={t('securityAgent.auditReport.couldNotLoad')}
+            onRetry={onRetry}
+          />
+        ) : null}
+        <ReportHeader report={report} />
+        <ReportSummary summary={report.summary} />
+      </View>
+    ),
+    [onRetry, report, t]
+  );
+
   if (report.findings.length === 0) {
     const period = reportPeriod(report);
     // Explorer security-audit finding 3: CenteredState's measured path painted
@@ -235,20 +321,20 @@ function AuditReportView({
   }
 
   return (
-    <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
-      {onRetry ? (
-        <QueryError
-          placement="top"
-          message={t('securityAgent.auditReport.couldNotLoad')}
-          onRetry={onRetry}
-        />
-      ) : null}
-      <ReportHeader report={report} />
-      <ReportSummary summary={report.summary} />
-      {report.findings.map(finding => (
-        <FindingSection key={finding.findingId} finding={finding} />
-      ))}
-    </TabScreenScrollView>
+    <FlashList
+      style={[listStyle, sideInsetMarginStyle]}
+      data={report.findings}
+      extraData={expandedFindingIds}
+      keyExtractor={(finding: SecurityFindingAuditSection | undefined, index) =>
+        finding?.findingId ?? String(index)
+      }
+      maintainVisibleContentPosition={{ disabled: true }}
+      contentContainerStyle={listContentContainerStyle}
+      ListHeaderComponent={header}
+      ItemSeparatorComponent={FindingSeparator}
+      ListFooterComponent={<View style={{ height: bottomPadding }} pointerEvents="none" />}
+      renderItem={renderFinding}
+    />
   );
 }
 

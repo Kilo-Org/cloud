@@ -1,4 +1,4 @@
-import { submitUserFeedback } from './submit';
+import { FeedbackTooLargeError, MAX_FEEDBACK_BYTES, submitUserFeedback } from './submit';
 import { FeedbackRateLimitError } from './rate-limit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
@@ -28,6 +28,24 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
       callback(mockTransaction),
   },
 }));
+
+describe('feedback size limit', () => {
+  beforeEach(() => {
+    mockValues.mockClear();
+  });
+
+  it.each([
+    ['text', { feedbackText: 'x'.repeat(MAX_FEEDBACK_BYTES) }],
+    ['multibyte text', { feedbackText: 'é'.repeat(MAX_FEEDBACK_BYTES / 2) }],
+    ['context', { contextJson: { log: 'x'.repeat(MAX_FEEDBACK_BYTES) } }],
+    ['source', { source: 'x'.repeat(MAX_FEEDBACK_BYTES) }],
+  ])('refuses oversized %s before storing it', async (_field, input) => {
+    await expect(submitUserFeedback({ userId: 'user-1', ...input })).rejects.toBeInstanceOf(
+      FeedbackTooLargeError
+    );
+    expect(mockValues).not.toHaveBeenCalled();
+  });
+});
 
 describe('feedback Slack notification', () => {
   let fetchMock: jest.SpiedFunction<typeof fetch>;

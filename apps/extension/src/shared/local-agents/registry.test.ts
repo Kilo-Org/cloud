@@ -380,7 +380,7 @@ describe('controller registry', () => {
     );
   });
 
-  it('keeps refusing a disconnected controller through Stop all until its CLI connection ends', async () => {
+  it('keeps refusing a disconnected controller through Stop all and its own disconnect', async () => {
     const { registry } = createRegistry();
 
     await registry.revokeController(CONTROLLER_ID);
@@ -390,12 +390,12 @@ describe('controller registry', () => {
       registry.registerController({ controllerId: CONTROLLER_ID, transport: 'loopback' })
     ).resolves.toBe(false);
 
-    // Its CLI socket closed; the hub never reuses the id, so the refusal is no longer needed.
+    // The refused side announces its own disconnect, so that announcement must not lift the refusal.
     await registry.removeController(CONTROLLER_ID);
 
     await expect(
       registry.registerController({ controllerId: CONTROLLER_ID, transport: 'loopback' })
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
   });
 
   it('coalesces concurrent cold reads into one storage read and one parse', async () => {
@@ -651,7 +651,7 @@ describe('controller registry', () => {
     await expect(lookup).resolves.toStrictEqual({ kind: 'stopped' });
   });
 
-  it('keeps only the most recent refusals', async () => {
+  it('keeps every refusal, however many the user made', async () => {
     const { registry } = createRegistry();
     const controllerIds = [
       CONTROLLER_ID,
@@ -664,7 +664,7 @@ describe('controller registry', () => {
 
     await expect(
       registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' })
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
     await expect(
       registry.registerController({ controllerId: SECOND_CONTROLLER_ID, transport: 'native' })
     ).resolves.toBe(false);

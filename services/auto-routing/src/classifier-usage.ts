@@ -17,6 +17,7 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { ZodError } from 'zod';
 import { decisionCacheObjectName, type DecisionScope } from './decision-cache-scope';
+import { doCapability, type DoCapabilityEnv } from './do-capability';
 import { stsBrokerProof, readAutoRoutingSecret, type StsBrokerEnv } from './secrets';
 
 export type ClassifierCallKind = 'sync' | 'background' | 'speculative' | 'preview';
@@ -34,9 +35,10 @@ export type ClassifierUsageIdentity = {
   bouncerSpendWatch?: AutoRoutingPreviewRequest['bouncerSpendWatch'];
 };
 
-type ClassifierUsageEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE' | 'KILO_WEB_API_BASE_URL'> & {
-  STS_ENVIRONMENT?: string;
-};
+type ClassifierUsageEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE' | 'KILO_WEB_API_BASE_URL'> &
+  DoCapabilityEnv & {
+    STS_ENVIRONMENT?: string;
+  };
 
 function clean(value: string | null): string | null {
   return value?.replaceAll('\u0000', '') ?? null;
@@ -149,9 +151,17 @@ export async function recordClassifierUsage(
   }
   // One application attempt: the DO persists the event before delivery and its alarm owns
   // retries, so a retryable or overloaded RPC failure propagates instead of replaying this call.
-  await env.AUTO_ROUTING_DECISION_CACHE.get(
-    env.AUTO_ROUTING_DECISION_CACHE.idFromName(
-      decisionCacheObjectName(identity.scope, identity.conversationKey)
-    )
-  ).recordClassifierUsage(toUsageRecordWireBody(usage));
+  const id = env.AUTO_ROUTING_DECISION_CACHE.idFromName(
+    decisionCacheObjectName(identity.scope, identity.conversationKey)
+  );
+  const capability = await doCapability(
+    env,
+    'AutoRoutingDecisionCacheDO',
+    'recordClassifierUsage',
+    id
+  );
+  await env.AUTO_ROUTING_DECISION_CACHE.get(id).recordClassifierUsage(
+    toUsageRecordWireBody(usage),
+    ...capability
+  );
 }

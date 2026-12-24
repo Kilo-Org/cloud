@@ -359,6 +359,66 @@ describe('browser-tool-page-actions', () => {
       });
     });
 
+    it('goes back only to an origin the agent may navigate to, on a scheme it may open', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, methods, session } = createFakeSession();
+      const goBackTo = (url: string, navigateOrigins?: readonly string[]) => {
+        handlers.set('Page.getNavigationHistory', () => ({
+          currentIndex: 1,
+          entries: [
+            { id: 11, url },
+            { id: 22, url: 'https://b.example.com/' },
+          ],
+        }));
+
+        return runPageBrowserTool('browser_navigate_back', {}, session, {
+          ...(navigateOrigins === undefined
+            ? {}
+            : { agentAccess: { actOrigins: [], navigateOrigins, readableOrigins: [] } }),
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        });
+      };
+
+      await expect(
+        goBackTo('https://a.example.com/private', ['https://b.example.com'])
+      ).resolves.toStrictEqual({
+        error:
+          'Going back to https://a.example.com needs a navigate grant for that origin (blocked).',
+        ok: false,
+      });
+      await expect(goBackTo('file:///etc/hosts')).resolves.toMatchObject({ ok: false });
+      expect(methods()).not.toContain('Page.navigateToHistoryEntry');
+    });
+
+    it('lets an agent go back to the blank start, and nobody to a page the browser does not name', async () => {
+      const { emitPageLoad, handlers, methods, session } = createFakeSession();
+
+      handlers.set('Page.navigateToHistoryEntry', () => {
+        emitPageLoad({ kind: 'load', mainFrameId: 'main' });
+        return {};
+      });
+
+      const goBackFrom = (entry: { readonly id: number; readonly url?: string }) => {
+        handlers.set('Page.getNavigationHistory', () => ({
+          currentIndex: 1,
+          entries: [entry, { id: 22, url: 'https://b.example.com/' }],
+        }));
+
+        return runPageBrowserTool('browser_navigate_back', {}, session, {
+          agentAccess: { actOrigins: [], navigateOrigins: [], readableOrigins: [] },
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+        });
+      };
+
+      await expect(goBackFrom({ id: 11 })).resolves.toMatchObject({ ok: false });
+      expect(methods()).not.toContain('Page.navigateToHistoryEntry');
+
+      await expect(goBackFrom({ id: 11, url: 'about:blank' })).resolves.toMatchObject({ ok: true });
+      expect(methods()).toContain('Page.navigateToHistoryEntry');
+    });
+
     it('reports no previous page instead of navigating', async () => {
       const tabs = tabsWithOnePage();
       const { handlers, session, methods } = createFakeSession();

@@ -2,6 +2,7 @@ import { AppRegistry } from 'react-native';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
+import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import {
   approveFollowedSession,
@@ -14,6 +15,8 @@ import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
 import { readWaitingAsk, recordWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
+import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 import {
   androidSink,
@@ -86,6 +89,21 @@ registerGlanceableSink(androidSink);
 /** The failure line the notification carries until the next tap or publish. */
 const APPROVE_FAILED_KEY = 'glanceable.approveFailed';
 
+/**
+ * Biometric App Lock runs outside the mounted tree on Android's headless
+ * notification paths, so approve must refuse in place and leave the
+ * notification intact for the user to open and authenticate. A failed
+ * preference read fails closed rather than approving blind.
+ */
+async function isBiometricAppLockBlocking(): Promise<boolean> {
+  try {
+    return (await readStoredValue(APP_UNLOCK_ENABLED_KEY)) === 'enabled';
+  } catch (error) {
+    reportSecureStoreFailure('read', error);
+    return true;
+  }
+}
+
 function translate(key: string): string {
   return i18n.t(key);
 }
@@ -152,6 +170,9 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
     } catch {
       // A failed delete stays recorded for the scope teardown's cleanup.
     }
+    return;
+  }
+  if (await isBiometricAppLockBlocking()) {
     return;
   }
   // A session notification's Approve names its own session and request: the
@@ -248,6 +269,9 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
 export async function runApproveTask(
   approve: ApproveRunner = loadApproveFrontAgent
 ): Promise<void> {
+  if (await isBiometricAppLockBlocking()) {
+    return;
+  }
   await applyLanguageBestEffort();
   try {
     await approve();

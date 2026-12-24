@@ -58,6 +58,8 @@ type Bindings = Env & { STS_ISSUER?: string } & Pick<BearerAuthEnv, 'UTS_FEED'>;
 const app = new Hono<{ Bindings: Bindings }>();
 const CONNECTION_TICKET_TTL_MS = 30_000;
 const UNAVAILABLE_RETRY_AFTER_SECONDS = '5';
+// The period of TICKET_MINT_RATE_LIMITER.
+const RATE_LIMITED_RETRY_AFTER_SECONDS = '60';
 
 /**
  * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
@@ -99,6 +101,7 @@ type TicketMintFailure =
 type TicketMintResult =
   | { outcome: 'ok'; ticket: string; userId: string }
   | { outcome: 'unauthorized' }
+  | { outcome: 'rate_limited' }
   | { outcome: 'refused'; response: Response; stage: TicketMintStage }
   | { outcome: TicketMintFailure; stage: TicketMintStage; reason?: TicketMintReason };
 
@@ -470,6 +473,8 @@ async function authenticateAndMintTicket(
       if (signal.aborted) throw signal.reason;
 
       progress.stage = 'do_mint';
+      const quota = await env.TICKET_MINT_RATE_LIMITER.limit({ key: auth.userId });
+      if (!quota.success) return { outcome: 'rate_limited' } satisfies TicketMintResult;
       const minted = await mintConnectionTicket(
         env,
         auth.userId,
@@ -539,6 +544,13 @@ app.post('/connect-ticket', async c => {
       logger.debug('connect-ticket: unauthorized');
       status = 401;
       response = c.json({ error: 'Unauthorized' }, 401);
+      break;
+    case 'rate_limited':
+      status = 429;
+      response = c.json({ error: 'Too many connection tickets' }, 429, {
+        'retry-after': RATE_LIMITED_RETRY_AFTER_SECONDS,
+        'cache-control': 'no-store',
+      });
       break;
     case 'ok':
       logger.setTags({ userId: result.userId });

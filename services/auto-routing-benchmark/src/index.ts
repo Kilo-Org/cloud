@@ -6,10 +6,11 @@ import {
   type AutoRouter,
   type ProductionAutoMetrics,
 } from '@kilocode/auto-routing-contracts';
-import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
+import { createNotFoundHandler } from '@kilocode/worker-utils';
 import { registerAdminRoutes } from './admin';
 import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
 import { registerClientEvalRoutes } from './client-eval';
+import { d1DriverCode, d1OverloadEvidence, formatError } from './error-log';
 import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
 import { isRetryableContainerAvailabilityError } from './cli-runner';
@@ -68,7 +69,7 @@ async function runDailyPlatformSync(
     try {
       return { ok: true, value: await run() };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatError(error).error;
       console.warn(
         JSON.stringify({
           event: 'benchmark_daily_step_failed',
@@ -147,74 +148,6 @@ async function runDailyPlatformSync(
       publishedVersion: publish.ok ? (publish.value?.version ?? null) : null,
     })
   );
-}
-
-const D1_OVERLOAD_FRAGMENTS = [
-  'D1 DB is overloaded',
-  'Too many requests queued',
-  'Too many resources consumed within a 10 second window',
-  'Requests queued for too long',
-  // Cloudflare's bracketed code, not a bare `code: 7429`: a bound parameter can hold the
-  // latter, and an overload verdict must come from driver diagnostics alone.
-  '[code: 7429]',
-];
-
-/** Drizzle's query wrapper prefixes every failed statement; its `cause` holds the driver error. */
-const DRIZZLE_WRAPPER_PREFIX = 'Failed query:';
-
-/** A fixed category, never the matched text: raw driver input is not echoed into a log. */
-const D1_OVERLOAD_EVIDENCE = 'd1_overloaded';
-const D1_OVERLOAD_CODE_EVIDENCE = 'd1_code_7429';
-
-/** The error and its wrapped causes, outermost first (bounded against cycles). */
-function errorChain(error: unknown): unknown[] {
-  const chain: unknown[] = [];
-  let current = error;
-  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
-    chain.push(current);
-    current = typeof current === 'object' && 'cause' in current ? current.cause : null;
-  }
-  return chain;
-}
-
-/**
- * The overload evidence in a D1 error chain, or null for an ordinary failure.
- *
- * Drizzle hides the driver error in `cause`, and its own wrapper message repeats the SQL and
- * the bound parameters. A value such as `[code: 7429]` in a bound parameter is data, not a
- * driver diagnostic, so wrapper frames are skipped and only the driver's exact overload
- * signals count.
- */
-function d1OverloadEvidence(error: unknown): string | null {
-  for (const item of errorChain(error)) {
-    if (typeof item === 'object' && item !== null && 'code' in item && item.code === 7429)
-      return D1_OVERLOAD_CODE_EVIDENCE;
-    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
-    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
-    if (D1_OVERLOAD_FRAGMENTS.some(value => message.includes(value))) return D1_OVERLOAD_EVIDENCE;
-  }
-  return null;
-}
-
-export function isD1OverloadError(error: unknown): boolean {
-  return d1OverloadEvidence(error) !== null;
-}
-
-/** A strict driver code token from a non-wrapper frame: `D1_ERROR`, `SQLITE_CONSTRAINT`, … */
-const DRIVER_CODE_PATTERN = /\b(D1_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+)\b/;
-
-/**
- * The allowlisted D1/SQLite code of an error's cause chain, or null. Only driver diagnostics
- * are read: a statement body, a bound parameter or an arbitrary upstream body is never logged.
- */
-function d1DriverCode(error: unknown): string | null {
-  for (const item of errorChain(error)) {
-    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
-    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
-    const match = DRIVER_CODE_PATTERN.exec(message);
-    if (match?.[1] !== undefined) return match[1];
-  }
-  return null;
 }
 
 export const app = new Hono<HonoEnv>();
@@ -328,8 +261,8 @@ registerPaidBenchmarkRoutes(app);
 
 /**
  * `app.onError`: a D1 overload becomes a retryable 503 with a short `Retry-After`, while
- * every other failure keeps the generic 500. The overload evidence lives in the wrapped
- * cause, so the raw SQL and driver text never reach the client.
+ * every other failure is a generic 500. A failed query repeats its SQL and bound values in its
+ * message, so no error text reaches the client and the log goes through `formatError`.
  */
 export function benchmarkErrorHandler(
   err: Error,
@@ -370,7 +303,8 @@ export function benchmarkErrorHandler(
         code,
       })
     );
-  return createErrorHandler()(err, c);
+  console.error('Unhandled error', formatError(err));
+  return c.json({ error: 'Internal server error' }, 500);
 }
 
 app.notFound(createNotFoundHandler());
@@ -411,7 +345,7 @@ export default {
         JSON.stringify({
           event: 'benchmark_paid_tick_failed',
           cron: controller.cron,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }
@@ -420,7 +354,7 @@ export default {
     try {
       sweep = { ok: true, value: await sweepStaleRuns(env, ctx) };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatError(error).error;
       sweep = { ok: false, error: message };
       console.error(
         JSON.stringify({
@@ -445,7 +379,7 @@ export default {
                 event: 'benchmark_daily_alias_continued_failed',
                 cron: controller.cron,
                 router,
-                error: error instanceof Error ? error.message : String(error),
+                error: formatError(error).error,
               })
             );
             return null;
@@ -472,7 +406,7 @@ export default {
             event: 'benchmark_scheduled_router_failed',
             cron: controller.cron,
             router,
-            error: error instanceof Error ? error.message : String(error),
+            error: formatError(error).error,
           })
         );
       }
@@ -486,7 +420,7 @@ export default {
           JSON.stringify({
             event: 'benchmark_scheduled_dispatch_failed',
             cron: controller.cron,
-            error: error instanceof Error ? error.message : String(error),
+            error: formatError(error).error,
           })
         );
       }

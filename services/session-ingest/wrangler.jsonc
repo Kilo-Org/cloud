@@ -129,6 +129,7 @@
     {
       "binding": "O11Y",
       "service": "o11y",
+      "props": { "caller": "session-ingest" },
     },
     {
       "binding": "NOTIFICATIONS",

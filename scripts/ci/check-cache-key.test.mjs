@@ -198,6 +198,8 @@ test('group targets hash every workspace in the group', t => {
   const webArgs = argsFor('web', 'typecheck');
   const packagesOneArgs = argsFor('packages-1', 'typecheck');
   const packagesTwoArgs = argsFor('packages-2', 'typecheck');
+  const packagesThreeArgs = argsFor('packages-3', 'typecheck');
+  const packagesFourArgs = argsFor('packages-4', 'typecheck');
   const packagesLintArgs = argsFor('packages', 'lint');
   const servicesLintArgs = argsFor('services', 'lint');
   const webLintArgs = argsFor('web', 'lint');
@@ -205,6 +207,8 @@ test('group targets hash every workspace in the group', t => {
   const webBase = run(repo.root, webArgs).key;
   const packagesOneBase = run(repo.root, packagesOneArgs).key;
   const packagesTwoBase = run(repo.root, packagesTwoArgs).key;
+  const packagesThreeBase = run(repo.root, packagesThreeArgs).key;
+  const packagesFourBase = run(repo.root, packagesFourArgs).key;
   const packagesLintBase = run(repo.root, packagesLintArgs).key;
   const servicesLintBase = run(repo.root, servicesLintArgs).key;
   const webLintBase = run(repo.root, webLintArgs).key;
@@ -258,16 +262,21 @@ test('group targets hash every workspace in the group', t => {
     servicesAfterWeb,
     'services lint excludes package workspaces'
   );
-  const packagesTwoAfterUnrelated = run(repo.root, packagesTwoArgs).key;
+  const packagesFourAfterUnrelated = run(repo.root, packagesFourArgs).key;
   assert.notEqual(
-    packagesTwoAfterUnrelated,
-    packagesTwoBase,
-    'packages-2 hashes its package workspace edits'
+    packagesFourAfterUnrelated,
+    packagesFourBase,
+    'packages-4 hashes its package workspace edits'
   );
   assert.equal(
     run(repo.root, packagesOneArgs).key,
     packagesOneBase,
-    'packages-1 leaves packages-2 workspaces out'
+    'packages-1 leaves packages-4 workspaces out'
+  );
+  assert.equal(
+    run(repo.root, packagesTwoArgs).key,
+    packagesTwoBase,
+    'packages-2 leaves packages-4 workspaces out'
   );
 
   repo.write(
@@ -300,16 +309,21 @@ test('group targets hash every workspace in the group', t => {
   );
 
   repo.write('packages/peer/src/shared.ts', 'export const peer = 5;\n');
-  repo.commit('packages-1 edit');
+  repo.commit('packages-3 edit');
   assert.notEqual(
-    run(repo.root, packagesOneArgs).key,
-    packagesOneBase,
-    'packages-1 hashes its package workspace edits'
+    run(repo.root, packagesThreeArgs).key,
+    packagesThreeBase,
+    'packages-3 hashes its package workspace edits'
   );
   assert.equal(
     run(repo.root, packagesTwoArgs).key,
-    packagesTwoAfterUnrelated,
-    'packages-2 leaves packages-1 workspaces out'
+    packagesTwoBase,
+    'packages-2 leaves packages-3 workspaces out'
+  );
+  assert.equal(
+    run(repo.root, packagesFourArgs).key,
+    packagesFourAfterUnrelated,
+    'packages-4 leaves packages-3 workspaces out'
   );
 });
 
@@ -344,12 +358,12 @@ test('partial selections distinguish direct roots, include dev for web, and hash
   repo.write('services/uts/src/index.ts', 'export const u = 1;\n');
   repo.commit('initial');
 
-  // Direct roots vs transitive closure: @t/a and @t/peer are both in packages-1;
-  // selecting only @t/a vs both @t/a and @t/peer must both be cacheable and distinct.
+  // Direct roots vs transitive closure: @t/a and cloudflare-sts are both in packages-1;
+  // selecting only @t/a vs both @t/a and cloudflare-sts must both be cacheable and distinct.
   const onlyA = run(repo.root, argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a"]']));
   const bothAPeer = run(
     repo.root,
-    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","packages/peer"]'])
+    argsFor('packages-1', 'typecheck', ['--dirs', '["packages/a","services/sts"]'])
   );
   assert.equal(onlyA.cacheable, 'true');
   assert.equal(bothAPeer.cacheable, 'true');

@@ -1,10 +1,10 @@
 import {
   getModelVariantKeys,
+  modelNameWithRetirement,
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
 import type { FetchLike } from './kilo-api-url';
-import { modelNameWithRetirement } from './retirement-note';
 export {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,

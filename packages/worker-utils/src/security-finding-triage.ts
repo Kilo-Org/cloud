@@ -7,7 +7,7 @@ import {
   type SecurityFindingTriage,
 } from '@kilocode/db/schema-types';
 
-export const TRIAGE_SERVICE_VERSION = '5.0.0';
+export const TRIAGE_SERVICE_VERSION = '5.1.0';
 export const TRIAGE_SERVICE_USER_AGENT = `Kilo-Security-Triage/${TRIAGE_SERVICE_VERSION}`;
 export const TRIAGE_TOOL_NAME = 'submit_triage_result';
 
@@ -63,23 +63,23 @@ export const SUBMIT_TRIAGE_TOOL = {
       type: 'object' as const,
       properties: {
         needsSandboxAnalysis: {
-          type: 'boolean',
+          type: 'boolean' as const,
           description:
             'Whether deeper codebase analysis is needed to determine exploitability. Set to false for clear auto-dismiss cases.',
         },
         needsSandboxReasoning: {
-          type: 'string',
+          type: 'string' as const,
           description:
             'Explanation of why sandbox analysis is or is not needed. Be specific about the factors considered.',
         },
         suggestedAction: {
-          type: 'string',
+          type: 'string' as const,
           enum: [...TRIAGE_SUGGESTED_ACTIONS],
           description:
             'Recommended action: dismiss for safe-to-ignore findings, analyze_codebase for deeper analysis, manual_review for uncertain cases.',
         },
         confidence: {
-          type: 'string',
+          type: 'string' as const,
           enum: [...TRIAGE_CONFIDENCE_LEVELS],
           description: 'Confidence level in this triage decision.',
         },

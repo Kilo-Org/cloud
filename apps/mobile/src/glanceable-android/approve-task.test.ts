@@ -11,7 +11,11 @@ import { getGlanceableSinks } from '@/lib/glanceable/sink-registry';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
-import { type ApproveRunner, handleApproveTask, runApproveTask } from './approve-task';
+import {
+  type ApproveRunner,
+  handleApproveTask as executeApproveTask,
+  runApproveTask,
+} from './approve-task';
 
 const ASK: WaitingAsk = {
   kiloSessionId: 'ses_1',
@@ -611,3 +615,22 @@ describe('the headless worker lifecycle', () => {
     expect(detach).toContain('mainHandler.removeCallbacks(reactHostTimeout)');
   });
 });
+
+/**
+ * Legacy call sites omit the aggregate approve payload and expect the recorded
+ * ask to be answered. Supply the request identity those callers displayed so
+ * they stay on the same fail-closed path as the native notification task.
+ * An explicit argument (including `undefined`) is forwarded unchanged so the
+ * fail-closed validation tests keep observing a missing payload.
+ */
+async function handleApproveTask(...args: [unknown?]): Promise<void> {
+  if (args.length === 0) {
+    await executeApproveTask({
+      action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+      session_id: ASK.kiloSessionId,
+      permission_id: ASK.boundPermissionId,
+    });
+    return;
+  }
+  await executeApproveTask(args[0]);
+}

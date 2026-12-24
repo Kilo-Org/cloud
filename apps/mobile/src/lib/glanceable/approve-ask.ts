@@ -12,6 +12,7 @@ import { whenAskBindingSettled } from './ask-binding';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
 import { createGlanceablePublisher } from './create-publisher';
 import { resolveAnsweredRaises } from './attention-rows';
+import { defaultSleep, fetchTrayRowsOrNull } from './approve-refresh';
 import {
   type PendingPermissionTarget,
   readPendingPermissionIds,
@@ -360,27 +361,6 @@ async function defaultFetchTrayRows(
     buildActiveSessionsTrayInput(organizationId)
   );
   return data.sessions;
-}
-
-/** One poll tick's fetch; `null` means the fetch failed. */
-async function fetchTrayRowsOrNull(
-  fetchRows: (organizationId: string | null) => Promise<readonly TraySessionRow[]>,
-  organizationId: string | null
-): Promise<readonly TraySessionRow[] | null> {
-  try {
-    const rows = await fetchRows(organizationId);
-    return rows;
-  } catch {
-    return null;
-  }
-}
-
-async function defaultSleep(ms: number): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
-  });
 }
 
 function hasWaitingAnsweredSession(

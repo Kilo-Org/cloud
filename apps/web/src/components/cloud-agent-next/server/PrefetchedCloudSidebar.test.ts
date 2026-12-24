@@ -7,8 +7,11 @@ const mockList = jest.fn<Promise<unknown>, [unknown]>();
 const mockWorkspaces = jest.fn<Promise<unknown>, [unknown]>();
 const mockDetails = jest.fn();
 const mockPreferences = jest.fn();
+const mockCreateTRPCContext = jest.fn<Promise<unknown>, [unknown?]>(async () => ({}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: async () => ({}) }));
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
+  createTRPCContext: (...args: unknown[]) => mockCreateTRPCContext(...args),
+}));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: () => ({
@@ -74,6 +77,19 @@ it('hydrates workspace counts and standalone sessions without details or a separ
   expect(mockPreferences).not.toHaveBeenCalled();
   expect(jest.getTimerCount()).toBe(0);
   client.clear();
+});
+
+it('reuses layout auth by forwarding resolvedAuth to the tRPC context', async () => {
+  const resolvedAuth = {
+    user: { id: scope.userId },
+  } as NonNullable<Parameters<typeof PrefetchedCloudSidebar>[0]['resolvedAuth']>;
+  await PrefetchedCloudSidebar({ ...scope, resolvedAuth });
+  expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth });
+});
+
+it('falls back to context auth when no resolved auth is supplied', async () => {
+  await PrefetchedCloudSidebar(scope);
+  expect(mockCreateTRPCContext).toHaveBeenCalledWith(undefined);
 });
 
 it('keeps sibling prefetch results when workspace summaries fail', async () => {

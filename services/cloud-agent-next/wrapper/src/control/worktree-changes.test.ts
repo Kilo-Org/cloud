@@ -853,4 +853,111 @@ describe('scoped worktree capture', () => {
       clock.mockRestore();
     }
   });
+
+  it('reuses unambiguous display patches per file when another path appears in both scopes', async () => {
+    await writeFile(join(directory, 'committed.txt'), 'committed\n');
+    await commit('committed\n');
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    const mergeBase = git('rev-parse', 'refs/remotes/origin/main');
+    let reusedPathPatchCalls = 0;
+    let ambiguousPathPatchCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        const path = args[args.length - 1];
+        if (refs.length === 1 && refs[0] === mergeBase) {
+          if (path === 'committed.txt') reusedPathPatchCalls += 1;
+          if (path === 'same.txt') ambiguousPathPatchCalls += 1;
+        }
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(reusedPathPatchCalls).toBe(0);
+    expect(ambiguousPathPatchCalls).toBe(1);
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'committed.txt',
+        status: 'added',
+        patch: expect.stringContaining('+committed\n'),
+      },
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining('-base\n+working\n'),
+      },
+    ]);
+  });
+
+  it('stops recovery patch work once the recovery byte budget is exhausted', async () => {
+    const paths = ['file-1.txt', 'file-2.txt', 'file-3.txt', 'file-4.txt'];
+    for (const path of paths) await writeFile(join(directory, path), 'm'.repeat(100) + '\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add files');
+    for (const path of paths) await writeFile(join(directory, path), 'w'.repeat(60_000) + '\n');
+    const mergeBase = git('rev-parse', 'refs/remotes/origin/main');
+    const probe = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(probe.recovery?.files.map(file => file.path)).toEqual(paths);
+    const recoveryMetadata = paths.map(path => ({ path, status: 'added' as const }));
+    const patchDelta = (path: string, patch: string) =>
+      Buffer.byteLength(JSON.stringify({ path, status: 'added', patch })) -
+      Buffer.byteLength(JSON.stringify({ path, status: 'added' }));
+    const probePatches = paths.map(path => {
+      const file = probe.recovery?.files.find(candidate => candidate.path === path);
+      if (!file?.patch) throw new Error(`Missing probe patch for ${path}`);
+      return file.patch;
+    });
+    const remainingCapacity =
+      MAX_WORKTREE_CHANGES_BYTES - Buffer.byteLength(JSON.stringify({ files: recoveryMetadata }));
+    const firstThreeBytes = paths
+      .slice(0, 3)
+      .reduce((sum, path, index) => sum + patchDelta(path, probePatches[index]), 0);
+    const extraLength = remainingCapacity - firstThreeBytes;
+    expect(extraLength).toBeGreaterThan(0);
+    const thirdPath = paths[2];
+    const thirdContent = await readFile(join(directory, thirdPath), 'utf8');
+    await writeFile(
+      join(directory, thirdPath),
+      'w'.repeat(thirdContent.trimEnd().length + extraLength) + '\n'
+    );
+
+    const recoveryPatchPaths: string[] = [];
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        if (refs.length === 1 && refs[0] === mergeBase) {
+          recoveryPatchPaths.push(args[args.length - 1]);
+        }
+      }
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(recoveryPatchPaths).toEqual(paths.slice(0, 3));
+    expect(snapshot.recovery?.files.map(file => file.path)).toEqual(paths);
+    expect(snapshot.recovery?.files[3]).toEqual({ path: 'file-4.txt', status: 'added' });
+    expect(snapshot.recovery?.files[2].patch).toContain('w'.repeat(60_000));
+  });
+
+  it('continues recovery after an oversized file when a smaller file fits the budget', async () => {
+    await writeFile(join(directory, 'a-large.txt'), 'mid\n');
+    await writeFile(join(directory, 'b-small.txt'), 'mid\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add recovery files');
+    await writeFile(
+      join(directory, 'a-large.txt'),
+      'X'.repeat(MAX_WORKTREE_CHANGES_BYTES + 10_000) + '\n'
+    );
+    await writeFile(join(directory, 'b-small.txt'), 'small\n');
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.recovery?.files).toEqual([
+      { path: 'a-large.txt', status: 'added' },
+      {
+        path: 'b-small.txt',
+        status: 'added',
+        patch: expect.stringContaining('+small\n'),
+      },
+    ]);
+  });
 });

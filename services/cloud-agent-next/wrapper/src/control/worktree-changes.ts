@@ -721,45 +721,82 @@ async function collectWorktree(
         }
         if (record) displayByPath.set(file.path, { file, record });
       }
-      const displayRecords: WorktreeFileRecord[] = [];
-      let canReuseDisplayRecords = !summary.truncated;
-      for (const file of recoverySummary.files) {
-        const display = ambiguousDisplayPaths.has(file.path)
-          ? undefined
-          : displayByPath.get(file.path);
-        if (
-          display?.file.status !== file.status ||
-          display.record === undefined ||
-          !(
-            display.record.diff.status === 'available' ||
-            REUSABLE_DISPLAY_OMISSIONS.has(display.record.diff.reason)
-          )
-        ) {
-          canReuseDisplayRecords = false;
-          break;
-        }
-        displayRecords.push(display.record);
-      }
-      const recoveryRecords = canReuseDisplayRecords
-        ? displayRecords
-        : await collectSnapshotFiles({
-            root,
-            temporaryDirectory,
-            summary: recoverySummary,
-            generated,
-            modes,
-            capturedUntracked: new Map(capturedUntracked),
-            failedFiles,
-            runGit: snapshotGit,
-            remainingTime: remainingFileTime,
-            captureContent: false,
-            workload,
-          });
       const recoveryFiles: WorktreeRecovery['files'] = recoverySummary.files.map(file => ({
         path: file.path,
         status: file.status,
       }));
       let remaining = MAX_WORKTREE_CHANGES_BYTES - encodedBytes({ files: recoveryFiles });
+      let recoveryRecords: WorktreeFileRecord[];
+      if (summary.truncated) {
+        recoveryRecords = await collectSnapshotFiles({
+          root,
+          temporaryDirectory,
+          summary: recoverySummary,
+          generated,
+          modes,
+          capturedUntracked: new Map(capturedUntracked),
+          failedFiles,
+          runGit: snapshotGit,
+          remainingTime: remainingFileTime,
+          captureContent: false,
+          recoveryBudget: remaining,
+          workload,
+        });
+      } else {
+        const reusedRecords = new Map<number, WorktreeFileRecord>();
+        const pendingIndices: number[] = [];
+        let reusedBytes = 0;
+        let reusableRemaining = remaining;
+        for (const [index, file] of recoverySummary.files.entries()) {
+          const display = ambiguousDisplayPaths.has(file.path)
+            ? undefined
+            : displayByPath.get(file.path);
+          if (
+            display?.file.status === file.status &&
+            display.record !== undefined &&
+            (display.record.diff.status === 'available' ||
+              REUSABLE_DISPLAY_OMISSIONS.has(display.record.diff.reason))
+          ) {
+            reusedRecords.set(index, display.record);
+            if (display.record.diff.status === 'available') {
+              const metadata = recoveryFiles[index];
+              const extra =
+                encodedBytes({ ...metadata, patch: display.record.diff.patch }) -
+                encodedBytes(metadata);
+              if (extra <= reusableRemaining) {
+                reusedBytes += extra;
+                reusableRemaining -= extra;
+              }
+            }
+          } else {
+            pendingIndices.push(index);
+          }
+        }
+        const pendingFiles: WorktreeChangesFile[] = [];
+        for (const index of pendingIndices) pendingFiles.push(recoverySummary.files[index]);
+        const pendingRecords =
+          pendingFiles.length === 0
+            ? []
+            : await collectSnapshotFiles({
+                root,
+                temporaryDirectory,
+                summary: { ...recoverySummary, files: pendingFiles },
+                generated,
+                modes,
+                capturedUntracked: new Map(capturedUntracked),
+                failedFiles,
+                runGit: snapshotGit,
+                remainingTime: remainingFileTime,
+                captureContent: false,
+                recoveryBudget: Math.max(0, remaining - reusedBytes),
+                workload,
+              });
+        recoveryRecords = new Array<WorktreeFileRecord>(recoverySummary.files.length);
+        for (const [index, record] of reusedRecords) recoveryRecords[index] = record;
+        for (const [pendingIndex, index] of pendingIndices.entries()) {
+          recoveryRecords[index] = pendingRecords[pendingIndex];
+        }
+      }
       for (const [index, record] of recoveryRecords.entries()) {
         if (record.diff.status !== 'available') continue;
         const file = recoveryFiles[index];
@@ -896,6 +933,7 @@ async function collectSnapshotFiles({
   remainingTime,
   captureContent = true,
   reservedBytes = 0,
+  recoveryBudget,
   workload,
 }: {
   root: string;
@@ -909,6 +947,7 @@ async function collectSnapshotFiles({
   remainingTime: () => number;
   captureContent?: boolean;
   reservedBytes?: number;
+  recoveryBudget?: number;
   workload?: WorkloadIdentity;
 }): Promise<WorktreeFileRecord[]> {
   const records = summary.files.map(file =>
@@ -917,12 +956,39 @@ async function collectSnapshotFiles({
   let totalBytes = encodedBytes({ summary, files: records }) + reservedBytes;
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
   const contentInputs = new Map<string, { state?: WorktreeFileState; bytes?: Buffer }>();
+  const recoveryBudgetActive = recoveryBudget !== undefined;
+  let recoveryRemaining = recoveryBudget ?? 0;
+
+  function recoveryLimit(maxBytes: number): number {
+    if (!recoveryBudgetActive) return maxBytes;
+    return Math.min(maxBytes, Math.max(0, recoveryRemaining));
+  }
+
+  function patchCommandLimit(path: string): number {
+    if (!recoveryBudgetActive) return MAX_WORKTREE_FILE_BYTES + 64 * 1024;
+    return Math.min(
+      MAX_WORKTREE_FILE_BYTES + 64 * 1024,
+      Math.max(0, recoveryRemaining) + 2 * Buffer.byteLength(path) + 1024
+    );
+  }
 
   function replace(record: WorktreeFileRecord): FileOmissionReason | undefined {
     const index = indices.get(worktreeFileIdentity(record));
     if (index === undefined) throw new Error(CAPTURE_FAILED);
     const bytes = encodedBytes(record);
     if (bytes > MAX_WORKTREE_FILE_BYTES) return 'too_large';
+    if (recoveryBudgetActive) {
+      if (record.diff.status === 'available') {
+        const file = summary.files[index];
+        const metadata = { path: file.path, status: file.status };
+        const extra =
+          encodedBytes({ ...metadata, patch: record.diff.patch }) - encodedBytes(metadata);
+        if (extra > recoveryRemaining) return 'budget_exhausted';
+        recoveryRemaining -= extra;
+      }
+      records[index] = record;
+      return undefined;
+    }
     const nextBytes = totalBytes - encodedBytes(records[index]) + bytes;
     if (nextBytes > MAX_WORKTREE_SNAPSHOT_BYTES) return 'budget_exhausted';
     records[index] = record;
@@ -946,6 +1012,7 @@ async function collectSnapshotFiles({
     bytes: Buffer,
     mode: number | undefined,
     deleted: boolean,
+    maxOutputBytes: number,
     original?: { bytes: Buffer; mode: number }
   ): Promise<Buffer> {
     const directory = await mkdtemp(join(temporaryDirectory, 'file-'));
@@ -979,7 +1046,7 @@ async function collectSnapshotFiles({
         ],
         {
           cwd: directory,
-          maxOutputBytes: MAX_WORKTREE_FILE_BYTES,
+          maxOutputBytes,
           allowDifferences: true,
           rawInput: true,
         }
@@ -996,6 +1063,7 @@ async function collectSnapshotFiles({
   );
 
   for (const file of ordered) {
+    if (recoveryBudgetActive && recoveryRemaining <= 0) break;
     const identity = worktreeFileIdentity(file);
     const committed = file.scope === 'against-base-branch';
     const beforeRef =
@@ -1037,7 +1105,7 @@ async function collectSnapshotFiles({
             '--',
             file.path,
           ],
-          { maxOutputBytes: MAX_WORKTREE_FILE_BYTES + 64 * 1024 }
+          { maxOutputBytes: patchCommandLimit(file.path) }
         );
         const separator = output.indexOf('\0\0');
         if (separator < 0) throw new WorktreeFileCaptureError('inconsistent');
@@ -1070,11 +1138,14 @@ async function collectSnapshotFiles({
         }
         if (!state) throw new Error(CAPTURE_FAILED);
         const bytes = deleted
-          ? await readBlob(beforeRef, file.path, MAX_WORKTREE_FILE_BYTES)
+          ? await readBlob(beforeRef, file.path, recoveryLimit(MAX_WORKTREE_FILE_BYTES))
           : (cached?.bytes ??
-            (await readWorktreeFile(state, MAX_WORKTREE_FILE_BYTES, remainingTime, {
-              preVerified: true,
-            })));
+            (await readWorktreeFile(
+              state,
+              recreated ? MAX_WORKTREE_FILE_BYTES : recoveryLimit(MAX_WORKTREE_FILE_BYTES),
+              remainingTime,
+              { preVerified: true }
+            )));
         input.bytes = bytes;
         if (isBinary(bytes)) throw new WorktreeFileCaptureError('binary');
         decodeWorktreeUtf8(bytes);
@@ -1099,6 +1170,7 @@ async function collectSnapshotFiles({
           bytes,
           deleted ? (mode?.before === '100755' ? 0o755 : 0o644) : state?.stat?.mode,
           deleted,
+          recoveryLimit(MAX_WORKTREE_FILE_BYTES),
           original
         );
       }

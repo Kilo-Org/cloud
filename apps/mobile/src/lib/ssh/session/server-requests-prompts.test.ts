@@ -13,6 +13,9 @@ const state = vi.hoisted(() => ({
   live: new Map<string, ConnectingSession>(),
   answerPrompts: vi.fn(),
   setPhase: vi.fn(),
+  stillOpen: vi.fn<() => boolean>(),
+  signOutActive: false,
+  canProceedWithSessionWork: vi.fn<() => boolean>(),
 }));
 
 vi.mock('../native', () => ({
@@ -30,8 +33,8 @@ vi.mock('./session-store', () => ({ patchSession: vi.fn(), sessionById: vi.fn() 
 vi.mock('./live', () => ({
   live: state.live,
   setPhase: state.setPhase,
-  stillOpen: () => true,
-  canProceedWithSessionWork: () => true,
+  stillOpen: state.stillOpen,
+  canProceedWithSessionWork: state.canProceedWithSessionWork,
 }));
 
 function connect(attemptId: string): ConnectingSession {
@@ -62,6 +65,11 @@ const request = (
 beforeEach(() => {
   vi.clearAllMocks();
   state.live.clear();
+  state.signOutActive = false;
+  state.stillOpen.mockReturnValue(true);
+  state.canProceedWithSessionWork.mockImplementation(
+    () => state.stillOpen() && !state.signOutActive
+  );
 });
 
 describe('keyboard-interactive rounds', () => {
@@ -124,6 +132,40 @@ describe('keyboard-interactive rounds', () => {
       expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
     });
   });
+
+  it.each(['non-empty', 'empty'] as const)(
+    'cancels a %s round during sign-out without presenting it',
+    async kind => {
+      const entry = connect('attempt-1');
+      const prompts = kind === 'non-empty' ? [{ text: 'Password', echo: false }] : [];
+      state.signOutActive = true;
+
+      handlePrompts(request(prompts));
+
+      await vi.waitFor(() => {
+        expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
+      });
+      expect(entry.prompts).toBeNull();
+      expect(state.setPhase).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['non-empty', 'empty'] as const)(
+    'cancels a %s round when the session is stale in the current auth epoch',
+    async kind => {
+      const entry = connect('attempt-1');
+      const prompts = kind === 'non-empty' ? [{ text: 'Password', echo: false }] : [];
+      state.stillOpen.mockReturnValue(false);
+
+      handlePrompts(request(prompts));
+
+      await vi.waitFor(() => {
+        expect(state.answerPrompts).toHaveBeenCalledWith('prompts-attempt-1', null);
+      });
+      expect(entry.prompts).toBeNull();
+      expect(state.setPhase).not.toHaveBeenCalled();
+    }
+  );
 
   it('cancels rounds exceeding prompt count or byte bounds without rendering them', async () => {
     const entry = connect('attempt-1');

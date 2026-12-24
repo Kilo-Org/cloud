@@ -2,7 +2,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
+  CONDENSE_TRANSCRIPT_CACHE_TTL_MS,
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
   getSessionTranscriptItemMessageId,
@@ -1281,5 +1283,164 @@ describe('condenseTranscriptToolRuns', () => {
       }
     }
     expect(toolPartCount(condensed)).toBe(toolPartCount(transcript));
+  });
+});
+
+describe('condenseTranscriptToolRuns caching', () => {
+  const base = 1_000_000_000;
+
+  function streamingScenario() {
+    const prefixTools = assistantToolOnlyMessageAt('msg_prefix_tools', base, ['pt1', 'pt2']);
+    const prefixPlain = assistantMessageWithTextAt('msg_prefix_plain', base + 500);
+    const prefixUser = userMessageWithTextAt('msg_prefix_user', base + 1000, 'next');
+    const split = assistantMixedMessageAt('msg_split', base + 2000, ['sp1', 'sp2']);
+    const tail = assistantMessageWithTextAt('msg_tail', base + 3000);
+    const changedTail = {
+      ...tail,
+      parts: tail.parts.map(part => ({ ...part, text: 'streamed delta' })),
+    };
+    const before = mergeSessionTranscript([prefixTools, prefixPlain, prefixUser, split, tail], []);
+    const after = mergeSessionTranscript(
+      [prefixTools, prefixPlain, prefixUser, split, changedTail],
+      []
+    );
+    return { before, after };
+  }
+
+  function expectPrefixItemsReused(
+    first: ReturnType<typeof condenseTranscriptToolRuns>,
+    second: ReturnType<typeof condenseTranscriptToolRuns>
+  ) {
+    const prefixCount = first.length - 1;
+    for (let index = 0; index < prefixCount; index += 1) {
+      expect(second[index]).toBe(first[index]);
+    }
+    const firstSplit = first.find(
+      item => item.type === 'message' && item.message.info.id === 'msg_split'
+    );
+    const secondSplit = second.find(
+      item => item.type === 'message' && item.message.info.id === 'msg_split'
+    );
+    expect(firstSplit).toBeDefined();
+    expect(secondSplit).toBe(firstSplit);
+    if (firstSplit?.type === 'message' && secondSplit?.type === 'message') {
+      expect(secondSplit.parts).toBe(firstSplit.parts);
+    }
+  }
+
+  it('reuses unchanged condensed items and fragments while streaming the tail delta', () => {
+    clearCondenseTranscriptCache();
+    const { before, after } = streamingScenario();
+
+    const first = condenseTranscriptToolRuns(before);
+    const second = condenseTranscriptToolRuns(after);
+
+    expectPrefixItemsReused(first, second);
+    expect(second).not.toBe(first);
+  });
+
+  it('reuses unchanged condensed items when carried keys are passed across a tail delta', () => {
+    clearCondenseTranscriptCache();
+    const { before, after } = streamingScenario();
+
+    const first = condenseTranscriptToolRuns(before);
+    const carried = collectTranscriptItemKeysByPart(first);
+    const second = condenseTranscriptToolRuns(after, carried);
+
+    expectPrefixItemsReused(first, second);
+    expect(keysOf(second)).toEqual(keysOf(first));
+  });
+
+  it('reuses unchanged condensed items across a history prepend', () => {
+    clearCondenseTranscriptCache();
+    const page = [
+      assistantMessageWithTextAt('page_plain', base),
+      assistantMixedMessageAt('page_split', base + 1000, ['pp1', 'pp2']),
+    ];
+    const older = userMessageWithTextAt(
+      'older_user',
+      base - 2 * TRANSCRIPT_TIME_MARKER_GAP_MS,
+      'older prompt'
+    );
+
+    const first = condenseTranscriptToolRuns(mergeSessionTranscript(page, []));
+    const prepended = condenseTranscriptToolRuns(mergeSessionTranscript([older, ...page], []));
+
+    expect(prepended).toHaveLength(first.length + 1);
+    for (let index = 0; index < first.length; index += 1) {
+      expect(prepended[index + 1]).toBe(first[index]);
+    }
+  });
+
+  it('does not re-filter unchanged message part arrays on commits or tail deltas', () => {
+    clearCondenseTranscriptCache();
+    const plain = assistantMessageWithTextAt('memo_plain', base);
+    const split = assistantMixedMessageAt('memo_split', base + 1000, ['ms1', 'ms2']);
+    const tail = assistantMessageWithTextAt('memo_tail', base + 2000);
+    const changedTail = {
+      ...tail,
+      parts: tail.parts.map(part => ({ ...part, text: 'changed' })),
+    };
+    const filterSpy = vi.spyOn(plain.parts, 'filter');
+    const itemsBefore = mergeSessionTranscript([plain, split, tail], []);
+
+    const first = condenseTranscriptToolRuns(itemsBefore);
+    expect(filterSpy).toHaveBeenCalledTimes(1);
+
+    filterSpy.mockClear();
+    collectTranscriptItemKeysByPart(first);
+    collectTranscriptItemKeysByPart(first);
+    expect(filterSpy).not.toHaveBeenCalled();
+
+    // Even with the prefix cache dropped, the per-message visible-part memo
+    // keeps repeated builds over the same part array from re-filtering it.
+    clearCondenseTranscriptCache();
+    condenseTranscriptToolRuns(itemsBefore);
+    expect(filterSpy).not.toHaveBeenCalled();
+
+    condenseTranscriptToolRuns(mergeSessionTranscript([plain, split, changedTail], []));
+    expect(filterSpy).not.toHaveBeenCalled();
+    filterSpy.mockRestore();
+  });
+
+  it('skips carried-key lookups for the reused prefix when no suffix key collides', () => {
+    clearCondenseTranscriptCache();
+    const { before, after } = streamingScenario();
+
+    const first = condenseTranscriptToolRuns(before);
+    const carried = collectTranscriptItemKeysByPart(first);
+    const prefixPartIds = new Set(['pt1', 'pt2', 'sp1', 'sp2']);
+    const getSpy = vi.spyOn(Map.prototype, 'get');
+    try {
+      const second = condenseTranscriptToolRuns(after, carried);
+      expect(keysOf(second)).toEqual(keysOf(first));
+      const prefixLookups = getSpy.mock.calls.filter(
+        ([key]) => typeof key === 'string' && prefixPartIds.has(key)
+      );
+      expect(prefixLookups).toHaveLength(0);
+    } finally {
+      getSpy.mockRestore();
+    }
+  });
+
+  it('expires cached prefixes after the TTL and clears on explicit invalidation', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      clearCondenseTranscriptCache();
+      const scenario = streamingScenario();
+      const first = condenseTranscriptToolRuns(scenario.before);
+      const carried = collectTranscriptItemKeysByPart(first);
+
+      vi.setSystemTime(10_000 + CONDENSE_TRANSCRIPT_CACHE_TTL_MS + 1);
+      const expired = condenseTranscriptToolRuns(scenario.after, carried);
+      expect(keysOf(expired)).toEqual(keysOf(first));
+
+      clearCondenseTranscriptCache();
+      const invalidated = condenseTranscriptToolRuns(scenario.after, carried);
+      expect(keysOf(invalidated)).toEqual(keysOf(first));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

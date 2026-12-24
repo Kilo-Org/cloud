@@ -185,6 +185,7 @@ where
     }
 
     let mut pending: VecDeque<PendingRead> = VecDeque::with_capacity(MAX_CONCURRENT_OPS);
+    let mut max_in_flight = MAX_CONCURRENT_OPS;
     let mut next_offset = 0u64;
     let mut transferred = 0u64;
 
@@ -194,7 +195,7 @@ where
             return Err(SshError::Cancelled);
         }
 
-        while pending.len() < MAX_CONCURRENT_OPS {
+        while pending.len() < max_in_flight {
             // Stop scheduling speculative reads once offsets pass max_bytes + 1
             // (keep one read past max_bytes so a malicious stream exceeding the
             // cap is detected rather than silently truncated).
@@ -250,10 +251,12 @@ where
         reporter.advance(transferred);
 
         // If the server returned fewer bytes than requested before EOF,
-        // speculative reads at higher offsets would skip bytes; discard them
-        // and resume pipelining from the exact next offset.
+        // speculative reads at higher offsets would skip bytes; discard them,
+        // drop to sequential reads to avoid request amplification, and resume
+        // from the exact next offset.
         if (chunk.len() as u32) < front.requested_len {
             abort_pending_reads(&mut pending);
+            max_in_flight = 1;
             next_offset = transferred;
         }
     }
@@ -594,14 +597,18 @@ mod tests {
         let staged = staging_path(&local);
         tokio::fs::write(&local, b"original").await.unwrap();
 
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         struct SliceSource {
             bytes: Vec<u8>,
             max_reply: usize,
+            calls: AtomicUsize,
         }
 
         #[async_trait]
         impl DownloadSource for SliceSource {
             async fn read_chunk(&self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
                 let start = offset as usize;
                 if start >= self.bytes.len() {
                     return Ok(Vec::new());
@@ -630,6 +637,7 @@ mod tests {
         let oversized = Arc::new(SliceSource {
             bytes: vec![b'z'; 2048],
             max_reply: 512,
+            calls: AtomicUsize::new(0),
         });
         let mut reporter = Reporter::new(None, Some(100));
         let cancel = CancelToken::new();
@@ -662,10 +670,11 @@ mod tests {
         let short_reply = Arc::new(SliceSource {
             bytes: pattern.clone(),
             max_reply: 137,
+            calls: AtomicUsize::new(0),
         });
         let mut reporter = Reporter::new(None, Some(1024));
         let result = copy_download_bounded(
-            short_reply,
+            Arc::clone(&short_reply),
             &mut target,
             &staged,
             "/remote/exact.bin",
@@ -682,6 +691,13 @@ mod tests {
         assert_eq!(written, 1024);
         assert!(!staged.exists());
         assert_eq!(tokio::fs::read(&local).await.unwrap(), pattern);
+        // After the first short reply drops concurrency to 1, total READ calls stay linear
+        // (initial small window + remaining sequential chunks + EOF) rather than 16x amplified.
+        assert!(
+            short_reply.calls.load(Ordering::Relaxed) <= 16,
+            "short replies must not amplify READ requests: got {}",
+            short_reply.calls.load(Ordering::Relaxed)
+        );
 
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }

@@ -6,6 +6,7 @@ import {
   getCurrentTodos,
   invalidateCurrentTodosCache,
 } from './current-todos';
+import { getTodoPresentation } from './tool-todos';
 
 function toolPart(id: string, state: ToolPart['state'], tool = 'todowrite'): ToolPart {
   return {
@@ -165,6 +166,24 @@ describe('getCurrentTodos', () => {
     ];
 
     expect(getCurrentTodos(messages)?.shown).toEqual([pending]);
+  });
+
+  it('ignores malformed status-only todowrite parts without reading input', () => {
+    const statusOnly = (id: string, status: string): ToolPart =>
+      toolPart(id, { status } as unknown as ToolPart['state']);
+
+    expect(
+      getCurrentTodos([message('m1', [completedPart('p1', [pending]), statusOnly('p2', 'error')])])
+        ?.shown
+    ).toEqual([pending]);
+    expect(getCurrentTodos([message('m2', [statusOnly('p3', 'running')])])).toBeNull();
+    expect(getCurrentTodos([message('m3', [statusOnly('p4', 'completed')])])).toBeNull();
+    expect(getCurrentTodos([message('m4', [statusOnly('p5', 'pending')])])).toBeNull();
+
+    const cached = completedPart('p6', [pending]);
+    expect(getCurrentTodos([message('m5', [cached])])?.shown).toEqual([pending]);
+    cached.state = { status: 'error' } as unknown as ToolPart['state'];
+    expect(getCurrentTodos([message('m5', [cached])])).toBeNull();
   });
 
   it('keeps each chat isolated to the messages it is given', () => {
@@ -801,18 +820,88 @@ describe('getCurrentTodos', () => {
 
     const partA = completedPart('a1', [pending]);
     const partB = completedPart('b1', [done]);
-    const firstA = getCurrentTodos([{ info: infoA, parts: [partA] }]);
-    const firstB = getCurrentTodos([{ info: infoB, parts: [partB] }]);
+    const chatA = [{ info: infoA, parts: [partA] }];
+    const chatB = [{ info: infoB, parts: [partB] }];
+    const firstA = getCurrentTodos(chatA);
+    const firstB = getCurrentTodos(chatB);
     expect(firstA).toMatchObject({ sourcePartId: 'a1', shown: [pending] });
     expect(firstB).toMatchObject({ sourcePartId: 'b1', shown: [done] });
+
+    // Evict partA from partCache while keeping chatA's transcript snapshot warm, so a
+    // reused snapshot vs a recomputation yields observably different object identity.
+    for (let index = 0; index < CURRENT_TODOS_CACHE_MAX_ENTRIES + 4; index++) {
+      const filler = message(`filler-${index}`, [completedPart(`filler-part-${index}`, [active])]);
+      getCurrentTodos([filler]);
+      expect(getCurrentTodos(chatA)).toBe(firstA);
+    }
+
+    expect(getCurrentTodos(chatB)).toMatchObject({ sourcePartId: 'b1', shown: [done] });
+    expect(getCurrentTodos(chatA)).toBe(firstA);
 
     const streamedA = getCurrentTodos([{ info: infoA, parts: [partA, textPart('ta', 'more')] }]);
     const streamedB = getCurrentTodos([{ info: infoB, parts: [partB, textPart('tb', 'more')] }]);
     expect(streamedA).toBe(firstA);
-    expect(streamedB).toBe(firstB);
-    expect(getCurrentTodos([{ info: infoA, parts: [partA, textPart('ta', 'final')] }])).toBe(
-      firstA
+    expect(streamedB).toMatchObject({ sourcePartId: 'b1', shown: [done] });
+  });
+
+  it('deletes previous anchor cache entries when a row update replaces its info object', () => {
+    const baseInfo: AssistantMessage = {
+      id: 'row-update-anchor',
+      sessionID: 'ses-1',
+      role: 'assistant',
+      time: { created: 1, completed: 2 },
+      parentID: 'user-1',
+      modelID: 'test-model',
+      providerID: 'test-provider',
+      mode: 'code',
+      agent: 'test-agent',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    };
+    const anchorParts: Part[] = [completedPart('anchor-todo', [pending])];
+    const oldRow: StoredMessage = { info: baseInfo, parts: anchorParts };
+    const first = getCurrentTodos([oldRow]);
+    expect(first).toMatchObject({ sourcePartId: 'anchor-todo', shown: [pending] });
+
+    let sentinelCanaryAccesses = 0;
+    const sentinels: StoredMessage[] = [];
+    for (let index = 0; index < CURRENT_TODOS_CACHE_MAX_ENTRIES - 2; index++) {
+      const parts: Part[] = [completedPart(`s${index}`, [done])];
+      if (index === 0) {
+        parts.push(
+          countingPart(textPart('canary-s0'), () => {
+            sentinelCanaryAccesses++;
+          })
+        );
+      } else {
+        parts.push(textPart(`text-s${index}`));
+      }
+      const sentinel = message('', parts);
+      sentinels.push(sentinel);
+      getCurrentTodos([sentinel]);
+    }
+    expect(getCurrentTodos([oldRow])).toBe(first);
+
+    const updatedRow: StoredMessage = {
+      info: { ...baseInfo, cost: 99, time: { ...baseInfo.time, completed: 3 } },
+      parts: anchorParts,
+    };
+    expect(getCurrentTodos([updatedRow])).toBe(first);
+
+    const fillers = Array.from({ length: CURRENT_TODOS_CACHE_MAX_ENTRIES + 4 }, (_, index) =>
+      message(`cache-filler-${index}`, [textPart(`cache-filler-text-${index}`)])
     );
+    expect(
+      getCurrentTodos([message('cache-filler-anchor', [textPart('anchor')]), ...fillers])
+    ).toBeNull();
+
+    sentinelCanaryAccesses = 0;
+    expect(getCurrentTodos([sentinels[0]!])).toMatchObject({
+      sourcePartId: 's0',
+      shown: [done],
+    });
+    expect(sentinelCanaryAccesses).toBe(0);
   });
 
   it('bounds cache entries, evicts the oldest entry, and refreshes LRU order on reads', () => {
@@ -869,6 +958,26 @@ describe('getCurrentTodos', () => {
     const invalidated = getCurrentTodos(messages);
     expect(invalidated).toEqual(first);
     expect(invalidated).not.toBe(first);
+  });
+
+  it('invalidates tool presentation caches alongside current todo caches', () => {
+    let contentReads = 0;
+    const todo = {
+      get content() {
+        contentReads++;
+        return 'Cached task';
+      },
+      status: 'completed',
+    };
+    const metadata = { todos: [todo] };
+    expect(getTodoPresentation([], metadata).total).toBe(1);
+    const readsAfterFirst = contentReads;
+    expect(getTodoPresentation([], metadata).total).toBe(1);
+    expect(contentReads).toBe(readsAfterFirst);
+
+    invalidateCurrentTodosCache();
+    expect(getTodoPresentation([], metadata).total).toBe(1);
+    expect(contentReads).toBeGreaterThan(readsAfterFirst);
   });
 
   it('isolates interleaved chats sharing a sessionID', () => {

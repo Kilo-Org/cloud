@@ -1,5 +1,5 @@
 import type { Part, StoredMessage, ToolPart } from './types';
-import { getTodoPresentation } from './tool-todos';
+import { getTodoPresentation, invalidateTodoPresentationCache } from './tool-todos';
 
 export type CurrentTodos = ReturnType<typeof getTodoPresentation> & {
   sourcePartId: string;
@@ -98,10 +98,20 @@ export function invalidateCurrentTodosCache(): void {
   messageCache.clear();
   transcriptCache.clear();
   transcriptContinuationCache.clear();
+  invalidateTodoPresentationCache();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function toolStateInput(state: ToolPart['state']): Record<string, unknown> | undefined {
+  const input: unknown = state.input;
+  return isRecord(input) ? input : undefined;
+}
+
+function toolStateInputTodos(state: ToolPart['state']): unknown {
+  return toolStateInput(state)?.todos;
 }
 
 function todoSourceMetadata(part: ToolPart): { todos?: unknown; view?: unknown } | undefined {
@@ -116,7 +126,7 @@ function todoSourceMetadata(part: ToolPart): { todos?: unknown; view?: unknown }
 }
 
 function hasTodoSource(part: ToolPart): boolean {
-  return todoSourceMetadata(part) !== undefined || Array.isArray(part.state.input.todos);
+  return todoSourceMetadata(part) !== undefined || Array.isArray(toolStateInputTodos(part.state));
 }
 
 function arrayItemsMatch(value: unknown, snapshot: unknown[] | null): boolean {
@@ -130,7 +140,7 @@ function arrayItemsMatch(value: unknown, snapshot: unknown[] | null): boolean {
 
 function capturePartSourceSnapshot(part: ToolPart): PartSourceSnapshot {
   const state = part.state;
-  const inputTodos = state.input.todos;
+  const inputTodos = toolStateInputTodos(state);
   const metadata = state.status === 'pending' ? undefined : state.metadata;
   const metadataRecord = isRecord(metadata) ? metadata : undefined;
   const metadataTodos = metadataRecord?.todos;
@@ -161,7 +171,7 @@ function matchesPartSource(part: Part, source: PartSourceSnapshot): boolean {
   if (part.tool !== source.tool || state !== source.state || state.status !== source.status) {
     return false;
   }
-  const inputTodos = state.input.todos;
+  const inputTodos = toolStateInputTodos(state);
   if (inputTodos !== source.inputTodos || !arrayItemsMatch(inputTodos, source.inputTodosItems)) {
     return false;
   }
@@ -189,13 +199,14 @@ function matchesPartSource(part: Part, source: PartSourceSnapshot): boolean {
 function resolvePart(part: Part | undefined, now: number): CurrentTodos | null {
   if (!part) return null;
   if (part.type !== 'tool' || part.tool !== 'todowrite') return null;
+  const input = toolStateInput(part.state);
+  if (part.state.status === 'error' || !input) return null;
   const cached = partCache.read(part, now);
   if (cached !== CACHE_MISS && matchesPartSource(part, cached.source)) return cached.value;
-  if (part.state.status === 'error') return null;
   if (!hasTodoSource(part)) return null;
 
   const value: CurrentTodos = {
-    ...getTodoPresentation(part.state.input.todos, todoSourceMetadata(part)),
+    ...getTodoPresentation(input.todos, todoSourceMetadata(part)),
     sourcePartId: part.id,
   };
   partCache.write(part, { value, source: capturePartSourceSnapshot(part) }, now);
@@ -237,10 +248,28 @@ function isMessageSnapshotValid(snapshot: CachedMessage): boolean {
   return snapshot.message.parts === snapshot.partsRef && isSnapshotContentValid(snapshot);
 }
 
+function messageIdentityKey(message: StoredMessage | undefined): string | undefined {
+  const info = message?.info;
+  if (!info || typeof info.id !== 'string' || info.id === '') return undefined;
+  if (typeof info.sessionID !== 'string') return undefined;
+  const created = info.time?.created;
+  if (typeof created !== 'number') return undefined;
+  if (info.role === 'assistant') {
+    if (typeof info.parentID !== 'string') return undefined;
+    return `${info.sessionID}:${info.id}:assistant:${created}:${info.parentID}`;
+  }
+  if (info.role === 'user') {
+    return `${info.sessionID}:${info.id}:user:${created}`;
+  }
+  return undefined;
+}
+
 function sameMessageIdentity(left: StoredMessage | undefined, right: StoredMessage): boolean {
-  return (
-    left === right || (left !== undefined && left.info !== undefined && left.info === right.info)
-  );
+  if (left === right) return true;
+  if (left === undefined) return false;
+  if (left.info !== undefined && left.info === right.info) return true;
+  const leftKey = messageIdentityKey(left);
+  return leftKey !== undefined && leftKey === messageIdentityKey(right);
 }
 
 function resolveMessage(
@@ -390,9 +419,7 @@ function refreshCachedMessage(
 }
 
 function transcriptContinuationKey(message: StoredMessage): string | undefined {
-  const info = message.info;
-  if (!info?.id) return undefined;
-  return `${info.sessionID}:${info.id}`;
+  return messageIdentityKey(message);
 }
 
 export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodos | null {
@@ -401,12 +428,14 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
 
   const now = Date.now();
   let cached = transcriptCache.read(anchor, now);
+  let fromContinuation = false;
   if (cached === CACHE_MISS) {
     const continuationKey = transcriptContinuationKey(anchor);
     if (continuationKey) {
       const continuation = transcriptContinuationCache.read(continuationKey, now);
       if (continuation !== CACHE_MISS) {
         cached = continuation;
+        fromContinuation = true;
       }
     }
   }
@@ -422,7 +451,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
     } else if (sameMessageIdentity(cachedAnchor, anchor)) {
       state = cachedState;
       rebindFrom = cachedAnchor;
-    } else {
+    } else if (!fromContinuation) {
       hints = cachedState.snapshots;
     }
   }

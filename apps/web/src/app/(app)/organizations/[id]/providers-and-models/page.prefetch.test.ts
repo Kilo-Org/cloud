@@ -14,11 +14,11 @@ type QueryOptions = {
   queryKey: unknown[];
   queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
 };
-const defaultByokRulesQueryOptions = (input: unknown): QueryOptions => ({
+const defaultByokRulesQueryOptions = (input: unknown, _options?: unknown): QueryOptions => ({
   queryKey: ['organizations', 'settings', 'getKiloByokOnlyProviderRules', input],
   queryFn: () => Promise.resolve(BYOK_RULES_DATA),
 });
-const defaultGatewaySettingsQueryOptions = (input: unknown): QueryOptions => ({
+const defaultGatewaySettingsQueryOptions = (input: unknown, _options?: unknown): QueryOptions => ({
   queryKey: ['organizations', 'settings', 'getGatewaySettings', input],
   queryFn: () => Promise.resolve(GATEWAY_SETTINGS_DATA),
 });
@@ -133,10 +133,11 @@ describe('OrganizationProvidersAndModelsPage prefetch', () => {
   it('seeds BYOK rules and gateway settings for enterprise organizations', async () => {
     const content = await resolvePage();
     const scopedInput = { organizationId: ORG_ID };
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
 
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-    expect(mockByokRulesQueryOptions).toHaveBeenCalledWith(scopedInput);
-    expect(mockGatewaySettingsQueryOptions).toHaveBeenCalledWith(scopedInput);
+    expect(mockByokRulesQueryOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
+    expect(mockGatewaySettingsQueryOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
     expect(
       hydratedQueryData(content, [
         'organizations',
@@ -223,6 +224,41 @@ describe('OrganizationProvidersAndModelsPage prefetch', () => {
       ).toBeUndefined();
     }
   );
+
+  it('reports a genuine query failure even when the sibling query times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const queryError = new Error('Failed to load BYOK rules');
+      mockByokRulesQueryOptions.mockReturnValueOnce({
+        queryKey: [
+          'organizations',
+          'settings',
+          'getKiloByokOnlyProviderRules',
+          { organizationId: ORG_ID },
+        ],
+        queryFn: () => Promise.reject(queryError),
+      });
+      mockGatewaySettingsQueryOptions.mockReturnValueOnce({
+        queryKey: ['organizations', 'settings', 'getGatewaySettings', { organizationId: ORG_ID }],
+        queryFn: ({ signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      });
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+      expect(collectElements(content).some(element => element.type === mockPage)).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('cancels an in-flight prefetch before dehydration when the timeout elapses', async () => {
     jest.useFakeTimers();

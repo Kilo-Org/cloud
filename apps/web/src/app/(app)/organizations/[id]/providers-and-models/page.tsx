@@ -34,8 +34,11 @@ async function OrganizationProvidersAndModelsPageContent({
 }) {
   // Seed BYOK rules and gateway settings so a reload paints accurate model
   // protections on first render. A failed or slow prefetch is non-fatal: the
-  // client queries still fetch and retry.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // client queries still fetch and retry. Never schedule GC timers on this
+  // per-request client: they would retain the request context after the response.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   try {
@@ -45,14 +48,20 @@ async function OrganizationProvidersAndModelsPageContent({
       if (timedOut) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const scopedInput = { organizationId: organization.id };
+      const queryOptions = { trpc: { abortOnUnmount: true } };
       const results = await Promise.allSettled([
         queryClient.query(
-          trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions(scopedInput)
+          trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions(
+            scopedInput,
+            queryOptions
+          )
         ),
-        queryClient.query(trpc.organizations.settings.getGatewaySettings.queryOptions(scopedInput)),
+        queryClient.query(
+          trpc.organizations.settings.getGatewaySettings.queryOptions(scopedInput, queryOptions)
+        ),
       ]);
       for (const result of results) {
-        if (result.status === 'rejected' && !timedOut) reportPrefetchError(result.reason);
+        if (result.status === 'rejected') reportPrefetchError(result.reason);
       }
     })();
     // Once the race settles on timeout, a late rejection from this promise must

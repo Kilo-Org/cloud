@@ -339,8 +339,7 @@ async function handleV2Create(
   }
 
   const kiloUserId = c.get('user_id');
-  const cacheEpoch =
-    assertion.organizationId === null ? undefined : await readCreateCacheEpoch(c, kiloUserId);
+  const cacheEpoch = await readCreateCacheEpoch(c, kiloUserId);
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
     const retirement = await sessionRetirementForCreation(tx, {
@@ -518,19 +517,16 @@ async function warmScopedSessionAccessCache(
   },
   expectedEpoch?: number
 ): Promise<void> {
-  if (params.organizationId !== null && expectedEpoch === undefined) return;
+  if (expectedEpoch === undefined) return;
   try {
-    const cache = getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId });
-    const entry = {
-      sessionId: params.sessionId,
-      organizationId: params.organizationId,
-      cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
-    };
-    if (expectedEpoch === undefined) {
-      await cache.putValidated(entry);
-    } else {
-      await cache.putValidated(entry, expectedEpoch);
-    }
+    await getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId }).putValidated(
+      {
+        sessionId: params.sessionId,
+        organizationId: params.organizationId,
+        cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
+      },
+      expectedEpoch
+    );
   } catch (error) {
     console.error('Failed to warm session access cache after scoped session bootstrap', {
       kiloUserId: params.kiloUserId,
@@ -552,23 +548,20 @@ async function warmScopedChildSessionCache(
   },
   expectedEpoch?: number
 ): Promise<void> {
-  if (params.organizationId !== null && expectedEpoch === undefined) return;
+  if (expectedEpoch === undefined) return;
   try {
-    const cache = getSessionAccessCacheDO(c.env, {
+    await getSessionAccessCacheDO(c.env, {
       kiloUserId: params.kiloUserId,
-    });
-    const entry = {
-      sessionId: params.sessionId,
-      organizationId: params.organizationId,
-      cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
-      cloudAgentWorktreeId: params.cloudAgentWorktreeId,
-      memberRootKiloSessionId: params.memberRootKiloSessionId,
-    };
-    if (expectedEpoch === undefined) {
-      await cache.putScopedChildValidated(entry);
-    } else {
-      await cache.putScopedChildValidated(entry, expectedEpoch);
-    }
+    }).putScopedChildValidated(
+      {
+        sessionId: params.sessionId,
+        organizationId: params.organizationId,
+        cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
+        cloudAgentWorktreeId: params.cloudAgentWorktreeId,
+        memberRootKiloSessionId: params.memberRootKiloSessionId,
+      },
+      expectedEpoch
+    );
   } catch (error) {
     console.error('Failed to warm scoped child session cache after scoped session creation', {
       kiloUserId: params.kiloUserId,

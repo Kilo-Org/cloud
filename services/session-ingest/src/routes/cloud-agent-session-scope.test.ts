@@ -701,7 +701,10 @@ describe('Cloud Agent session scope routes', () => {
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const putValidated = vi.fn(async () => undefined);
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const response = await makeApp().fetch(
       new Request('http://local/session', {
@@ -714,7 +717,8 @@ describe('Cloud Agent session scope routes', () => {
 
     expect(response.status).toBe(200);
     expect(putValidated).toHaveBeenCalledWith(
-      expect.objectContaining({ cloudAgentSessionScopeId: cloudAgentSessionId })
+      expect.objectContaining({ cloudAgentSessionScopeId: cloudAgentSessionId }),
+      0
     );
   });
 

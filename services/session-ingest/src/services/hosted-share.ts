@@ -229,6 +229,7 @@ async function readBudgetedStream(
       if (!(value instanceof Uint8Array)) {
         throw new Error('Unexpected non-byte chunk in Session Sync transcript response');
       }
+      if (value.byteLength === 0) continue;
       total += value.byteLength;
       if (total > maxSingleBytes) {
         budget.exceeded();

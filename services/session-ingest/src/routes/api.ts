@@ -976,12 +976,10 @@ api.post(
     const kiloUserId = c.get('user_id');
     const parentSessionId = parent.data;
     let cacheEpoch: number | undefined;
-    if (runtime?.organizationId != null) {
-      try {
-        cacheEpoch = await getSessionAccessCacheDO(c.env, { kiloUserId }).getInvalidationEpoch();
-      } catch {
-        cacheEpoch = undefined;
-      }
+    try {
+      cacheEpoch = await getSessionAccessCacheDO(c.env, { kiloUserId }).getInvalidationEpoch();
+    } catch {
+      cacheEpoch = undefined;
     }
 
     // Old clear and worktree deletion tombstones can exist without a SQL
@@ -1122,22 +1120,19 @@ api.post(
       // first reports the session as remote-controllable — not here.
     }
 
-    if (createdRow && (runtime?.organizationId == null || cacheEpoch !== undefined)) {
+    if (createdRow && cacheEpoch !== undefined) {
       // The cache warm is best-effort: run it on the response context so the
       // create response never waits for the access cache DO.
       const warmCache = (async () => {
         try {
-          const access = {
-            sessionId: body.sessionId,
-            organizationId: runtime?.organizationId ?? null,
-            cloudAgentSessionScopeId: null,
-          };
-          const cache = getSessionAccessCacheDO(c.env, { kiloUserId });
-          if (cacheEpoch === undefined) {
-            await cache.putValidated(access);
-          } else {
-            await cache.putValidated(access, cacheEpoch);
-          }
+          await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated(
+            {
+              sessionId: body.sessionId,
+              organizationId: runtime?.organizationId ?? null,
+              cloudAgentSessionScopeId: null,
+            },
+            cacheEpoch
+          );
         } catch (error) {
           console.error('Failed to warm session access cache after create', {
             kiloUserId,

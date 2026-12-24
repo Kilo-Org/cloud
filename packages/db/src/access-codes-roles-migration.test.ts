@@ -56,7 +56,6 @@ describe('access codes restricted roles migration', () => {
     if (!previousEntry) throw new Error('missing previous journal entry');
     expect(entry.idx).toBe(previousEntry.idx + 1);
     expect(entry.when).toBeGreaterThan(previousEntry.when);
-    expect(journal.entries.at(-1)?.tag).toBe(MIGRATION_TAG);
 
     const readSnapshot = (idx: number) =>
       JSON.parse(

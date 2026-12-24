@@ -1,21 +1,14 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { and, asc, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import {
-  kilocode_users,
-  organization_membership_removals,
-  organization_memberships,
-  organizations,
-  user_auth_provider,
-} from '@kilocode/db/schema';
-import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { organizations } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationScope,
@@ -25,12 +18,6 @@ import {
   getOrganizationsAccessRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { parseBenchmarkProjectId } from '@kilocode/auto-routing-contracts';
-import {
-  activeOrganizationJoinCondition,
-  organizationMembershipJoinCondition,
-  parentOrganizationJoinCondition,
-  parentOrganizationsTable,
-} from '@kilocode/worker-utils/organization-membership';
 import {
   dimensionColumn,
   groupedUsageSql,
@@ -50,6 +37,11 @@ import {
   stringValue,
   toSafeNumber,
 } from '@/lib/usage-analytics/read';
+import {
+  MAX_USER_LABEL_LOOKUP_IDS,
+  resolveUserBreakdownLabels,
+  resolveVisibleOrgUsers,
+} from '@/lib/usage-analytics/user-labels';
 import {
   BreakdownInputSchema,
   BreakdownOutputSchema,
@@ -169,8 +161,6 @@ function summaryFromRow(
 // User list (for org context)
 // ---------------------------------------------------------------------------
 
-const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
-
 const UserListInputSchema = z.object({
   organizationIds: z.array(z.uuid()).min(1).max(MAX_SCOPE_ORGANIZATION_IDS),
   userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS).optional(),
@@ -185,73 +175,6 @@ const UserListOutputSchema = z.object({
     })
   ),
 });
-
-// Member ids visible for user labels, driven from the membership side so the
-// unfiltered preload joins by those ids instead of scanning `kilocode_users`
-// with a correlated visibility predicate per row.
-function orgUserLabelVisibleMemberIds(organizationIds: string[]) {
-  const currentMembers = readDb
-    .select({ id: organization_memberships.kilo_user_id })
-    .from(organization_memberships)
-    .where(inArray(organization_memberships.organization_id, organizationIds));
-
-  const formerChildMembers = readDb
-    .select({ id: organization_membership_removals.kilo_user_id })
-    .from(organization_membership_removals)
-    .innerJoin(
-      organizations,
-      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
-    )
-    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
-    .innerJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition({
-        organizationIdColumn: parentOrganizationsTable.id,
-        kiloUserId: organization_membership_removals.kilo_user_id,
-      })
-    )
-    .where(inArray(organization_membership_removals.organization_id, organizationIds));
-
-  return currentMembers.union(formerChildMembers);
-}
-
-function orgUserLabelVisibility(organizationIds: string[]) {
-  const currentMembership = readDb
-    .select({ one: sql`1` })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, kilocode_users.id),
-        inArray(organization_memberships.organization_id, organizationIds)
-      )
-    );
-
-  // The removal and the parent membership must belong to the same child-parent pair.
-  // A parent membership alone must not expose someone who never belonged to the child.
-  const formerChildMembership = readDb
-    .select({ one: sql`1` })
-    .from(organization_membership_removals)
-    .innerJoin(
-      organizations,
-      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
-    )
-    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
-    .innerJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition({
-        organizationIdColumn: parentOrganizationsTable.id,
-        kiloUserId: organization_membership_removals.kilo_user_id,
-      })
-    )
-    .where(
-      and(
-        eq(organization_membership_removals.kilo_user_id, kilocode_users.id),
-        inArray(organization_membership_removals.organization_id, organizationIds)
-      )
-    );
-
-  return or(exists(currentMembership), exists(formerChildMembership));
-}
 
 // ---------------------------------------------------------------------------
 // Scope organizations (org usage page Scope selector)
@@ -297,37 +220,6 @@ async function botLookupOrganizationIds(
     if (error instanceof TRPCError) return [organizationId];
     throw error;
   }
-}
-
-function parseLegacyOAuthUserId(
-  userId: string
-): { provider: AuthProviderId; providerAccountId: string } | null {
-  if (!userId.startsWith('oauth/')) return null;
-  const separatorIndex = userId.indexOf(':');
-  if (separatorIndex <= 'oauth/'.length) return null;
-
-  const provider = userId.slice('oauth/'.length, separatorIndex);
-  const providerAccountId = userId.slice(separatorIndex + 1);
-  if (providerAccountId === '') return null;
-
-  switch (provider) {
-    case 'apple':
-    case 'email':
-    case 'google':
-    case 'github':
-    case 'gitlab':
-    case 'linkedin':
-    case 'discord':
-    case 'fake-login':
-    case 'workos':
-      return { provider, providerAccountId };
-    default:
-      return null;
-  }
-}
-
-function legacyOAuthProviderKey(provider: AuthProviderId, providerAccountId: string): string {
-  return `${provider}:${providerAccountId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -493,11 +385,21 @@ export const usageAnalyticsRouter = createTRPCRouter({
       // Percentages are relative to the *returned* rows (limited by input.limit).
       // They will not reflect the true share when the result set is capped.
       const totalValue = values.reduce((s, r) => s + r.value, 0);
+      const userLabels =
+        input.dimension === 'user'
+          ? await resolveUserBreakdownLabels({
+              keys: values.map(v => v.key),
+              organizationIds: scopeOrganizationIds(input),
+              selfUserId: ctx.user.id,
+              orgWide: (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide',
+              salesDemo: plan.mode === 'live',
+            })
+          : undefined;
 
       return {
         breakdown: values.map(r => ({
           key: r.key,
-          label: r.key,
+          label: userLabels?.get(r.key) ?? r.key,
           value: r.value,
           percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
         })),
@@ -826,108 +728,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
         const role = accessByOrg.get(orgId);
         return role === 'owner' || role === 'billing_manager';
       });
-      const visibility = orgUserLabelVisibility(organizationIds);
-
-      // Omitting `userIds` asks for an initial bounded preload of every visible
-      // member. Non-admin callers still only learn about themselves.
-      const allowedIds: string[] | undefined = canSeeAllMembers
-        ? input.userIds
-        : input.userIds === undefined
-          ? [ctx.user.id]
-          : input.userIds.filter(id => id === ctx.user.id);
-
-      if (allowedIds !== undefined && allowedIds.length === 0) return { users: [] };
-
-      const columns = {
-        id: kilocode_users.id,
-        name: kilocode_users.google_user_name,
-        email: kilocode_users.google_user_email,
-      };
-      let rows: { id: string; name: string; email: string }[];
-      if (allowedIds === undefined) {
-        const visibleMembers =
-          orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
-        rows = await readDb
-          .select(columns)
-          .from(visibleMembers)
-          .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
-          .limit(MAX_USER_LABEL_LOOKUP_IDS);
-      } else {
-        rows = await readDb
-          .select(columns)
-          .from(kilocode_users)
-          .where(and(inArray(kilocode_users.id, allowedIds), visibility))
-          .limit(MAX_USER_LABEL_LOOKUP_IDS);
-      }
-
-      const usersById = new Map(
-        rows.map(r => [
-          r.id,
-          {
-            id: r.id,
-            name: r.name,
-            email: r.email,
-          },
-        ])
-      );
-
-      // An alias can map to a different account. Self-only lookups must use the canonical ID.
-      const legacyLookups = (allowedIds ?? [])
-        .filter(id => canSeeAllMembers && !usersById.has(id))
-        .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
-        .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
-          Boolean(lookup.parsed)
-        );
-
-      if (legacyLookups.length > 0) {
-        const legacyIdsByProviderKey = new Map(
-          legacyLookups.map(lookup => [
-            legacyOAuthProviderKey(lookup.parsed.provider, lookup.parsed.providerAccountId),
-            lookup.id,
-          ])
-        );
-        const legacyConditions = legacyLookups.map(lookup =>
-          and(
-            eq(user_auth_provider.provider, lookup.parsed.provider),
-            eq(user_auth_provider.provider_account_id, lookup.parsed.providerAccountId)
-          )
-        );
-        const legacyWhere = or(...legacyConditions);
-
-        if (legacyWhere) {
-          const legacyRows = await readDb
-            .select({
-              provider: user_auth_provider.provider,
-              providerAccountId: user_auth_provider.provider_account_id,
-              name: kilocode_users.google_user_name,
-              email: kilocode_users.google_user_email,
-            })
-            .from(user_auth_provider)
-            .innerJoin(kilocode_users, eq(user_auth_provider.kilo_user_id, kilocode_users.id))
-            .where(and(legacyWhere, visibility));
-
-          for (const row of legacyRows) {
-            const id = legacyIdsByProviderKey.get(
-              legacyOAuthProviderKey(row.provider, row.providerAccountId)
-            );
-            if (!id) continue;
-            usersById.set(id, {
-              id,
-              name: row.name,
-              email: row.email,
-            });
-          }
-        }
-      }
-
-      if (allowedIds === undefined) {
-        return { users: Array.from(usersById.values()) };
-      }
-      return {
-        users: allowedIds.flatMap(id => {
-          const user = usersById.get(id);
-          return user ? [user] : [];
-        }),
-      };
+      const users = await resolveVisibleOrgUsers({
+        organizationIds,
+        userIds: input.userIds,
+        selfUserId: ctx.user.id,
+        canSeeAllMembers,
+      });
+      return { users };
     }),
 });

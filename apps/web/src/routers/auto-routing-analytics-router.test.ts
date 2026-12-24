@@ -1291,9 +1291,11 @@ describe('scopes', () => {
         dimension: 'user' as const,
         metric: 'cost' as const,
       };
-      await expect(callerFor().getBreakdown(breakdown)).resolves.toEqual(
-        await usageCallerFor().getBreakdown(breakdown)
-      );
+      const routed = await callerFor().getBreakdown(breakdown);
+      await expect(routed).toEqual(await usageCallerFor().getBreakdown(breakdown));
+      const labelsByKey = new Map(routed.breakdown.map(item => [item.key, item.label]));
+      expect(labelsByKey.get(user.id)).toBe(user.google_user_email);
+      expect(labelsByKey.get(other.id)).toBe(`deleted+${other.id}@deleted.invalid`);
     });
 
     test.each([

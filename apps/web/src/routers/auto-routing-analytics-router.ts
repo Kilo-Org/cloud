@@ -45,6 +45,7 @@ import {
   type UsagePlan,
 } from '@/lib/usage-analytics/read';
 import { timedUsageQuery } from '@/lib/usage-query';
+import { resolveUserBreakdownLabels } from '@/lib/usage-analytics/user-labels';
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingBreakdownOutputSchema,
@@ -420,11 +421,21 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       });
       // Percentages are relative to the *returned* rows (limited by input.limit).
       const totalValue = values.reduce((s, r) => s + r.value, 0);
+      const userLabels =
+        input.dimension === 'user'
+          ? await resolveUserBreakdownLabels({
+              keys: values.map(v => v.key),
+              organizationIds: scopeOrganizationIds(input),
+              selfUserId: ctx.user.id,
+              orgWide: (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide',
+              salesDemo: plan.mode === 'live',
+            })
+          : undefined;
 
       return {
         breakdown: values.map(r => ({
           key: r.key,
-          label: r.key,
+          label: userLabels?.get(r.key) ?? r.key,
           value: r.value,
           percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
         })),

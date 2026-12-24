@@ -208,6 +208,11 @@ function toUtcIso(value: string): string {
   return new Date(value).toISOString();
 }
 
+// Bound the MTTR scan to recent fixed findings so the dashboard never sorts an
+// owner's entire fixed-finding history on every request.
+const MTTR_WINDOW_DAYS = 90;
+const MTTR_MAX_SAMPLE_ROWS = 1000;
+
 export async function getDashboardStats(params: GetDashboardStatsParams): Promise<DashboardStats> {
   try {
     const { owner, repoFullName, slaEnabled, slaConfig } = params;
@@ -282,7 +287,10 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
           WHERE ${security_findings.status} = 'fixed'
             AND ${security_findings.fixed_at} IS NOT NULL
             AND ${security_findings.first_detected_at} IS NOT NULL
+            AND ${security_findings.fixed_at} >= now() - (${MTTR_WINDOW_DAYS} * interval '1 day')
             AND ${whereClause}
+          ORDER BY ${security_findings.fixed_at} DESC
+          LIMIT ${MTTR_MAX_SAMPLE_ROWS}
         ),
         overdue AS (
           SELECT

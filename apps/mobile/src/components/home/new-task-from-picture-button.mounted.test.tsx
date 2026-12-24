@@ -200,6 +200,7 @@ describe('NewTaskFromPictureButton', () => {
         userId: 'user-1',
         surface: 'agent-picture',
         sessionId: null,
+        organizationId: 'org-1',
       },
       state.themedSheet
     );
@@ -209,7 +210,11 @@ describe('NewTaskFromPictureButton', () => {
     await mount();
 
     expect(state.recovery).toHaveBeenCalledWith(
-      expect.objectContaining({ surface: 'agent-picture', sessionId: null })
+      expect.objectContaining({
+        surface: 'agent-picture',
+        sessionId: null,
+        organizationId: 'org-1',
+      })
     );
     const recovered: Candidate = { name: 'camera.jpg', uri: 'file:///cache/camera.jpg' };
     state.stagePictureForNewSession.mockReturnValue('/(app)/agent-chat/new?shareId=share-2');

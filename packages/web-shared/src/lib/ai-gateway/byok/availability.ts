@@ -1,6 +1,5 @@
 import {
   isVercelUserByokProviderAllowedInNormalizedSet,
-  normalizeVercelInferenceProviderIdForRouting,
   openRouterToVercelInferenceProviderId,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -8,15 +7,18 @@ import {
   VIRTUAL_PROVIDER,
   withoutVirtualProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
-import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
-  getVercelLanguageModelIdsFromDatabase,
+  canRouteToVercel,
+  canRouteVercelModelWithAllowedProviders,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import {
+  extractVercelInferenceProviderIdsFromModel,
+  getVercelLanguageModelIds,
   getVercelModelsMetadataFromDatabase,
-  resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   getVercelModelIdOverrides,
-  mapResolvedModelIdToVercel,
+  resolveVercelModelId,
   type VercelModelIdOverrides,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
@@ -56,21 +58,32 @@ export async function createUserByokAvailabilityContext({
   preloadVercelModelIdOverrides?: boolean;
   vercelModelsMetadata?: GatewayModelMap | null;
 } = {}): Promise<UserByokAvailabilityContext> {
-  const [preloadedLanguageModelIds, preloadedOverrides] = await Promise.all([
-    preloadVercelLanguageModelIds ? getVercelLanguageModelIdsFromDatabase() : null,
+  // Language model ids and endpoint metadata must come from one snapshot so the two
+  // checks cannot observe different metadata refreshes.
+  const preloadMetadata = preloadVercelLanguageModelIds && !vercelModelsMetadata;
+  const [preloadedMetadata, preloadedOverrides] = await Promise.all([
+    preloadMetadata ? getVercelModelsMetadataFromDatabase() : null,
     preloadVercelModelIdOverrides ? getVercelModelIdOverrides() : null,
   ]);
-  let vercelLanguageModelIds = preloadedLanguageModelIds;
+  let vercelLanguageModelIds: ReadonlySet<string> | null = null;
   let vercelModelIdOverrides = preloadedOverrides;
   let metadataPromise: Promise<GatewayModelMap> | null = vercelModelsMetadata
     ? Promise.resolve(vercelModelsMetadata)
-    : null;
+    : preloadedMetadata
+      ? Promise.resolve(preloadedMetadata)
+      : null;
   const resolvedModelIds = new Map<string, Promise<string>>();
   const normalizedAllowedProviders = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
 
+  const getMetadata = async (): Promise<GatewayModelMap> => {
+    if (!metadataPromise) {
+      metadataPromise = getVercelModelsMetadataFromDatabase();
+    }
+    return metadataPromise;
+  };
   const getLanguageModelIds = async (): Promise<ReadonlySet<string>> => {
     if (!vercelLanguageModelIds) {
-      vercelLanguageModelIds = await getVercelLanguageModelIdsFromDatabase();
+      vercelLanguageModelIds = new Set(getVercelLanguageModelIds(await getMetadata()));
     }
     return vercelLanguageModelIds;
   };
@@ -83,21 +96,13 @@ export async function createUserByokAvailabilityContext({
 
   return {
     getVercelLanguageModelIds: getLanguageModelIds,
-    async getVercelModelsMetadata() {
-      if (!metadataPromise) {
-        metadataPromise = getVercelModelsMetadataFromDatabase();
-      }
-      return metadataPromise;
-    },
+    getVercelModelsMetadata: getMetadata,
     async resolveVercelModelId(modelId) {
       const cached = resolvedModelIds.get(modelId);
       if (cached) return cached;
       const resolved = (async () => {
-        const [resolvedModelId, overrides] = await Promise.all([
-          modelId.startsWith('~') ? resolveOpenRouterModelAlias(modelId) : modelId,
-          getModelIdOverrides(),
-        ]);
-        return mapResolvedModelIdToVercel(resolvedModelId, overrides);
+        const overrides = await getModelIdOverrides();
+        return (await resolveVercelModelId(modelId, overrides)).vercelModelId;
       })();
       resolvedModelIds.set(modelId, resolved);
       return resolved;
@@ -132,13 +137,10 @@ async function canRoutePreloadedModelToVercel(
   const vercelModelsMetadata = await context.getVercelModelsMetadata();
   const vercelModel = vercelModelsMetadata[vercelModelId];
   if (!vercelModel) return true;
-  return vercelModel.endpoints.some(endpoint => {
-    const providerName = endpoint.provider_name;
-    return (
-      providerName !== undefined &&
-      normalizedAllowedProviders.has(normalizeVercelInferenceProviderIdForRouting(providerName))
-    );
-  });
+  return canRouteVercelModelWithAllowedProviders(
+    extractVercelInferenceProviderIdsFromModel(vercelModel),
+    normalizedAllowedProviders
+  );
 }
 
 /**

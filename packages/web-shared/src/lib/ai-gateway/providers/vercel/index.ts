@@ -5,6 +5,7 @@ import type { VercelUserByokInferenceProviderId } from '@kilocode/web-shared/lib
 import {
   AzureCredentialsSchema,
   BedrockCredentialsSchema,
+  canonicalInferenceProviderId,
   compileProviderPreferences,
   getRequestIgnoredVercelProviderIds,
   isGatewayUserByokProviderId,
@@ -66,6 +67,21 @@ export function hasVercelInferenceProviderFor(
       openRouterInferenceProviders,
       vercelInferenceProviders
     ).length > 0
+  );
+}
+
+/**
+ * Whether Vercel serves any of the model's endpoints under the allow-list. Endpoint metadata that
+ * is unavailable (`null`) fails open because the providers are still forwarded to Vercel.
+ */
+export function canRouteVercelModelWithAllowedProviders(
+  endpointProviderIds: readonly string[] | null,
+  allowedProviders: ReadonlySet<string>
+): boolean {
+  if (endpointProviderIds === null) return true;
+  const allowed = new Set([...allowedProviders].map(canonicalInferenceProviderId));
+  return endpointProviderIds.some(providerId =>
+    allowed.has(canonicalInferenceProviderId(providerId))
   );
 }
 
@@ -551,7 +567,10 @@ export async function canRouteToVercel(
           );
           return false;
         }
-      } else if (only && hasVercelInferenceProviderFor(only, vercelInferenceProviders) === false) {
+      } else if (
+        only &&
+        !canRouteVercelModelWithAllowedProviders(vercelInferenceProviders, new Set(only))
+      ) {
         console.debug(
           '[shouldRouteToVercel] none of the requested inference providers are available on Vercel'
         );

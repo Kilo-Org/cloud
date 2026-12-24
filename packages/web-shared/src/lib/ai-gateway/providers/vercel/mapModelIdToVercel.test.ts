@@ -8,6 +8,7 @@ import {
   mapResolvedModelIdToVercelWithoutOverrides,
   mapVercelModelIdToOpenRouter,
   readVercelModelIdOverrides,
+  resolveVercelModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { AUTO_SMALL_FREE_MODEL_UPSTREAM_ID } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
@@ -55,6 +56,18 @@ describe('mapModelIdToVercel', () => {
 
     it('falls back to the built-in rules for models without an override', async () => {
       await expect(mapModelIdToVercel('gpt-4o-mini')).resolves.toBe('gpt-4o-mini');
+    });
+  });
+
+  describe('resolveVercelModelId', () => {
+    it('applies preloaded overrides without reading the cached config', async () => {
+      const preloaded = new Map([['qwen/some-new-qwen-model', 'preloaded/model']]);
+      await expect(
+        resolveVercelModelId('qwen/some-new-qwen-model', Promise.resolve(preloaded))
+      ).resolves.toEqual({
+        vercelModelId: 'preloaded/model',
+        overrides: preloaded,
+      });
     });
   });
 

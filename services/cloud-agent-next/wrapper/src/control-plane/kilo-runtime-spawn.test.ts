@@ -361,6 +361,39 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
   }, 15_000);
 
+  it('redacts values named only by secretEnvKeys', async () => {
+    const { directory, runtimeDirectory, env } = tempEnvironment();
+    const secret = 'postgres://user:pass@localhost:5432/prod';
+    const spawning = defaultSpawnKiloProcess(
+      {
+        directory,
+        env: { ...env, DATABASE_URL: secret },
+        secretEnvKeys: ['DATABASE_URL'],
+      },
+      deps
+    );
+    const outcome = spawning.then(
+      () => {
+        throw new Error('expected spawn to reject');
+      },
+      (error: unknown) => error
+    );
+    await waitFor(() => spawnedChildren.length === 1);
+    const child = spawnedChildren[0];
+    if (child === undefined) throw new Error('expected spawned child');
+    child.stderr.emit('data', Buffer.from(`database connection failed: ${secret}\n`));
+    child.stderr.emit('end');
+    child.emit('exit', 1, null);
+
+    const caught = await outcome;
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('database connection failed: [REDACTED]');
+    expect(message).not.toContain(secret);
+    await waitFor(() => stopDeadlines.length === 1);
+    await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  }, 15_000);
+
   it('redacts raw spawned env secret values in the startup stderr tail', async () => {
     const { directory, runtimeDirectory, env } = tempEnvironment();
     const rawSecret = 'raw-env-secret-value-9f3c7a';
@@ -448,6 +481,58 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     await waitFor(() => readdirSync(runtimeDirectory).length === 0);
   }, 15_000);
 
+  it('waits for post-exit stderr to flush before rejecting', async () => {
+    const { directory, runtimeDirectory, env } = tempEnvironment();
+    const spawning = defaultSpawnKiloProcess({ directory, env }, deps);
+    const outcome = spawning.then(
+      () => {
+        throw new Error('expected spawn to reject');
+      },
+      (error: unknown) => error
+    );
+    await waitFor(() => spawnedChildren.length === 1);
+    const child = spawnedChildren[0];
+    if (child === undefined) throw new Error('expected spawned child');
+    child.emit('exit', 1, 'SIGTERM');
+    child.stderr.write('flushed after exit\n');
+    child.stderr.end();
+
+    const caught = await outcome;
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('code=1');
+    expect(message).toContain('signal=SIGTERM');
+    expect(message).toContain('flushed after exit');
+    await waitFor(() => stopDeadlines.length === 1);
+    await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  }, 15_000);
+
+  it('does not duplicate the failure prefix when a spawn error has an empty message', async () => {
+    const { directory, runtimeDirectory, env } = tempEnvironment();
+    const spawning = defaultSpawnKiloProcess({ directory, env }, deps);
+    const outcome = spawning.then(
+      () => {
+        throw new Error('expected spawn to reject');
+      },
+      (error: unknown) => error
+    );
+    await waitFor(() => spawnedChildren.length === 1);
+    const child = spawnedChildren[0];
+    if (child === undefined) throw new Error('expected spawned child');
+    child.pid = undefined;
+    const spawnError = Object.assign(new Error(''), { code: 'EACCES' });
+    child.emit('error', spawnError);
+
+    const caught = await outcome;
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message.match(/Kilo server failed to start/g)).toHaveLength(1);
+    expect(message).toContain('Kilo server failed to start: unknown error (EACCES)');
+    expect((caught as Error).cause).toBe(spawnError);
+    await waitFor(() => stopDeadlines.length === 1);
+    await waitFor(() => readdirSync(runtimeDirectory).length === 0);
+  }, 15_000);
+
   it('preserves the spawn error code and attaches the startup stderr tail', async () => {
     const { directory, runtimeDirectory, env } = tempEnvironment();
     const spawning = defaultSpawnKiloProcess({ directory, env }, deps);
@@ -480,7 +565,13 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     const { directory, env } = tempEnvironment();
     readyLine = 'kilo server listening on https://example.test:43217\n';
     let resumeCalls = 0;
+    let removedErrorListeners = 0;
     childHook = child => {
+      const off = child.off.bind(child);
+      child.off = (event, listener) => {
+        if (event === 'error') removedErrorListeners += 1;
+        return off(event, listener);
+      };
       const resume = child.stderr.resume.bind(child.stderr);
       child.stderr.resume = () => {
         resumeCalls += 1;
@@ -493,6 +584,7 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     if (child === undefined) throw new Error('expected spawned child');
     expect(child.stderr.listenerCount('data')).toBe(0);
     expect(resumeCalls).toBeGreaterThanOrEqual(1);
+    expect(removedErrorListeners).toBeGreaterThanOrEqual(1);
     await new Promise<void>((resolve, reject) => {
       child.stderr.write('discarded stderr\n'.repeat(20_000), error => {
         if (error) reject(error);

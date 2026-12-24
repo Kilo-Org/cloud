@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- draft rules, comment verification and file presentation share one pure review contract. */
 // The session changes screen's review draft and the anchor it quotes from a
 // saved worktree patch. Pure — no React, no Expo — so the draft rules and the
 // message format are testable in plain Node and match the web's review exactly
@@ -5,9 +6,13 @@
 
 import {
   addWorktreeReviewComment,
+  cloneWorktreeReviewCapture,
   createWorktreeReviewAnchorFromPatch,
+  rebaseWorktreeReviewCommentsFromPatch,
   removeWorktreeReviewComment,
+  sameWorktreeReviewCapture,
   sameWorktreeReviewContent,
+  sameWorktreeReviewScope,
   serializeWorktreeReview,
   updateWorktreeReviewComment,
   type WorktreeReviewAnchor,
@@ -97,8 +102,9 @@ export function sessionChangesCaptureForFile({
 /**
  * Comments whose saved capture no longer matches the session's current one: the
  * capture moved since they were written, so the quote and line number the agent
- * would receive are no longer provably current. The review cannot be sent until
- * those comments are re-anchored by adding them again on the current diff.
+ * would receive are no longer provably current. Verification re-anchors such a
+ * comment from the updated saved patch or reports it unapplied/unverified before
+ * the review can be sent.
  *
  * A refresh that changes no file moves `capturedAt` only, which is still
  * current: the comparison is `sameWorktreeReviewContent`, the same identity the
@@ -138,6 +144,228 @@ export function sessionChangesStaleCommentIds({
     }
   }
   return stale;
+}
+
+/** The temporary UI state a stale comment can carry while it is verified. */
+export type SessionChangesCommentStatus = 'verifying' | 'unapplied' | 'unverified';
+
+/** The outcome of checking one stale review comment against the saved patch. */
+export type SessionChangesCommentVerification =
+  | { status: 'applied'; comment: WorktreeReviewComment }
+  | { status: 'unapplied' }
+  | { status: 'unverified' };
+
+type SessionChangesVerificationFetchInput = {
+  cloudAgentSessionId: string;
+  organizationId: string | undefined;
+  path: string;
+  expectedRevision: number;
+  scope?: SessionChangesFile['scope'];
+};
+
+/**
+ * The capture a comment belongs to in the current snapshot, or null when the
+ * snapshot, identity, or file is not available.
+ */
+export function sessionChangesCurrentCaptureForComment({
+  comment,
+  snapshot,
+  userId,
+  organizationId,
+  cloudAgentSessionId,
+  worktreeId,
+}: {
+  comment: WorktreeReviewComment;
+  snapshot: SessionChangesSnapshot | null;
+  userId: string | undefined;
+  organizationId: string | undefined;
+  cloudAgentSessionId: string | null;
+  worktreeId: string | null | undefined;
+}): WorktreeReviewCapture | null {
+  if (snapshot === null || cloudAgentSessionId === null || userId === undefined) {
+    return null;
+  }
+  const scope = comment.anchor.capture.scope;
+  return sessionChangesCaptureForFile({
+    userId,
+    organizationId,
+    cloudAgentSessionId,
+    worktreeId,
+    snapshot,
+    file: { path: comment.anchor.path, ...(scope === undefined ? {} : { scope }) },
+  });
+}
+
+function isSessionChangesFileAbsent(
+  comment: WorktreeReviewComment,
+  snapshot: SessionChangesSnapshot
+): boolean {
+  const capture = comment.anchor.capture;
+  if (snapshot.truncated || snapshot.revision < capture.revision) {
+    return false;
+  }
+  if (capture.scope === undefined) {
+    return !snapshot.files.some(file => file.path === comment.anchor.path);
+  }
+  return !snapshot.files.some(
+    file =>
+      file.path === comment.anchor.path &&
+      (file.scope === capture.scope || file.scope === undefined)
+  );
+}
+
+/**
+ * Verifies review comments against the current snapshot. Comments whose quoted
+ * lines still uniquely match the saved patch are re-anchored and reported as
+ * applied; comments whose file is absent from a non-truncated current-or-newer
+ * snapshot or whose quoted lines no longer uniquely apply are unapplied; any
+ * read or snapshot gap leaves the comment retryable instead of dropping it.
+ * Reads are grouped by file path, revision, and scope.
+ */
+export async function verifySessionChangesComments({
+  comments,
+  snapshot,
+  userId,
+  organizationId,
+  cloudAgentSessionId,
+  worktreeId,
+  fetchFile,
+}: {
+  comments: readonly WorktreeReviewComment[];
+  snapshot: SessionChangesSnapshot | null;
+  userId: string | undefined;
+  organizationId: string | undefined;
+  cloudAgentSessionId: string | null;
+  worktreeId: string | null | undefined;
+  fetchFile: (
+    input: SessionChangesVerificationFetchInput
+  ) => Promise<SessionChangesFileResult | undefined>;
+}): Promise<SessionChangesCommentVerification[]> {
+  const results: SessionChangesCommentVerification[] = comments.map(() => ({
+    status: 'unverified',
+  }));
+  if (snapshot === null || cloudAgentSessionId === null || userId === undefined) {
+    return results;
+  }
+  type Group = {
+    path: string;
+    revision: number;
+    scope?: SessionChangesFile['scope'];
+    capture: WorktreeReviewCapture;
+    entries: { index: number; comment: WorktreeReviewComment }[];
+  };
+  const groups = new Map<string, Group>();
+  const queueVerification = (
+    index: number,
+    comment: WorktreeReviewComment,
+    current: WorktreeReviewCapture
+  ): void => {
+    if (sameWorktreeReviewContent(comment.anchor.capture, current)) {
+      results[index] = {
+        status: 'applied',
+        comment: sameWorktreeReviewCapture(comment.anchor.capture, current)
+          ? comment
+          : {
+              ...comment,
+              anchor: { ...comment.anchor, capture: cloneWorktreeReviewCapture(current) },
+            },
+      };
+      return;
+    }
+    const scope = comment.anchor.capture.scope;
+    const listed = snapshot.files.find(
+      file => file.path === comment.anchor.path && file.scope === scope
+    );
+    if (listed === undefined) {
+      return;
+    }
+    const key = JSON.stringify([
+      current.sourceCloudAgentSessionId,
+      listed.path,
+      listed.revision,
+      listed.scope ?? null,
+    ]);
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = {
+        path: listed.path,
+        revision: listed.revision,
+        scope: listed.scope,
+        capture: current,
+        entries: [],
+      };
+      groups.set(key, group);
+    }
+    group.entries.push({ index, comment });
+  };
+  for (const [index, comment] of comments.entries()) {
+    const current = sessionChangesCurrentCaptureForComment({
+      comment,
+      snapshot,
+      userId,
+      organizationId,
+      cloudAgentSessionId,
+      worktreeId,
+    });
+    if (current === null) {
+      results[index] = isSessionChangesFileAbsent(comment, snapshot)
+        ? { status: 'unapplied' }
+        : { status: 'unverified' };
+    } else if (
+      comment.anchor.capture.sourceCloudAgentSessionId === current.sourceCloudAgentSessionId &&
+      sameWorktreeReviewScope(comment.anchor.capture, current)
+    ) {
+      queueVerification(index, comment, current);
+    }
+  }
+  await Promise.all(
+    [...groups.values()].map(async group => {
+      let result: SessionChangesFileResult | undefined = undefined;
+      try {
+        result = await fetchFile({
+          cloudAgentSessionId,
+          organizationId,
+          path: group.path,
+          expectedRevision: group.revision,
+          ...(group.scope === undefined ? {} : { scope: group.scope }),
+        });
+      } catch {
+        return;
+      }
+      if (result === undefined) {
+        return;
+      }
+      if (result.status !== 'available' && result.status !== 'omitted') {
+        return;
+      }
+      if (
+        result.file.path !== group.path ||
+        result.file.scope !== group.scope ||
+        result.file.revision !== group.revision
+      ) {
+        return;
+      }
+      if (result.file.diff.status !== 'available') {
+        return;
+      }
+      const rebased = rebaseWorktreeReviewCommentsFromPatch({
+        comments: group.entries.map(entry => entry.comment),
+        capture: group.capture,
+        path: group.path,
+        patch: result.file.diff.patch,
+      });
+      for (const [offset, entry] of group.entries.entries()) {
+        const updated = rebased[offset];
+        if (updated !== undefined) {
+          results[entry.index] =
+            updated !== entry.comment
+              ? { status: 'applied', comment: updated }
+              : { status: 'unapplied' };
+        }
+      }
+    })
+  );
+  return results;
 }
 
 export function sessionChangesAnchorForLine({

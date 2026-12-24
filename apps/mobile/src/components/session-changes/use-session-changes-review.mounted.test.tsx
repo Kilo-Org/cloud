@@ -1,0 +1,309 @@
+/* eslint-disable max-lines -- background verification, unapplied blocking, retry and send-time re-verification share one hook harness. */
+import { createElement, useState } from 'react';
+import { act } from '@/test/renderer';
+import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
+import {
+  sessionChangesAnchorForLine,
+  sessionChangesCaptureForFile,
+  type SessionChangesDraft,
+  type SessionChangesFileResult,
+  type SessionChangesSnapshot,
+} from '@/lib/session-changes-review';
+
+const requests = vi.hoisted(() => ({
+  getWorktreeFile: vi.fn(),
+  sendMessage: vi.fn(),
+}));
+
+vi.mock('@/lib/trpc', () => {
+  const cloud = {
+    getWorktreeFile: { query: requests.getWorktreeFile },
+    sendMessage: { mutate: requests.sendMessage },
+  };
+  return {
+    trpcClient: { cloudAgentNext: cloud, organizations: { cloudAgentNext: cloud } },
+  };
+});
+
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'generated-comment-id' }));
+vi.mock('@/components/ui/dialog', () => ({
+  useConfirmDialog: () => ({ confirm: vi.fn(), dialog: null }),
+}));
+vi.mock('@/components/agents/mode-normalize', () => ({
+  normalizeAgentMode: (mode: string) => mode,
+}));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+const SOURCE_SESSION = 'workspace_00000000-0000-4000-8000-000000000000';
+const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
+const PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
+const BUMPED_PATCH = ['@@ -1,2 +1,4 @@', ' one', '+zero', '-two', '+three', ' four', ''].join('\n');
+const CHANGED_PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+other', ' four', ''].join('\n');
+
+const OLD_SNAPSHOT: SessionChangesSnapshot = {
+  schemaVersion: 2,
+  capturedAt: '2026-11-12T10:00:00.000Z',
+  revision: 4,
+  comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+  truncated: false,
+  files: [
+    {
+      path: 'src/app.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      tracked: true,
+      binary: false,
+      countsComplete: true,
+      revision: 4,
+    },
+  ],
+};
+
+const BUMPED_SNAPSHOT: SessionChangesSnapshot = {
+  ...OLD_SNAPSHOT,
+  capturedAt: '2026-11-12T11:30:00.000Z',
+  revision: 5,
+  files: OLD_SNAPSHOT.files.map(file => ({ ...file, revision: 5 })),
+};
+
+function oldCapture() {
+  const capture = sessionChangesCaptureForFile({
+    userId: 'user-one',
+    organizationId: undefined,
+    cloudAgentSessionId: SOURCE_SESSION,
+    worktreeId: WORKTREE_ID,
+    snapshot: OLD_SNAPSHOT,
+    file: { path: 'src/app.ts' },
+  });
+  if (capture === null) {
+    throw new Error('expected a capture');
+  }
+  return capture;
+}
+
+function oldDraft(): SessionChangesDraft {
+  const anchored = sessionChangesAnchorForLine({
+    capture: oldCapture(),
+    path: 'src/app.ts',
+    patch: PATCH,
+    line: { side: 'additions', lineNumber: 2 },
+  });
+  if (!anchored.ok) {
+    throw new Error(anchored.error);
+  }
+  return {
+    comments: [
+      { id: 'comment-one', anchor: anchored.anchor, text: 'first comment' },
+      { id: 'comment-two', anchor: anchored.anchor, text: 'second comment' },
+    ],
+  };
+}
+
+function fileResult(patch: string, revision = 5): SessionChangesFileResult {
+  return {
+    status: 'available',
+    file: {
+      schemaVersion: 1,
+      revision,
+      path: 'src/app.ts',
+      diff: { status: 'available', patch },
+      content: { status: 'unavailable', reason: 'too_large' },
+    },
+    capturedAt: OLD_SNAPSHOT.capturedAt,
+    comparison: OLD_SNAPSHOT.comparison,
+  };
+}
+
+type HookResult = ReturnType<typeof useSessionChangesReview>;
+type Holder = {
+  current: HookResult | null;
+  draft: SessionChangesDraft | null;
+  setDraft: (draft: SessionChangesDraft) => void;
+  setSnapshot: (snapshot: SessionChangesSnapshot) => void;
+};
+
+function Probe({ holder, initialDraft }: { holder: Holder; initialDraft: SessionChangesDraft }) {
+  const [draft, setDraft] = useState(initialDraft);
+  const [snapshot, setSnapshot] = useState<SessionChangesSnapshot | null>(OLD_SNAPSHOT);
+  holder.draft = draft;
+  holder.setDraft = setDraft;
+  holder.setSnapshot = setSnapshot;
+  holder.current = useSessionChangesReview({
+    draft,
+    setDraft,
+    snapshot,
+    cloudAgentSessionId: SOURCE_SESSION,
+    organizationId: undefined,
+    userId: 'user-one',
+    worktreeId: WORKTREE_ID,
+    mode: 'code',
+    model: 'kilo/model',
+    variant: undefined,
+    openFile: null,
+    patchState: null,
+    capture: null,
+    commentsForFile: [],
+  });
+  return null;
+}
+
+function current(holder: Holder): HookResult {
+  const value = holder.current;
+  if (value === null) {
+    throw new Error('hook did not render');
+  }
+  return value;
+}
+
+function currentDraft(holder: Holder): SessionChangesDraft {
+  const value = holder.draft;
+  if (value === null) {
+    throw new Error('draft did not render');
+  }
+  return value;
+}
+
+async function mount(initialDraft: SessionChangesDraft) {
+  const holder: Holder = {
+    current: null,
+    draft: null,
+    setDraft: () => undefined,
+    setSnapshot: () => undefined,
+  };
+  const mounted = await renderWithProviders(createElement(Probe, { holder, initialDraft }));
+  return { holder, ...mounted };
+}
+
+function refreshSnapshot(holder: Holder, snapshot: SessionChangesSnapshot): void {
+  act(() => {
+    holder.setSnapshot(snapshot);
+  });
+}
+
+beforeEach(() => {
+  requests.getWorktreeFile.mockReset();
+  requests.sendMessage.mockReset();
+  requests.sendMessage.mockResolvedValue({});
+});
+
+describe('useSessionChangesReview verification', () => {
+  it('re-anchors stale comments in the background and groups their reads', async () => {
+    requests.getWorktreeFile.mockResolvedValue(fileResult(BUMPED_PATCH));
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() =>
+        currentDraft(holder).comments.every(comment => comment.anchor.capture.revision === 5)
+      );
+
+      expect(requests.getWorktreeFile).toHaveBeenCalledTimes(1);
+      expect(requests.getWorktreeFile).toHaveBeenCalledWith({
+        cloudAgentSessionId: SOURCE_SESSION,
+        path: 'src/app.ts',
+        expectedRevision: 5,
+      });
+      for (const comment of currentDraft(holder).comments) {
+        expect(comment.anchor.range).toEqual({ side: 'additions', startLine: 3, endLine: 3 });
+      }
+      expect(current(holder).commentStatuses.size).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('marks a comment unapplied when its quote no longer applies and blocks sending', async () => {
+    requests.getWorktreeFile.mockResolvedValue(fileResult(CHANGED_PATCH));
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(
+        () =>
+          current(holder).commentStatuses.get('comment-one') === 'unapplied' &&
+          current(holder).commentStatuses.get('comment-two') === 'unapplied'
+      );
+
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(
+        () => current(holder).sendError === 'agentChat.sessionChanges.commentsNotApplied'
+      );
+      expect(requests.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a failed verification retryable and re-anchors on retry', async () => {
+    requests.getWorktreeFile.mockRejectedValueOnce(new Error('offline'));
+    requests.getWorktreeFile.mockResolvedValue(fileResult(BUMPED_PATCH));
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => current(holder).commentStatuses.get('comment-one') === 'unverified');
+
+      await act(() => {
+        current(holder).retryVerification();
+      });
+      await waitFor(() =>
+        currentDraft(holder).comments.every(comment => comment.anchor.capture.revision === 5)
+      );
+      expect(requests.getWorktreeFile).toHaveBeenCalledTimes(2);
+      expect(current(holder).commentStatuses.size).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('re-verifies before sending and sends the re-anchored comment', async () => {
+    requests.getWorktreeFile.mockRejectedValueOnce(new Error('offline'));
+    requests.getWorktreeFile.mockResolvedValue(fileResult(BUMPED_PATCH));
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => current(holder).commentStatuses.get('comment-one') === 'unverified');
+
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      const input = requests.sendMessage.mock.calls[0]?.[0] as {
+        payload: { prompt: string };
+      };
+      expect(input.payload.prompt).toContain('"startLine": 3');
+      expect(requests.getWorktreeFile).toHaveBeenCalledTimes(2);
+      await waitFor(() => currentDraft(holder).comments.length === 0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('blocks sending while verification still cannot complete', async () => {
+    requests.getWorktreeFile.mockRejectedValue(new Error('offline'));
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => current(holder).commentStatuses.get('comment-one') === 'unverified');
+      await act(async () => {
+        await current(holder).sendReview();
+      });
+      await waitFor(
+        () => current(holder).sendError === 'agentChat.sessionChanges.commentsUnverified'
+      );
+      expect(requests.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+});

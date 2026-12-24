@@ -2983,7 +2983,12 @@
       "discardReviewTitle": "ဤ review ကို စွန့်ပစ်မလား။",
       "discardReviewMessage": "သင့်မှတ်ချက်များ ပျောက်ဆုံးသွားပါမည်။",
       "readOnlyReason": "ဤဆက်ရှင်တွင် Cloud Agent မရှိသောကြောင့် review မှတ်ချက်များကို ပိတ်ထားပါသည်။",
-      "noAgentModelReason": "ဤဆက်ရှင်တွင် review လက်ခံရန် agent နှင့် model မရှိပါ။"
+      "noAgentModelReason": "ဤဆက်ရှင်တွင် review လက်ခံရန် agent နှင့် model မရှိပါ။",
+      "commentVerifying": "ဤမှတ်ချက်ကို နောက်ဆုံး diff နှင့် နှိုင်းယှဉ်စစ်ဆေးနေသည်…",
+      "commentUnapplied": "ဤမှတ်ချက်သည် နောက်ဆုံး diff နှင့် မကိုက်ညီတော့ပါ။ မပို့မီ ၎င်းကို ဖယ်ရှားပါ သို့မဟုတ် အပ်ဒိတ်လုပ်ပါ။",
+      "commentUnverified": "ဤမှတ်ချက်ကို နောက်ဆုံး diff နှင့် စစ်ဆေး၍မရပါ။",
+      "commentsNotApplied": "မပို့မီ နောက်ဆုံး diff နှင့် မကိုက်ညီတော့သော မှတ်ချက်များကို ဖယ်ရှားပါ သို့မဟုတ် အပ်ဒိတ်လုပ်ပါ။",
+      "commentsUnverified": "မှတ်ချက်အားလုံးကို နောက်ဆုံး diff နှင့် စစ်ဆေး၍မရပါ။ မပို့မီ ထပ်ကြိုးစားပါ။"
     },
     "autoApprove": {
       "title": "အလိုအလျောက် အတည်ပြုခြင်း",

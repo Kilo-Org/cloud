@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+/* eslint-disable max-lines -- pure review contract, stale-comment classification and verification cases share one suite. */
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   addSessionChangesComment,
@@ -11,10 +12,12 @@ import {
   sessionChangesCommentsForFile,
   sessionChangesFileKey,
   sessionChangesFilePatch,
+  type SessionChangesFileResult,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
+  verifySessionChangesComments,
 } from '@/lib/session-changes-review';
 
 const PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
@@ -263,6 +266,180 @@ describe('sessionChangesStaleCommentIds', () => {
         worktreeId: null,
       }).size
     ).toBe(0);
+  });
+});
+
+describe('verifySessionChangesComments', () => {
+  const SOURCE_SESSION = 'workspace_00000000-0000-4000-8000-000000000000';
+  const BUMPED_PATCH = ['@@ -1,3 +1,4 @@', ' one', '+zero', '-two', '+three', ' four', ''].join(
+    '\n'
+  );
+
+  function bumpedSnapshot(overrides: Partial<SessionChangesSnapshot> = {}) {
+    return {
+      ...snapshot,
+      revision: 5,
+      capturedAt: '2026-11-12T11:30:00.000Z',
+      files: snapshot.files.map(listed => ({ ...listed, revision: 5 })),
+      ...overrides,
+    } satisfies SessionChangesSnapshot;
+  }
+
+  function verifiedComment(id: string) {
+    return { id, anchor: anchor(), text: `feedback ${id}` };
+  }
+
+  function fileResult(patch: string, revision = 5): SessionChangesFileResult {
+    return {
+      status: 'available',
+      file: {
+        schemaVersion: 1,
+        revision,
+        path: 'src/app.ts',
+        diff: { status: 'available', patch },
+        content: { status: 'unavailable', reason: 'too_large' },
+      },
+      capturedAt: snapshot.capturedAt,
+      comparison: snapshot.comparison,
+    };
+  }
+
+  function verify({
+    comments,
+    snapshotValue,
+    fetchFile,
+  }: {
+    comments: ReturnType<typeof verifiedComment>[];
+    snapshotValue: SessionChangesSnapshot | null;
+    fetchFile: Parameters<typeof verifySessionChangesComments>[0]['fetchFile'];
+  }) {
+    return verifySessionChangesComments({
+      comments,
+      snapshot: snapshotValue,
+      userId: 'user-one',
+      organizationId: undefined,
+      cloudAgentSessionId: SOURCE_SESSION,
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      fetchFile,
+    });
+  }
+
+  it('re-anchors comments whose quoted lines still match and groups their reads', async () => {
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(BUMPED_PATCH));
+    const comments = [verifiedComment('one'), verifiedComment('two')];
+    const results = await verify({
+      comments,
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+
+    expect(fetchFile).toHaveBeenCalledTimes(1);
+    expect(fetchFile).toHaveBeenCalledWith({
+      cloudAgentSessionId: SOURCE_SESSION,
+      organizationId: undefined,
+      path: 'src/app.ts',
+      expectedRevision: 5,
+    });
+    for (const result of results) {
+      expect(result.status).toBe('applied');
+      if (result.status === 'applied') {
+        expect(result.comment.anchor.capture.revision).toBe(5);
+        expect(result.comment.anchor.range).toEqual({
+          side: 'additions',
+          startLine: 3,
+          endLine: 3,
+        });
+        expect(result.comment.anchor.quote.lines[0]?.lineNumber).toBe(3);
+      }
+    }
+  });
+
+  it('treats a capturedAt-only change as applied without fetching the file', async () => {
+    const fetchFile = vi.fn();
+    const [result] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: {
+        ...snapshot,
+        capturedAt: '2026-11-12T11:30:00.000Z',
+      },
+      fetchFile,
+    });
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(result?.status).toBe('applied');
+    if (result?.status !== 'applied') {
+      return;
+    }
+    expect(result.comment.anchor.capture.capturedAt).toBe('2026-11-12T11:30:00.000Z');
+  });
+
+  it('marks comments unapplied when their file is absent from a newer snapshot', async () => {
+    const fetchFile = vi.fn();
+    const [result] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: bumpedSnapshot({ files: [] }),
+      fetchFile,
+    });
+    expect(result).toEqual({ status: 'unapplied' });
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps an absent comment unverified when the snapshot is truncated or older', async () => {
+    const fetchFile = vi.fn();
+    const [truncated] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: bumpedSnapshot({ files: [], truncated: true }),
+      fetchFile,
+    });
+    const [older] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: { ...snapshot, revision: 3, files: [] },
+      fetchFile,
+    });
+    expect(truncated).toEqual({ status: 'unverified' });
+    expect(older).toEqual({ status: 'unverified' });
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('marks a comment unapplied when its quote no longer matches uniquely', async () => {
+    const duplicated = ['@@ -1,3 +1,5 @@', ' one', '-two', '+three', '+three', ' four', ''].join(
+      '\n'
+    );
+    const fetchFile = vi.fn().mockResolvedValue(fileResult(duplicated));
+    const [result] = await verify({
+      comments: [verifiedComment('one')],
+      snapshotValue: bumpedSnapshot(),
+      fetchFile,
+    });
+    expect(result).toEqual({ status: 'unapplied' });
+  });
+
+  it('leaves comments unverified when the file read fails, stalls, or is stale', async () => {
+    const comments = [verifiedComment('one')];
+    const snapshotValue = bumpedSnapshot();
+    const failing = vi.fn().mockRejectedValue(new Error('offline'));
+    const stale = vi.fn().mockResolvedValue({ status: 'stale', currentRevision: 5 });
+    const omitted = vi.fn().mockResolvedValue({
+      status: 'omitted',
+      file: {
+        schemaVersion: 1,
+        revision: 5,
+        path: 'src/app.ts',
+        diff: { status: 'omitted', reason: 'too_large' },
+        content: { status: 'unavailable', reason: 'too_large' },
+      },
+      capturedAt: snapshot.capturedAt,
+      comparison: snapshot.comparison,
+    });
+    const wrongRevision = vi.fn().mockResolvedValue(fileResult(BUMPED_PATCH, 6));
+
+    const results = await Promise.all(
+      [failing, stale, omitted, wrongRevision].map(fetchFile =>
+        verify({ comments, snapshotValue, fetchFile })
+      )
+    );
+    for (const result of results) {
+      expect(result).toEqual([{ status: 'unverified' }]);
+    }
   });
 });
 

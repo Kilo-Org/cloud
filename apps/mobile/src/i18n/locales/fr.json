@@ -2396,7 +2396,12 @@
       "discardReviewTitle": "Abandonner cette revue ?",
       "discardReviewMessage": "Vos commentaires seront perdus.",
       "readOnlyReason": "Cette session n'a pas de Cloud Agent, les commentaires de revue sont donc désactivés.",
-      "noAgentModelReason": "Cette session n'a ni agent ni modèle pour recevoir une revue."
+      "noAgentModelReason": "Cette session n'a ni agent ni modèle pour recevoir une revue.",
+      "commentVerifying": "Vérification de ce commentaire par rapport au dernier diff…",
+      "commentUnapplied": "Ce commentaire ne correspond plus au dernier diff. Supprimez-le ou mettez-le à jour avant l'envoi.",
+      "commentUnverified": "Impossible de vérifier ce commentaire par rapport au dernier diff.",
+      "commentsNotApplied": "Supprimez ou mettez à jour les commentaires qui ne correspondent plus au dernier diff avant l'envoi.",
+      "commentsUnverified": "Impossible de vérifier tous les commentaires par rapport au dernier diff. Réessayez avant l'envoi."
     },
     "autoApprove": {
       "title": "Approbation automatique",

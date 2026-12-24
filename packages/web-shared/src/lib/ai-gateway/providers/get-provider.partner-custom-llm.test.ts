@@ -606,6 +606,17 @@ describe('getProvider skips the partner', () => {
     expect((await result.routes[0]()).provider.type).toBe('partner');
   });
 
+  test.each<[string, OpenRouterProviderConfig]>([
+    ['denies data collection', { data_collection: 'deny' }],
+    ['allows only its provider order', { order: [PARTNER_PROVIDER], allow_fallbacks: false }],
+  ])('not after a recent upstream error when the request %s', async (_name, provider) => {
+    await insertPartner({ may_train_on_prompts: false });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    const { result } = await routeAndRecord({ request: chatRequest(provider), taskId: 'task-1' });
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
   test('not after a recent upstream error for a model gone from a loaded OpenRouter catalog', async () => {
     await insertPartner();
     jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);

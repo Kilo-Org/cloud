@@ -1125,6 +1125,7 @@ async function selectProvider(
     providerConfig: OpenRouterProviderConfig | undefined
   ): Promise<boolean> => {
     if (!KILO_GATEWAY_CHAT_APIS.includes(request.kind)) return false;
+    if (providerConfig?.allow_fallbacks === false && providerConfig.order) return false;
     try {
       if ((await kiloGatewayOf()) === 'vercel') return true;
     } catch (error) {
@@ -1132,6 +1133,8 @@ async function selectProvider(
       throw error;
     }
     if (input.openRouterDisabled) return false;
+    // OpenRouter's stored endpoints do not say which of them train on prompts.
+    if (providerConfig?.data_collection === 'deny') return false;
     const models = await getOpenRouterModelsMetadataFromDatabase();
     const modelId = partner.public_id.toLowerCase();
     // An empty catalog says nothing; a loaded one without the model makes the gateway refuse it.

@@ -2141,7 +2141,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [identity-store-1, identity-store-2, identity-store-3, identity-store-4, migration-gate, issuance-receipts]
+        suite:
+          - identity-store-1
+          - identity-store-2
+          - identity-store-3
+          - identity-store-4
+          - migration-gate
+          - issuance-receipts
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 

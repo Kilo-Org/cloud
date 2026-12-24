@@ -121,8 +121,8 @@ jest.mock('next/link', () => ({
 }));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
 jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: mockGetOAuthDisplayNames }));
-jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
+jest.mock('@/lib/organizations/server-component-organizations', () => ({
+  getRequestUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
 }));
 jest.mock('@/lib/contributor-champions/service', () => ({
   getContributorChampionProfileBadgeForUser: mockGetContributorChampionProfileBadgeForUser,

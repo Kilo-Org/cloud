@@ -600,8 +600,6 @@ export async function sweepBackchannelLogouts(
                     JSON.stringify({
                       event: 'uts.op_backchannel_logout.token_issued',
                       environment: record.environment,
-                      clientId: record.clientId,
-                      sid: record.sid,
                       jti: record.jti,
                       ...(record.alg === undefined ? {} : { alg: record.alg }),
                     })

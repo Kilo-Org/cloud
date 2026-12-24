@@ -88,7 +88,6 @@ export async function sendBackchannelLogout(
       console.error(
         JSON.stringify({
           event: 'uts.op_backchannel_logout.audit_issuance_failed',
-          clientId: target.clientId,
           jti: claims.jti,
           error: error instanceof Error ? error.name : 'unknown',
         })

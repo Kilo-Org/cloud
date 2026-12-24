@@ -7,6 +7,7 @@ import {
   claude_billing_connections,
   kilocode_users,
   organization_memberships,
+  organizations,
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -19,6 +20,7 @@ import {
   getClaudeBillingConnection,
   getGrantedClaudeBillingConnection,
   insertClaudeBillingProfile,
+  loadClaudeBillingUserScopes,
   removeClaudeBillingGrant,
   removeUserClaudeBillingGrants,
   shareClaudeBillingConnection,
@@ -608,6 +610,54 @@ describe('Claude billing grants', () => {
       .from(claude_billing_connections)
       .where(eq(claude_billing_connections.id, removedTarget.id));
     expect(retainedOldRows).toHaveLength(1);
+  });
+
+  it('loads memberships and managed child organizations in a single SQL statement', async () => {
+    const user = await insertTestUser();
+    const parent = await createTestOrganization('Claude scope parent', user.id, 0);
+    const memberOrg = await createTestOrganization('Claude member org', user.id, 0);
+    await db
+      .update(organization_memberships)
+      .set({ role: 'member' })
+      .where(
+        and(
+          eq(organization_memberships.organization_id, memberOrg.id),
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+    const otherOwner = await insertTestUser();
+    const child = await createTestOrganization('Claude scope child', otherOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const deletedChild = await createTestOrganization('Claude deleted child', otherOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id, deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deletedChild.id));
+
+    const execute = jest.spyOn(db, 'execute');
+    const select = jest.spyOn(db, 'select');
+    try {
+      const scopes = await loadClaudeBillingUserScopes(user.id);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(select).not.toHaveBeenCalled();
+      expect(scopes).toEqual({
+        orgNames: new Map([
+          [parent.id, 'Claude scope parent'],
+          [memberOrg.id, 'Claude member org'],
+          [child.id, 'Claude scope child'],
+        ]),
+        visibleOrgIds: expect.arrayContaining([parent.id, memberOrg.id, child.id]),
+        managedOrgIds: new Set([parent.id, child.id]),
+      });
+      expect(scopes.visibleOrgIds).toHaveLength(3);
+      expect(scopes.orgNames.has(deletedChild.id)).toBe(false);
+    } finally {
+      execute.mockRestore();
+      select.mockRestore();
+    }
   });
 
   it('resolves every granted connection lookup path in a single SQL statement', async () => {

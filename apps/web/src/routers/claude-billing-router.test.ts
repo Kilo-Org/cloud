@@ -4,13 +4,44 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => (
   unlinkClaudeUserProfile: jest.fn(async () => ({ kind: 'unlinked', revokedConnectionIds: [] })),
 }));
 
+const mockGetGrantedClaudeBillingConnection = jest.fn();
+const mockLoadClaudeBillingUserScopes = jest.fn();
+const mockDescribeClaudeBillingSharing = jest.fn();
+const mockEnsureOrganizationAccess = jest.fn();
+
 jest.mock('@kilocode/web-shared/lib/auth/claude/config', () => ({
   ...jest.requireActual<typeof claudeConfigModule>('@kilocode/web-shared/lib/auth/claude/config'),
   isClaudeBillingLinkingConfigured: jest.fn(async () => true),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => {
+  const actual = jest.requireActual<typeof claudeBillingStoreModule>(
+    '@kilocode/web-shared/lib/ai-gateway/claude-billing/store'
+  );
+  return {
+    ...actual,
+    getGrantedClaudeBillingConnection: (...args: unknown[]) =>
+      mockGetGrantedClaudeBillingConnection(...args),
+    loadClaudeBillingUserScopes: (...args: unknown[]) => mockLoadClaudeBillingUserScopes(...args),
+    describeClaudeBillingSharing: (...args: unknown[]) => mockDescribeClaudeBillingSharing(...args),
+  };
+});
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof organizationUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+  };
+});
+
 import type * as claudeConfigModule from '@kilocode/web-shared/lib/auth/claude/config';
+import type * as claudeBillingStoreModule from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import type * as organizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import {
   claude_billing_connection_grants,
@@ -26,10 +57,20 @@ import {
   unlinkClaudeUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import { isClaudeBillingLinkingConfigured } from '@kilocode/web-shared/lib/auth/claude/config';
-import { getClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  getClaudeBillingConnection,
+  type ClaudeBillingUserScopes,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { claudeBillingRouter } from './claude-billing-router';
+
+const actualClaudeBillingStore = jest.requireActual<typeof claudeBillingStoreModule>(
+  '@kilocode/web-shared/lib/ai-gateway/claude-billing/store'
+);
+const actualOrganizationUtils = jest.requireActual<typeof organizationUtilsModule>(
+  '@kilocode/web-shared/routers/organizations/utils'
+);
 
 const createCaller = createCallerFactory(claudeBillingRouter);
 
@@ -86,6 +127,34 @@ beforeEach(() => {
     .mocked(unlinkClaudeUserProfile)
     .mockReset()
     .mockResolvedValue({ kind: 'unlinked', revokedConnectionIds: [] });
+  mockGetGrantedClaudeBillingConnection
+    .mockReset()
+    .mockImplementation((...args: unknown[]) =>
+      actualClaudeBillingStore.getGrantedClaudeBillingConnection(
+        ...(args as Parameters<typeof actualClaudeBillingStore.getGrantedClaudeBillingConnection>)
+      )
+    );
+  mockLoadClaudeBillingUserScopes
+    .mockReset()
+    .mockImplementation((...args: unknown[]) =>
+      actualClaudeBillingStore.loadClaudeBillingUserScopes(
+        ...(args as Parameters<typeof actualClaudeBillingStore.loadClaudeBillingUserScopes>)
+      )
+    );
+  mockDescribeClaudeBillingSharing
+    .mockReset()
+    .mockImplementation((...args: unknown[]) =>
+      actualClaudeBillingStore.describeClaudeBillingSharing(
+        ...(args as Parameters<typeof actualClaudeBillingStore.describeClaudeBillingSharing>)
+      )
+    );
+  mockEnsureOrganizationAccess
+    .mockReset()
+    .mockImplementation((...args: unknown[]) =>
+      actualOrganizationUtils.ensureOrganizationAccess(
+        ...(args as Parameters<typeof actualOrganizationUtils.ensureOrganizationAccess>)
+      )
+    );
 });
 
 afterEach(() => {
@@ -555,6 +624,150 @@ describe('claudeBillingRouter organization connector state', () => {
   });
 });
 
+describe('claudeBillingRouter.status concurrent reads', () => {
+  it('starts organization authorization, connection, scope, and linking reads concurrently', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Concurrent status org', user.id, 0);
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+
+    const access = Promise.withResolvers<unknown>();
+    const granted = Promise.withResolvers<unknown>();
+    const scopes = Promise.withResolvers<unknown>();
+    const linking = Promise.withResolvers<boolean>();
+    let accessStarted = false;
+    let grantedStarted = false;
+    let scopesStarted = false;
+    let linkingStarted = false;
+    mockEnsureOrganizationAccess.mockImplementationOnce(() => {
+      accessStarted = true;
+      return access.promise;
+    });
+    mockGetGrantedClaudeBillingConnection.mockImplementationOnce(() => {
+      grantedStarted = true;
+      return granted.promise;
+    });
+    mockLoadClaudeBillingUserScopes.mockImplementationOnce(() => {
+      scopesStarted = true;
+      return scopes.promise;
+    });
+    jest.mocked(isClaudeBillingLinkingConfigured).mockImplementationOnce(() => {
+      linkingStarted = true;
+      return linking.promise;
+    });
+    mockDescribeClaudeBillingSharing.mockResolvedValueOnce({
+      shareableLinks: [],
+      sharedWith: [],
+    });
+    const caller = await callerFor(user.id);
+
+    const pending = caller.status({ organizationId: org.id });
+    for (
+      let i = 0;
+      i < 50 && !(accessStarted && grantedStarted && scopesStarted && linkingStarted);
+      i += 1
+    ) {
+      await Promise.resolve();
+    }
+
+    expect(accessStarted).toBe(true);
+    expect(grantedStarted).toBe(true);
+    expect(scopesStarted).toBe(true);
+    expect(linkingStarted).toBe(true);
+    expect(mockDescribeClaudeBillingSharing).not.toHaveBeenCalled();
+
+    const preloadedScopes: ClaudeBillingUserScopes = {
+      orgNames: new Map([[org.id, 'Concurrent status org']]),
+      visibleOrgIds: [org.id],
+      managedOrgIds: new Set([org.id]),
+    };
+    access.resolve('owner');
+    granted.resolve(null);
+    scopes.resolve(preloadedScopes);
+    linking.resolve(true);
+
+    await expect(pending).resolves.toMatchObject({
+      state: 'not_connected',
+      canManage: true,
+      linkingAvailable: true,
+      shareableLinks: [],
+      sharedWith: [],
+    });
+    expect(mockDescribeClaudeBillingSharing).toHaveBeenCalledWith(
+      user.id,
+      { kind: 'organization', organizationId: org.id },
+      true,
+      null,
+      undefined,
+      preloadedScopes
+    );
+  });
+
+  it('throws the organization authorization error after concurrent reads settle', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Denied status org', user.id, 0);
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+
+    const access = Promise.withResolvers<unknown>();
+    const granted = Promise.withResolvers<unknown>();
+    const scopes = Promise.withResolvers<unknown>();
+    const linking = Promise.withResolvers<boolean>();
+    let accessStarted = false;
+    let grantedStarted = false;
+    let scopesStarted = false;
+    let linkingStarted = false;
+    mockEnsureOrganizationAccess.mockImplementationOnce(() => {
+      accessStarted = true;
+      return access.promise;
+    });
+    mockGetGrantedClaudeBillingConnection.mockImplementationOnce(() => {
+      grantedStarted = true;
+      return granted.promise;
+    });
+    mockLoadClaudeBillingUserScopes.mockImplementationOnce(() => {
+      scopesStarted = true;
+      return scopes.promise;
+    });
+    jest.mocked(isClaudeBillingLinkingConfigured).mockImplementationOnce(() => {
+      linkingStarted = true;
+      return linking.promise;
+    });
+    const caller = await callerFor(user.id);
+
+    const pending = caller.status({ organizationId: org.id });
+    for (
+      let i = 0;
+      i < 50 && !(accessStarted && grantedStarted && scopesStarted && linkingStarted);
+      i += 1
+    ) {
+      await Promise.resolve();
+    }
+    expect([accessStarted, grantedStarted, scopesStarted, linkingStarted]).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    const authorizationError = new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization access denied',
+    });
+    access.reject(authorizationError);
+    granted.reject(new Error('connection read failed'));
+    scopes.resolve({ orgNames: new Map(), visibleOrgIds: [], managedOrgIds: new Set() });
+    linking.resolve(true);
+
+    let caught: unknown;
+    try {
+      await pending;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBe(authorizationError);
+    expect(mockDescribeClaudeBillingSharing).not.toHaveBeenCalled();
+  });
+});
+
 describe('claudeBillingRouter.status linking availability', () => {
   it('reports linking available when the OAuth app and operator are configured', async () => {
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
@@ -665,6 +878,21 @@ describe('claudeBillingRouter organization scope enforcement', () => {
       message: 'Organization does not match the credential',
     });
     expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+  });
+
+  it('skips caller scope loading for tenant-scoped organization reads', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude tenant scope org', user.id, 0);
+    await seedConnectedOrganization(org.id, user.id);
+    const orgCaller = await scopedCallerFor(user.id, { signedOrganizationId: org.id });
+    mockLoadClaudeBillingUserScopes.mockClear();
+
+    await expect(orgCaller.status({ organizationId: org.id })).resolves.toMatchObject({
+      state: 'connected',
+      shareableLinks: [],
+      sharedWith: [],
+    });
+    expect(mockLoadClaudeBillingUserScopes).not.toHaveBeenCalled();
   });
 
   it('rejects organization scope for a personal-only credential while keeping personal access', async () => {

@@ -12,9 +12,12 @@ import {
   claudeBillingOwnerKey,
   describeClaudeBillingSharing,
   getGrantedClaudeBillingConnection,
+  loadClaudeBillingUserScopes,
   shareClaudeBillingConnection,
+  type ClaudeBillingGrantedConnection,
   type ClaudeBillingOwner,
   type ClaudeBillingScopeSharing,
+  type ClaudeBillingUserScopes,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
   baseProcedure,
@@ -86,6 +89,27 @@ export const ClaudeBillingStatusSchema = z.object({
 });
 
 export type ClaudeBillingStatus = z.infer<typeof ClaudeBillingStatusSchema>;
+function resolveOwnerIdentity(
+  ctx: TRPCContext,
+  organizationId: string | undefined
+): {
+  userId: string;
+  userEmail: string | null;
+  owner: ClaudeBillingOwner;
+} {
+  if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'User not authenticated' });
+  assertSignedOrganizationScope(ctx, organizationId);
+  const userId = ctx.user.id;
+  const userEmail = ctx.user.google_user_email;
+  return {
+    userId,
+    userEmail,
+    owner: organizationId
+      ? { kind: 'organization', organizationId }
+      : { kind: 'personal', kiloUserId: userId },
+  };
+}
+
 async function resolveOwner(
   ctx: TRPCContext,
   organizationId: string | undefined
@@ -95,28 +119,24 @@ async function resolveOwner(
   owner: ClaudeBillingOwner;
   canManage: boolean;
 }> {
-  if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'User not authenticated' });
-  assertSignedOrganizationScope(ctx, organizationId);
-  const userId = ctx.user.id;
-  const userEmail = ctx.user.google_user_email;
-  if (!organizationId) {
-    return { userId, userEmail, owner: { kind: 'personal', kiloUserId: userId }, canManage: true };
+  const resolved = resolveOwnerIdentity(ctx, organizationId);
+  if (resolved.owner.kind === 'personal') {
+    return { ...resolved, canManage: true };
   }
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  const role = await ensureOrganizationAccess(ctx, resolved.owner.organizationId);
   return {
-    userId,
-    userEmail,
-    owner: { kind: 'organization', organizationId },
+    ...resolved,
     canManage: canManageOrganization(role),
   };
 }
 
-async function statusOf(
+function statusOf(
   row: ClaudeBillingConnectionRow | null,
   canManage: boolean,
   state: ClaudeBillingConnectionState,
+  linkingAvailable: boolean,
   sharing: ClaudeBillingScopeSharing = { shareableLinks: [], sharedWith: [] }
-): Promise<ClaudeBillingStatus> {
+): ClaudeBillingStatus {
   const canSharePersonal = sharing.shareableLinks.some(
     link => link.source.organizationId === undefined
   );
@@ -124,7 +144,7 @@ async function statusOf(
     providerId: CLAUDE_BILLING_PROVIDER_ID,
     providerName: CLAUDE_BILLING_PROVIDER_NAME,
     canManage,
-    linkingAvailable: isClaudeOperatorConfigured() && (await isClaudeBillingLinkingConfigured()),
+    linkingAvailable,
     canSharePersonal,
     shareableLinks: sharing.shareableLinks,
     sharedWith: sharing.sharedWith,
@@ -142,21 +162,69 @@ function isTenantScopedCredential(ctx: TRPCContext): boolean {
   );
 }
 
+type ClaudeBillingStatusReads = {
+  granted: ClaudeBillingGrantedConnection | null;
+  scopes: ClaudeBillingUserScopes | null;
+  linkingAvailable: boolean;
+};
+
+function startStatusReads(
+  ctx: TRPCContext,
+  userId: string,
+  owner: ClaudeBillingOwner
+): {
+  granted: Promise<ClaudeBillingGrantedConnection | null>;
+  scopes: Promise<ClaudeBillingUserScopes | null>;
+  linkingAvailable: Promise<boolean>;
+} {
+  return {
+    granted: getGrantedClaudeBillingConnection(owner),
+    scopes: isTenantScopedCredential(ctx)
+      ? Promise.resolve<ClaudeBillingUserScopes | null>(null)
+      : loadClaudeBillingUserScopes(userId),
+    linkingAvailable: isClaudeOperatorConfigured()
+      ? isClaudeBillingLinkingConfigured()
+      : Promise.resolve(false),
+  };
+}
+
+async function finishScopeStatus(
+  userId: string,
+  owner: ClaudeBillingOwner,
+  canManage: boolean,
+  reads: ClaudeBillingStatusReads
+): Promise<ClaudeBillingStatus> {
+  const current = reads.granted ? claudeBillingEffectiveConnection(reads.granted) : null;
+  const [sharing, state] = await Promise.all([
+    reads.scopes
+      ? describeClaudeBillingSharing(userId, owner, canManage, current, undefined, reads.scopes)
+      : Promise.resolve<ClaudeBillingScopeSharing>({ shareableLinks: [], sharedWith: [] }),
+    claudeBillingConnectionState(
+      owner,
+      reads.granted?.connection ?? null,
+      reads.granted?.connector
+    ),
+  ]);
+  return statusOf(current, canManage, state, reads.linkingAvailable, sharing);
+}
+
 async function buildScopeStatus(
   ctx: TRPCContext,
   userId: string,
   owner: ClaudeBillingOwner,
   canManage: boolean
 ): Promise<ClaudeBillingStatus> {
-  const granted = await getGrantedClaudeBillingConnection(owner);
-  const current = granted ? claudeBillingEffectiveConnection(granted) : null;
-  const [sharing, state] = await Promise.all([
-    isTenantScopedCredential(ctx)
-      ? Promise.resolve<ClaudeBillingScopeSharing>({ shareableLinks: [], sharedWith: [] })
-      : describeClaudeBillingSharing(userId, owner, canManage, current),
-    claudeBillingConnectionState(owner, granted?.connection ?? null, granted?.connector),
+  const started = startStatusReads(ctx, userId, owner);
+  const [granted, scopes, linkingAvailable] = await Promise.all([
+    started.granted,
+    started.scopes,
+    started.linkingAvailable,
   ]);
-  return statusOf(current, canManage, state, sharing);
+  return await finishScopeStatus(userId, owner, canManage, {
+    granted,
+    scopes,
+    linkingAvailable,
+  });
 }
 
 function forbiddenManageMessage(owner: ClaudeBillingOwner): string {
@@ -231,8 +299,28 @@ export const claudeBillingRouter = createTRPCRouter({
     .input(ClaudeBillingOwnerInputSchema)
     .output(ClaudeBillingStatusSchema)
     .query(async ({ ctx, input }): Promise<ClaudeBillingStatus> => {
-      const { userId, owner, canManage } = await resolveOwner(ctx, input.organizationId);
-      return await buildScopeStatus(ctx, userId, owner, canManage);
+      const { userId, owner } = resolveOwnerIdentity(ctx, input.organizationId);
+      const access =
+        owner.kind === 'organization'
+          ? ensureOrganizationAccess(ctx, owner.organizationId)
+          : Promise.resolve(undefined);
+      const reads = startStatusReads(ctx, userId, owner);
+      const [accessResult, grantedResult, scopesResult, linkingResult] = await Promise.allSettled([
+        access,
+        reads.granted,
+        reads.scopes,
+        reads.linkingAvailable,
+      ]);
+      if (accessResult.status === 'rejected') throw accessResult.reason;
+      if (grantedResult.status === 'rejected') throw grantedResult.reason;
+      if (scopesResult.status === 'rejected') throw scopesResult.reason;
+      if (linkingResult.status === 'rejected') throw linkingResult.reason;
+      const canManage = owner.kind === 'personal' || canManageOrganization(accessResult.value);
+      return await finishScopeStatus(userId, owner, canManage, {
+        granted: grantedResult.value,
+        scopes: scopesResult.value,
+        linkingAvailable: linkingResult.value,
+      });
     }),
 
   share: baseProcedure

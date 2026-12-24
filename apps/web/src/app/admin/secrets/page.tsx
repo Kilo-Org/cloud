@@ -19,6 +19,8 @@ import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
 import {
   formatSecretCrudRefusal,
+  isKeepActiveDeleteRefusal,
+  isNonRetryableValidateRefusal,
   isPreClaimBlindWriteRefusal,
   isPublicBrowserKey,
 } from '@/lib/admin-secrets/creation-guidance';
@@ -50,12 +52,6 @@ import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 type EnvTab = 'dev' | 'production';
-
-const VALIDATE_NON_RETRYABLE_CODES = [
-  'undeclared_in_production_policy',
-  'folder_not_canonical_owner',
-  'minting_folder_blocked',
-] as const;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed';
@@ -985,18 +981,7 @@ function ProdTab({
       onError: (error, variables) => {
         const message = errorMessage(error);
         if (isStepUpRequired(error)) onReauthRequired();
-        const keepsActive =
-          message === STEP_UP_REQUIRED_ERROR ||
-          message === 'not_requester' ||
-          message === 'identity_rejected' ||
-          message === 'invalid_request' ||
-          message === 'approver_revoked' ||
-          message === 'operation_mismatch' ||
-          message === 'incomplete_visibility' ||
-          message === 'axiom_unavailable' ||
-          message === 'historical_index_warming_up' ||
-          message === 'still_referenced_in_policy' ||
-          message === 'imported_by_folder';
+        const keepsActive = isKeepActiveDeleteRefusal(message);
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
         const guidance = formatSecretCrudRefusal(message, targetFolder, 'delete');
@@ -1197,9 +1182,7 @@ function ProdTab({
                 Policy check needs a fresh Kilo sign-in — use the sign-in prompt at the top of this
                 page, then retry the check.
               </p>
-            ) : VALIDATE_NON_RETRYABLE_CODES.some(code =>
-                errorMessage(validate.error).includes(code)
-              ) ? (
+            ) : isNonRetryableValidateRefusal(errorMessage(validate.error)) ? (
               <p role="alert" className="text-red-700">
                 {formatSecretCrudRefusal(errorMessage(validate.error), folder)}
               </p>

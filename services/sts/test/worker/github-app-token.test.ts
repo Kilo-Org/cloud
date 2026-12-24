@@ -1229,6 +1229,94 @@ dynamic:
     expect(remaining).toEqual({ cursor: undefined, sealed: 0 });
   });
 
+  it.each([
+    ['forbidden', 'Resource not accessible by integration secret raw-forbidden-detail'],
+    [
+      'ip_allow_list',
+      'The Kilo-Org organization has an IP allow list enabled secret raw-ip-allow-detail',
+    ],
+    ['installation_suspended', 'This installation has been suspended secret raw-suspended-detail'],
+  ] as const)(
+    'does not back off on a full revocation batch of non-rate-limit 403 %s responses without Retry-After',
+    async (cause, message) => {
+      const installed = fake();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const start = 1_800_110_000_000;
+      vi.useFakeTimers();
+      vi.setSystemTime(start);
+      const token = issued((await mint()).result);
+      const total = MAX_REVOKES_PER_ALARM + 1;
+      await replicateSealedRevocation(total);
+      installed.faults.deleteResponses = Array.from({ length: MAX_REVOKES_PER_ALARM }, () => ({
+        status: 403,
+        body: JSON.stringify({ message }),
+      }));
+      GithubAppTokenDO.policyIndexOverride = withdrawnGrantIndex();
+      try {
+        await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+        expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+          MAX_REVOKES_PER_ALARM
+        );
+        const afterFirst = await runInDurableObject(
+          getGithubAppTokenStub(env, config),
+          async (_instance, state) => ({
+            backoff: state.storage.kv.get('github-token-revoke-backoff'),
+            cursor: state.storage.kv.get<string>('github-token-revoke-cursor'),
+            sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+            nextAlarm: await state.storage.getAlarm(),
+          })
+        );
+        // A full batch of non-rate-limit 403s without Retry-After is not a rate limit or a
+        // transient outage: it must neither persist backoff nor clear the cursor. The prompt
+        // continuation alarm resumes past the failed batch to revoke the unattempted token.
+        expect(afterFirst.backoff).toBeUndefined();
+        expect(afterFirst.cursor).toBe(
+          `github-token-revoke:0-${String(MAX_REVOKES_PER_ALARM - 1).padStart(4, '0')}`
+        );
+        expect(afterFirst.sealed).toBe(total);
+        expect(afterFirst.nextAlarm).not.toBeNull();
+        expect(afterFirst.nextAlarm).toBeLessThanOrEqual(start + 2_000);
+
+        const logs = JSON.stringify(warn.mock.calls);
+        expect(logs).toContain('"httpStatus":403');
+        expect(logs).toContain(`"cause":"${cause}"`);
+        expect(logs).not.toContain(message);
+
+        await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+        expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(
+          MAX_REVOKES_PER_ALARM + 1
+        );
+        const afterSecond = await runInDurableObject(
+          getGithubAppTokenStub(env, config),
+          (_instance, state) => ({
+            cursor: state.storage.kv.get('github-token-revoke-cursor'),
+            sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+          })
+        );
+        expect(afterSecond).toEqual({ cursor: undefined, sealed: MAX_REVOKES_PER_ALARM });
+
+        // The next revalidation sweep retries and clears the unconfirmed entries; a full
+        // batch persists its cursor, so the following sweep clears that cursor.
+        await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+        await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      } finally {
+        GithubAppTokenDO.policyIndexOverride = authority.policies;
+      }
+      const deletes = installed.calls.filter(call => call.method === 'DELETE');
+      expect(deletes).toHaveLength(total + MAX_REVOKES_PER_ALARM);
+      expect(deletes.every(call => call.authorization === `token ${token.token}`)).toBe(true);
+      const remaining = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        (_instance, state) => ({
+          backoff: state.storage.kv.get('github-token-revoke-backoff'),
+          cursor: state.storage.kv.get('github-token-revoke-cursor'),
+          sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+        })
+      );
+      expect(remaining).toEqual({ backoff: undefined, cursor: undefined, sealed: 0 });
+    }
+  );
+
   it('backs off when exactly half of a revocation batch fails transiently', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

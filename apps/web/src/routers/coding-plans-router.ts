@@ -168,7 +168,7 @@ async function listOwnedSubscriptions(userId: string) {
     .where(eq(coding_plan_subscriptions.user_id, userId));
 }
 
-type OwnedSubscriptionContext = { user: { id: string } };
+type OwnedSubscriptionContext = { user: { id: string }; requestCache?: object };
 
 const inFlightOwnedSubscriptions = new WeakMap<
   object,
@@ -199,18 +199,21 @@ async function queryOwnedSubscription(userId: string, subscriptionId: string) {
 }
 
 /**
- * Coalesces concurrent ownership lookups within one request context so tRPC procedures in the
- * same batch share a single query. Entries are removed as soon as the promise settles, so
- * sequential calls always observe fresh database state.
+ * Coalesces concurrent ownership lookups within one request so tRPC procedures in the same batch
+ * share a single query. Keys on the request-scoped `requestCache` object, which survives the
+ * per-procedure context copies middleware `next({ ctx })` shallow-merges create. Entries are
+ * removed as soon as the promise settles, so sequential calls always observe fresh database
+ * state.
  */
 function getOwnedSubscription(
   ctx: OwnedSubscriptionContext,
   subscriptionId: string
 ): Promise<CodingPlanSubscriptionRow> {
-  let bySubscriptionId = inFlightOwnedSubscriptions.get(ctx);
+  const cacheKey = ctx.requestCache ?? ctx;
+  let bySubscriptionId = inFlightOwnedSubscriptions.get(cacheKey);
   if (!bySubscriptionId) {
     bySubscriptionId = new Map();
-    inFlightOwnedSubscriptions.set(ctx, bySubscriptionId);
+    inFlightOwnedSubscriptions.set(cacheKey, bySubscriptionId);
   }
 
   const existing = bySubscriptionId.get(subscriptionId);
@@ -751,8 +754,7 @@ export const codingPlansRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
       const offset = input.cursor ? Number.parseInt(input.cursor, 10) || 0 : 0;
-      const [subscriptionResult, transactionsResult] = await Promise.allSettled([
-        getOwnedSubscription(ctx, input.subscriptionId),
+      const transactionsPromise = Promise.resolve(
         db
           .select({
             id: credit_transactions.id,
@@ -774,18 +776,16 @@ export const codingPlansRouter = createTRPCRouter({
           )
           .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
           .limit(26)
-          .offset(offset),
-      ]);
+          .offset(offset)
+      );
+      // If ownership verification rejects below, this concurrent query is abandoned; observe its
+      // rejection so it is never reported as unhandled.
+      void transactionsPromise.catch(() => {});
 
-      if (subscriptionResult.status === 'rejected') {
-        throw subscriptionResult.reason;
-      }
-      if (transactionsResult.status === 'rejected') {
-        throw transactionsResult.reason;
-      }
-
-      const subscription = toCodingPlanSubscriptionView(subscriptionResult.value);
-      const transactions = transactionsResult.value;
+      const subscription = toCodingPlanSubscriptionView(
+        await getOwnedSubscription(ctx, input.subscriptionId)
+      );
+      const transactions = await transactionsPromise;
 
       return {
         entries: transactions.slice(0, 25).map(transaction => ({

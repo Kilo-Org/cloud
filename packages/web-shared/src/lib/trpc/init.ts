@@ -288,6 +288,13 @@ export type TRPCContext = {
   stepUpClaims?: Set<string>;
   // Populated by `createTRPCContext` and read by the min-version middleware.
   headersList?: Headers;
+  /**
+   * Opaque request-scoped object created once by `createTRPCContext` and carried by reference on
+   * every procedure context in the same HTTP batch, even though middleware `next({ ctx })`
+   * shallow-merges produce a new context object per call. Domain helpers use it as a `WeakMap`
+   * key to coalesce work within one request.
+   */
+  requestCache?: object;
   // `performance.now()` when the mobile control-plane budget started, set by
   // `createTRPCContext` so the procedure middleware shares the same 10s window
   // as the shared auth read. Absent for web/CLI callers and test constructors.
@@ -597,6 +604,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
       }),
     ip: clientIpFromHeaders(headersList),
     headersList,
+    requestCache: {},
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
       ? startedAt
       : undefined,

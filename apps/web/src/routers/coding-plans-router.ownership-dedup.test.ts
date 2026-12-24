@@ -1,5 +1,6 @@
 import { coding_plan_terms, type User } from '@kilocode/db/schema';
-import type * as TRPC from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { codingPlansRouter } from './coding-plans-router';
 
 type SubscriptionQueryRow = {
@@ -64,6 +65,7 @@ let billingRows: BillingQueryRow[] = [];
 let ownershipError: unknown;
 let billingError: unknown;
 let ownershipGate: Promise<void> | undefined;
+let billingGate: Promise<void> | undefined;
 let ownershipSelectCount = 0;
 let ownershipRunCount = 0;
 let billingSelectCount = 0;
@@ -83,6 +85,7 @@ const mockSelect = jest.fn((_fields: Record<string, unknown>) => {
           return ownershipRows;
         }
         billingRunCount++;
+        if (billingGate) await billingGate;
         if (billingError !== undefined) throw billingError;
         return billingRows;
       })();
@@ -134,22 +137,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: (fields: Record<string, unknown>) => mockSelect(fields) },
 }));
 
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
-  const { initTRPC } = jest.requireActual<typeof TRPC>('@trpc/server');
-  const t = initTRPC.context<{ user: { id: string } }>().create();
-  return {
-    baseProcedure: t.procedure,
-    adminProcedure: t.procedure,
-    createTRPCRouter: t.router,
-  };
-});
+const mockAssertSignedOrganizationScope = jest.fn();
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  assertSignedOrganizationScope: jest.fn(),
-}));
-
-jest.mock('@kilocode/web-shared/lib/trpc/cloud-agent-self-target', () => ({
-  cloudAgentSelfTargetMiddleware: () => {},
+  assertSignedOrganizationScope: (...args: unknown[]) => mockAssertSignedOrganizationScope(...args),
 }));
 
 jest.mock('@/lib/coding-plans', () => ({
@@ -200,6 +191,38 @@ function flushEventLoop() {
   return new Promise<void>(resolve => setImmediate(resolve));
 }
 
+async function waitFor(predicate: () => boolean) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (predicate()) return;
+    await flushEventLoop();
+  }
+  throw new Error('Condition was not met');
+}
+
+const testUser = { id: USER_ID } as User;
+
+function callDetailAndBillingHistoryBatch() {
+  const url = new URL('https://example.test/api/trpc/getSubscriptionDetail,getBillingHistory');
+  url.searchParams.set('batch', '1');
+  url.searchParams.set(
+    'input',
+    JSON.stringify({
+      0: { subscriptionId: SUBSCRIPTION_ID },
+      1: { subscriptionId: SUBSCRIPTION_ID },
+    })
+  );
+  return fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req: new Request(url, { method: 'GET' }),
+    router: codingPlansRouter,
+    createContext: opts =>
+      createTRPCContext({
+        ...opts,
+        resolvedAuth: { user: testUser, authFailedResponse: null },
+      }),
+  });
+}
+
 describe('coding plans ownership lookup deduplication', () => {
   let caller: ReturnType<typeof codingPlansRouter.createCaller>;
 
@@ -209,34 +232,40 @@ describe('coding plans ownership lookup deduplication', () => {
     ownershipError = undefined;
     billingError = undefined;
     ownershipGate = undefined;
+    billingGate = undefined;
     ownershipSelectCount = 0;
     ownershipRunCount = 0;
     billingSelectCount = 0;
     billingRunCount = 0;
     mockSelect.mockClear();
+    mockAssertSignedOrganizationScope.mockClear();
     caller = codingPlansRouter.createCaller({
-      user: { id: USER_ID } as User,
+      user: testUser,
+      requestCache: {},
     });
   });
 
-  test('shares one ownership query across concurrent batch calls and starts billing concurrently', async () => {
+  test('shares one ownership query across a production tRPC batch and starts billing concurrently', async () => {
     const gate = deferred();
     ownershipGate = gate.promise;
 
-    const detailPromise = caller.getSubscriptionDetail({ subscriptionId: SUBSCRIPTION_ID });
-    const billingPromise = caller.getBillingHistory({ subscriptionId: SUBSCRIPTION_ID });
+    const responsePromise = callDetailAndBillingHistoryBatch();
+    await waitFor(() => mockAssertSignedOrganizationScope.mock.calls.length === 2);
     await flushEventLoop();
 
     // Billing history must not wait for ownership verification before querying its own rows.
     expect(billingSelectCount).toBe(1);
-    // Both procedures share a single ownership lookup for the request context.
+    // Both procedures share a single ownership lookup despite per-procedure context copies.
     expect(ownershipSelectCount).toBe(1);
+    expect(ownershipRunCount).toBe(1);
 
     gate.resolve();
-    const [detail, billing] = await Promise.all([detailPromise, billingPromise]);
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Array<{ result: { data: Record<string, unknown> } }>;
 
-    expect(detail.id).toBe(SUBSCRIPTION_ID);
-    expect(billing).toEqual({ entries: [], hasMore: false, cursor: null });
+    expect(body[0].result.data.id).toBe(SUBSCRIPTION_ID);
+    expect(body[1].result.data).toEqual({ entries: [], hasMore: false, cursor: null });
     expect(ownershipRunCount).toBe(1);
     expect(billingRunCount).toBe(1);
   });
@@ -257,6 +286,22 @@ describe('coding plans ownership lookup deduplication', () => {
     expect(second.status).toBe('canceled');
     expect(second.cancelAtPeriodEnd).toBe(true);
     expect(ownershipSelectCount).toBe(2);
+  });
+
+  test('returns NOT_FOUND without waiting for an in-flight billing query', async () => {
+    ownershipRows = [];
+    const gate = deferred();
+    billingGate = gate.promise;
+
+    await expect(
+      caller.getBillingHistory({ subscriptionId: SUBSCRIPTION_ID })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Coding Plan subscription not found.',
+    });
+
+    gate.resolve();
+    await flushEventLoop();
   });
 
   test('rejects missing subscriptions with NOT_FOUND even when the billing query fails', async () => {

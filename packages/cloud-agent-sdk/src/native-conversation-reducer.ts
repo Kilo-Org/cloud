@@ -538,24 +538,34 @@ function boundToolPart(
 ): { part: StoredContentPart; length: number } | undefined {
   const state = part.state;
   if (!state) return undefined;
-  const base = {
-    ...part,
+  const partBase = Object.fromEntries(Object.entries(part).filter(([key]) => key !== 'native'));
+  const stateBase = Object.fromEntries(
+    Object.entries(state).filter(
+      ([key]) => key !== 'content' && key !== 'metadata' && key !== 'error'
+    )
+  );
+  stateBase['input'] = typeof state.input === 'string' ? '' : {};
+  const budgetBase = {
+    ...partBase,
     native: undefined,
-    state: {
-      ...state,
-      input: typeof state.input === 'string' ? '' : {},
-      content: undefined,
-      metadata: undefined,
-      error: undefined,
-    },
+    state: { ...stateBase, content: undefined, metadata: undefined, error: undefined },
   };
-  let budget = room - valueLength(base);
+  let budget = room - valueLength(budgetBase);
   if (budget < 0) return undefined;
+  let error: unknown;
+  if (state.error !== undefined) {
+    const bounded = boundRecord(state.error, budget);
+    const parsed = errorSchema.safeParse(bounded.value);
+    if (parsed.success) {
+      error = parsed.data;
+      budget -= bounded.length;
+    }
+  }
   const input =
     typeof state.input === 'string'
       ? state.input.slice(0, budget)
       : boundRecord(state.input, budget).value;
-  budget -= valueLength(input);
+  budget -= typeof input === 'string' ? input.length : valueLength(input);
   let content: ToolContent[] | undefined;
   if (state.content !== undefined) {
     const bounded = boundToolContent(state.content, budget);
@@ -568,40 +578,31 @@ function boundToolPart(
     metadata = bounded.value;
     budget -= bounded.length;
   }
-  let error: unknown;
-  if (state.error !== undefined) {
-    const bounded = boundRecord(state.error, budget);
-    const parsed = errorSchema.safeParse(bounded.value);
-    if (parsed.success) {
-      error = parsed.data;
-      budget -= bounded.length;
-    }
-  }
   const rawNative = part['native'];
-  let native: Record<string, unknown> | undefined;
-  if (
-    rawNative !== undefined &&
-    typeof rawNative === 'object' &&
-    rawNative !== null &&
-    !Array.isArray(rawNative)
-  ) {
-    const bounded = boundRecord(rawNative as Record<string, unknown>, budget);
+  let native: unknown;
+  if (rawNative !== undefined) {
+    const bounded =
+      typeof rawNative === 'object' && rawNative !== null && !Array.isArray(rawNative)
+        ? boundRecord(rawNative as Record<string, unknown>, budget)
+        : boundJson(rawNative, budget);
     native = bounded.value;
     budget -= bounded.length;
   }
   const parsed = contentPartSchema.safeParse({
-    ...part,
-    ...(native === undefined ? {} : { native }),
+    ...partBase,
+    ...(rawNative === undefined ? {} : { native }),
     state: {
-      ...state,
+      ...stateBase,
       input,
+      ...(error === undefined ? {} : { error }),
       ...(content === undefined ? {} : { content }),
       ...(metadata === undefined ? {} : { metadata }),
-      ...(error === undefined ? {} : { error }),
     },
   });
   if (!parsed.success) return undefined;
-  return { part: parsed.data, length: valueLength(parsed.data) };
+  const length = valueLength(parsed.data);
+  if (length > room) return undefined;
+  return { part: parsed.data, length };
 }
 
 /** Copies content parts within the part and message character limits. */
@@ -1089,7 +1090,9 @@ export function projectNativeEvent(
             ...(kind === 'reasoning'
               ? {
                   time: { created: typeof created === 'number' ? created : message.time.created },
-                  native: readEventField(event.data, 'native'),
+                  ...(event.type === 'session.reasoning.ended'
+                    ? {}
+                    : { native: readEventField(event.data, 'native') }),
                 }
               : {}),
           });
@@ -1245,9 +1248,18 @@ export function projectNativeEvent(
             executed,
             native: undefined,
             time,
-            state: { status, input },
+            state: { status, input, content: undefined, metadata: undefined, error: undefined },
           };
           let budget = Math.max(0, allowed - valueLength(base));
+          let error: unknown;
+          if (event.type === 'session.tool.failed') {
+            const bounded = boundRecord(event.data.error, budget);
+            const parsed = errorSchema.safeParse(bounded.value);
+            if (parsed.success) {
+              error = parsed.data;
+              budget -= bounded.length;
+            }
+          }
           let metadata: Record<string, unknown> | undefined;
           if (event.data.metadata !== undefined) {
             const bounded = boundRecord(event.data.metadata, budget);
@@ -1260,28 +1272,17 @@ export function projectNativeEvent(
             content = bounded.value;
             budget -= bounded.length;
           }
-          let error: unknown;
-          if (event.type === 'session.tool.failed') {
-            const bounded = boundRecord(event.data.error, budget);
-            const parsed = errorSchema.safeParse(bounded.value);
-            if (parsed.success) {
-              error = parsed.data;
-              budget -= bounded.length;
-            }
-          }
           const rawNative =
             event.data.native === undefined
               ? previous['native']
               : { ...optionalRecordSchema.parse(part['native']), ...event.data.native };
           part['executed'] = executed;
           part.time = time;
-          if (
-            rawNative !== undefined &&
-            typeof rawNative === 'object' &&
-            rawNative !== null &&
-            !Array.isArray(rawNative)
-          ) {
-            const bounded = boundRecord(rawNative as Record<string, unknown>, budget);
+          if (rawNative !== undefined) {
+            const bounded =
+              typeof rawNative === 'object' && rawNative !== null && !Array.isArray(rawNative)
+                ? boundRecord(rawNative as Record<string, unknown>, budget)
+                : boundJson(rawNative, budget);
             part['native'] = bounded.value;
             budget -= bounded.length;
           }

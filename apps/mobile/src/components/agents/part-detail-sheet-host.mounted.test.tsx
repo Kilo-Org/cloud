@@ -72,7 +72,8 @@ vi.mock('./vanished-part-state', () => ({ VanishedPartState: 'VanishedPartState'
 const cachedUri = vi.hoisted(() => ({ value: undefined as string | undefined }));
 vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
-  useToolCardImageUri: () => cachedUri.value,
+  useToolCardImageUri: (_partId: string, untrusted = false) =>
+    untrusted ? undefined : cachedUri.value,
 }));
 vi.mock('@/components/sheet-header', () => ({
   SheetHeader: 'SheetHeader',
@@ -180,9 +181,9 @@ function makeMessage(id: string, parts: Part[]): StoredMessage {
   };
 }
 
-function hostElement(messages: StoredMessage[]): ReactElement {
+function hostElement(messages: StoredMessage[], untrusted?: boolean): ReactElement {
   return (
-    <PartDetailSheetHost messages={messages}>
+    <PartDetailSheetHost messages={messages} {...(untrusted === undefined ? {} : { untrusted })}>
       <Opener />
     </PartDetailSheetHost>
   );
@@ -242,13 +243,16 @@ function setKeyboardVisible(visible: boolean): void {
   }
 }
 
-async function mountHost(messages: StoredMessage[]): Promise<TestRenderer.ReactTestRenderer> {
+async function mountHost(
+  messages: StoredMessage[],
+  untrusted?: boolean
+): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(hostElement(messages));
+    rendererRef.current = TestRenderer.create(hostElement(messages, untrusted));
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -261,6 +265,7 @@ beforeEach(() => {
   keyboardState.visible = false;
   keyboardState.listeners.clear();
   keyboardDismiss.mockClear();
+  cachedUri.value = undefined;
 });
 
 describe('PartDetailSheetHost mounted', () => {
@@ -346,6 +351,44 @@ describe('PartDetailSheetHost mounted', () => {
     expect(findByType(renderer.root, 'CenteredState')).toHaveLength(0);
     expect(findByType(renderer.root, 'ScrollView')).toHaveLength(1);
     cachedUri.value = undefined;
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('skips the viewer attachment cache for shared transcripts and forwards the flag', async () => {
+    cachedUri.value = 'file:///cached.png';
+    const part: ToolPart = {
+      ...makeBashPart('read-1', '', true),
+      tool: 'read',
+      state: {
+        status: 'completed',
+        input: { filePath: 'image.png' },
+        output: 'Image read successfully',
+        title: 'read',
+        metadata: {},
+        time: { start: 1, end: 2 },
+        attachments: [
+          {
+            id: 'file-1',
+            sessionID: 's1',
+            messageID: 'm1',
+            type: 'file',
+            mime: 'image/png',
+            url: '',
+          },
+        ],
+      },
+    };
+    const renderer = await mountHost([makeMessage('m1', [part])], true);
+    act(() => {
+      capturedOpener?.('read-1');
+    });
+
+    expect(propOf(findByType(renderer.root, 'ToolPartDetailBody')[0], 'untrusted')).toBe(true);
+    expect(findByType(renderer.root, 'CenteredState')).toHaveLength(1);
+    expect(findByType(renderer.root, 'ScrollView')).toHaveLength(0);
+
     act(() => {
       renderer.unmount();
     });

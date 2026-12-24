@@ -152,13 +152,14 @@ beforeEach(() => {
   __resetToolCardImageCacheForTests();
 });
 
-async function mount(part: ToolPart): Promise<TestRenderer.ReactTestRenderer> {
+async function mount(part: ToolPart, untrusted?: boolean): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(ToolCardFileAttachments, { part }));
+    const props = { part, ...(untrusted === undefined ? {} : { untrusted }) };
+    rendererRef.current = TestRenderer.create(createElement(ToolCardFileAttachments, props));
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -325,6 +326,24 @@ describe('ToolCardFileAttachments mounted', () => {
     expect(texts(root)).not.toContain('application/pdf');
     const [icon] = root.findAll(node => (node.type as string) === 'FileIcon');
     expect(icon?.props.size).toBe(16);
+    expect(root.findAll(node => (node.type as string) === 'Share2')).toHaveLength(0);
+
+    await unmount(renderer);
+  });
+
+  it('does not offer sharing of cached bytes for shared transcript parts', async () => {
+    await act(async () => {
+      await Promise.resolve();
+      seedFileCache();
+    });
+    const renderer = await mount(makeToolPart('send_file', [reportPdf]), true);
+    const root = renderer.root;
+
+    expect(shareButtons(root)).toHaveLength(0);
+    expect(texts(root).filter(text => text === 'report.pdf')).toHaveLength(1);
+    expect(texts(root).filter(text => text === 'File unavailable in this session.')).toHaveLength(
+      1
+    );
     expect(root.findAll(node => (node.type as string) === 'Share2')).toHaveLength(0);
 
     await unmount(renderer);

@@ -301,9 +301,13 @@ export function getToolCardImageUri(partId: string): string | undefined {
   return urisByPartId.get(partId);
 }
 
-/** True while the part's body is being written and no URI is recorded yet. */
-export function isToolCardImagePending(partId: string): boolean {
-  return pendingPartIds.has(partId);
+/**
+ * True while the part's body is being written and no URI is recorded yet.
+ * Shared transcripts authored by another user do not read the viewer-scoped
+ * cache.
+ */
+export function isToolCardImagePending(partId: string, untrusted = false): boolean {
+  return !untrusted && pendingPartIds.has(partId);
 }
 
 /**
@@ -320,12 +324,16 @@ export function isToolCardImagePending(partId: string): boolean {
  * render forever and a card mounted before its write lands never shows the
  * image.
  */
-export function useToolCardImageUri(partId: string): string | undefined {
+export function useToolCardImageUri(partId: string, untrusted = false): string | undefined {
   const subscribe = useCallback(
-    (listener: () => void) => subscriptions.subscribe(partId, listener),
-    [partId]
+    (listener: () => void) =>
+      untrusted ? () => undefined : subscriptions.subscribe(partId, listener),
+    [partId, untrusted]
   );
-  const getSnapshot = useCallback(() => snapshotForPart(partId), [partId]);
+  const getSnapshot = useCallback(
+    () => (untrusted ? SNAPSHOT_NONE : snapshotForPart(partId)),
+    [partId, untrusted]
+  );
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return snapshot.startsWith(SNAPSHOT_URI_PREFIX)
     ? snapshot.slice(SNAPSHOT_URI_PREFIX.length)

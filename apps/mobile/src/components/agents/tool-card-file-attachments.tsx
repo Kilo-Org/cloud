@@ -34,15 +34,17 @@ function FileChip({
   label,
   mime,
   partId,
+  untrusted,
 }: Readonly<{
   label: string;
   mime: string;
   partId: string;
+  untrusted?: boolean;
 }>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const uri = useToolCardImageUri(partId);
-  const pending = uri === undefined && isToolCardImagePending(partId);
+  const uri = useToolCardImageUri(partId, untrusted);
+  const pending = uri === undefined && isToolCardImagePending(partId, untrusted);
 
   // One row body for every cache state: the filename keeps its line, and the
   // subtitle names either the mime type or why the bytes are missing.
@@ -143,7 +145,14 @@ function FileChip({
   );
 }
 
-export function ToolCardFileAttachments({ part }: Readonly<{ part: ToolPart }>) {
+export function ToolCardFileAttachments({
+  part,
+  untrusted,
+}: Readonly<{
+  part: ToolPart;
+  /** Skip viewer-scoped attachment caches for a transcript authored by another user. */
+  untrusted?: boolean;
+}>) {
   const { t } = useTranslation();
   const attachments = getToolFileAttachments(part);
   if (attachments.length === 0) {
@@ -165,7 +174,7 @@ export function ToolCardFileAttachments({ part }: Readonly<{ part: ToolPart }>) 
 
   return (
     <View className="gap-2">
-      <FileChip label={label} mime={first.mime} partId={part.id} />
+      <FileChip label={label} mime={first.mime} partId={part.id} untrusted={untrusted} />
     </View>
   );
 }

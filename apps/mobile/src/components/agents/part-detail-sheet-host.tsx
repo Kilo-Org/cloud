@@ -20,10 +20,16 @@ const KEYBOARD_DISMISS_FALLBACK_MS = 1000;
 type PartDetailSheetHostProps = {
   messages: readonly StoredMessage[];
   children: ReactNode;
+  /** Skip viewer-scoped lookups for a transcript authored by another user. */
+  untrusted?: boolean;
 };
 
 /** Keep the leaving part until native dismissal completes, then present any queued part. */
-export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailSheetHostProps>) {
+export function PartDetailSheetHost({
+  messages,
+  children,
+  untrusted,
+}: Readonly<PartDetailSheetHostProps>) {
   const [phase, setPhase] = useState<PartDetailPhase>({ kind: 'closed' });
   const keyboardVisible = useKeyboardState(state => state.isVisible);
   const keyboardVisibleRef = useRef(keyboardVisible);
@@ -84,6 +90,7 @@ export function PartDetailSheetHost({ messages, children }: Readonly<PartDetailS
         part={part}
         onClose={close}
         onDismiss={handleDismiss}
+        untrusted={untrusted}
       />
     </>
   );

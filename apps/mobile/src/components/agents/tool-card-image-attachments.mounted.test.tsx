@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite: the preview, unavailable and cache-settled states of the tool image attachment share one mock harness */
 import '@/i18n';
 import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { createElement } from 'react';
@@ -133,13 +134,14 @@ beforeEach(() => {
   __resetToolCardImageCacheForTests();
 });
 
-async function mount(part: ToolPart): Promise<TestRenderer.ReactTestRenderer> {
+async function mount(part: ToolPart, untrusted?: boolean): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(ToolCardImageAttachments, { part }));
+    const props = { part, ...(untrusted === undefined ? {} : { untrusted }) };
+    rendererRef.current = TestRenderer.create(createElement(ToolCardImageAttachments, props));
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -320,6 +322,21 @@ describe('ToolCardImageAttachments mounted', () => {
     });
     expect(previewButtons(renderer.root)).toHaveLength(1);
     expect(texts(renderer.root)).not.toContain('Image unavailable');
+    await unmount(renderer);
+  });
+
+  it('does not render cached viewer bytes for shared transcript parts', async () => {
+    await act(async () => {
+      await Promise.resolve();
+      seedImageCache();
+    });
+    const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]), true);
+    const root = renderer.root;
+
+    expect(previewButtons(root)).toHaveLength(0);
+    expect(viewers(root)).toHaveLength(0);
+    expect(texts(root)).toContain('Image preview unavailable in this session.');
+
     await unmount(renderer);
   });
 

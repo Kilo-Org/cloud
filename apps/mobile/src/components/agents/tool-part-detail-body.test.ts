@@ -217,7 +217,7 @@ describe('ToolPartDetailBody routing', () => {
     const part = makeToolPart('bash', completedState);
     const onImageError = vi.fn<(uri: string) => void>();
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartDetailBody({ part, imageFailed: true, onImageError });
+    const root = ToolPartDetailBody({ part, imageFailed: true, onImageError, untrusted: true });
     expect(orderedTypes(root)).toEqual([
       'View',
       'ToolCardImageAttachments',
@@ -228,6 +228,11 @@ describe('ToolPartDetailBody routing', () => {
       part,
       imageFailed: true,
       onImageError,
+      untrusted: true,
+    });
+    expect(findByType(root, 'ToolCardFileAttachments')[0]?.props).toEqual({
+      part,
+      untrusted: true,
     });
   });
 });

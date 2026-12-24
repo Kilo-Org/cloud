@@ -33,6 +33,8 @@ type PartDetailSheetProps = {
   onClose: () => void;
   /** Fires after the native dismiss animation completes. */
   onDismiss?: () => void;
+  /** Skip viewer-scoped attachment caches for a transcript authored by another user. */
+  untrusted?: boolean;
 };
 
 function renderPartContent(part: Part): ReactNode {
@@ -81,6 +83,7 @@ export function PartDetailSheet({
   part,
   onClose,
   onDismiss,
+  untrusted,
 }: Readonly<PartDetailSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
@@ -116,7 +119,7 @@ export function PartDetailSheet({
     enabled: visible && shouldAutoFollowPartDetail(part),
     resetKey: visible ? 'open' : 'closed',
   });
-  const attachmentUri = useToolCardImageUri(part?.id ?? '');
+  const attachmentUri = useToolCardImageUri(part?.id ?? '', untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part?.id && failedImage.uri === attachmentUri;
   const centered =
@@ -128,6 +131,7 @@ export function PartDetailSheet({
           <ToolPartDetailBody
             part={part}
             imageFailed={imageFailed}
+            untrusted={untrusted}
             onImageError={uri => {
               setFailedImage({ partId: part.id, uri });
             }}

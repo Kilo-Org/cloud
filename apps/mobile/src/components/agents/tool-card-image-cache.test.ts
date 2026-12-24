@@ -740,10 +740,56 @@ describe('useToolCardImageUri', () => {
 
     renderer.unmount();
   });
+
+  it('ignores viewer cache entries for shared transcripts', async () => {
+    cacheToolAttachment('part-u', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUJD',
+    });
+    await drainCacheWrites();
+    expect(getToolCardImageUri('part-u')).toBe('file:///cache/tool-card-images/part-u.png');
+
+    const renders = vi.fn<() => void>();
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(
+        createElement(UriProbe, { partId: 'part-u', untrusted: true, onRender: renders })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    const text = renderer.root.findAll(node => (node.type as string) === 'Text')[0];
+    expect(text).toBeDefined();
+    expect((text?.props as { children?: unknown } | undefined)?.children).toBe('none');
+
+    const write = Promise.withResolvers<undefined>();
+    mockTempWrite(() => write.promise);
+    cacheToolAttachment('part-pending', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,QUJD',
+    });
+    expect(isToolCardImagePending('part-pending')).toBe(true);
+    expect(isToolCardImagePending('part-pending', true)).toBe(false);
+    expect(isToolCardImagePending('part-u', true)).toBe(false);
+    write.resolve(undefined);
+    await drainCacheWrites();
+    renderer.unmount();
+  });
 });
 
-function UriProbe({ partId, onRender }: { partId: string; onRender: () => void }) {
-  const uri = useToolCardImageUri(partId);
+function UriProbe({
+  partId,
+  untrusted,
+  onRender,
+}: {
+  partId: string;
+  untrusted?: boolean;
+  onRender: () => void;
+}) {
+  const uri = useToolCardImageUri(partId, untrusted);
   onRender();
   return createElement('Text', null, uri ?? 'none');
 }

@@ -75,7 +75,14 @@ export function ToolPartDetailBody({
   part,
   imageFailed,
   onImageError,
-}: Readonly<{ part: ToolPart; imageFailed?: boolean; onImageError?: (uri: string) => void }>) {
+  untrusted,
+}: Readonly<{
+  part: ToolPart;
+  imageFailed?: boolean;
+  onImageError?: (uri: string) => void;
+  /** Skip viewer-scoped attachment caches for a transcript authored by another user. */
+  untrusted?: boolean;
+}>) {
   const { t } = useTranslation();
   const status = part.state.status;
 
@@ -92,9 +99,12 @@ export function ToolPartDetailBody({
           part={part}
           imageFailed={imageFailed}
           onImageError={onImageError}
+          untrusted={untrusted}
         />
       ) : null}
-      {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
+      {getToolFileAttachments(part).length > 0 ? (
+        <ToolCardFileAttachments part={part} untrusted={untrusted} />
+      ) : null}
       {renderToolBody(part)}
     </View>
   );

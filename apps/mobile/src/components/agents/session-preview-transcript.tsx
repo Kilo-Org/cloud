@@ -103,7 +103,7 @@ export function SessionPreviewTranscript({
     );
   }
   return (
-    <PartDetailSheetHost messages={messages}>
+    <PartDetailSheetHost messages={messages} untrusted={untrusted}>
       <SessionMessageList<StoredMessage>
         sessionId={sessionId}
         items={messages}

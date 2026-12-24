@@ -41,6 +41,8 @@ type ToolCardImageAttachmentsProps = {
   part: ToolPart;
   imageFailed?: boolean;
   onImageError?: (uri: string) => void;
+  /** Skip viewer-scoped attachment caches for a transcript authored by another user. */
+  untrusted?: boolean;
 };
 
 function ToolCardImageAttachment({
@@ -48,10 +50,11 @@ function ToolCardImageAttachment({
   label,
   imageFailed,
   onImageError,
+  untrusted,
 }: Readonly<ToolCardImageAttachmentsProps & { label: string }>) {
   const { t } = useTranslation();
-  const uri = useToolCardImageUri(part.id);
-  const pending = isToolCardImagePending(part.id);
+  const uri = useToolCardImageUri(part.id, untrusted);
+  const pending = isToolCardImagePending(part.id, untrusted);
   const [aspectRatio, setAspectRatio] = useState<number | undefined>(undefined);
   const [failedUri, setFailedUri] = useState<string | undefined>(undefined);
   const failed = imageFailed ?? failedUri === uri;
@@ -130,6 +133,7 @@ export function ToolCardImageAttachments({
   part,
   imageFailed,
   onImageError,
+  untrusted,
 }: Readonly<ToolCardImageAttachmentsProps>) {
   const attachments = getToolImageAttachments(part);
   if (attachments.length === 0) {
@@ -152,6 +156,7 @@ export function ToolCardImageAttachments({
         label={label}
         imageFailed={imageFailed}
         onImageError={onImageError}
+        untrusted={untrusted}
       />
     </View>
   );

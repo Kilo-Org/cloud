@@ -399,6 +399,18 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale:
       'Owner-scoped personal KFactory task message read API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
+  '/api/kfactory/tasks/[taskId]/assertions': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task and unit assertion API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/transitions': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task and unit transition and readiness API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/integrations/[platform]/callback': {
     status: 'excluded',
     reason: 'oauth_redirect',

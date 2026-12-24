@@ -4,6 +4,7 @@ import { OrganizationGroupModelAccessPolicySchema } from '@kilocode/web-shared/l
 import type { OrganizationGroupModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import React, { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type * as ModelsTabModule from './ModelsTab';
 import type { ModelsTab as ModelsTabComponent } from './ModelsTab';
 import type { ProvidersTab as ProvidersTabComponent } from './ProvidersTab';
 import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from '../groups/policies/model-access/ModelAccessPolicyEditor';
@@ -214,9 +215,11 @@ const providerRows: ProviderRow[] = [
 let ModelsTab!: typeof ModelsTabComponent;
 let ProvidersTab!: typeof ProvidersTabComponent;
 let ModelAccessPolicyEditor!: typeof ModelAccessPolicyEditorComponent;
+let modelsTabModule!: typeof ModelsTabModule;
 
 beforeAll(async () => {
-  ({ ModelsTab } = await import('./ModelsTab'));
+  modelsTabModule = await import('./ModelsTab');
+  ({ ModelsTab } = modelsTabModule);
   ({ ProvidersTab } = await import('./ProvidersTab'));
   ({ ModelAccessPolicyEditor } =
     await import('../groups/policies/model-access/ModelAccessPolicyEditor'));
@@ -642,7 +645,7 @@ describe('providers and models tabs', () => {
     const scroller = table.parentElement;
     if (!scroller) throw new Error('Models scroller missing');
     Object.defineProperty(scroller, 'scrollTop', {
-      value: 604 * 41,
+      value: 604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT,
       writable: true,
       configurable: true,
     });
@@ -681,6 +684,232 @@ describe('providers and models tabs', () => {
       const colSpan = cell.getAttribute('colspan') ?? cell.getAttribute('colSpan');
       expect(Number(colSpan)).toBe(headerCount);
     }
+  });
+
+  it('uses the real minimum row height and measured taller rows for spacer offsets', () => {
+    const rows: ModelRow[] = Array.from({ length: 30 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const props = modelProps({ filteredModelRows: rows });
+    const container = mount(createElement(ModelsTab, props));
+    const table = container.querySelector('[aria-label="Models"]');
+    if (!table) throw new Error('Models table missing');
+    const spacerHeights = () =>
+      Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+        cell => (cell as HTMLElement).style.height
+      );
+    // The initial window renders 20 rows, leaving 10 rows of 48px bottom spacer.
+    expect(spacerHeights()).toEqual(['480px']);
+
+    const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-0"]');
+    if (!tallRow) throw new Error('First model row missing');
+    Object.defineProperty(tallRow, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ height: 96, width: 0 }),
+    });
+    act(() =>
+      root?.render(
+        createElement(ModelsTab, {
+          ...props,
+          canEdit: false,
+          filteredModelRows: [...rows],
+        })
+      )
+    );
+    // Measuring the first row at 96px shifts the visible window to 19 rows.
+    expect(spacerHeights()).toEqual(['528px']);
+  });
+
+  it('keeps the scroll window when only layout props change and resets it on filter changes', () => {
+    const rows: ModelRow[] = Array.from({ length: 100 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const props = modelProps({ filteredModelRows: rows });
+    const container = mount(createElement(ModelsTab, props));
+    const table = container.querySelector('[aria-label="Models"]');
+    if (!table) throw new Error('Models table missing');
+    const scroller = table.parentElement;
+    if (!scroller) throw new Error('Models scroller missing');
+    const firstRenderedModelId = () =>
+      table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
+    const spacerHeights = () =>
+      Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+        cell => (cell as HTMLElement).style.height
+      );
+
+    const scrollTop = 30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT;
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: scrollTop,
+      writable: true,
+      configurable: true,
+    });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    // Scrolled to row 30 with 8 rows of overscan above it.
+    expect(firstRenderedModelId()).toBe('vendor/model-22');
+    expect(spacerHeights()).toEqual(['1056px', '2400px']);
+
+    // Changing a layout-only prop invalidates measured row heights but keeps the scroll offset.
+    act(() => root?.render(createElement(ModelsTab, { ...props, showDetails: true })));
+    expect(firstRenderedModelId()).toBe('vendor/model-22');
+    expect(spacerHeights()).toEqual(['1056px', '2400px']);
+    expect(scroller.scrollTop).toBe(scrollTop);
+
+    // Changing a filter prop still resets the scroll position to the top.
+    act(() => root?.render(createElement(ModelsTab, { ...props, search: 'model' })));
+    expect(firstRenderedModelId()).toBe('vendor/model-0');
+    expect(spacerHeights()).toEqual(['3840px']);
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it('resets the rendered window to the top after scrolling within a small result set', () => {
+    const rowsFor = (count: number): ModelRow[] =>
+      Array.from({ length: count }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+    const props = modelProps({ filteredModelRows: rowsFor(28) });
+    const container = mount(createElement(ModelsTab, props));
+    const table = container.querySelector('[aria-label="Models"]');
+    if (!table) throw new Error('Models table missing');
+    const scroller = table.parentElement;
+    if (!scroller) throw new Error('Models scroller missing');
+    const firstRenderedModelId = () =>
+      table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
+
+    // 28 rows render in one continuous window, so scrolling does not change start/end.
+    const maxScrollTop =
+      28 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT - modelsTabModule.MODELS_TABLE_VIEWPORT_HEIGHT;
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: maxScrollTop,
+      writable: true,
+      configurable: true,
+    });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(firstRenderedModelId()).toBe('vendor/model-8');
+
+    // Expanding the result set must reset the window to the first row at scroll position 0.
+    act(() =>
+      root?.render(
+        createElement(ModelsTab, {
+          ...props,
+          search: 'model',
+          filteredModelRows: rowsFor(100),
+        })
+      )
+    );
+    expect(firstRenderedModelId()).toBe('vendor/model-0');
+    const spacerHeights = Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+      cell => (cell as HTMLElement).style.height
+    );
+    expect(spacerHeights).toEqual(['3840px']);
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it('recomputes the window from the current scroll position after height changes', () => {
+    const rows: ModelRow[] = Array.from({ length: 40 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const props = modelProps({ filteredModelRows: rows });
+    const container = mount(createElement(ModelsTab, props));
+    const table = container.querySelector('[aria-label="Models"]');
+    if (!table) throw new Error('Models table missing');
+    const scroller = table.parentElement;
+    if (!scroller) throw new Error('Models scroller missing');
+    const firstRenderedModelId = () =>
+      table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
+    const scrollTo = (scrollTop: number) => {
+      Object.defineProperty(scroller, 'scrollTop', {
+        value: scrollTop,
+        writable: true,
+        configurable: true,
+      });
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+    };
+    // Both positions render the same window under uniform 48px rows.
+    scrollTo(500);
+    expect(firstRenderedModelId()).toBe('vendor/model-2');
+    scrollTo(505);
+    expect(firstRenderedModelId()).toBe('vendor/model-2');
+
+    // A taller rendered row shifts later offsets and changes the window at 505.
+    const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-2"]');
+    if (!tallRow) throw new Error('Second model row missing');
+    Object.defineProperty(tallRow, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ height: 72, width: 0 }),
+    });
+    act(() =>
+      root?.render(
+        createElement(ModelsTab, {
+          ...props,
+          canEdit: false,
+          filteredModelRows: [...rows],
+        })
+      )
+    );
+    expect(firstRenderedModelId()).toBe('vendor/model-2');
+
+    // Scrolling back to 500 must use 500's window rather than staying on 505's.
+    scrollTo(500);
+    expect(firstRenderedModelId()).toBe('vendor/model-1');
+  });
+
+  it('computes variable-height windows and bounds measured row height caching', () => {
+    const rowHeights = [48, 96, 48, 48, 48, 48, 48, 48, 48, 48];
+    expect(modelsTabModule.computeModelsTableLayout(rowHeights, 60, 100, 1)).toEqual({
+      start: 0,
+      end: 4,
+      topSpacerHeight: 0,
+      bottomSpacerHeight: 288,
+      totalHeight: 528,
+    });
+    expect(modelsTabModule.computeModelsTableWindow(100, 1000)).toEqual({ start: 12, end: 41 });
+
+    const ttl = modelsTabModule.MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS;
+    const cache: Map<string, { height: number; measuredAt: number }> = new Map();
+    const now = 10_000;
+    modelsTabModule.updateModelsTableRowHeights(
+      cache,
+      [
+        ['a', 72],
+        ['b', 96],
+      ],
+      now
+    );
+    expect(cache.get('a')).toEqual({ height: 72, measuredAt: now });
+    modelsTabModule.updateModelsTableRowHeights(cache, [['c', 120]], now + ttl + 1);
+    expect([...cache.keys()]).toEqual(['c']);
+
+    const bounded: Map<string, { height: number; measuredAt: number }> = new Map();
+    modelsTabModule.updateModelsTableRowHeights(
+      bounded,
+      [
+        ['m0', 48],
+        ['m1', 72],
+        ['m2', 96],
+        ['m3', 120],
+      ],
+      20_000,
+      3
+    );
+    expect([...bounded.keys()]).toEqual(['m1', 'm2', 'm3']);
   });
 
   it('omits organization-only model columns in group scope', () => {

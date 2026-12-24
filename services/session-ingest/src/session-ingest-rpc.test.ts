@@ -875,6 +875,7 @@ function makeDbFakes(rows: MappingRow[]) {
     }),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () => (await selectResult()).map(row => ({ sourcePriority: 1, ...row }))),
     then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
   };
   const db = {
@@ -883,7 +884,9 @@ function makeDbFakes(rows: MappingRow[]) {
   return { db, select, selectResult, whereCondition: () => whereCondition };
 }
 
-function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
+function makeRpc(
+  db: ReturnType<typeof makeDbFakes>['db'] | ReturnType<typeof makeWorkspaceDbFakes>['db']
+) {
   vi.mocked(getWorkerDb).mockReturnValue(db as never);
   const ctx = {
     waitUntil: () => undefined,
@@ -2191,6 +2194,9 @@ describe('createSessionForCloudAgent clone path', () => {
       where: vi.fn(() => select),
       orderBy: vi.fn(() => select),
       limit: vi.fn(() => select),
+      unionAll: vi.fn(async () =>
+        (await selectResult()).map(row => ({ sourcePriority: 1, ...row }))
+      ),
       for: vi.fn(async () => (options.retired ? [{ sessionId: destinationSessionId }] : [])),
       then: vi.fn((resolve: (value: unknown) => unknown) =>
         resolve(joined === 'membership' ? [{ id: 'membership' }] : selectResult())

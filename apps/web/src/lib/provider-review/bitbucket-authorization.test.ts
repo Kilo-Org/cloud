@@ -729,8 +729,40 @@ describe('credential failure classification', () => {
     expect(classifyBitbucketStatus(403).kind).toBe('forbidden');
     expect(classifyBitbucketStatus(409).kind).toBe('stale_head');
     expect(classifyBitbucketStatus(409).retryable).toBe(false);
+    expect(classifyBitbucketStatus(400).kind).toBe('bad_request');
+    expect(classifyBitbucketStatus(405).kind).toBe('bad_request');
+    expect(classifyBitbucketStatus(422).kind).toBe('bad_request');
     expect(classifyBitbucketStatus(502).retryable).toBe(true);
-    expect(classifyBitbucketStatus(429).kind).toBe('retryable');
+    expect(classifyBitbucketStatus(429)).toMatchObject({
+      kind: 'retryable',
+      retryable: true,
+      message: 'Bitbucket is temporarily unavailable. Try again.',
+    });
+    expect(classifyBitbucketStatus(418)).toMatchObject({
+      kind: 'retryable',
+      retryable: true,
+      message: 'Bitbucket returned an unexpected error.',
+    });
+  });
+
+  it('maps broker TRPC codes through the shared classification', () => {
+    expect(classifyBitbucketError(new TRPCError({ code: 'NOT_FOUND' }))).toMatchObject({
+      kind: 'not_found',
+      message: 'Bitbucket integration not found.',
+    });
+    expect(classifyBitbucketError(new TRPCError({ code: 'UNAUTHORIZED' }))).toMatchObject({
+      kind: 'reconnect',
+      retryable: false,
+      message: 'Your Bitbucket connection is no longer valid. Reconnect Bitbucket and try again.',
+    });
+    expect(classifyBitbucketError(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }))).toMatchObject({
+      kind: 'retryable',
+      message: 'Bitbucket credentials are temporarily unavailable.',
+    });
+    expect(classifyBitbucketError(new TRPCError({ code: 'BAD_REQUEST' }))).toMatchObject({
+      kind: 'retryable',
+      message: 'Could not resolve your Bitbucket credentials.',
+    });
   });
 
   it('extracts the status from transport error message tails', () => {

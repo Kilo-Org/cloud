@@ -91,6 +91,65 @@ describe('manager login key set', () => {
     }
   });
 
+  it('restarts a failed cold key-set fill with one takeover instead of fanning out', async () => {
+    vi.useFakeTimers();
+    try {
+      const ownerStarted = Promise.withResolvers<void>();
+      const releaseOwner = Promise.withResolvers<void>();
+      let calls = 0;
+      const read = vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) {
+          ownerStarted.resolve();
+          await releaseOwner.promise;
+          throw new TypeError('signer unavailable');
+        }
+        return { keys: [] };
+      });
+      const namespace = new Proxy(env.STS_SIGNER_DO, {
+        get(target, property): unknown {
+          if (property === 'getByName') return () => ({ getJwks: read });
+          return Reflect.get(target, property);
+        },
+      });
+      // A distinct environment keeps this cold: the tests after this one warm development's copy.
+      // A deployed environment needs a DO capability key even with the signer stub swapped out.
+      const coldEnv = {
+        ...env,
+        STS_ENVIRONMENT: 'production' as const,
+        STS_DO_CAPABILITY_KEY: 'synthetic-test-do-capability-key-0123456789',
+        STS_SIGNER_DO: namespace,
+      };
+      const burst = Array.from({ length: 5 }, () =>
+        handleRequest(
+          new Request(`${config.issuer}/manager-auth/.well-known/jwks.json`),
+          coldEnv,
+          createExecutionContext()
+        )
+      );
+      const statuses: Array<number | undefined> = Array.from(
+        { length: burst.length },
+        () => undefined
+      );
+      burst.forEach((response, index) => {
+        void response.then(result => {
+          statuses[index] = result.status;
+        });
+      });
+      await ownerStarted.promise;
+      releaseOwner.resolve();
+      await vi.advanceTimersByTimeAsync(60);
+      const early = [...statuses];
+      await vi.advanceTimersByTimeAsync(500);
+      await Promise.all(burst);
+      expect(early).toEqual([503, 200, 200, 200, 200]);
+      expect(statuses).toEqual(early);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces concurrent cold key-set misses into one signer call', async () => {
     vi.useFakeTimers();
     try {

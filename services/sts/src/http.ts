@@ -253,28 +253,103 @@ export async function serveJsonRoute<Body>(
   return parsed.success ? await serve(parsed.data) : refuse(400);
 }
 
-/** Plain-data in-flight markers for public key-set fills (never a promise; see `jwksSnapshot`). */
-let keySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
-let tokenKeySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
+/**
+ * Plain-data in-flight marker for a cache fill, never a promise: workerd ties a promise to the
+ * request that created it, so a follower awaiting the owner's promise stalls when the owner ends
+ * first. The first miss for a key stamps the marker and runs `fill`; concurrent followers for the
+ * same key poll the cache briefly. If the owner fails or outlives the poll window, at most one
+ * follower takes over and the rest answer unavailable instead of each making their own call.
+ */
+type SingleFlightMarker = {
+  key: string;
+  startedAt: number;
+  ownerDone: boolean;
+  takeover: boolean;
+};
 
-/** Follower poll delays between cache checks while an owner fills a key set (465 ms max). */
-const KEY_SET_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+type SingleFlightState = { marker: SingleFlightMarker | null };
 
-async function pollForFill(filled: () => boolean): Promise<boolean> {
-  for (const pollMs of KEY_SET_FOLLOWER_DELAYS_MS) {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, pollMs);
-    await promise;
-    if (filled()) return true;
+/** Follower poll delays between cache checks while an owner fills the cache (465 ms max). */
+const SINGLE_FLIGHT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+
+async function singleFlightFill<T>(
+  state: SingleFlightState,
+  key: string,
+  readCache: () => T | null,
+  fill: () => Promise<T | null>
+): Promise<T | null> {
+  const hit = readCache();
+  if (hit !== null) return hit;
+
+  const inFlightAtArrival = state.marker;
+  if (
+    inFlightAtArrival?.key === key &&
+    !inFlightAtArrival.ownerDone &&
+    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
+  ) {
+    for (const pollMs of SINGLE_FLIGHT_FOLLOWER_DELAYS_MS) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, pollMs);
+      await promise;
+      const filled = readCache();
+      if (filled !== null) return filled;
+      const marker = state.marker;
+      // A replacement owner took over the same key: keep polling for its fill, but remember
+      // this cohort already spent its one takeover so it cannot fan out if the replacement fails.
+      if (
+        marker !== null &&
+        marker !== inFlightAtArrival &&
+        marker.key === key &&
+        !marker.ownerDone
+      ) {
+        inFlightAtArrival.takeover = true;
+      }
+      if (
+        marker?.key !== key ||
+        marker.ownerDone ||
+        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
+      ) {
+        break;
+      }
+    }
+    const filled = readCache();
+    if (filled !== null) return filled;
+    // At most one follower per polling cohort takes over; leave a different active owner alone
+    // rather than overwrite its marker, and send the rest to retryable unavailable.
+    if (
+      inFlightAtArrival.takeover ||
+      (state.marker !== null && state.marker !== inFlightAtArrival)
+    ) {
+      return null;
+    }
+    inFlightAtArrival.takeover = true;
   }
-  return filled();
+
+  // Owner path: stamp the marker before the first await so concurrent followers see it.
+  // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
+  const marker: SingleFlightMarker = {
+    key,
+    startedAt: Date.now(),
+    ownerDone: false,
+    takeover: false,
+  };
+  state.marker = marker;
+  try {
+    return await fill();
+  } finally {
+    marker.ownerDone = true;
+    if (state.marker === marker) state.marker = null;
+  }
 }
+
+const keySetFlight: SingleFlightState = { marker: null };
+const tokenKeySetFlight: SingleFlightState = { marker: null };
 
 /**
  * A request that finds no fresh copy makes its own SignerDO call and stores the key set when it
  * lands. Concurrent misses coalesce on the plain-data marker: followers poll briefly for the
- * owner's fill and answer retryable 503 past the poll window instead of each making a call.
- * A failed call is not cached.
+ * owner's fill, at most one takes over if the owner fails or outlives the poll window, and the
+ * rest answer retryable 503 instead of each making a call. A failed call is not cached.
  */
 async function keySet(env: Env, config: StsConfig): Promise<Response> {
   const fresh = (): Response | null => {
@@ -285,24 +360,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
       ? jsonResponse(cached.jwks, 200, JWKS_CACHE_CONTROL)
       : null;
   };
-  const hit = fresh();
-  if (hit !== null) return hit;
-  const markerKey = config.environment;
-  const inFlight = keySetInFlight;
-  if (inFlight?.key === markerKey && Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS) {
-    if (await pollForFill(() => fresh() !== null)) return fresh() ?? unavailableResponse();
-    const filled = fresh();
-    if (filled !== null) return filled;
-    // Allow at most one follower to take over when an earlier request was cancelled mid-fill
-    // (Workers tear down a cancelled request without running its `finally`); every other
-    // follower in the polling cohort (including those waking after the takeover replaced
-    // `keySetInFlight`) answers retryable 503 instead of fanning out.
-    if (keySetInFlight !== inFlight || inFlight.takeover) return unavailableResponse();
-    inFlight.takeover = true;
-  }
-  const marker = { key: markerKey, startedAt: Date.now(), takeover: false };
-  keySetInFlight = marker;
-  try {
+  const result = await singleFlightFill(keySetFlight, config.environment, fresh, async () => {
     const outcome = await callWithDeadline(
       async () =>
         await getSignerStub(env, config).getJwks(
@@ -310,13 +368,12 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
         ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
-    if (outcome.status !== 'answered') return unavailableResponse();
+    if (outcome.status !== 'answered') return null;
     const jwks = outcome.value;
     jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
     return jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
-  } finally {
-    if (keySetInFlight === marker) keySetInFlight = null;
-  }
+  });
+  return result ?? unavailableResponse();
 }
 
 /**
@@ -349,37 +406,11 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
       ? cached.keys
       : null;
   };
-  let keys = cachedKeys();
-  if (keys === null) {
-    const markerKey = `${config.environment}\0${revokedKids}`;
-    const inFlight = tokenKeySetInFlight;
-    if (
-      inFlight?.key === markerKey &&
-      Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS
-    ) {
-      // Followers share the owner's fill; past the poll window they answer retryable
-      // unavailable rather than each fanning out to the key-set object.
-      if (await pollForFill(() => cachedKeys() !== null)) {
-        keys = cachedKeys();
-      } else {
-        const filled = cachedKeys();
-        if (filled !== null) {
-          keys = filled;
-        } else {
-          if (tokenKeySetInFlight !== inFlight || inFlight.takeover) return null;
-          inFlight.takeover = true;
-        }
-      }
-    }
-  }
-  if (keys === null) {
-    const marker = {
-      key: `${config.environment}\0${revokedKids}`,
-      startedAt: Date.now(),
-      takeover: false,
-    };
-    tokenKeySetInFlight = marker;
-    try {
+  const keys = await singleFlightFill(
+    tokenKeySetFlight,
+    `${config.environment}\0${revokedKids}`,
+    cachedKeys,
+    async () => {
       const outcome = await callWithDeadline(
         async (): Promise<TokenKeySetRead> =>
           await getTokenKeySetStub(env, config).read(
@@ -404,7 +435,7 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
         });
         return null;
       }
-      keys = outcome.value.keys.map(key => ({ ...key }));
+      const keys = outcome.value.keys.map(key => ({ ...key }));
       // A stale set answers this request only; whatever copy the isolate holds stays as it is.
       if (!stale) {
         tokenJwksCache = {
@@ -415,11 +446,10 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
           expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
         };
       }
-    } finally {
-      if (tokenKeySetInFlight === marker) tokenKeySetInFlight = null;
+      return keys;
     }
-  }
-  return keys.filter(key => !config.revokedTokenKids.includes(key.kid));
+  );
+  return keys === null ? null : keys.filter(key => !config.revokedTokenKids.includes(key.kid));
 }
 
 /**
@@ -435,23 +465,7 @@ let signedSnapshotCache:
   | { issuer: string; version: string; revokedKids: string; jws: string; expiresAt: number }
   | undefined;
 
-/**
- * Plain-data in-flight marker for a cache-miss `signSnapshot` call, never a promise:
- * workerd ties a promise to the request that created it, so a follower awaiting the
- * owner's promise stalls when the owner ends first. The first miss for a key stamps the
- * marker and makes the DO call; concurrent followers for the same key poll briefly for
- * the cache the owner fills. If the owner fails or outlives the poll window, one follower
- * takes over and the rest answer retryable 503 instead of each making their own call.
- */
-let signedSnapshotInFlight: {
-  key: string;
-  startedAt: number;
-  ownerDone: boolean;
-  takeover: boolean;
-} | null = null;
-
-/** Follower poll delays between cache checks while an owner builds the snapshot (465 ms max). */
-const JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+const signedSnapshotFlight: SingleFlightState = { marker: null };
 
 /**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
@@ -477,62 +491,7 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
       ? cached.jws
       : null;
   };
-  const hit = readCache();
-  if (hit !== null) return snapshotResponse(hit);
-
-  // Follower path: an owner for this key is already building. Poll the plain-data marker
-  // on a short bounded timer; the cache the owner fills is the only thing a follower
-  // waits on, never the owner's promise. Owner failure, a cleared marker, or the wait
-  // cap ends the poll and this request makes its own call below.
-  const inFlightAtArrival = signedSnapshotInFlight;
-  if (
-    inFlightAtArrival?.key === cacheKey &&
-    !inFlightAtArrival.ownerDone &&
-    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
-  ) {
-    for (const pollMs of JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, pollMs);
-      await promise;
-      const filled = readCache();
-      if (filled !== null) return snapshotResponse(filled);
-      const marker = signedSnapshotInFlight;
-      // A replacement owner took over the same key: keep polling for its fill, but remember
-      // this cohort already spent its one takeover so it cannot fan out if the replacement fails.
-      if (
-        marker !== null &&
-        marker !== inFlightAtArrival &&
-        marker.key === cacheKey &&
-        !marker.ownerDone
-      ) {
-        inFlightAtArrival.takeover = true;
-      }
-      if (
-        marker?.key !== cacheKey ||
-        marker.ownerDone ||
-        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
-      ) {
-        break;
-      }
-    }
-    const filled = readCache();
-    if (filled !== null) return snapshotResponse(filled);
-    // At most one follower per polling cohort takes over; leave a different active owner
-    // alone rather than overwrite its marker, and send the rest to retryable 503.
-    if (
-      inFlightAtArrival.takeover ||
-      (signedSnapshotInFlight !== null && signedSnapshotInFlight !== inFlightAtArrival)
-    ) {
-      return unavailableResponse();
-    }
-    inFlightAtArrival.takeover = true;
-  }
-
-  // Owner path: stamp the marker before the first await so concurrent followers see it.
-  // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
-  const marker = { key: cacheKey, startedAt: Date.now(), ownerDone: false, takeover: false };
-  signedSnapshotInFlight = marker;
-  try {
+  const jws = await singleFlightFill(signedSnapshotFlight, cacheKey, readCache, async () => {
     const result = await callWithDeadline(
       async () =>
         await getTokenKeySetStub(env, config).signSnapshot(
@@ -544,7 +503,7 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
     );
     if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
       console.warn('sts: jwks snapshot is unavailable');
-      return unavailableResponse();
+      return null;
     }
     const { jws, cacheUntil } = result.value;
     if (cacheUntil !== undefined && cacheUntil > Date.now()) {
@@ -556,11 +515,9 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
         expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
       };
     }
-    return snapshotResponse(jws);
-  } finally {
-    marker.ownerDone = true;
-    if (signedSnapshotInFlight === marker) signedSnapshotInFlight = null;
-  }
+    return jws;
+  });
+  return jws === null ? unavailableResponse() : snapshotResponse(jws);
 }
 
 function snapshotResponse(jws: string): Response {

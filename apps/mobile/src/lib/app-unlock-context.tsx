@@ -136,6 +136,7 @@ export function AppUnlockProvider({
   const prompt = useRef(promptMessage);
   const appState = useRef(AppState.currentState);
   const background = useRef<{ generation: number; startedAt: number } | null>(null);
+  const backgroundMonotonicAt = useRef(0);
   const intervalGeneration = useRef(0);
   const coveredInterval = useRef(0);
   const attemptedInterval = useRef(0);
@@ -293,6 +294,7 @@ export function AppUnlockProvider({
       if (next === 'background' && !background.current) {
         intervalGeneration.current += 1;
         background.current = { generation: intervalGeneration.current, startedAt: Date.now() };
+        backgroundMonotonicAt.current = performance.now();
       }
       if (next !== 'active') {
         return;
@@ -306,11 +308,13 @@ export function AppUnlockProvider({
         }
         return;
       }
-      const elapsed = interval ? Date.now() - interval.startedAt : null;
+      const elapsedExpired = (elapsed: number) =>
+        !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= BACKGROUND_LOCK_MS;
       const requiresLock =
-        elapsed !== null &&
-        interval?.generation !== coveredInterval.current &&
-        (elapsed < 0 || elapsed >= BACKGROUND_LOCK_MS);
+        interval !== null &&
+        interval.generation !== coveredInterval.current &&
+        (elapsedExpired(Date.now() - interval.startedAt) ||
+          elapsedExpired(performance.now() - backgroundMonotonicAt.current));
       if (requiresLock) {
         publish({ status: 'locked' });
       }

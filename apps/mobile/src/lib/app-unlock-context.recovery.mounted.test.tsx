@@ -58,6 +58,35 @@ it('re-arms an exhausted-budget preference read on foreground recovery', async (
   expectState(true, 'unlocked');
 });
 
+it('locks when the wall clock is set back after the background timeout', async () => {
+  // The wall clock is moved back so its elapsed delta stays positive and
+  // below the timeout, while monotonic time still shows the full interval.
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', 1_000, 300_000);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it('locks when the wall clock lands before the background start', async () => {
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', -1_000, 1_000);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it('locks after deep sleep even when monotonic time barely advances', async () => {
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', 300_000, 1_000);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
 it('does not re-read a deterministic invalid value on foreground recovery', async () => {
   // An invalid stored value cannot heal across foregrounds: a re-read would
   // return the same bytes, so the fail-open stands without spending reads.

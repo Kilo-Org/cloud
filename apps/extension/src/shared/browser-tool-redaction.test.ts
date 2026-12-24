@@ -292,6 +292,20 @@ describe('body redaction', () => {
     [String.raw`{"password":\,"token x" : "SECRET"}`, '{"password":"[REDACTED]"'],
     [String.raw`{\"password\":\,\"token\" : \"SECRET\"}`, String.raw`{\"password\":"[REDACTED]"`],
     ['{"password":SYN"VALUE","n":1}', '{"password":"[REDACTED]","n":1}'],
+    // A key or value that ends with a backslash of its own still ends at its quote.
+    [
+      String.raw`{\"password\":\,\"token\\\\\" : \"SECRET\"}`,
+      String.raw`{\"password\":"[REDACTED]"`,
+    ],
+    [
+      String.raw`{\"password\":\"SYN\\\\\",\"token\":\"SECRET\"}`,
+      String.raw`{\"password\":"[REDACTED]",\"token\":"[REDACTED]"}`,
+    ],
+    // One layer deeper, the quote inside the value does not end it.
+    [
+      String.raw`{\"password\":\"SYN\\\"SECRET\",\"n\":1}`,
+      String.raw`{\"password\":"[REDACTED]",\"n\":1}`,
+    ],
     // A quote inside a key that was escaped once more does not cut the key.
     [String.raw`{\"token\\\"x\":\"SYN_A\"}`, String.raw`{\"token\\\"x\":"[REDACTED]"}`],
     [String.raw`{"token\"x\\":"SYN_A",}`, String.raw`{"token\"x\\":"[REDACTED]",}`],

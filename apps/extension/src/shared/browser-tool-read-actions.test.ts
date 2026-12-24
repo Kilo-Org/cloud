@@ -10,7 +10,7 @@ import {
 } from './browser-tool-read-actions';
 import { captureBrowserAriaSnapshot } from './browser-tool-snapshot';
 import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
-import { captureAgentSnapshotView } from './browser-agent-frames';
+import { UNCHECKED_TEXT_NOTE, captureAgentSnapshotView } from './browser-agent-frames';
 import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
 import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
 import type { ScreenshotMaskInput, ScreenshotMaskResult } from './browser-screenshot-masking';
@@ -812,6 +812,37 @@ describe('browser_find', () => {
 
     expect(result.ok).toBe(true);
     expect(String(result.ok ? result.value : '')).toContain('No matches for "nothing-here"');
+  });
+
+  it('says when text was left out of what it searched', async () => {
+    const { session } = createSession({
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      runtimeResult: () => ({
+        result: { value: JSON.stringify({ hidden: ['Submit'], truncated: true, values: [] }) },
+      }),
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : session.send(method, params),
+    };
+    const find = async (text: string): Promise<string> => {
+      const result = await runReadBrowserTool('browser_find', { text }, agentSession, {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+      });
+
+      return result.ok ? String(result.value) : '';
+    };
+
+    await expect(find('submit')).resolves.toBe(
+      `No matches for "submit" in the current page snapshot.\n${UNCHECKED_TEXT_NOTE}`
+    );
+    const found = await find('welcome');
+
+    expect(found).toContain('Found 1 match(es) for "welcome"');
+    expect(found).toContain(UNCHECKED_TEXT_NOTE);
   });
 
   it('rejects both or neither query', async () => {

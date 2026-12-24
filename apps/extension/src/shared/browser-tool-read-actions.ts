@@ -958,12 +958,15 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
   // A search that hit its line bound must not read as a page without the text: say where it stopped.
   const stoppedAt =
     capture.truncated && lastSearched !== undefined ? describeFindLine(lastSearched) : undefined;
+  // Nor may text the snapshot had to leave out.
+  const uncheckedNote =
+    capture.uncheckedTextNote === undefined ? '' : `\n${capture.uncheckedTextNote}`;
 
   if (matches.length === 0) {
     return done(
       stoppedAt === undefined
-        ? `No matches for "${query}" in the current page snapshot.`
-        : `No match for "${query}" in the first ${String(capture.lines.length)} lines of the page snapshot. The search stopped there, after ${stoppedAt}; the rest of the page was not searched.`
+        ? `No matches for "${query}" in the current page snapshot.${uncheckedNote}`
+        : `No match for "${query}" in the first ${String(capture.lines.length)} lines of the page snapshot. The search stopped there, after ${stoppedAt}; the rest of the page was not searched.${uncheckedNote}`
     );
   }
 
@@ -975,7 +978,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
 
   return done(
     boundBrowserToolText(
-      `Found ${String(matches.length)} match(es) for "${query}".${stoppedNote}\n\n${sections.join('\n\n')}`
+      `Found ${String(matches.length)} match(es) for "${query}".${stoppedNote}${uncheckedNote}\n\n${sections.join('\n\n')}`
     )
   );
 };

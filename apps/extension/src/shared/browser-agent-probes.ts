@@ -682,7 +682,8 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
 /**
  * `unproven` in its answer says that a candidate was not found hidden. A closed
  * shadow root can still hide it: around a slot that shows light text, which
- * nothing in the page's own tree tells, or as text of its own.
+ * nothing in the page's own tree tells, or as text of its own. `truncated` says
+ * that a candidate counts as hidden only because the scan stopped before it.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
@@ -915,6 +916,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     seen.add(label);
     HIDDEN.push(label);
   });
+  var found = HIDDEN.length;
   if (truncated) {
     CANDIDATES.forEach(function (candidate) {
       if (candidate === '' || seen.has(candidate) || visible.has(candidate)) { return; }
@@ -922,11 +924,12 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify(seen.size < candidateCount ? { hidden: HIDDEN, unproven: true } : { hidden: HIDDEN });
+  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
+  readonly truncated: boolean;
   readonly unproven: boolean;
 }
 
@@ -936,13 +939,14 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
   }
 
   const { hidden } = value;
+  const truncated = value['truncated'] === true;
   const unproven = value['unproven'] === true;
 
   if (hidden === undefined) {
-    return { unproven };
+    return { truncated, unproven };
   }
 
-  return isStringArray(hidden) ? { hidden, unproven } : undefined;
+  return isStringArray(hidden) ? { hidden, truncated, unproven } : undefined;
 };
 
 const recordsIn = (list: unknown): readonly Record<string, unknown>[] =>
@@ -1113,8 +1117,8 @@ const releaseObjectGroup = async ({
 
 interface HiddenNames {
   readonly names: ReadonlySet<string>;
-  /** The frame was too large to check, so every candidate counts as hidden. */
-  readonly tooLarge: boolean;
+  /** The frame was too large to check all of it, so names nothing was found out about count as hidden. */
+  readonly unchecked: boolean;
 }
 
 /**
@@ -1139,11 +1143,12 @@ const hiddenNamesOf = async ({
   readonly sessionId: string | undefined;
 }): Promise<HiddenNames> => {
   const hidden = new Set((first?.hidden ?? []).filter(text => text !== ''));
+  let unchecked = first?.truncated === true;
   const contextId =
     first?.unproven === true ? isolatedWorldCacheOf(session).peek(frameId, sessionId) : undefined;
 
   if (contextId === undefined) {
-    return { names: hidden, tooLarge: false };
+    return { names: hidden, unchecked };
   }
 
   const read: ClosedRootRead = {
@@ -1158,7 +1163,7 @@ const hiddenNamesOf = async ({
     const roots = await keepClosedRoots(read);
 
     if (roots === 'unread') {
-      return { names: new Set(candidates), tooLarge: true };
+      return { names: new Set(candidates), unchecked: true };
     }
 
     if (roots === 'kept') {
@@ -1171,6 +1176,7 @@ const hiddenNamesOf = async ({
       );
 
       found = second?.hidden ?? [];
+      unchecked ||= second?.truncated === true;
     }
   } catch {
     // The frame is gone or changed under the read: the first answer stands.
@@ -1182,7 +1188,7 @@ const hiddenNamesOf = async ({
     hidden.add(text);
   }
 
-  return { names: hidden, tooLarge: false };
+  return { names: hidden, unchecked };
 };
 
 /**
@@ -1266,7 +1272,7 @@ export const readFrameSensitiveValues = async (
 
 export interface FrameAgentProbes {
   readonly hiddenText: ReadonlySet<string>;
-  /** Set when the frame was too large to check, so `hiddenText` holds every name asked about. */
+  /** Set when the frame was too large to check all of it, so `hiddenText` holds names that may be visible. */
   readonly hiddenTextUnchecked?: boolean;
   readonly sensitiveValues: readonly string[];
 }
@@ -1334,7 +1340,7 @@ export const readFrameAgentProbes = async (
     retryFrameId
   );
   const [first, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
-  const { names, tooLarge } = await hiddenNamesOf({
+  const { names, unchecked } = await hiddenNamesOf({
     candidates,
     first,
     frameId,
@@ -1344,7 +1350,7 @@ export const readFrameAgentProbes = async (
 
   return {
     hiddenText: names,
-    ...(tooLarge ? { hiddenTextUnchecked: true } : {}),
+    ...(unchecked ? { hiddenTextUnchecked: true } : {}),
     sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
   };
 };

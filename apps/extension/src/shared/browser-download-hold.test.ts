@@ -976,6 +976,24 @@ describe('a download announced after its own item', () => {
     expect(hold.tracked(2)?.kind).toBe('blocked');
   });
 
+  it('gives an unreferred file to the tab that announces it, not to one that settled its url before', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'https://app.example/reports/q4.pdf';
+
+    hold.tab(agentTab());
+    hold.tab(agentTab({ page: 'https://app.example/other', session: 'session-2', tabId: 8 }));
+    hold.handle({ id: 1, referrer: page, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    // Tab 7's settled file swallows its announcement; tab 8's is live.
+    hold.announce({ guid: 'late', suggestedFilename: 'q4.pdf', tabId: 7, url });
+    hold.announce({ guid: 'other-tab', suggestedFilename: 'q4.pdf', tabId: 8, url });
+    hold.handle({ id: 2, url }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.tabId).toBe(8);
+  });
+
   it('leaves a download another page started, whatever announcement was swallowed', async () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);

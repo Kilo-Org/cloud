@@ -1374,6 +1374,47 @@ describe('isolated-world caching', () => {
     expect(sends.map(entry => entry.method)).not.toContain('DOM.describeNode');
   });
 
+  it('says that names went unchecked when either text scan stopped at its cap', async () => {
+    const answers = [
+      [{ hidden: ['secret'], truncated: true }],
+      [
+        { hidden: [], unproven: true },
+        { hidden: ['secret'], truncated: true },
+      ],
+    ];
+
+    for (const scans of answers) {
+      const { session } = createSession({
+        'DOM.describeNode': params => ({
+          node:
+            params?.['objectId'] === undefined
+              ? {}
+              : { shadowRoots: [{ backendNodeId: 4, shadowRootType: 'closed' }] },
+        }),
+        'DOM.resolveNode': () => ({ object: { objectId: 'node-4' } }),
+        'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+        'Runtime.callFunctionOn': () => ({ result: { value: true } }),
+        'Runtime.evaluate': params => {
+          if (params?.['objectGroup'] !== undefined) {
+            return { result: { objectId: 'document-1' } };
+          }
+
+          return String(params?.['expression']).includes('CANDIDATES')
+            ? { result: { value: JSON.stringify(scans.shift()) } }
+            : { result: { value: JSON.stringify({ values: [] }) } };
+        },
+        'Runtime.releaseObjectGroup': () => ({}),
+      });
+
+      // eslint-disable-next-line no-await-in-loop -- one page after the other
+      await expect(readFrameAgentProbes(session, 'main', ['secret'])).resolves.toStrictEqual({
+        hiddenText: new Set(['secret']),
+        hiddenTextUnchecked: true,
+        sensitiveValues: [],
+      });
+    }
+  });
+
   it('counts the nodes of open shadow roots toward the bound', () => {
     const { window } = new JSDOM('<!doctype html><body><div></div></body>');
     const { document } = window;

@@ -358,9 +358,14 @@ const quoteLayer = (backslashes: number): number => {
   return layer;
 };
 
-/** The end of a string whose opening quote is at `opening`. In text that was escaped once more, both its quotes carry backslashes. */
+/**
+ * The end of a string whose opening quote is at `opening`. In text that was
+ * escaped once more, both its quotes carry backslashes. The closing one sits
+ * under as many layers as the opening one, with any backslashes the string ends
+ * with in front, or under fewer when it closes a string around this one.
+ */
 const jsonStringEnd = (text: string, opening: number): number => {
-  const depth = backslashesBefore(text, opening);
+  const layer = quoteLayer(backslashesBefore(text, opening));
 
   for (
     let quote = text.indexOf('"', opening + 1);
@@ -369,8 +374,7 @@ const jsonStringEnd = (text: string, opening: number): number => {
   ) {
     const backslashes = backslashesBefore(text, quote);
 
-    // An even count does not escape the opening quote, so the string is a plain one.
-    if (depth % 2 === 0 ? backslashes % 2 === 0 : backslashes <= depth) {
+    if (quoteLayer(backslashes) === layer || backslashes < 2 ** layer - 1) {
       return quote + 1;
     }
   }

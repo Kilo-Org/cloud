@@ -1916,6 +1916,8 @@ export const UNCHECKED_TEXT_NOTE =
 export interface AgentSnapshotView extends AgentSnapshotCapture {
   /** True when the caller may not read at least one frame, so the bridge can say so. */
   readonly hasWithheldFrames: boolean;
+  /** `UNCHECKED_TEXT_NOTE` when `lines` miss text that could not be checked. */
+  readonly uncheckedTextNote?: string;
 }
 
 /**
@@ -1993,9 +1995,8 @@ export const captureAgentSnapshotView = async (
     lines.length === 0
       ? '(no accessibility nodes)'
       : lines.map(line => renderLine(line)).join('\n');
-  const checked = frameProbes.some(probe => probe.hiddenTextUnchecked === true)
-    ? `${body}\n${UNCHECKED_TEXT_NOTE}`
-    : body;
+  const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
+  const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
   const text = capture.truncated
     ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
     : checked;
@@ -2008,6 +2009,7 @@ export const captureAgentSnapshotView = async (
     refs: capture.refs,
     text: mask(text),
     truncated: capture.truncated,
+    ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
     withheldFrames: capture.withheldFrames,
   };
 };

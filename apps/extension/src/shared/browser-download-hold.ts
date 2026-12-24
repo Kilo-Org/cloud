@@ -760,6 +760,27 @@ export const createDownloadHold = ({
     return pageOf(item.referrer) === undefined ? newest?.[0] : undefined;
   };
 
+  /** The tab of an announcement that matches. A swallowed one can be another file's own event, so any tab's live one goes first. */
+  const tabAnnouncing = (
+    matches: (entry: OpenAnnouncement, tabId: number) => boolean
+  ): number | undefined => {
+    let swallowedBy: number | undefined = undefined;
+
+    for (const [tabId, list] of announcements) {
+      for (const entry of list) {
+        if (matches(entry, tabId)) {
+          if (!entry.swallowed) {
+            return tabId;
+          }
+
+          swallowedBy ??= tabId;
+        }
+      }
+    }
+
+    return swallowedBy;
+  };
+
   /**
    * The agent tab whose unclaimed announcement already named this item's url. Only a url the announcement carries
    * counts: an announcement with none would otherwise claim the next item on any tab, and a user's own file would be
@@ -775,18 +796,13 @@ export const createDownloadHold = ({
 
     const referred = pageOf(item.referrer) !== undefined;
 
-    for (const [tabId, list] of announcements) {
-      if (
+    return tabAnnouncing(
+      (entry, tabId) =>
         tabs.has(tabId) &&
-        list.some(
-          entry => entry.url === url && claimable(entry, url) && !(referred && entry.swallowed)
-        )
-      ) {
-        return tabId;
-      }
-    }
-
-    return undefined;
+        entry.url === url &&
+        claimable(entry, url) &&
+        !(referred && entry.swallowed)
+    );
   };
 
   const classify = (item: DownloadHoldItem): Attribution => {
@@ -990,10 +1006,10 @@ export const createDownloadHold = ({
     const until = now() + ATTRIBUTION_WAIT_MS;
 
     for (;;) {
-      for (const [tabId, list] of announcements) {
-        if (list.some(entry => claimable(entry, url))) {
-          return tabId;
-        }
+      const tabId = tabAnnouncing(entry => claimable(entry, url));
+
+      if (tabId !== undefined) {
+        return tabId;
       }
 
       const remaining = until - now();

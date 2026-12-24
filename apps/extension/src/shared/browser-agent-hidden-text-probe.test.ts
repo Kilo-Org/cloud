@@ -576,14 +576,16 @@ describe('candidate-scoped hidden text probe', () => {
     const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
 
     expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
 
     const early = probePage(
       `<p style="display: none">Early hidden</p>${'<i>xxxxxxxxxxx</i>'.repeat(MAX_HIDDEN_TEXT_NODES)}`
     );
+    const found = early.run(hiddenTextProbeExpression(['Early hidden']));
 
-    expect([...early.run(hiddenTextProbeExpression(['Early hidden'])).hidden]).toStrictEqual([
-      'Early hidden',
-    ]);
+    expect([...found.hidden]).toStrictEqual(['Early hidden']);
+    // The scan had its answer before the cap, so nothing was left out unchecked.
+    expect(JSON.parse(found.answer)).toMatchObject({ truncated: false });
   });
 
   it('does not count short or whitespace-only text nodes toward the scan cap', () => {

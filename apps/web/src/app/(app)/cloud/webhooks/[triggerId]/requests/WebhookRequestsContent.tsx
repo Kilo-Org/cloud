@@ -280,9 +280,6 @@ export function WebhookRequestsContent({
   const editHref = adminRoutes?.edit ?? routes.edit(triggerId);
 
   // Resolve admin scope — org or user, null when not in admin view.
-  // If admin view is active but neither ID is provided (should be impossible given
-  // caller constraints), adminScope stays null and the non-admin query paths run
-  // instead, which will surface a proper tRPC error in the existing error UI.
   const adminScope = !isAdminView
     ? null
     : organizationId

@@ -11,8 +11,6 @@ import {
 } from './database';
 import { getActiveSshAccountUserId } from './session/owner';
 
-export { claimLegacySshRows, purgeLegacySshRows, wipeSshRows };
-
 type EncryptedClient = Awaited<ReturnType<typeof encryptedDatabase>>;
 
 function bindDatabase(

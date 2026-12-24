@@ -15,12 +15,7 @@ export type SshDatabase = {
   readonly isInTransactionSync: () => boolean;
 };
 
-export type SshTable =
-  | 'ssh_keys'
-  | 'ssh_hosts'
-  | 'ssh_known_hosts'
-  | 'ssh_snippets'
-  | 'ssh_forwards';
+type SshTable = 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
 
 const SSH_TABLES_CHILD_FIRST: readonly SshTable[] = [
   'ssh_forwards',

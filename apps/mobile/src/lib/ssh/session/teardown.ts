@@ -1,6 +1,10 @@
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
+import { isProtectedDataAvailable } from '@/lib/protected-data';
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
+
 import { clearCreatedKeyId } from '../created-key';
+import { markSshStoreClearPending } from '../database';
 import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
@@ -38,10 +42,11 @@ type TrackedSessionHandles = Readonly<{
  *
  * All JavaScript state is cleared synchronously before the first `await`, so a
  * subsequent account never observes prior sessions, credentials, or timers.
- * Native disconnection runs best-effort on the serialized clear barrier and
- * never rejects.
+ * Native disconnection and the persisted SQLCipher SSH store wipe run
+ * best-effort on the serialized clear barrier and never reject.
  */
 export function clearSshSessions(): Promise<void> {
+  const storeClearGeneration = markSshStoreClearPending();
   const tracked: TrackedSessionHandles[] = [];
   for (const entry of live.values()) {
     const hostKeyRequestId = entry.hostKey?.requestId ?? null;
@@ -77,10 +82,27 @@ export function clearSshSessions(): Promise<void> {
   const ownerTeardown = clearSshSessionOwner();
 
   return enqueueSshClear(async () => {
+    const storeTeardown = (async () => {
+      if (!isProtectedDataAvailable()) {
+        return;
+      }
+      try {
+        const { clearPersistedSshStore } = await import('../store');
+        await clearPersistedSshStore(storeClearGeneration);
+      } catch (error) {
+        captureTelemetry({
+          error,
+          level: 'warning',
+          tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-store' },
+          fingerprint: ['ssh', 'clear-store'],
+        });
+      }
+    })();
     await Promise.all([
       forwardsTeardown,
       ownerTeardown,
       disconnectTrackedAndRegistry(tracked, openingIds),
+      storeTeardown,
     ]);
   });
 }

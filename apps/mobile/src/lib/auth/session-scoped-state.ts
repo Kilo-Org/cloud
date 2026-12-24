@@ -313,7 +313,8 @@ export async function clearSessionScopedState(): Promise<void> {
     // records.
     durableClear(clearScopeNames, waitForScopeNamesClear),
     // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
-    // biometric key unlock state, and native sockets belong to one authenticated
+    // biometric key unlock state, native sockets, and the persisted SSH hosts,
+    // keys, known hosts, snippets, and forwards belong to one authenticated
     // account and must never survive sign-out or be adopted by the next user.
     durableClear(clearSshSessionsBestEffort, waitForSshClear),
   ]);

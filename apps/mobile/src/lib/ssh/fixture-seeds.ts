@@ -1,5 +1,6 @@
 import { queryClient } from '@/lib/query-client';
 
+import { clearSshTables } from './database';
 import { createForward } from './forwards';
 import { hostTarget } from './host-target';
 import { createHost, type SshHost } from './hosts';
@@ -49,14 +50,7 @@ export async function resetSshQueries(): Promise<void> {
 }
 
 export async function clearSshRows(): Promise<void> {
-  const db = await sshDatabase();
-  db.withTransactionSync(() => {
-    db.runSync('delete from ssh_forwards', []);
-    db.runSync('delete from ssh_snippets', []);
-    db.runSync('delete from ssh_known_hosts', []);
-    db.runSync('delete from ssh_hosts', []);
-    db.runSync('delete from ssh_keys', []);
-  });
+  clearSshTables(await sshDatabase());
 }
 
 export async function seedHostList(): Promise<void> {

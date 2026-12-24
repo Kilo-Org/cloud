@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type SshDatabase } from './database';
+import { readSshBackup } from './backup-payload';
+import { clearSshTables, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
@@ -245,6 +246,39 @@ describe('snippets', () => {
     expect(listSnippets(db).map(row => row.label)).toEqual(['alpha', 'bravo', 'zulu']);
     expect(saved.appendNewline).toBe(true);
     expect(getSnippet(db, saved.id)).toEqual(saved);
+  });
+});
+
+describe('account-boundary store wipe', () => {
+  it('clears every SSH table in one transaction', () => {
+    const owner = host('owner', { password: 'host-password' });
+    key('laptop', { passphrase: 'key-passphrase' });
+    trustHostKey(db, {
+      hostPattern: 'owner.test',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:owner',
+    });
+    createSnippet(db, { label: 'owner', command: 'pwd', hostId: owner.id });
+    createForward(db, {
+      hostId: owner.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+    });
+
+    clearSshTables(db);
+
+    expect(readSshBackup(db)).toEqual({
+      format: 'kilo-ssh',
+      version: 1,
+      hosts: [],
+      keys: [],
+      knownHosts: [],
+      snippets: [],
+      forwards: [],
+    });
   });
 });
 

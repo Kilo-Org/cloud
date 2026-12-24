@@ -49,6 +49,28 @@ const sshNativeMock = vi.hoisted(() => ({
   download: vi.fn<() => Promise<number>>(),
 }));
 
+type EncryptedTestClient = {
+  getAllSync: <T>(source: string, ...params: (string | number | null)[]) => T[];
+  runSync: (source: string, ...params: (string | number | null)[]) => void;
+  withTransactionSync: (task: () => void) => void;
+};
+
+const encryptedKvMock = vi.hoisted(() => ({
+  client: null as EncryptedTestClient | null,
+  gate: undefined as Promise<void> | undefined,
+  failOpen: false,
+}));
+
+const sshIds = vi.hoisted(() => {
+  let next = 0;
+  return {
+    nextId: () => {
+      next += 1;
+      return `00000000-0000-4000-8000-${String(next).padStart(12, '0')}`;
+    },
+  };
+});
+
 const secureStoreMock = vi.hoisted(() => {
   const items = new Map<string, string>();
   return {
@@ -71,6 +93,24 @@ vi.mock('expo-secure-store', () => ({
   getItemAsync: secureStoreMock.getItemAsync,
   setItemAsync: secureStoreMock.setItemAsync,
   deleteItemAsync: secureStoreMock.deleteItemAsync,
+}));
+
+vi.mock('expo-crypto', () => ({ randomUUID: sshIds.nextId }));
+
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  encryptedDatabase: async () => {
+    await Promise.resolve();
+    if (encryptedKvMock.gate !== undefined) {
+      await encryptedKvMock.gate;
+    }
+    if (encryptedKvMock.failOpen) {
+      throw new Error('SQLCipher open failed');
+    }
+    if (encryptedKvMock.client === null) {
+      throw new Error('SSH test database was not initialized');
+    }
+    return encryptedKvMock.client;
+  },
 }));
 
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
@@ -138,8 +178,12 @@ import {
 } from '@/lib/pr-review/discussion/conversation-retention';
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setProtectedDataAvailable } from '@/lib/protected-data';
+import { readSshBackup } from '@/lib/ssh/backup-payload';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
+import { type SqlValue } from '@/lib/ssh/database';
+import { createSshTestDatabase } from '@/lib/ssh/database.test-helpers';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
   clearAllTransfers,
@@ -148,11 +192,17 @@ import {
   transfers,
   transfersSnapshot,
 } from '@/lib/ssh/files/transfers-state';
+import { createForward } from '@/lib/ssh/forwards';
 import {
   adoptForwards,
   clearAllSessionForwards,
   forwardsSnapshot,
 } from '@/lib/ssh/forwards-runtime';
+import { createHost } from '@/lib/ssh/hosts';
+import { createKey } from '@/lib/ssh/keys';
+import { trustHostKey } from '@/lib/ssh/known-hosts';
+import { createSnippet } from '@/lib/ssh/snippets';
+import { sshDatabase } from '@/lib/ssh/store';
 import {
   isKeyAccessUnlocked,
   resetKeyAccess,
@@ -399,8 +449,82 @@ async function flushMicrotasks(turns: number): Promise<void> {
   await flushMicrotasks(turns - 1);
 }
 
+const EMPTY_SSH_BACKUP = {
+  format: 'kilo-ssh',
+  version: 1,
+  hosts: [],
+  keys: [],
+  knownHosts: [],
+  snippets: [],
+  forwards: [],
+};
+
+async function seedPriorAccountSshCredentials(): Promise<void> {
+  const db = await sshDatabase();
+  const key = createKey(
+    db,
+    {
+      label: 'prior-key',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'prior-private-key',
+      publicKeyOpenssh: 'ssh-ed25519 prior',
+      fingerprintSha256: 'SHA256:prior-key',
+      passphrase: 'prior-key-passphrase',
+    },
+    100
+  );
+  const host = createHost(
+    db,
+    {
+      label: 'prior-host',
+      hostname: 'prior.example',
+      username: 'prior',
+      authMethod: 'password',
+      password: 'prior-host-password',
+      keyId: key.id,
+    },
+    101
+  );
+  trustHostKey(
+    db,
+    {
+      hostPattern: 'prior.example',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'prior-host-key',
+      fingerprintSha256: 'SHA256:prior-host',
+    },
+    102
+  );
+  createSnippet(db, { label: 'prior-snippet', command: 'cat ~/.ssh/id_ed25519' }, 103);
+  createForward(db, {
+    hostId: host.id,
+    direction: 'local',
+    bindHost: '127.0.0.1',
+    bindPort: 18080,
+    destinationHost: 'localhost',
+    destinationPort: 80,
+    autoStart: false,
+    label: 'prior-forward',
+  });
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
+  const sshTestDb = createSshTestDatabase();
+  encryptedKvMock.client = {
+    getAllSync: <T>(source: string, ...params: SqlValue[]): T[] =>
+      sshTestDb.getAllSync<T>(source, params),
+    runSync: (source: string, ...params: SqlValue[]) => {
+      sshTestDb.runSync(source, params);
+    },
+    withTransactionSync: (task: () => void) => {
+      sshTestDb.withTransactionSync(task);
+    },
+  };
+  encryptedKvMock.gate = undefined;
+  encryptedKvMock.failOpen = false;
+  setProtectedDataAvailable(true);
   clearHighlightCacheForTests();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
@@ -1221,6 +1345,72 @@ describe('clearSessionScopedState', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('wipes persisted SSH keys, passphrases, and host passwords at the account boundary', async () => {
+    await seedPriorAccountSshCredentials();
+    const seeded = readSshBackup(await sshDatabase());
+    expect(seeded.keys[0]?.privateKeyOpenssh).toBe('prior-private-key');
+    expect(seeded.keys[0]?.passphrase).toBe('prior-key-passphrase');
+    expect(seeded.hosts[0]?.password).toBe('prior-host-password');
+
+    void clearSessionScopedState();
+    await waitForSshClear();
+
+    expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
+  });
+
+  it('wipes persisted SSH credentials on a signed-out launch', async () => {
+    await seedPriorAccountSshCredentials();
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+    await waitForSshClear();
+
+    expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
+  });
+
+  it('keeps the SSH store wipe pending while locked and flushes it on the next open', async () => {
+    await seedPriorAccountSshCredentials();
+    const beforeLock = await sshDatabase();
+    setProtectedDataAvailable(false);
+
+    void clearSessionScopedState();
+    await waitForSshClear();
+
+    expect(readSshBackup(beforeLock).keys).toHaveLength(1);
+
+    setProtectedDataAvailable(true);
+    expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
+  });
+
+  it('reports a failed SSH store wipe and flushes it before the next open', async () => {
+    await seedPriorAccountSshCredentials();
+    encryptedKvMock.failOpen = true;
+
+    void clearSessionScopedState();
+    await waitForSshClear();
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warning',
+        tags: { 'error.subsystem': 'ssh', 'error.operation': 'clear-store' },
+      })
+    );
+
+    encryptedKvMock.failOpen = false;
+    expect(readSshBackup(await sshDatabase())).toEqual(EMPTY_SSH_BACKUP);
+  });
+
+  it('rejects an SSH database open whose auth epoch changed while opening', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    encryptedKvMock.gate = gate.promise;
+
+    const opening = sshDatabase();
+    await Promise.resolve();
+    bumpAuthEpoch();
+    gate.resolve(undefined);
+
+    await expect(opening).rejects.toThrow(/superseded by an account change/);
   });
 
   it('does not throw and disconnects remaining sessions when native SSH disconnect rejects', async () => {

@@ -154,7 +154,11 @@ export async function deleteActivityTokens(
   const results = await Promise.all(
     tokens.map(async token => {
       try {
-        let observed = observationsFor(token, sessionId);
+        /* A scope teardown must ask the server for every registration the token owns: an in-memory
+           observation can be partial after a restart or a lost upsert response, and the shared
+           Android token names both the aggregate and per-session rows. A single-session delete can
+           trust its exact observation, because (token, session_id) is unique on the server. */
+        let observed = sessionId === undefined ? [] : observationsFor(token, sessionId);
         if (observed.length === 0) {
           // A restart empties the observation map, and a UTS delivery grant
           // retires only the registration version it names: read the current
@@ -167,6 +171,7 @@ export async function deleteActivityTokens(
             .map(row => ({ id: row.id, updatedAt: row.updatedAt }));
           if (observed.length === 0) {
             // The server holds no row for it: already retired.
+            forgetObservations(token, sessionId);
             for (const record of records) {
               record.delete(token);
             }

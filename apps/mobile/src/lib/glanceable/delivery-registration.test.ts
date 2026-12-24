@@ -1302,6 +1302,59 @@ describe('delivery session card tokens', () => {
     });
   });
 
+  it('scope cleanup retires every server row of a shared Android token even with a partial observation', async () => {
+    platformMock.OS = 'android';
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setGetDevicePushTokenForTests(() => Promise.resolve('android-shared-token'));
+    trpcMock.registerActivityToken.mutate.mockImplementation(async () => {
+      await Promise.resolve();
+      return {
+        success: true,
+        registration: { id: 'reg-aggregate', updatedAt: '1' },
+      };
+    });
+    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+    await vi.waitFor(() => {
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledWith({
+        token: 'android-shared-token',
+        kind: 'android_ongoing',
+        platform: 'android',
+        organizationId: null,
+      });
+    });
+    await flushRegistration();
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: [
+        {
+          id: 'reg-aggregate',
+          updatedAt: '1',
+          token: 'android-shared-token',
+          sessionId: null,
+        },
+        {
+          id: 'reg-session',
+          updatedAt: '2',
+          token: 'android-shared-token',
+          sessionId: 'session-1',
+        },
+      ],
+    });
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(result.ok).toBe(true);
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith({
+      activityTokens: ['android-shared-token'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [
+        { id: 'reg-aggregate', updatedAt: '1' },
+        { id: 'reg-session', updatedAt: '2' },
+      ],
+    });
+  });
+
   it('scope cleanup deletes every session card token, the cards a previous process started included', async () => {
     const card = sessionCard('session-token-observed');
     registerSessionActivityToken('session-activity-1', card, SCOPE);

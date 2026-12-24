@@ -53,6 +53,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useExpiringCredits } from './useExpiringCredits';
 import { useAdminOrganizationHierarchy } from '@/app/admin/api/organizations/hooks';
 import { OrganizationSalesDemoResetButton } from './OrganizationSalesDemoResetButton';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 
 const formatDate = (dateString: string) => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -341,7 +342,7 @@ function Inner(props: InnerProps) {
           {!showAdminControls && (
             <OrganizationSalesDemoResetButton
               organizationId={id}
-              isSalesDemo={info.settings.is_sales_demo === true}
+              isSalesDemo={isSalesDemoOrganizationSettings(info.settings)}
             />
           )}
         </div>

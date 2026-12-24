@@ -1,3 +1,4 @@
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { apiKindLabel } from '@/lib/api-kind-labels';
 import { byokKeyLabel, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
@@ -21,7 +22,10 @@ import type {
 export type StepTone = 'selected' | 'skipped' | 'rejected' | 'deferred' | 'info';
 
 export function upstreamErrorLabel(provider: string | undefined, code: string): string {
-  if (provider === 'openai-chatgpt' && ChatGptSharingLimitCodeSchema.safeParse(code).success) {
+  if (
+    provider === OPENAI_CHATGPT_PROVIDER_ID &&
+    ChatGptSharingLimitCodeSchema.safeParse(code).success
+  ) {
     return 'ChatGPT usage limit reached';
   }
   return 'Provider error';
@@ -110,7 +114,7 @@ const SENT_TO_LABELS: Record<
   vercel: 'Vercel AI Gateway',
   inception: 'Inception',
   mistral: 'Mistral',
-  'openai-chatgpt': 'OpenAI (ChatGPT)',
+  [OPENAI_CHATGPT_PROVIDER_ID]: 'OpenAI (ChatGPT)',
   'claude-billing': 'Anthropic (Claude organization)',
   custom: PROMOTIONAL_MODEL_PROVIDER,
   'custom-public': PROMOTIONAL_MODEL_PROVIDER,
@@ -347,7 +351,7 @@ function describeChatGpt(
 ): string {
   switch (step.outcome) {
     case 'selected':
-      return failure?.providerType === 'openai-chatgpt'
+      return failure?.providerType === OPENAI_CHATGPT_PROVIDER_ID
         ? failedFirstRouteDetail('ChatGPT connection', failure.next)
         : 'Served by the ChatGPT connection.';
     case 'rejected':
@@ -492,7 +496,7 @@ export function attemptRouteNoun(attempt: Pick<RequestLogRouteFailoverAttempt, '
   plural: string;
 } {
   switch (attempt.provider_type) {
-    case 'openai-chatgpt':
+    case OPENAI_CHATGPT_PROVIDER_ID:
       return { singular: 'ChatGPT connection', plural: 'ChatGPT connections' };
     case 'claude-billing':
       return { singular: 'Claude organization link', plural: 'Claude organization links' };
@@ -568,7 +572,7 @@ export function resultOfFinalAttempt(
   const leftSubscription =
     (result.payer === 'chatgpt-subscription' || result.payer === 'customer-claude-organization') &&
     finalAttempt.byok_provider_ids.length > 0 &&
-    finalAttempt.provider_type !== 'openai-chatgpt' &&
+    finalAttempt.provider_type !== OPENAI_CHATGPT_PROVIDER_ID &&
     finalAttempt.provider_type !== 'claude-billing';
   return leftSubscription ? { ...served, payer: 'owner-byok-key' } : served;
 }
@@ -591,7 +595,10 @@ export function firstRouteFailureOf(
 ): FirstRouteFailure | null {
   const [first, next] = attempts;
   if (!first || first.outcome === 'served') return null;
-  if (first.provider_type !== 'openai-chatgpt' && first.provider_type !== 'claude-billing') {
+  if (
+    first.provider_type !== OPENAI_CHATGPT_PROVIDER_ID &&
+    first.provider_type !== 'claude-billing'
+  ) {
     return null;
   }
   let after: NextRouteAfterFailure = 'none';

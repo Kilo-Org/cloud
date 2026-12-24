@@ -300,7 +300,13 @@ describe('UsageFilterSheetView states', () => {
     const personalDimensions = personalChips.map(chip =>
       String(chip.props.testID).replace('usage-filter-dimension-', '')
     );
-    expect(personalDimensions).toEqual(['feature', 'model', 'mode', 'provider', 'project']);
+    expect(personalDimensions).toEqual([
+      'feature',
+      'model',
+      'mode',
+      'inferenceProvider',
+      'project',
+    ]);
     personal.unmount();
 
     const wide = await renderWithProviders(

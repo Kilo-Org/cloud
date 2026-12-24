@@ -698,6 +698,41 @@ export async function listSetupRunsForEnvironment(
   return rows.map(parseSetupRun);
 }
 
+export type OpenSetupRunSummary = {
+  id: string;
+  status: EnvironmentSetupRunStatus;
+  draftEnvironmentId: string | null;
+  targetEnvironmentId: string | null;
+  publishedEnvironmentId: string | null;
+};
+
+/**
+ * Lightweight open setup runs for an owner, used to show setup-in-progress badges
+ * without loading JSONB run data or environment names.
+ */
+export async function listOpenSetupRunsForOwner(
+  db: Pick<WorkerDb, 'select'>,
+  owner: EnvironmentOwner
+): Promise<OpenSetupRunSummary[]> {
+  const rows = await db
+    .select({
+      id: runs.id,
+      status: runs.status,
+      draftEnvironmentId: runs.draft_environment_id,
+      targetEnvironmentId: runs.target_environment_id,
+      publishedEnvironmentId: runs.published_environment_id,
+    })
+    .from(runs)
+    .where(
+      and(
+        setupRunOwnershipCondition(owner),
+        setupRunStatusInSql(runs.status, OPEN_SETUP_RUN_STATUSES)
+      )
+    )
+    .orderBy(desc(runs.created_at));
+  return rows;
+}
+
 export type UpdateDraftByAgentInput = {
   runId: string;
   owner: EnvironmentOwner;

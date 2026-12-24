@@ -23,6 +23,7 @@ import { assertNotReservedBlockReason, blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getEndedKiloPassStreakFields } from '@/lib/kilo-pass/subscription-accounting';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 type Db = typeof defaultDb;
 
@@ -251,7 +252,7 @@ export async function cancelAndRefundKiloPassForUser({
       .where(eq(kilocode_users.id, userId))
       .for('update');
 
-    if (target?.is_super_admin && !target.blocked_reason && !target.blocked_at) {
+    if (target?.is_super_admin && !isBlockedAccount(target)) {
       blockOutcome = 'superadmin_not_blocked';
     } else {
       didBlock = await blockUser({

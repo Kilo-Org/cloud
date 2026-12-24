@@ -19,6 +19,7 @@ import {
   completeSetupRun,
   createSetupRunWithDraft,
   failSetupRunByAgent,
+  listOpenSetupRunsForOwner,
   resolveNetworkRequests,
   updateDraftByAgent,
 } from './environment-setup-service';
@@ -1359,6 +1360,74 @@ function cleanupDraft(
     ...overrides,
   });
 }
+
+describe('listOpenSetupRunsForOwner', () => {
+  test('selects lightweight open-run fields scoped to the owner', async () => {
+    const dialect = new PgDialect();
+    let selection: Record<string, unknown> | undefined;
+    let whereSql: string | undefined;
+    let whereParams: unknown[] | undefined;
+    let selectedTable: unknown;
+    const rows = [
+      {
+        id: RUN_ID,
+        status: 'running' as const,
+        draftEnvironmentId: DRAFT_ENV_ID,
+        targetEnvironmentId: TARGET_ENV_ID,
+        publishedEnvironmentId: null,
+      },
+    ];
+
+    class SelectQuery {
+      where(condition: unknown) {
+        const query = dialect.sqlToQuery(condition as SQL);
+        whereSql = query.sql;
+        whereParams = query.params;
+        return this;
+      }
+      orderBy() {
+        return this;
+      }
+      from(table: unknown) {
+        selectedTable = table;
+        return this;
+      }
+      then<TResult1 = unknown[], TResult2 = never>(
+        onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ): Promise<TResult1 | TResult2> {
+        return Promise.resolve(rows).then(onfulfilled, onrejected);
+      }
+    }
+
+    const db = {
+      select: (value: Record<string, unknown>) => {
+        selection = value;
+        return new SelectQuery();
+      },
+    };
+
+    const result = await listOpenSetupRunsForOwner(
+      db as unknown as Parameters<typeof listOpenSetupRunsForOwner>[0],
+      OWNER
+    );
+
+    expect(selectedTable).toBe(cloud_agent_environment_setup_runs);
+    expect(Object.keys(selection ?? {})).toEqual([
+      'id',
+      'status',
+      'draftEnvironmentId',
+      'targetEnvironmentId',
+      'publishedEnvironmentId',
+    ]);
+    expect(whereSql).toContain('"owned_by_user_id" =');
+    expect(whereSql).toContain(
+      `"cloud_agent_environment_setup_runs"."status" IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed')`
+    );
+    expect(whereParams).toEqual([OWNER.id]);
+    expect(result).toEqual(rows);
+  });
+});
 
 describe('cleanupSetupRuns stale draft bounds and batching', () => {
   test('bounds stale draft discovery and deletes candidates in bounded batches', async () => {

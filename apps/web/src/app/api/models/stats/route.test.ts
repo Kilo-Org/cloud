@@ -3,9 +3,14 @@ import { GET, dynamic, revalidate } from './route';
 import { NextRequest } from 'next/server';
 import type { ModelStats } from '@kilocode/db/schema';
 import type { EnkryptBenchmark } from '@kilocode/db/schema-types';
-import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import {
+  getModelStatsSnapshot,
+  invalidateModelStatsCache,
+} from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
+import type * as Publication from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
+import { publishEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -13,6 +18,12 @@ jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({
   ...jest.requireActual<typeof Cache>('@kilocode/web-shared/lib/model-stats/model-stats-cache'),
   getModelStatsSnapshot: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/model-stats/enkrypt-publication', () => {
+  const actual = jest.requireActual<typeof Publication>(
+    '@kilocode/web-shared/lib/model-stats/enkrypt-publication'
+  );
+  return { ...actual, publishEnkryptModelStats: jest.fn(actual.publishEnkryptModelStats) };
+});
 
 const benchmark: EnkryptBenchmark = {
   model_name: 'Stats model',
@@ -187,6 +198,92 @@ describe('GET /api/models/stats', () => {
     expect(model.openrouterData).not.toHaveProperty('enkrypt');
   });
 
+  test('reuses serialized response bytes for repeated requests on one snapshot', async () => {
+    const snapshot: Cache.ModelStatsSnapshot = {
+      entries,
+      observedAt: Date.now(),
+      generation: 0,
+      customLlmIds: new Set(['acme/stats-list']),
+    };
+    jest.mocked(getModelStatsSnapshot).mockResolvedValue(snapshot);
+    const publish = jest.mocked(publishEnkryptModelStats);
+    publish.mockClear();
+
+    const first = await response();
+    const firstBody = await first.text();
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Content-Type')).toBe('application/json');
+    expect(first.headers.get('Cache-Control')).toBe('no-store');
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const filter = jest.spyOn(Array.prototype, 'filter');
+    publish.mockClear();
+
+    const second = await response();
+    const secondBody = await second.text();
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Content-Type')).toBe('application/json');
+    expect(second.headers.get('Cache-Control')).toBe('no-store');
+    expect(secondBody).toBe(firstBody);
+    expect(publish).not.toHaveBeenCalled();
+    expect(stringify).not.toHaveBeenCalled();
+    expect(filter).not.toHaveBeenCalled();
+  });
+
+  test('expires cached responses at the Enkrypt freshness boundary', async () => {
+    const staleAfter = Date.parse(published.staleAfter);
+    jest.mocked(Date.now).mockReturnValue(staleAfter - 1);
+    const snapshot: Cache.ModelStatsSnapshot = {
+      entries,
+      observedAt: staleAfter - 1,
+      generation: 0,
+      customLlmIds: new Set(['acme/stats-list']),
+    };
+    jest.mocked(getModelStatsSnapshot).mockResolvedValue(snapshot);
+    const publish = jest.mocked(publishEnkryptModelStats);
+    publish.mockClear();
+
+    expect((await models())[0].benchmarks.enkrypt.freshness).toBe('fresh');
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    jest.mocked(Date.now).mockReturnValue(staleAfter);
+    expect((await models())[0].benchmarks.enkrypt.freshness).toBe('stale');
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  test('bounds cached responses oldest-first', async () => {
+    const snapshots: Cache.ModelStatsSnapshot[] = Array.from({ length: 5 }, (_, index) => ({
+      entries: [entry({ id: `model-${index}` })],
+      observedAt: Date.now(),
+      generation: 0,
+      customLlmIds: new Set(['acme/stats-list']),
+    }));
+    let current = snapshots[0];
+    jest.mocked(getModelStatsSnapshot).mockImplementation(async () => current);
+    const publish = jest.mocked(publishEnkryptModelStats);
+
+    for (const snapshot of snapshots) {
+      current = snapshot;
+      await models();
+    }
+
+    publish.mockClear();
+    current = snapshots[0];
+    await models();
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    publish.mockClear();
+    current = snapshots[1];
+    await models();
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    publish.mockClear();
+    current = snapshots[4];
+    await models();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   test('returns no-store 500 rather than an empty success on a cold failure', async () => {
     jest.mocked(getModelStatsSnapshot).mockRejectedValue(new Error('unavailable'));
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -194,5 +291,25 @@ describe('GET /api/models/stats', () => {
     expect(result.status).toBe(500);
     expect(result.headers.get('Cache-Control')).toBe('no-store');
     expect(await result.json()).toEqual({ error: 'Failed to fetch model statistics' });
+  });
+
+  test('clears cached responses when model stats are invalidated', async () => {
+    const snapshot: Cache.ModelStatsSnapshot = {
+      entries,
+      observedAt: Date.now(),
+      generation: 0,
+      customLlmIds: new Set(['acme/stats-list']),
+    };
+    jest.mocked(getModelStatsSnapshot).mockResolvedValue(snapshot);
+    const publish = jest.mocked(publishEnkryptModelStats);
+    publish.mockClear();
+
+    await models();
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    invalidateModelStatsCache();
+    publish.mockClear();
+    await models();
+    expect(publish).toHaveBeenCalledTimes(1);
   });
 });

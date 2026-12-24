@@ -27,6 +27,7 @@ import {
   type ExportStatus,
 } from './user-data-export-health';
 import { recordDataExportRecovery } from './user-data-export-recovery-audit';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 const ExportStatusSchema = z.enum(USER_DATA_EXPORT_STATUSES);
 const EmailStatusSchema = z.enum(['pending', 'sending', 'sent', 'failed']);
@@ -179,7 +180,7 @@ async function lockRecoveryTarget(
     SELECT id, blocked_at, blocked_reason FROM kilocode_users WHERE id = ${ownerId} FOR UPDATE
   `);
   const ownerRow = owner.rows[0];
-  if (!ownerRow || ownerRow.blocked_at !== null || ownerRow.blocked_reason !== null) {
+  if (!ownerRow || isBlockedAccount(ownerRow)) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: 'The export owner is no longer eligible for recovery',

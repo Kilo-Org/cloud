@@ -541,7 +541,7 @@ describe('CodeReviewStreamView', () => {
     expect(text()).not.toContain('Waiting for events');
 
     snapshot = transcript('Checking the remaining files.');
-    await advanceTime(2000);
+    await advanceTime(4000);
     expect(text()).toContain('Checking the remaining files.');
     expect(status()).toBe('Running');
     expect(mockGetMessages).toHaveBeenCalledWith({
@@ -712,7 +712,7 @@ describe('CodeReviewStreamView', () => {
     expect(text()).toContain('Review transcript unavailable.');
     expect(mockOnComplete).not.toHaveBeenCalled();
 
-    await advanceTime(2000);
+    await advanceTime(4000);
     expect(text()).toContain('Organization-only transcript.');
     expect(text()).not.toContain('Review transcript unavailable.');
     expect(status()).toBe('Running');
@@ -729,7 +729,7 @@ describe('CodeReviewStreamView', () => {
         },
       })
     );
-    await advanceTime(2000);
+    await advanceTime(6000);
     expect(text()).toContain('Organization membership revoked.');
     expect(text()).not.toContain('Organization-only transcript.');
     expect(text()).not.toContain(runtimeId);
@@ -868,6 +868,162 @@ describe('CodeReviewStreamView', () => {
       expect(text()).toContain('Waiting for events');
     }
   );
+
+  it('backs off idle organization transcript polling, caps it, and resets on new entries', async () => {
+    let messages = ['Initial progress.'];
+    let currentStatus = 'running';
+    mockGetMessages.mockImplementation(async () =>
+      orgTranscript({ status: currentStatus }, ...messages)
+    );
+    await renderView();
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Initial progress.');
+
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(2);
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(3);
+    await advanceTime(4000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(3);
+    await advanceTime(4000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(4);
+    await advanceTime(8000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(4);
+    await advanceTime(8000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(5);
+    await advanceTime(8000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(5);
+
+    messages = ['Initial progress.', 'New progress.'];
+    await advanceTime(8000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(6);
+    expect(text()).toContain('New progress.');
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(7);
+
+    currentStatus = 'queued';
+    await advanceTime(4000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(8);
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(9);
+  });
+
+  it('resets transcript polling backoff when the selected attempt changes', async () => {
+    queryClient.setDefaultOptions({
+      queries: { retry: false, gcTime: Infinity, staleTime: 60_000 },
+    });
+    const runningAttempts = attempts.map(attempt => ({ ...attempt, status: 'running' }));
+    mockSearchParams = new URLSearchParams({ attemptId: currentAttemptId });
+    mockGetMessages.mockImplementation(async input =>
+      orgTranscript(
+        { status: 'running' },
+        input.attemptId === previousAttemptId
+          ? 'Previous cached progress.'
+          : 'Current attempt progress.'
+      )
+    );
+    const previousStreamInfoInput = { reviewId, attemptId: previousAttemptId };
+    queryClient.setQueryData(
+      mockTrpc.codeReviews.getReviewStreamInfo.queryOptions(previousStreamInfoInput).queryKey,
+      streamInfo({ status: 'running', cloudAgentSessionId: 'agent-previous' })
+    );
+    const previousTranscriptInput = {
+      reviewId,
+      attemptId: previousAttemptId,
+      includeStreamInfo: true,
+    };
+    queryClient.setQueryData(
+      mockTrpc.codeReviews.getSessionMessages.queryOptions(previousTranscriptInput).queryKey,
+      orgTranscript(
+        { status: 'running', cloudAgentSessionId: 'agent-previous' },
+        'Previous cached progress.'
+      )
+    );
+
+    await renderView({ attempts: runningAttempts });
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(2);
+    await advanceTime(4000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(3);
+
+    await navigateToAttempt(previousAttemptId);
+    expect(text()).toContain('Previous cached progress.');
+    expect(mockGetMessages).toHaveBeenCalledTimes(3);
+
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(4);
+    expect(mockGetMessages).toHaveBeenLastCalledWith(previousTranscriptInput);
+  });
+
+  it('ignores late transcript responses from unselected attempts while polling', async () => {
+    const middleAttemptId = '00000000-0000-4000-8000-000000000005';
+    const lateSuccess = Promise.withResolvers<SessionMessages>();
+    const lateFailure = Promise.withResolvers<SessionMessages>();
+    const callCounts = new Map<string, number>();
+    const runningAttempts: NonNullable<ViewProps['attempts']> = [
+      { ...attempts[0], id: previousAttemptId, attempt_number: 1, status: 'running' },
+      { ...attempts[1], id: middleAttemptId, attempt_number: 2, status: 'running' },
+      { ...attempts[1], id: currentAttemptId, attempt_number: 3, status: 'running' },
+    ];
+    mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
+    mockGetStreamInfo.mockImplementation(async () => streamInfo({ status: 'running' }));
+    mockGetMessages.mockImplementation(input => {
+      const attemptId = input.attemptId ?? '';
+      const call = (callCounts.get(attemptId) ?? 0) + 1;
+      callCounts.set(attemptId, call);
+      if (attemptId === previousAttemptId) {
+        return call === 1
+          ? Promise.resolve(orgTranscript({ status: 'running' }, 'Oldest attempt progress.'))
+          : lateSuccess.promise;
+      }
+      if (attemptId === middleAttemptId) {
+        return call === 1
+          ? Promise.resolve(orgTranscript({ status: 'running' }, 'Middle attempt progress.'))
+          : lateFailure.promise;
+      }
+      return Promise.resolve(orgTranscript({ status: 'running' }, 'Current attempt progress.'));
+    });
+
+    await renderView({ attempts: runningAttempts });
+    expect(text()).toContain('Oldest attempt progress.');
+    await advanceTime(2000);
+    expect(callCounts.get(previousAttemptId)).toBe(2);
+
+    await navigateToAttempt(middleAttemptId);
+    expect(text()).toContain('Middle attempt progress.');
+    await advanceTime(2000);
+    expect(callCounts.get(middleAttemptId)).toBe(2);
+
+    await navigateToAttempt(currentAttemptId);
+    expect(text()).toContain('Current attempt progress.');
+    expect(callCounts.get(currentAttemptId)).toBe(1);
+
+    await settle(() => {
+      lateSuccess.resolve(orgTranscript({ status: 'running' }, 'Stale oldest progress.'));
+      lateFailure.reject(
+        TRPCClientError.from<RootRouter>({
+          error: {
+            code: -32003,
+            message: 'Stale attempt failure.',
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        })
+      );
+    });
+    expect(text()).toContain('Current attempt progress.');
+    expect(text()).not.toContain('Stale oldest progress.');
+    expect(status()).toBe('Running');
+
+    await advanceTime(2000);
+    expect(callCounts.get(currentAttemptId)).toBe(2);
+    await advanceTime(2000);
+    expect(callCounts.get(currentAttemptId)).toBe(2);
+    await advanceTime(2000);
+    expect(callCounts.get(currentAttemptId)).toBe(3);
+  });
 
   it('reconciles completion after switching between cached running attempts', async () => {
     queryClient.setDefaultOptions({

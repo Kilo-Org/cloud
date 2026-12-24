@@ -220,8 +220,8 @@ describe('UsageContent dimension filters', () => {
       excludedModes: [],
       userIds: [],
       excludedUserIds: [],
-      providers: [],
-      excludedProviders: [],
+      inferenceProviders: [],
+      excludedInferenceProviders: [],
       projects: [],
       excludedProjects: [],
     });

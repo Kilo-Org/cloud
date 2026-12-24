@@ -1,3 +1,4 @@
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { i18n } from '@/i18n';
 
 /**
@@ -15,7 +16,7 @@ import { i18n } from '@/i18n';
  */
 const PROVIDER_KEY_NAME_KEYS = {
   openai: 'profile.providerKeys.names.openai',
-  'openai-chatgpt': 'profile.providerKeys.names.openaiChatgpt',
+  [OPENAI_CHATGPT_PROVIDER_ID]: 'profile.providerKeys.names.openaiChatgpt',
   xiaomi: 'profile.providerKeys.names.xiaomi',
   zai: 'profile.providerKeys.names.zai',
 } as const satisfies Record<string, string>;

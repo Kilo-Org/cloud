@@ -34,6 +34,19 @@ export function getCodeReviewDisplayBehavior(
   };
 }
 
+export const CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS = 2000;
+export const CODE_REVIEW_TRANSCRIPT_POLL_MAX_INTERVAL_MS = 16_000;
+
+export function getCodeReviewTranscriptPollInterval(idlePollCount: number): number {
+  const exponent = Number.isFinite(idlePollCount)
+    ? Math.max(0, Math.min(3, Math.floor(idlePollCount)))
+    : 0;
+  return Math.min(
+    CODE_REVIEW_TRANSCRIPT_POLL_MAX_INTERVAL_MS,
+    CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS * 2 ** exponent
+  );
+}
+
 export const CODE_REVIEW_DETAIL_POLL_INTERVAL_MS = 5000;
 export const CODE_REVIEW_DETAIL_FALLBACK_POLL_INTERVAL_MS = 30_000;
 

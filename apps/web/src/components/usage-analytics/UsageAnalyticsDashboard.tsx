@@ -39,6 +39,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
+import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import { SummarySection } from './SummarySection';
 import { PrimaryChart } from './PrimaryChart';
 import { BreakdownPieChart } from './BreakdownPieChart';
@@ -108,7 +109,6 @@ import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
-import { inferenceProviderDisplayLabel } from './inference-provider-labels';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 
 /**
@@ -574,7 +574,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
-      if (dim === 'inferenceProvider') return inferenceProviderDisplayLabel(value);
+      if (dim === 'inferenceProvider') return inferenceProviderName(value);
       return value;
     },
     [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
@@ -1281,7 +1281,7 @@ function UsageDetailedReport({
     if (splitByDimension === 'feature') return featureLabelFor;
     if (splitByDimension === 'mode') return modeLabelFor;
     if (splitByDimension === 'project') return projectLabelFor;
-    if (splitByDimension === 'inferenceProvider') return inferenceProviderDisplayLabel;
+    if (splitByDimension === 'inferenceProvider') return inferenceProviderName;
     return identityLabelFor;
   }, [splitByDimension, userDimensionLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]);
   const tableUserLabelFor = tableGroupBy.includes('user')
@@ -1293,7 +1293,7 @@ function UsageDetailedReport({
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
-      if (dim === 'inferenceProvider') return inferenceProviderDisplayLabel(value);
+      if (dim === 'inferenceProvider') return inferenceProviderName(value);
       return value;
     },
     [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]

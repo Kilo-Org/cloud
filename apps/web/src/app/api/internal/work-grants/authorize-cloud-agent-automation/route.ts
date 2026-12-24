@@ -20,6 +20,7 @@ import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/han
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
@@ -183,7 +184,7 @@ export async function POST(request: Request): Promise<Response> {
       linkOrTrigger,
     ] as const);
     const payer = unwrapSettled(payerResult);
-    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
+    if (!payer || isBlockedAccount(payer)) return outcome(403);
     if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
       if (payer.is_bot !== true) return outcome(403);
     } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {

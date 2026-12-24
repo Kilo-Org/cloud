@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 import { useQuery } from '@tanstack/react-query';
 import { OrganizationInfoCard } from './OrganizationInfoCard';
 import { OrganizationAdminMembers } from './OrganizationMembersCard';
@@ -107,7 +108,7 @@ export function OrganizationDashboard({
     }
 
     // Sales-demo orgs skip the welcome banner chrome entirely.
-    if (organizationData.settings.is_sales_demo) {
+    if (isSalesDemoOrganizationSettings(organizationData.settings)) {
       return;
     }
 

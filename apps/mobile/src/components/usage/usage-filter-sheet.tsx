@@ -39,6 +39,7 @@ import {
   usageDirectionLabelKey,
   type UsageFilterDirection,
   type UsageFilters,
+  usageFilterValueLabel,
 } from './usage-filters';
 import { selectUsageErrorView } from './usage-error-view';
 
@@ -149,7 +150,7 @@ export function UsageFilterSheetView({
     .filter(key => key.length > 0)
     .map(key => ({
       key,
-      label: dimension === 'user' ? (memberLabels.get(key) ?? key) : key,
+      label: usageFilterValueLabel(dimension, key, userId => memberLabels.get(userId) ?? userId),
     }))
     .filter(row => {
       if (normalizedSearch === '') {

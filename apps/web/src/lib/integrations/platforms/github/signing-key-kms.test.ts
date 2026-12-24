@@ -84,6 +84,12 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
   it('rejects missing roles and unavailable invocation identities before STS', async () => {
     delete process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN;
     expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = `arn:aws:iam::${ACCOUNT}:user/admin`;
+    expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/`;
+    expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/team/admin`;
+    expect(() => createGitHubSigningKeyManager()).not.toThrow();
     process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = ROLE_ARN;
     mockToken.mockRejectedValueOnce(new Error('private claims'));
     const fetch = jest.fn();

@@ -28,7 +28,12 @@ import {
   unregisterGlanceableSink,
 } from '@/lib/glanceable/sink-registry';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
-import { ACTIVE_USER_ID_KEY, AUTH_TOKEN_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
+  AUTH_TOKEN_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 import {
   _setGlanceableSinksLoaderForTests,
   applyGlanceablePushData,
@@ -577,6 +582,123 @@ describe('ensureAndroidNotificationChannels', () => {
     await ensureAndroidNotificationChannels();
 
     expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+  });
+
+  it('writes channels and deletes legacy channels concurrently', async () => {
+    const writeGate = deferred();
+    const deleteGate = deferred();
+    mocks.setNotificationChannelAsync.mockImplementation(async () => {
+      await writeGate.promise;
+    });
+    mocks.deleteNotificationChannelAsync.mockImplementation(async () => {
+      await deleteGate.promise;
+    });
+    const { ensureAndroidNotificationChannels } = await loadNotifications();
+
+    const pending = ensureAndroidNotificationChannels();
+    await flushMicrotasks();
+
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
+    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
+
+    writeGate.resolve();
+    deleteGate.resolve();
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('skips the stored channel read when no Do Not Disturb override is requested', async () => {
+    const { ensureAndroidNotificationChannels } = await loadNotifications();
+
+    await ensureAndroidNotificationChannels();
+
+    expect(mocks.getNotificationChannelAsync.mock.calls).toEqual([['needs-input']]);
+  });
+});
+
+describe('Android notification channel completion marker', () => {
+  const markerStore = new Map<string, string>();
+
+  beforeEach(() => {
+    markerStore.clear();
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(markerStore.get(key) ?? null)
+    );
+    mocks.setItemAsync.mockImplementation((key: string, value: string) => {
+      markerStore.set(key, value);
+      return Promise.resolve();
+    });
+  });
+
+  afterEach(() => {
+    mocks.getItemAsync.mockReset();
+    mocks.setItemAsync.mockReset();
+  });
+
+  it('skips native channel work on a fresh process when the marker matches', async () => {
+    const first = await loadNotifications();
+    await first.ensureAndroidNotificationChannels();
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
+    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
+    expect(markerStore.has(ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY)).toBe(true);
+
+    mocks.setNotificationChannelAsync.mockClear();
+    mocks.deleteNotificationChannelAsync.mockClear();
+    mocks.getNotificationChannelAsync.mockClear();
+
+    const second = await loadNotifications();
+    await expect(second.ensureAndroidNotificationChannels()).resolves.toBe(true);
+
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getNotificationChannelAsync).not.toHaveBeenCalled();
+  });
+
+  it('reconciles the channels when the active language changes', async () => {
+    const first = await loadNotifications();
+    await first.ensureAndroidNotificationChannels();
+    mocks.setNotificationChannelAsync.mockClear();
+    mocks.deleteNotificationChannelAsync.mockClear();
+
+    const second = await loadNotifications();
+    const { i18n } = await import('@/i18n');
+    await i18n.changeLanguage('de');
+    await second.ensureAndroidNotificationChannels();
+
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
+    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
+  });
+
+  it('reconciles the channels when the Do Not Disturb grant changes', async () => {
+    const first = await loadNotifications();
+    await first.ensureAndroidNotificationChannels();
+    mocks.setNotificationChannelAsync.mockClear();
+    mocks.deleteNotificationChannelAsync.mockClear();
+
+    mocks.requireOptionalNativeModule.mockReturnValue({
+      isAgentProgressAllowed: () => true,
+      isDndAccessGranted: () => true,
+    });
+    const second = await loadNotifications();
+    await second.ensureAndroidNotificationChannels();
+
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
+    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not persist the marker when a legacy deletion fails', async () => {
+    mocks.deleteNotificationChannelAsync.mockRejectedValueOnce(new Error('delete failed'));
+    const first = await loadNotifications();
+    await expect(first.ensureAndroidNotificationChannels()).resolves.toBe(true);
+    expect(markerStore.has(ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY)).toBe(false);
+
+    mocks.setNotificationChannelAsync.mockClear();
+    mocks.deleteNotificationChannelAsync.mockClear();
+
+    const second = await loadNotifications();
+    await second.ensureAndroidNotificationChannels();
+
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
+    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
   });
 });
 
@@ -1864,6 +1986,31 @@ describe('glanceable publication storage fences', () => {
     expect(sink.surface.activity).toBeNull();
   });
 
+  it('starts the organization and active-user hint reads concurrently', async () => {
+    const gate = deferred();
+    const started: string[] = [];
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      started.push(key);
+      await gate.promise;
+      if (key === ACTIVE_USER_ID_KEY) {
+        return 'u1';
+      }
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return 'org-9';
+      }
+      return null;
+    });
+
+    const applying = applyGlanceablePushData(
+      activeGlanceablePush({ updatedAt: '2026-01-02T00:00:00.000Z', running: 9 })
+    );
+
+    expect([...started].sort()).toEqual([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY].sort());
+
+    gate.resolve();
+    expect(await applying).toBe(true);
+  });
+
   describe.each([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY])(
     'while %s is pending',
     delayedKey => {
@@ -2330,7 +2477,8 @@ describe('setupNotificationBackgroundHandler', () => {
 });
 
 describe('runBackgroundNotificationTask', () => {
-  it('creates the Android channels before it dispatches a headless payload', async () => {
+  it('returns NoData for a non-glanceable payload without setup', async () => {
+    mocks.languageResolved = 'de';
     const loaded = await loadNotifications();
     loaded._setGlanceableSinksLoaderForTests(() => undefined);
 
@@ -2348,15 +2496,55 @@ describe('runBackgroundNotificationTask', () => {
       },
     });
 
+    expect(result).toBe(1);
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.deleteNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('returns Failed for a task error without setup', async () => {
+    const loaded = await loadNotifications();
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+
+    const result = await loaded.runBackgroundNotificationTask({
+      data: { notification: null, data: { dataString: 'not-json' } },
+      error: Object.assign(new Error('task failed'), { code: 'ERR_TASK_FAILED' }),
+      executionInfo: {
+        eventId: 'e-error',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(result).toBe(2);
+    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('creates the Android channels before it dispatches a glanceable headless payload', async () => {
+    const loaded = await loadNotifications();
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+
+    await loaded.runBackgroundNotificationTask({
+      data: {
+        notification: null,
+        data: {
+          dataString: JSON.stringify(activeGlanceablePush()),
+        },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-channels',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
     // A headless start never evaluates the root layout, so the entry executor
-    // must create the channels the server routes pushes to before it runs
-    // anything else: Android drops a notification addressed to a channel the
-    // app never created, and FirebaseMessaging logs the miss on every message.
+    // must create the channels the server routes pushes to before it touches
+    // the sinks: Android drops a notification addressed to a channel the app
+    // never created, and FirebaseMessaging logs the miss on every message.
     expect(mocks.setNotificationChannelAsync.mock.calls.map(call => call[0])).toContain(
       'agent-progress'
     );
-    // A non-glanceable payload still reports NoData.
-    expect(result).toBe(1);
   });
 
   it('creates the Android channels in the stored language on a headless start', async () => {
@@ -2372,7 +2560,7 @@ describe('runBackgroundNotificationTask', () => {
       data: {
         notification: null,
         data: {
-          dataString: JSON.stringify({ type: 'cloud_agent_session', cliSessionId: 'ses_1' }),
+          dataString: JSON.stringify(activeGlanceablePush()),
         },
       },
       error: null,
@@ -2401,7 +2589,7 @@ describe('runBackgroundNotificationTask', () => {
       data: {
         notification: null,
         data: {
-          dataString: JSON.stringify({ type: 'cloud_agent_session', cliSessionId: 'ses_1' }),
+          dataString: JSON.stringify(activeGlanceablePush()),
         },
       },
       error: null,

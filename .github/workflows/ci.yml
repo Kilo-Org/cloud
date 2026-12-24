@@ -1562,7 +1562,7 @@ jobs:
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 8
   # shards plus source-guard suites for shared lib/web-shared edits); on main
-  # push, core hubs, or shared-input changes, fans out across 24 parallel shards.
+  # push, core hubs, or shared-input changes, fans out across 36 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1572,7 +1572,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/8)', matrix.shard) || format('web-test ({0}/24)', matrix.shard)) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/8)', matrix.shard) || format('web-test ({0}/36)', matrix.shard)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1739,7 +1739,7 @@ jobs:
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/24"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/36"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.

@@ -11,6 +11,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
 import { credit_transactions, kilocode_users, type User } from '@kilocode/db/schema';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { lockCreditOwners, retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
@@ -90,7 +91,7 @@ export const POST = auditedAdminRoute(
     if (!user) return warnAndCreateErrorResponse(`User with email ${email} not found in database`);
     auditTarget = userActionTarget(user.id);
     setAdminAuditTarget(auditTarget);
-    if (user.blocked_reason)
+    if (isBlockedAccount(user))
       return warnAndCreateErrorResponse(`User with email ${email} is blocked`);
     const credit_category = requestData.credit_category ?? requestData.idempotencyKey;
     if (!credit_category) {

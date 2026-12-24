@@ -3,7 +3,10 @@ import { createHmac } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
-import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import {
+  ANONYMIZED_DELETED_USER_ID,
+  createSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete-reasons';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { anonymizeCloudUserData } from '@/lib/user';
@@ -530,7 +533,7 @@ describe('account deletion serialization', () => {
     const rows = await db
       .select()
       .from(auth_audit_logs)
-      .where(eq(auth_audit_logs.user_id, 'deleted-user'));
+      .where(eq(auth_audit_logs.user_id, ANONYMIZED_DELETED_USER_ID));
     expect(rows).toEqual([
       expect.objectContaining({
         action: 'auth.sign_in',
@@ -540,7 +543,11 @@ describe('account deletion serialization', () => {
       }),
     ]);
     expect(events).toEqual([
-      expect.objectContaining({ userId: 'deleted-user', stored: true, persisted: true }),
+      expect.objectContaining({
+        userId: ANONYMIZED_DELETED_USER_ID,
+        stored: true,
+        persisted: true,
+      }),
     ]);
     expect(JSON.stringify({ rows, events })).not.toContain(user.id);
   });
@@ -582,12 +589,16 @@ describe('account deletion serialization', () => {
     const rows = await db
       .select()
       .from(auth_audit_logs)
-      .where(eq(auth_audit_logs.user_id, 'deleted-user'));
+      .where(eq(auth_audit_logs.user_id, ANONYMIZED_DELETED_USER_ID));
     expect(rows).toEqual([
       expect.objectContaining({ action: 'auth.sign_out', outcome: 'success', method: null }),
     ]);
     expect(events).toEqual([
-      expect.objectContaining({ userId: 'deleted-user', stored: true, persisted: true }),
+      expect.objectContaining({
+        userId: ANONYMIZED_DELETED_USER_ID,
+        stored: true,
+        persisted: true,
+      }),
     ]);
     expect(JSON.stringify({ rows, events })).not.toContain(user.id);
   });

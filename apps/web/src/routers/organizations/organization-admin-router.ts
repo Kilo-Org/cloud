@@ -57,6 +57,7 @@ import {
 import { AdminCreditTransactionSchema, OrganizationsApiGetResponseSchema } from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { isValidUUID } from '@/lib/utils';
 import { millisecondsInHour } from 'date-fns/constants';
@@ -2275,7 +2276,7 @@ export const organizationAdminRouter = createTRPCRouter({
               SELECT 1 FROM ${organization_seats_purchases}
               WHERE ${organization_seats_purchases.organization_id} = ${organizations.id}
             )`,
-            sql`${organizations.settings}->>'is_sales_demo' = 'true'`
+            isSalesDemoSettings(sql`${organizations.settings}`)
           )
         );
       } else if (effectiveMode === 'trial') {
@@ -2287,9 +2288,7 @@ export const organizationAdminRouter = createTRPCRouter({
             WHERE ${organization_seats_purchases.organization_id} = ${organizations.id}
           )`
         );
-        statusConditions.push(
-          sql`${organizations.settings}->>'is_sales_demo' IS DISTINCT FROM 'true'`
-        );
+        statusConditions.push(sql`NOT ${isSalesDemoSettings(sql`${organizations.settings}`)}`);
       }
       // mode === 'all': no subscription filter
 
@@ -2300,7 +2299,7 @@ export const organizationAdminRouter = createTRPCRouter({
         statusConditions.push(
           or(
             sql`${latestSubscriptions.subscription_status} = ${stripe_status}`,
-            sql`${organizations.settings}->>'is_sales_demo' = 'true'`
+            isSalesDemoSettings(sql`${organizations.settings}`)
           )
         );
       }

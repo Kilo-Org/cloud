@@ -201,6 +201,84 @@ describe('identity rejection suspension', () => {
   );
 
   it.each(['ok', 'not_modified'] as const)(
+    'lets a newer-generation lower-id %s retry override an older higher-id eager suspension',
+    async retryKind => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+      const attempt2Refusal = Promise.withResolvers<void>();
+      const attempt2Rejected = Promise.withResolvers<void>();
+      const attempt2Retry = Promise.withResolvers<BundleResult>();
+      const attempt3Suspended = Promise.withResolvers<void>();
+      const attempt3Answer = Promise.withResolvers<BundleResult>();
+      let calls = 0;
+      const transport: BundleTransport = async (_request, hooks) => {
+        calls += 1;
+        if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+        if (calls === 2) {
+          await attempt2Refusal.promise;
+          hooks?.onIdentityRejected?.();
+          attempt2Rejected.resolve();
+          return await attempt2Retry.promise;
+        }
+        hooks?.onSuspendBundle?.();
+        attempt3Suspended.resolve();
+        return await attempt3Answer.promise;
+      };
+      const secrets = createSecrets(transport);
+      const attempt2Settled: Promise<unknown>[] = [];
+      const attempt3Settled: Promise<unknown>[] = [];
+
+      try {
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        // Start attempt 2 (id=2) under generation 0.
+        vi.setSystemTime(Date.now() + 241_000);
+        await expect(
+          secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+        ).resolves.toBe('one');
+        // Time out attempt 2, then start higher-id attempt 3 (id=3) under generation 0.
+        vi.setSystemTime(Date.now() + 5_000);
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        vi.setSystemTime(Date.now() + 6_000);
+        await expect(
+          secrets.get('FOO', { waitUntil: p => void attempt3Settled.push(p) })
+        ).resolves.toBe('one');
+        await attempt3Suspended.promise;
+        expect(calls).toBe(3);
+        await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+        // Attempt 2's identity rejection advances generation 0 -> 1; its retry beats the older
+        // (0, 3) suspension watermark even though attempt 2 has the lower id.
+        attempt2Refusal.resolve();
+        await attempt2Rejected.promise;
+        attempt2Retry.resolve(
+          retryKind === 'ok'
+            ? okBundle('"0011223344556677"', 'fresh-retry')
+            : ({
+                status: 'not_modified',
+                etag: '"0123456789abcdef"',
+                stale: false,
+                fetchedAt: '2026-12-13T00:05:00.000Z',
+              } as BundleResult)
+        );
+        await attempt2Settled[0];
+        const restored = retryKind === 'ok' ? 'fresh-retry' : 'one';
+        await expect(secrets.get('FOO')).resolves.toBe(restored);
+
+        // Attempt 3's late generation-0 success must not replace the restored bundle.
+        attempt3Answer.resolve(okBundle('"fedcba9876543210"', 'stale-higher-id'));
+        await attempt3Settled[0];
+        await expect(secrets.get('FOO')).resolves.toBe(restored);
+        expect(calls).toBe(3);
+      } finally {
+        attempt2Refusal.resolve();
+        attempt2Retry.resolve(okBundle('"0011223344556677"', 'fresh-retry'));
+        attempt3Answer.resolve(okBundle('"fedcba9876543210"', 'stale-higher-id'));
+        await Promise.allSettled([...attempt2Settled, ...attempt3Settled]);
+      }
+    }
+  );
+
+  it.each(['ok', 'not_modified'] as const)(
     'fences a higher-id overlapping %s answer when a hookless transport reports identity rejection',
     async overlapKind => {
       vi.useFakeTimers({ toFake: ['Date'] });
@@ -689,6 +767,106 @@ describe('HTTP 401/403 handling', () => {
       attempt3Answer.resolve();
       dropped.resolve(false);
       await Promise.allSettled(attempt3Settled);
+    }
+  });
+
+  it('lets a lower-id HTTP retry under a fresh identity generation restore the cache over a higher-id eager 403 suspension', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    let token = 'old-identity';
+    const invalidate = vi.fn(async (_rejected: string) => {
+      token = 'fresh-identity';
+      return true;
+    });
+    const getIdentityToken = Object.assign(() => token, { invalidate });
+
+    const attempt2Started = Promise.withResolvers<void>();
+    const attempt2Refusal = Promise.withResolvers<void>();
+    const attempt3Started = Promise.withResolvers<void>();
+    const attempt3Pulled = vi.fn();
+    const attempt3Controller = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const attempt3Body = new ReadableStream(
+      {
+        start(controller) {
+          attempt3Controller.resolve(controller);
+        },
+        pull: attempt3Pulled,
+      },
+      { highWaterMark: 0 }
+    );
+    const seenAuthHeaders: (string | null)[] = [];
+    let fetchCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (_input, init) => {
+      fetchCalls += 1;
+      seenAuthHeaders.push(new Headers(init?.headers).get('Authorization'));
+      if (fetchCalls === 1) return Response.json(okBundle('"0123456789abcdef"', 'one'));
+      if (fetchCalls === 2) {
+        attempt2Started.resolve();
+        await attempt2Refusal.promise;
+        return new Response(null, { status: 401 });
+      }
+      if (fetchCalls === 3) {
+        attempt3Started.resolve();
+        return new Response(attempt3Body, { status: 403 });
+      }
+      return Response.json(okBundle('"0011223344556677"', 'fresh-after-401'));
+    });
+
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+    const attempt2Settled: Promise<unknown>[] = [];
+    const attempt3Settled: Promise<unknown>[] = [];
+
+    try {
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      // Start attempt 2 (id=2) under generation 0.
+      vi.setSystemTime(Date.now() + 241_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt2Started.promise;
+      // Time out attempt 2, then start higher-id attempt 3 (id=3) under generation 0.
+      vi.setSystemTime(Date.now() + 5_000);
+      await expect(secrets.get('FOO')).resolves.toBe('one');
+      vi.setSystemTime(Date.now() + 6_000);
+      await expect(
+        secrets.get('FOO', { waitUntil: p => void attempt3Settled.push(p) })
+      ).resolves.toBe('one');
+      await attempt3Started.promise;
+      await vi.waitFor(() => expect(attempt3Pulled).toHaveBeenCalledOnce());
+      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+      // Attempt 2's 401 invalidates the old identity and its retry succeeds under generation 1.
+      attempt2Refusal.resolve();
+      await attempt2Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('fresh-after-401');
+
+      // Attempt 3's streaming 403 ends as a generation-0 contract denial: the restored bundle stays.
+      const stream = await attempt3Controller.promise;
+      stream.enqueue(
+        new TextEncoder().encode(JSON.stringify({ status: 'denied', reason: 'unknown_workload' }))
+      );
+      stream.close();
+      await attempt3Settled[0];
+      await expect(secrets.get('FOO')).resolves.toBe('fresh-after-401');
+      expect(fetchCalls).toBe(4);
+      expect(seenAuthHeaders).toEqual([
+        'Bearer old-identity',
+        'Bearer old-identity',
+        'Bearer old-identity',
+        'Bearer fresh-identity',
+      ]);
+    } finally {
+      attempt2Refusal.resolve();
+      try {
+        (await attempt3Controller.promise).error(new Error('test finished'));
+      } catch {
+        // Stream already closed on the happy path.
+      }
+      await Promise.allSettled([...attempt2Settled, ...attempt3Settled]);
     }
   });
 

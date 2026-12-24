@@ -23,8 +23,8 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    cloudAgentNext: {
-      getSessionMessagesPage: { queryOptions: () => ({ queryKey: ['session-messages'] }) },
+    cliSessionsV2: {
+      get: { queryOptions: () => ({ queryKey: ['cli-session'] }) },
     },
     computeBilling: {
       sessionCharges: { queryOptions: () => ({ queryKey: ['compute-session-charges'] }) },

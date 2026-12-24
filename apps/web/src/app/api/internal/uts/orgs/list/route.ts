@@ -1,5 +1,9 @@
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
-import { organization_service_accounts, kilocode_users as users } from '@kilocode/db/schema';
+import { and, asc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import {
+  organization_service_accounts,
+  kilocode_users as users,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
@@ -24,7 +28,6 @@ import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizat
 import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { readAuthoritySourceVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 
@@ -68,6 +71,8 @@ async function listOrganizations(
 ): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
   return db.transaction(
     async tx => {
+      // All three single-row lookups key on appUserId through primary/unique keys, so the two
+      // left joins each match at most one row and the snapshot read stays one round trip.
       const [user] = await tx
         .select({
           blocked_at: users.blocked_at,
@@ -75,8 +80,24 @@ async function listOrganizations(
           is_bot: users.is_bot,
           google_user_email: users.google_user_email,
           normalized_email: users.normalized_email,
+          service_account_status: organization_service_accounts.status,
+          authority_version: uts_web_authority_versions.source_version,
         })
         .from(users)
+        .leftJoin(
+          organization_service_accounts,
+          and(
+            eq(organization_service_accounts.kilo_user_id, appUserId),
+            isNull(organization_service_accounts.deleted_at)
+          )
+        )
+        .leftJoin(
+          uts_web_authority_versions,
+          and(
+            eq(uts_web_authority_versions.stream, 'user'),
+            eq(uts_web_authority_versions.subject, appUserId)
+          )
+        )
         .where(eq(users.id, appUserId))
         .limit(1);
       if (!user || isBlockedAccount(user)) {
@@ -87,29 +108,19 @@ async function listOrganizations(
           pendingWorkosInvite: false,
         };
       }
-      if (user.is_bot && isServiceAccountUserId(appUserId)) {
-        const [sa] = await tx
-          .select({ status: organization_service_accounts.status })
-          .from(organization_service_accounts)
-          .where(
-            and(
-              eq(organization_service_accounts.kilo_user_id, appUserId),
-              isNull(organization_service_accounts.deleted_at)
-            )
-          )
-          .limit(1);
-        if (!sa || sa.status !== 'active') {
-          return {
-            body: explicitAdmission
-              ? ({ outcome: 'not_found', signInAdmission: 'denied' } as const)
-              : ({ outcome: 'not_found' } as const),
-            pendingWorkosInvite: false,
-          };
-        }
+      if (
+        user.is_bot &&
+        isServiceAccountUserId(appUserId) &&
+        user.service_account_status !== 'active'
+      ) {
+        return {
+          body: explicitAdmission
+            ? ({ outcome: 'not_found', signInAdmission: 'denied' } as const)
+            : ({ outcome: 'not_found' } as const),
+          pendingWorkosInvite: false,
+        };
       }
-      const authorityVersion = includeAuthorityVersion
-        ? await readAuthoritySourceVersion(tx, 'user', appUserId)
-        : undefined;
+      const authorityVersion = includeAuthorityVersion ? (user.authority_version ?? 0) : undefined;
       const normalizedOrgId = appOrganizationId?.toLowerCase();
       // A named organization is looked up by key, independent of the picker limit. The same read
       // handles direct and inherited memberships; if both apply, keep the higher-priority role.
@@ -177,11 +188,15 @@ async function listOrganizations(
           .filter(membership => membership.role === 'owner' || membership.role === 'admin')
           .map(({ id }) => id);
         if (adminOrgIds.length > 0) {
-          const saRows = await tx
+          const rankedServiceAccounts = tx
             .select({
               organizationId: organization_service_accounts.organization_id,
               kiloUserId: organization_service_accounts.kilo_user_id,
               name: organization_service_accounts.name,
+              orgRank:
+                sql<number>`row_number() over (partition by ${organization_service_accounts.organization_id} order by ${organization_service_accounts.name} asc, ${organization_service_accounts.kilo_user_id} asc)`.as(
+                  'org_rank'
+                ),
             })
             .from(organization_service_accounts)
             .where(
@@ -191,20 +206,21 @@ async function listOrganizations(
                 isNull(organization_service_accounts.deleted_at)
               )
             )
-            .orderBy(
-              asc(organization_service_accounts.name),
-              asc(organization_service_accounts.kilo_user_id)
-            );
-          let totalServiceAccounts = 0;
-          const totalLimit = 500;
+            .as('ranked_service_accounts');
+          const saRows = await tx
+            .select({
+              organizationId: rankedServiceAccounts.organizationId,
+              kiloUserId: rankedServiceAccounts.kiloUserId,
+              name: rankedServiceAccounts.name,
+            })
+            .from(rankedServiceAccounts)
+            .where(lte(rankedServiceAccounts.orgRank, UTS_ORG_SERVICE_ACCOUNTS_MAX))
+            .orderBy(asc(rankedServiceAccounts.name), asc(rankedServiceAccounts.kiloUserId))
+            .limit(500);
           for (const row of saRows) {
-            if (totalServiceAccounts >= totalLimit) break;
             const bucket = serviceAccountsByOrg.get(row.organizationId) ?? [];
-            if (bucket.length < UTS_ORG_SERVICE_ACCOUNTS_MAX) {
-              bucket.push({ kiloUserId: row.kiloUserId, name: row.name });
-              serviceAccountsByOrg.set(row.organizationId, bucket);
-              totalServiceAccounts += 1;
-            }
+            bucket.push({ kiloUserId: row.kiloUserId, name: row.name });
+            serviceAccountsByOrg.set(row.organizationId, bucket);
           }
         }
       }

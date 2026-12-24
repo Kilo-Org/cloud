@@ -1084,18 +1084,39 @@ export function projectNativeEvent(
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
           if (ordinal !== seen) return withIncomplete(item);
           index = content.length;
-          content.push({
+          const basePart = {
             type: kind,
             text: '',
             ...(kind === 'reasoning'
               ? {
                   time: { created: typeof created === 'number' ? created : message.time.created },
-                  ...(event.type === 'session.reasoning.ended'
-                    ? {}
-                    : { native: readEventField(event.data, 'native') }),
                 }
               : {}),
-          });
+          };
+          const frontierNative =
+            event.type === 'session.reasoning.ended' || event.type === 'session.text.ended'
+              ? undefined
+              : readEventField(event.data, 'native');
+          if (frontierNative === undefined) {
+            content.push(basePart);
+          } else {
+            const delta = readEventField(event.data, 'delta');
+            const reserved =
+              typeof delta === 'string' ? Math.min(delta.length, NATIVE_PART_TEXT_MAX_LENGTH) : 0;
+            const budget = Math.max(
+              0,
+              allowedPartLength(message, 0) -
+                valueLength({ ...basePart, native: undefined }) -
+                reserved
+            );
+            const bounded =
+              typeof frontierNative === 'object' &&
+              frontierNative !== null &&
+              !Array.isArray(frontierNative)
+                ? boundRecord(frontierNative as Record<string, unknown>, budget)
+                : boundJson(frontierNative, budget);
+            content.push({ ...basePart, native: bounded.value });
+          }
         }
         touched = index;
         const previous = content[index];

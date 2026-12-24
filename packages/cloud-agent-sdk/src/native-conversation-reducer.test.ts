@@ -237,6 +237,45 @@ test('bounds a replay-frontier reasoning ending with a huge native record', () =
   expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
 });
 
+test('bounds a replay-frontier reasoning start with a huge native record', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.reasoning.started',
+      { assistantMessageID: 'msg_answer', ordinal: 0, native: { huge } },
+      2
+    )
+  );
+  const part = messages[0]?.message.content?.[0];
+  expect(part?.type).toBe('reasoning');
+  const native = part?.['native'] as Record<string, unknown> | undefined;
+  const detail = typeof native?.['huge'] === 'string' ? native['huge'] : '';
+  expect(detail.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(detail.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
+test('bounds a replay-frontier reasoning delta with a huge native record', () => {
+  const huge = 'x'.repeat(3 * 1024 * 1024);
+  const messages = applyNativeEvent(
+    startAnswer([], 1),
+    frame(
+      'session.reasoning.delta',
+      { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'thinking', native: { huge } },
+      2
+    )
+  );
+  const part = messages[0]?.message.content?.[0];
+  expect(part?.type).toBe('reasoning');
+  expect(part?.text).toBe('thinking');
+  const native = part?.['native'] as Record<string, unknown> | undefined;
+  const detail = typeof native?.['huge'] === 'string' ? native['huge'] : '';
+  expect(detail.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(detail.length).toBeGreaterThan(2 * 1024 * 1024 - 1024);
+  expect(storedLength(part)).toBeLessThanOrEqual(2 * 1024 * 1024);
+});
+
 test('caps tool progress metadata, terminal tool fields, and content update parts', () => {
   const huge = 'x'.repeat(3 * 1024 * 1024);
   const ids = { assistantMessageID: 'msg_answer', id: 'call_1' };

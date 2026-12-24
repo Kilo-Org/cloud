@@ -1414,8 +1414,11 @@ jobs:
         run: |
           cache_args=()
           if [ "$IS_WARM_SPOT" = "true" ] && [ -d /home/runner/actions-runner/_work ] && [ -w /home/runner/actions-runner/_work ]; then
-            mkdir -p /home/runner/actions-runner/_work/.kwf-jest-cache
-            cache_args=(--cacheDirectory /home/runner/actions-runner/_work/.kwf-jest-cache)
+            used_pct=$(df -P /home/runner/actions-runner/_work | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-100}" -lt 80 ]; then
+              mkdir -p /home/runner/actions-runner/_work/.kwf-jest-cache
+              cache_args=(--cacheDirectory /home/runner/actions-runner/_work/.kwf-jest-cache)
+            fi
           fi
           if [ "$WEB_TEST_MODE" = "related" ]; then
             mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")

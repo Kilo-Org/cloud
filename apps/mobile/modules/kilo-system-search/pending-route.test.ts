@@ -39,10 +39,16 @@ function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
 }
 
 describe('iOS system search pending route contract', () => {
-  it('stores, consumes with expiry, and clears the pending route on sign-out', () => {
+  it('stores, consumes with expiry, and clears the pending route synchronously and on every clear exit', () => {
     expect(subscriberSource).toContain('KiloSystemSearchPendingRoute.store(identifier)');
     expect(moduleSource).toContain('KiloSystemSearchPendingRoute.consume()');
-    expect(moduleSource).toContain('KiloSystemSearchPendingRoute.clear()');
+    const clearFnIndex = moduleSource.indexOf('AsyncFunction("clear")');
+    const clearBlock = moduleSource.slice(clearFnIndex, clearFnIndex + 400);
+    expect(clearBlock.indexOf('KiloSystemSearchPendingRoute.clear()')).toBeGreaterThan(-1);
+    expect(clearBlock.indexOf('KiloSystemSearchPendingRoute.clear()')).toBeLessThan(
+      clearBlock.indexOf('KiloSystemSearchStore.operationQueue.async')
+    );
+    expect(moduleSource).toContain('defer { KiloSystemSearchPendingRoute.clear() }');
   });
 
   if (toolchain === undefined) {

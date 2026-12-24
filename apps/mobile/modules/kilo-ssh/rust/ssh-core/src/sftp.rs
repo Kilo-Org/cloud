@@ -258,7 +258,7 @@ impl SftpClient {
         let limits = self.limits;
         runtime::run(async move {
             let local = transfer::local_path(&local_path)?;
-            transfer::download(&session, limits, &remote_path, &local, progress, &cancel).await
+            transfer::download(session, limits, &remote_path, &local, progress, &cancel).await
         })
         .await
     }
@@ -280,7 +280,7 @@ impl SftpClient {
         let limits = self.limits;
         runtime::run(async move {
             let local = transfer::local_path(&local_path)?;
-            transfer::upload(&session, limits, &local, &remote_path, progress, &cancel).await
+            transfer::upload(session, limits, &local, &remote_path, progress, &cancel).await
         })
         .await
     }

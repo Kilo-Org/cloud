@@ -1,5 +1,6 @@
 //! Chunked, cancellable, progress-reporting file transfers.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,12 +10,17 @@ use russh_sftp::client::RawSftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::task::JoinHandle;
 
 use crate::error::{SshError, local_io, sftp_error};
 use crate::sftp::{CancelToken, TransferProgress};
 
-/// Bytes moved per read and per write request.
+/// Upper bound on bytes requested per read/write packet.
 const CHUNK_BYTES: usize = 256 * 1024;
+/// Preferred read chunk size for pipelined SFTP downloads (matches OpenSSH/russh-sftp framing).
+const PIPELINED_READ_CHUNK_BYTES: u32 = 32 * 1024;
+/// Maximum concurrent in-flight SFTP read or write requests per transfer.
+const MAX_CONCURRENT_OPS: usize = 16;
 /// Shortest gap between two progress callbacks.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// Suffix of the staging file a transfer writes before renaming it into place.
@@ -29,40 +35,62 @@ pub(crate) struct TransferLimits {
 }
 
 #[async_trait]
-trait DownloadSource {
-    async fn read_chunk(&mut self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError>;
+trait DownloadSource: Send + Sync {
+    async fn read_chunk(&self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError>;
 }
 
-struct RawSftpDownloadSource<'a> {
-    session: &'a RawSftpSession,
-    handle: &'a str,
-    remote: &'a str,
+struct RawSftpDownloadSource {
+    session: Arc<RawSftpSession>,
+    handle: Arc<str>,
+    remote: Arc<str>,
 }
 
 #[async_trait]
-impl DownloadSource for RawSftpDownloadSource<'_> {
-    async fn read_chunk(&mut self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
-        match self.session.read(self.handle, offset, max_len).await {
+impl DownloadSource for RawSftpDownloadSource {
+    async fn read_chunk(&self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
+        match self
+            .session
+            .read(self.handle.as_ref(), offset, max_len)
+            .await
+        {
             Ok(data) => Ok(data.data),
             Err(russh_sftp::client::error::Error::Status(status))
                 if status.status_code == StatusCode::Eof =>
             {
                 Ok(Vec::new())
             }
-            Err(error) => Err(sftp_error(self.remote, error)),
+            Err(error) => Err(sftp_error(&self.remote, error)),
         }
+    }
+}
+
+struct PendingRead {
+    requested_len: u32,
+    task: JoinHandle<Result<Vec<u8>, SshError>>,
+}
+
+fn abort_pending_reads(pending: &mut VecDeque<PendingRead>) {
+    while let Some(item) = pending.pop_front() {
+        item.task.abort();
+    }
+}
+
+fn abort_pending_writes(pending: &mut VecDeque<JoinHandle<Result<u64, SshError>>>) {
+    while let Some(task) = pending.pop_front() {
+        task.abort();
     }
 }
 
 /// Copies a remote file into the app sandbox.
 pub(crate) async fn download(
-    session: &RawSftpSession,
+    session: Arc<RawSftpSession>,
     limits: TransferLimits,
     remote: &str,
     local: &Path,
     progress: Option<Arc<dyn TransferProgress>>,
     cancel: &CancelToken,
 ) -> Result<u64, SshError> {
+    let staged = staging_path(local);
     let attributes = session
         .stat(remote.to_string())
         .await
@@ -71,13 +99,17 @@ pub(crate) async fn download(
     if let Some(expected) = attributes.size
         && expected > MAX_DOWNLOAD_BYTES
     {
-        return Err(download_size_limit_error(
-            remote,
-            expected,
-            MAX_DOWNLOAD_BYTES,
-        ));
+        return finish_download(
+            Err(download_size_limit_error(
+                remote,
+                expected,
+                MAX_DOWNLOAD_BYTES,
+            )),
+            &staged,
+            local,
+        )
+        .await;
     }
-    let staged = staging_path(local);
     let mut target = File::create(&staged)
         .await
         .map_err(|error| local_io(&staged, error))?;
@@ -88,15 +120,18 @@ pub(crate) async fn download(
             .await
             .map_err(|error| sftp_error(remote, error))?
             .handle;
-        let chunk_len = limits.read_len.min(CHUNK_BYTES as u32).max(1);
-        let mut source = RawSftpDownloadSource {
-            session,
-            handle: &handle,
-            remote,
-        };
+        let chunk_len = limits
+            .read_len
+            .min(PIPELINED_READ_CHUNK_BYTES)
+            .clamp(1, CHUNK_BYTES as u32);
+        let source = Arc::new(RawSftpDownloadSource {
+            session: Arc::clone(&session),
+            handle: Arc::from(handle.as_str()),
+            remote: Arc::from(remote),
+        });
         let mut reporter = Reporter::new(progress, attributes.size);
         let copy_result = copy_download_bounded(
-            &mut source,
+            source,
             &mut target,
             &staged,
             remote,
@@ -129,7 +164,7 @@ pub(crate) async fn download(
 
 #[allow(clippy::too_many_arguments)]
 async fn copy_download_bounded<S, W>(
-    source: &mut S,
+    source: Arc<S>,
     target: &mut W,
     staged: &Path,
     remote: &str,
@@ -140,7 +175,7 @@ async fn copy_download_bounded<S, W>(
     cancel: &CancelToken,
 ) -> Result<u64, SshError>
 where
-    S: DownloadSource,
+    S: DownloadSource + 'static,
     W: AsyncWrite + Unpin,
 {
     if let Some(expected) = expected
@@ -148,26 +183,79 @@ where
     {
         return Err(download_size_limit_error(remote, expected, max_bytes));
     }
+
+    let mut pending: VecDeque<PendingRead> = VecDeque::with_capacity(MAX_CONCURRENT_OPS);
+    let mut next_offset = 0u64;
     let mut transferred = 0u64;
 
     loop {
         if cancel.is_cancelled() {
+            abort_pending_reads(&mut pending);
             return Err(SshError::Cancelled);
         }
-        let chunk = source.read_chunk(transferred, chunk_len).await?;
+
+        while pending.len() < MAX_CONCURRENT_OPS {
+            // Stop scheduling speculative reads once offsets pass max_bytes + 1
+            // (keep one read past max_bytes so a malicious stream exceeding the
+            // cap is detected rather than silently truncated).
+            if next_offset > max_bytes && !pending.is_empty() {
+                break;
+            }
+            let offset = next_offset;
+            let requested_len = chunk_len;
+            let reader = Arc::clone(&source);
+            let task = tokio::spawn(async move { reader.read_chunk(offset, requested_len).await });
+            pending.push_back(PendingRead {
+                requested_len,
+                task,
+            });
+            next_offset = next_offset.saturating_add(u64::from(requested_len));
+        }
+
+        let Some(front) = pending.pop_front() else {
+            break;
+        };
+        let chunk = match front.task.await {
+            Ok(Ok(data)) => data,
+            Ok(Err(error)) => {
+                abort_pending_reads(&mut pending);
+                return Err(error);
+            }
+            Err(join_error) => {
+                abort_pending_reads(&mut pending);
+                return Err(SshError::Protocol {
+                    message: format!("download read task failed for {remote}: {join_error}"),
+                });
+            }
+        };
+
         if chunk.is_empty() {
+            abort_pending_reads(&mut pending);
             break;
         }
         let next = transferred.saturating_add(chunk.len() as u64);
         if next > max_bytes {
+            abort_pending_reads(&mut pending);
             return Err(download_size_limit_error(remote, next, max_bytes));
         }
-        target
+        if let Err(error) = target
             .write_all(&chunk)
             .await
-            .map_err(|error| local_io(staged, error))?;
+            .map_err(|error| local_io(staged, error))
+        {
+            abort_pending_reads(&mut pending);
+            return Err(error);
+        }
         transferred = next;
         reporter.advance(transferred);
+
+        // If the server returned fewer bytes than requested before EOF,
+        // speculative reads at higher offsets would skip bytes; discard them
+        // and resume pipelining from the exact next offset.
+        if (chunk.len() as u32) < front.requested_len {
+            abort_pending_reads(&mut pending);
+            next_offset = transferred;
+        }
     }
 
     validate_download_size(transferred, expected, remote)?;
@@ -226,7 +314,7 @@ async fn finish_download(
 
 /// Copies a file from the app sandbox to the server.
 pub(crate) async fn upload(
-    session: &RawSftpSession,
+    session: Arc<RawSftpSession>,
     limits: TransferLimits,
     local: &Path,
     remote: &str,
@@ -256,29 +344,92 @@ pub(crate) async fn upload(
         let mut reporter = Reporter::new(progress, Some(total));
         let chunk_len = (limits.write_len as usize).clamp(1, CHUNK_BYTES);
         let mut buffer = vec![0u8; chunk_len];
-        let mut transferred = 0u64;
+        let mut pending: VecDeque<JoinHandle<Result<u64, SshError>>> =
+            VecDeque::with_capacity(MAX_CONCURRENT_OPS);
+        let mut offset = 0u64;
+        let mut acknowledged = 0u64;
+        let shared_handle: Arc<str> = Arc::from(handle.as_str());
+        let shared_staged: Arc<str> = Arc::from(staged.as_str());
 
         loop {
             if cancel.is_cancelled() {
+                abort_pending_writes(&mut pending);
                 return Err(SshError::Cancelled);
             }
-            let read = source
+            if pending.len() >= MAX_CONCURRENT_OPS
+                && let Some(task) = pending.pop_front()
+            {
+                let written = match task.await {
+                    Ok(Ok(written)) => written,
+                    Ok(Err(error)) => {
+                        abort_pending_writes(&mut pending);
+                        return Err(error);
+                    }
+                    Err(join_error) => {
+                        abort_pending_writes(&mut pending);
+                        return Err(SshError::Protocol {
+                            message: format!("upload write task failed for {staged}: {join_error}"),
+                        });
+                    }
+                };
+                acknowledged += written;
+                reporter.advance(acknowledged);
+            }
+            let read = match source
                 .read(&mut buffer)
                 .await
-                .map_err(|error| local_io(local, error))?;
+                .map_err(|error| local_io(local, error))
+            {
+                Ok(read) => read,
+                Err(error) => {
+                    abort_pending_writes(&mut pending);
+                    return Err(error);
+                }
+            };
             if read == 0 {
                 break;
             }
-            session
-                .write(handle.as_str(), transferred, buffer[..read].to_vec())
-                .await
-                .map_err(|error| sftp_error(&staged, error))?;
-            transferred += read as u64;
-            reporter.advance(transferred);
+            let chunk = buffer[..read].to_vec();
+            let write_offset = offset;
+            let write_len = read as u64;
+            offset += write_len;
+            let writer = Arc::clone(&session);
+            let h = Arc::clone(&shared_handle);
+            let path = Arc::clone(&shared_staged);
+            pending.push_back(tokio::spawn(async move {
+                writer
+                    .write(h.as_ref(), write_offset, chunk)
+                    .await
+                    .map_err(|error| sftp_error(&path, error))?;
+                Ok(write_len)
+            }));
         }
 
-        reporter.finish(transferred);
-        Ok(transferred)
+        while let Some(task) = pending.pop_front() {
+            if cancel.is_cancelled() {
+                task.abort();
+                abort_pending_writes(&mut pending);
+                return Err(SshError::Cancelled);
+            }
+            let written = match task.await {
+                Ok(Ok(written)) => written,
+                Ok(Err(error)) => {
+                    abort_pending_writes(&mut pending);
+                    return Err(error);
+                }
+                Err(join_error) => {
+                    abort_pending_writes(&mut pending);
+                    return Err(SshError::Protocol {
+                        message: format!("upload write task failed for {staged}: {join_error}"),
+                    });
+                }
+            };
+            acknowledged += written;
+            reporter.advance(acknowledged);
+        }
+
+        reporter.finish(acknowledged);
+        Ok(acknowledged)
     }
     .await;
 
@@ -288,14 +439,14 @@ pub(crate) async fn upload(
         .map_err(|error| sftp_error(&staged, error));
 
     let result = match write_result {
-        Ok(transferred) => {
-            close_result?;
-            session
+        Ok(transferred) => match close_result {
+            Ok(_) => session
                 .rename(staged.clone(), remote.to_string())
                 .await
-                .map_err(|error| sftp_error(remote, error))?;
-            Ok(transferred)
-        }
+                .map(|_| transferred)
+                .map_err(|error| sftp_error(remote, error)),
+            Err(error) => Err(error),
+        },
         Err(error) => {
             let _ = close_result;
             Err(error)
@@ -443,28 +594,48 @@ mod tests {
         let staged = staging_path(&local);
         tokio::fs::write(&local, b"original").await.unwrap();
 
-        struct SliceSource(Vec<u8>);
+        struct SliceSource {
+            bytes: Vec<u8>,
+            max_reply: usize,
+        }
 
         #[async_trait]
         impl DownloadSource for SliceSource {
-            async fn read_chunk(&mut self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
+            async fn read_chunk(&self, offset: u64, max_len: u32) -> Result<Vec<u8>, SshError> {
                 let start = offset as usize;
-                if start >= self.0.len() {
+                if start >= self.bytes.len() {
                     return Ok(Vec::new());
                 }
-                let end = (start + max_len as usize).min(self.0.len());
-                Ok(self.0[start..end].to_vec())
+                let take = (max_len as usize).min(self.max_reply);
+                let end = (start + take).min(self.bytes.len());
+                Ok(self.bytes[start..end].to_vec())
             }
         }
 
+        // Early metadata-size rejection cleans up any pre-existing stale .part file.
+        tokio::fs::write(&staged, b"stale-part").await.unwrap();
+        let early_err = finish_download(
+            Err(download_size_limit_error("/remote/too-big.bin", 2048, 1024)),
+            &staged,
+            &local,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(early_err.category(), "OutputLimit");
+        assert!(!staged.exists());
+        assert_eq!(tokio::fs::read(&local).await.unwrap(), b"original");
+
         // Malicious server reports a small size (or None) but streams past max_bytes.
         let mut target = File::create(&staged).await.unwrap();
-        let mut oversized = SliceSource(vec![b'z'; 2048]);
+        let oversized = Arc::new(SliceSource {
+            bytes: vec![b'z'; 2048],
+            max_reply: 512,
+        });
         let mut reporter = Reporter::new(None, Some(100));
         let cancel = CancelToken::new();
 
         let result = copy_download_bounded(
-            &mut oversized,
+            oversized,
             &mut target,
             &staged,
             "/remote/huge.bin",
@@ -485,12 +656,16 @@ mod tests {
         );
         assert_eq!(tokio::fs::read(&local).await.unwrap(), b"original");
 
-        // Exact-limit stream succeeds and replaces destination.
+        // Pipelined download with short server replies reassembles exact bytes without gaps.
+        let pattern: Vec<u8> = (0..1024u32).map(|i| (i % 251) as u8).collect();
         let mut target = File::create(&staged).await.unwrap();
-        let mut exact = SliceSource(vec![b'a'; 1024]);
+        let short_reply = Arc::new(SliceSource {
+            bytes: pattern.clone(),
+            max_reply: 137,
+        });
         let mut reporter = Reporter::new(None, Some(1024));
         let result = copy_download_bounded(
-            &mut exact,
+            short_reply,
             &mut target,
             &staged,
             "/remote/exact.bin",
@@ -506,7 +681,7 @@ mod tests {
         let written = finish_download(result, &staged, &local).await.unwrap();
         assert_eq!(written, 1024);
         assert!(!staged.exists());
-        assert_eq!(tokio::fs::read(&local).await.unwrap().len(), 1024);
+        assert_eq!(tokio::fs::read(&local).await.unwrap(), pattern);
 
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }

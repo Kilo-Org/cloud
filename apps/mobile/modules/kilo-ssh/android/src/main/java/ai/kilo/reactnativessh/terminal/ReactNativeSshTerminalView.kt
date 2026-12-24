@@ -57,13 +57,13 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     },
   )
 
-  private val sink = object : TerminalSink {
+  private fun createBoundSink(generation: Long): TerminalSink = object : TerminalSink {
     override fun onData(bytes: ByteArray) {
-      outputQueue.enqueue(bytes)
+      outputQueue.enqueue(bytes, expectedGeneration = generation)
     }
 
     override fun onClosed(exitStatus: Int?, error: String?) {
-      outputQueue.enqueueClose(exitStatus, error)
+      outputQueue.enqueueClose(exitStatus, error, expectedGeneration = generation)
     }
   }
 
@@ -74,7 +74,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
       if (transportClosed) return
       val target = source
       if (target == null) {
-        sink.onClosed(null, "terminal source '${sourceId.orEmpty()}' is not bound")
+        outputQueue.enqueueClose(null, "terminal source '${sourceId.orEmpty()}' is not bound")
         return
       }
       val bytes = if (offset == 0 && count == data.size) data else data.copyOfRange(offset, offset + count)
@@ -281,8 +281,8 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     // finished shell unregisters (`next == null`), its remaining tail output
     // and queued `onClosed` must finish draining to the terminal session.
     if (next != null) {
-      outputQueue.reset()
-      next.setSink(sink)
+      val token = outputQueue.reset()
+      next.setSink(createBoundSink(token))
     }
 
     if (next != null && transportClosed) {

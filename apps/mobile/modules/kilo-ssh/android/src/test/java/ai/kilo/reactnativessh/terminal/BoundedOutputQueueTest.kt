@@ -164,4 +164,37 @@ class BoundedOutputQueueTest {
     assertArrayEquals(payload, delivered.toByteArray())
     assertEquals(listOf(0 to null), closeEvents)
   }
+
+  @Test
+  fun staleGenerationBytesAndCloseAreRejectedAfterRebindReset() {
+    val scheduled = ArrayDeque<() -> Unit>()
+    val delivered = ByteArrayOutputStream()
+    val closeEvents = mutableListOf<Pair<Int?, String?>>()
+
+    val queue = BoundedOutputQueue(
+      maxPendingBytes = 128,
+      maxDrainBytes = 64,
+      scheduleDrain = { scheduled.addLast(it) },
+      deliverData = { bytes, offset, count -> delivered.write(bytes, offset, count) },
+      deliverClosed = { exitStatus, error -> closeEvents.add(exitStatus to error) },
+    )
+
+    val oldGen = queue.reset()
+    val newGen = queue.reset()
+
+    // A racing thread still holding the previous source's bound sink cannot
+    // inject bytes or close into the newly bound session.
+    queue.enqueue("old-bytes".toByteArray(), expectedGeneration = oldGen)
+    queue.enqueueClose(1, "stale-close", expectedGeneration = oldGen)
+
+    queue.enqueue("new-bytes".toByteArray(), expectedGeneration = newGen)
+    queue.enqueueClose(0, null, expectedGeneration = newGen)
+
+    while (scheduled.isNotEmpty()) {
+      scheduled.removeFirst().invoke()
+    }
+
+    assertEquals("new-bytes", String(delivered.toByteArray()))
+    assertEquals(listOf(0 to null), closeEvents)
+  }
 }

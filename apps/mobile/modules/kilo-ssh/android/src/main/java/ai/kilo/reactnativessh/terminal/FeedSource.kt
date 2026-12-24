@@ -4,7 +4,6 @@ import android.os.Bundle
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.sharedobjects.SharedObject
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A [TerminalByteSource] whose bytes travel to and from JavaScript, for terminals whose backend is a
@@ -17,7 +16,8 @@ class FeedSource(appContext: AppContext) : SharedObject(appContext), TerminalByt
 
   val id: String = UUID.randomUUID().toString()
 
-  private val sink = AtomicReference<TerminalSink?>(null)
+  private val sinkLock = Any()
+  private var sink: TerminalSink? = null
 
   init {
     TerminalSourceRegistry.register(id, this)
@@ -35,15 +35,17 @@ class FeedSource(appContext: AppContext) : SharedObject(appContext), TerminalByt
   }
 
   override fun setSink(sink: TerminalSink?) {
-    this.sink.set(sink)
+    synchronized(sinkLock) {
+      this.sink = sink
+    }
   }
 
   fun feed(bytes: ByteArray) {
-    sink.get()?.onData(bytes)
+    synchronized(sinkLock) { sink }?.onData(bytes)
   }
 
   fun close(exitStatus: Int?, error: String?) {
-    sink.get()?.onClosed(exitStatus, error)
+    synchronized(sinkLock) { sink }?.onClosed(exitStatus, error)
   }
 
   override fun sharedObjectDidRelease() {

@@ -6,6 +6,7 @@ import { fileURLToPath, URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
+import { NATIVE_TOOL_SCHEMA_LIMITS } from '../../src/lib/chat/native-tool-schema-bounds';
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
 
 const moduleSource = readFileSync(
@@ -73,6 +74,21 @@ it('uses the counted transcript budget for generation and reported truncation', 
 
   const toolsSource = swiftFunctionSource('tools');
   expect(toolsSource).toContain('ToolSchema.decodeBounded');
+
+  const toolSchemaSource = readFileSync(
+    new URL('ios/AppleModelToolSchema.swift', import.meta.url),
+    'utf8'
+  );
+  expect(toolSchemaSource).toContain('static let maxRawBytes = 32 * 1024');
+  expect(NATIVE_TOOL_SCHEMA_LIMITS.maxRawBytes).toBe(32 * 1024);
+  expect(toolSchemaSource).toContain(`static let maxDepth = ${NATIVE_TOOL_SCHEMA_LIMITS.maxDepth}`);
+  expect(toolSchemaSource).toContain(`static let maxNodes = ${NATIVE_TOOL_SCHEMA_LIMITS.maxNodes}`);
+  expect(toolSchemaSource).toContain(
+    `static let maxNameBytes = ${NATIVE_TOOL_SCHEMA_LIMITS.maxNameBytes}`
+  );
+  expect(toolSchemaSource).toContain(
+    `static let maxChoices = ${NATIVE_TOOL_SCHEMA_LIMITS.maxChoices}`
+  );
 });
 
 // The skip decision and the compiler the body receives come from the one probe

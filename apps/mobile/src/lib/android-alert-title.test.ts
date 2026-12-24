@@ -110,8 +110,11 @@ describe('Android native alert title', () => {
       '<exclude domain="sharedpref" path="SecureStore.xml"/>',
       '<exclude domain="sharedpref" path="SecureStore.xml.bak"/>',
       '<exclude domain="sharedpref" path="home-widget-refresh.xml"/>',
+      '<exclude domain="sharedpref" path="home-widget-refresh.xml.bak"/>',
       '<exclude domain="sharedpref" path="appsflyer-data.xml"/>',
+      '<exclude domain="sharedpref" path="appsflyer-data.xml.bak"/>',
       '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>',
+      '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml.bak"/>',
     ];
     const assertSharedPrefRulesHaveXmlSuffix = (xml: string) => {
       const paths = [...xml.matchAll(/<exclude\s+domain="sharedpref"\s+path="([^"]+)"\/>/g)].map(

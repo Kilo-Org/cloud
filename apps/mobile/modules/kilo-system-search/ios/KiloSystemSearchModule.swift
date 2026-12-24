@@ -83,6 +83,10 @@ public final class KiloSystemSearchModule: Module {
     }
 
     AsyncFunction("clear") { (promise: Promise) in
+      // Clear synchronously BEFORE queuing onto `operationQueue` so a pending
+      // Spotlight route from the departing account cannot be consumed while an
+      // earlier `applyUpdate` is still draining.
+      KiloSystemSearchPendingRoute.clear()
       KiloSystemSearchStore.operationQueue.async {
         self.clear(promise: promise)
       }
@@ -125,10 +129,11 @@ public final class KiloSystemSearchModule: Module {
   }
 
   private func clear(promise: Promise) {
-    // Drop any pending Spotlight route from the departing account immediately,
-    // even if CoreSpotlight times out or rejects, so a stale tap can never open
-    // in a later account's context.
+    // Re-clear on entry and on every exit path (success, rejection, or timeout)
+    // so a Spotlight tap arriving while CoreSpotlight deletes cannot outlive
+    // sign-out.
     KiloSystemSearchPendingRoute.clear()
+    defer { KiloSystemSearchPendingRoute.clear() }
     let cleared = awaitIndexCall(
       { completion in
         self.index.deleteSearchableItems(
@@ -142,7 +147,6 @@ public final class KiloSystemSearchModule: Module {
       return
     }
     UserDefaults.standard.removeObject(forKey: KiloSystemSearchStore.ledgerKey)
-    KiloSystemSearchPendingRoute.clear()
     promise.resolve()
   }
 

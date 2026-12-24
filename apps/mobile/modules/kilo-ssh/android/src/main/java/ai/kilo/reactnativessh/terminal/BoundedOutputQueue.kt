@@ -34,11 +34,14 @@ internal class BoundedOutputQueue(
   internal var droppedBytes: Long = 0
     private set
 
-  fun enqueue(bytes: ByteArray) {
+  fun enqueue(bytes: ByteArray, expectedGeneration: Long? = null) {
     if (bytes.isEmpty()) return
     val shouldSchedule: Boolean
     val token: Long
     synchronized(lock) {
+      if (expectedGeneration != null && expectedGeneration != generation) {
+        return
+      }
       val copy = if (bytes.size > maxPendingBytes) {
         droppedBytes += (bytes.size - maxPendingBytes).toLong()
         bytes.copyOfRange(bytes.size - maxPendingBytes, bytes.size)
@@ -60,10 +63,13 @@ internal class BoundedOutputQueue(
     }
   }
 
-  fun enqueueClose(exitStatus: Int?, error: String?) {
+  fun enqueueClose(exitStatus: Int?, error: String?, expectedGeneration: Long? = null) {
     val shouldSchedule: Boolean
     val token: Long
     synchronized(lock) {
+      if (expectedGeneration != null && expectedGeneration != generation) {
+        return
+      }
       if (pendingClose != null) return
       pendingClose = CloseSignal(exitStatus, error)
       shouldSchedule = !drainScheduled
@@ -75,16 +81,15 @@ internal class BoundedOutputQueue(
     }
   }
 
-  /** Drops any queued output and invalidates any in-flight scheduled drain. */
-  fun reset() {
-    synchronized(lock) {
-      generation++
-      chunks.clear()
-      headOffset = 0
-      pendingBytes = 0
-      pendingClose = null
-      drainScheduled = false
-    }
+  /** Drops queued output, invalidates in-flight drains, and returns the new binding generation. */
+  fun reset(): Long = synchronized(lock) {
+    generation++
+    chunks.clear()
+    headOffset = 0
+    pendingBytes = 0
+    pendingClose = null
+    drainScheduled = false
+    generation
   }
 
   internal fun currentPendingBytes(): Int = synchronized(lock) { pendingBytes }

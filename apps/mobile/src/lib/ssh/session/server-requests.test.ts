@@ -252,6 +252,8 @@ describe('keyboard-interactive rounds', () => {
       { ...request(single), instructions: oversized },
       request([{ text: oversized, echo: false }]),
       request(Array.from({ length: 5 }, () => ({ text: chunk, echo: false }))),
+      // 2049 two-byte UTF-8 chars: 2049 UTF-16 code units (<4096), 4098 UTF-8 bytes (>4096).
+      request([{ text: 'é'.repeat(2049), echo: false }]),
     ];
     for (const round of badRounds) {
       handlePrompts(round);

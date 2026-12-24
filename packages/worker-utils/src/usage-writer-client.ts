@@ -4,6 +4,8 @@ import {
   ExaUsageWriteResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
   UsageWriterAdmissionRejectionSchema,
   toUsageRecordWireBody,
   type EnkryptUsageBatchWriteResponse,
@@ -13,6 +15,7 @@ import {
   type ExaUsageWriteResponse,
   type UsageRecordRequest,
   type UsageRecordResponse,
+  type UsageWriteSource,
   type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 import { readBoundedStream } from './bounded-stream-reader';
@@ -23,7 +26,7 @@ type AdmissionReason = UsageWriterAdmissionRejectionReason;
 export type UsageWriterConfig = {
   url?: string;
   protectionBypass?: string;
-  source?: 'queue';
+  source?: UsageWriteSource;
 } & ({ secret?: string; serviceToken?: never } | { secret?: never; serviceToken: string });
 
 type UnavailableWrite = {
@@ -131,7 +134,7 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
         [bearer ? 'authorization' : 'x-internal-api-key']: bearer
           ? `Bearer ${credential}`
           : credential,
-        ...(config.source ? { 'x-usage-write-source': config.source } : {}),
+        ...(config.source ? { [USAGE_WRITE_SOURCE_HEADER]: config.source } : {}),
         ...(config.protectionBypass
           ? { 'x-vercel-protection-bypass': config.protectionBypass }
           : {}),
@@ -178,7 +181,7 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
     if (acknowledgement === 'not_recorded') return unavailable('not_recorded');
     if (acknowledgement === 'invalid') return unavailable('invalid_response');
 
-    if (config.source !== 'queue')
+    if (config.source !== USAGE_WRITE_SOURCES.QUEUE)
       console.info('usage writer acknowledged', {
         usageId: request.usageId,
         ...kindField,

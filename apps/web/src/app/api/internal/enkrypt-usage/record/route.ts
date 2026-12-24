@@ -11,6 +11,8 @@ import {
 import {
   ENKRYPT_USAGE_WRITE_PATH,
   USAGE_CLASS_LIMIT_HEADER,
+  USAGE_WRITE_SOURCE_HEADER,
+  USAGE_WRITE_SOURCES,
   USAGE_WRITER_OVERLOADED_ERROR,
   EnkryptUsageBatchWriteSchema,
   EnkryptUsageWriteSchema,
@@ -69,8 +71,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   const usageId = records[0].id;
 
   const admission =
-    request.headers.get('x-usage-write-source') === 'queue'
-      ? await taggedWriterAdmission.acquire('queue', usageId, {
+    request.headers.get(USAGE_WRITE_SOURCE_HEADER) === USAGE_WRITE_SOURCES.QUEUE
+      ? await taggedWriterAdmission.acquire(USAGE_WRITE_SOURCES.QUEUE, usageId, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
         })

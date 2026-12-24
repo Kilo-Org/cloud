@@ -1,5 +1,5 @@
 import type { BrokerProofOptions, ServiceTokenRequest } from '@kilocode/service-token-client';
-import type { UsageRecordRequest } from '@kilocode/usage-contracts';
+import { LLM_USAGE_WRITE_PATH, type UsageRecordRequest } from '@kilocode/usage-contracts';
 import { recordLlmUsage, type LlmUsageWriteOutcome } from './usage-writer-client';
 import {
   resolveWebInternalCredential,
@@ -16,7 +16,7 @@ export async function writeWebInternalLlmUsage(
     brokerProof: () => BrokerProofOptions;
   }
 ): Promise<LlmUsageWriteOutcome> {
-  const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
+  const url = new URL(LLM_USAGE_WRITE_PATH, env.KILO_WEB_API_BASE_URL).href;
   const credential = await resolveWebInternalCredential(
     webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
     options.scope,

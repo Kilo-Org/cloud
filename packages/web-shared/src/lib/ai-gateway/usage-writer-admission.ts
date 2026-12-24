@@ -1,7 +1,10 @@
 import 'server-only';
 
 import { pool, taggedWriterPool } from '@kilocode/web-shared/lib/drizzle';
-import type { UsageWriterAdmissionRejectionReason } from '@kilocode/usage-contracts';
+import {
+  USAGE_WRITE_SOURCES,
+  type UsageWriterAdmissionRejectionReason,
+} from '@kilocode/usage-contracts';
 
 type WriterPool = {
   options: { max: number };
@@ -10,7 +13,7 @@ type WriterPool = {
   readonly waitingCount: number;
 };
 
-type QueueSource = 'queue';
+type QueueSource = typeof USAGE_WRITE_SOURCES.QUEUE;
 type RejectionReason = UsageWriterAdmissionRejectionReason;
 type Admission =
   | { admitted: false; reason: RejectionReason; classOnly?: true }
@@ -42,7 +45,7 @@ export function createQueueWriterAdmission(
 ) {
   const poolMax = writerPool.options.max;
   const limit = dedicatedNonLlm ? poolMax : Math.max(1, poolMax - 2);
-  const writerClass = dedicatedNonLlm ? 'non_llm' : 'queue';
+  const writerClass = dedicatedNonLlm ? 'non_llm' : USAGE_WRITE_SOURCES.QUEUE;
   let active = 0;
   // Released slots pass directly to the oldest waiter, so `active` stays at `limit`
   // while anyone waits and new callers cannot overtake the queue.

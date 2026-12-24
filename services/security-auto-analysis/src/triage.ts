@@ -35,6 +35,71 @@ const TriageResponseSchema = z.object({
   ),
 });
 
+export const MAX_TRIAGE_ERROR_LOG_CHARS = 200;
+const MAX_TRIAGE_ERROR_READ_BYTES = 2048;
+const TRIAGE_ERROR_DECODER = new TextDecoder();
+
+/**
+ * Redact credentials/tokens/query parameters and bound length so upstream error
+ * payloads never leak secrets or bloat logs.
+ */
+export function redactAndBoundErrorText(
+  raw: string,
+  maxChars = MAX_TRIAGE_ERROR_LOG_CHARS
+): string {
+  const normalized = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const redacted = normalized
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, '$1 [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, '[REDACTED]')
+    .replace(
+      /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|xox[a-z])[_-][A-Za-z0-9_-]{8,}/gi,
+      '[REDACTED]'
+    )
+    .replace(
+      /(["']?)\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|cookie)\1\s*[:=]\s*(?:"(?:\\.|[^"])*"?|'(?:\\.|[^'])*'?|[^\s"',;}]+)/gi,
+      '$2=[REDACTED]'
+    )
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
+    .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]+/gi, '$1?[REDACTED]');
+  if (redacted.length <= maxChars) return redacted;
+  return `${redacted.slice(0, maxChars)}...`;
+}
+
+async function readBoundedErrorPreview(response: Response): Promise<string> {
+  const reader = response.body?.getReader?.() as
+    | ReadableStreamDefaultReader<Uint8Array>
+    | undefined;
+  if (!reader) {
+    const text = await response.text().catch(() => '');
+    return redactAndBoundErrorText(text.slice(0, MAX_TRIAGE_ERROR_READ_BYTES));
+  }
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (totalBytes < MAX_TRIAGE_ERROR_READ_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_TRIAGE_ERROR_READ_BYTES - totalBytes;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(slice);
+      totalBytes += slice.byteLength;
+      if (value.byteLength > remaining) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return redactAndBoundErrorText(TRIAGE_ERROR_DECODER.decode(combined));
+}
+
 export async function triageSecurityFinding(params: {
   finding: SecurityFindingRecord;
   authToken: string;
@@ -73,11 +138,11 @@ export async function triageSecurityFinding(params: {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorPreview = await readBoundedErrorPreview(response);
       logger.error('Triage request failed', {
         finding_id: params.finding.id,
         status: response.status,
-        error: errorText,
+        error: errorPreview,
       });
       return createFallbackTriage(`API error: ${response.status}`);
     }
@@ -107,7 +172,7 @@ export async function triageSecurityFinding(params: {
   } catch (error) {
     logger.error('Triage call threw', {
       finding_id: params.finding.id,
-      error: error instanceof Error ? error.message : String(error),
+      error: redactAndBoundErrorText(error instanceof Error ? error.message : String(error)),
     });
     return createFallbackTriage(error instanceof Error ? error.message : 'Unknown triage error');
   }

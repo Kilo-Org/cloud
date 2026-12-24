@@ -258,7 +258,16 @@ beforeEach(() => {
   vi.mocked(getWorkerDb).mockReturnValue({} as never);
   vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValue({
     transitioned: true,
-    command: {},
+    command: {
+      id: command.commandId,
+      command_type: 'start_analysis',
+      origin: 'manual',
+      owned_by_organization_id: command.owner.organizationId ?? null,
+      owned_by_user_id: null,
+      finding_id: command.findingId,
+      result_metadata: { actorUserId: command.actorUserId },
+      status: 'running',
+    },
   } as never);
   vi.mocked(markSecurityAgentCommandRetriesExhausted).mockResolvedValue({
     transitioned: true,
@@ -1727,6 +1736,171 @@ describe('consumeManualAnalysisBatch', () => {
     );
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'mismatched finding_id',
+      { ...command, findingId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      {},
+    ],
+    [
+      'mismatched organization owner',
+      { ...command, owner: { organizationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } },
+      {},
+    ],
+    ['mismatched actorUserId', { ...command, actorUserId: 'attacker-user' }, {}],
+    ['wrong persisted command_type', command, { command_type: 'sync' }],
+  ])(
+    'settles mismatched queue payload (%s) to terminal failed and releases reservation without starting analysis',
+    async (_label, messageBody, persistedOverrides) => {
+      const message = queueMessage(1, messageBody);
+      const select = vi.fn(() => {
+        throw new Error('work must not run on mismatched command');
+      });
+      vi.mocked(getWorkerDb).mockReturnValue({ select } as never);
+      vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+        transitioned: true,
+        command: {
+          id: command.commandId,
+          command_type: 'start_analysis',
+          origin: 'manual',
+          owned_by_organization_id: command.owner.organizationId,
+          owned_by_user_id: null,
+          finding_id: command.findingId,
+          result_metadata: { actorUserId: command.actorUserId },
+          status: 'running',
+          ...persistedOverrides,
+        },
+      } as never);
+
+      await consumeManualAnalysisBatch(
+        { messages: [message] } as never,
+        {
+          HYPERDRIVE: { connectionString: 'postgres://worker' },
+        } as CloudflareEnv
+      );
+
+      expect(select).not.toHaveBeenCalled();
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenCalledTimes(2);
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({
+          commandId: command.commandId,
+          fromStatuses: ['running'],
+          status: 'failed',
+          resultCode: 'COMMAND_PAYLOAD_MISMATCH',
+        })
+      );
+      expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(
+        expect.anything(),
+        command.findingId
+      );
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+  );
+
+  it('settles pre-deploy org command without result_metadata when actor is not an org member', async () => {
+    const message = queueMessage(1, { ...command, actorUserId: 'outsider-user' });
+    const db = {
+      select: vi.fn(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      })),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+      transitioned: true,
+      command: {
+        id: command.commandId,
+        command_type: 'start_analysis',
+        origin: 'manual',
+        owned_by_organization_id: command.owner.organizationId,
+        owned_by_user_id: null,
+        finding_id: command.findingId,
+        result_metadata: null,
+        status: 'running',
+      },
+    } as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+      2,
+      db,
+      expect.objectContaining({
+        commandId: command.commandId,
+        fromStatuses: ['running'],
+        status: 'failed',
+        resultCode: 'COMMAND_PAYLOAD_MISMATCH',
+      })
+    );
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, command.findingId);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows pre-deploy org command without result_metadata when actor is an active org member', async () => {
+    const message = queueMessage(1, command);
+    let selectCall = 0;
+    const db = {
+      select: vi.fn(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              selectCall += 1;
+              if (selectCall === 1) return [{ id: 'membership-1' }];
+              return [
+                { ...finding, owned_by_organization_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' },
+              ];
+            },
+          }),
+        }),
+      })),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+      transitioned: true,
+      command: {
+        id: command.commandId,
+        command_type: 'start_analysis',
+        origin: 'manual',
+        owned_by_organization_id: command.owner.organizationId,
+        owned_by_user_id: null,
+        finding_id: command.findingId,
+        result_metadata: null,
+        status: 'running',
+      },
+    } as never);
+
+    await consumeManualAnalysisBatch(
+      { messages: [message] } as never,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+      } as CloudflareEnv
+    );
+
+    expect(selectCall).toBe(2);
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenNthCalledWith(
+      2,
+      db,
+      expect.objectContaining({
+        status: 'failed',
+        resultCode: 'FINDING_UNAVAILABLE',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
   });
 });
 

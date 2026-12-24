@@ -305,6 +305,7 @@ async function insertCommand(params: {
     origin: 'manual',
     owned_by_user_id: testUserId,
     finding_id: params.findingId,
+    result_metadata: { actorUserId: testUserId },
     status: 'accepted',
   });
   return command;

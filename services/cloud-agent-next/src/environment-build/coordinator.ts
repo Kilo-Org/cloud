@@ -649,6 +649,13 @@ export class EnvironmentBuildCoordinator {
     )
       ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
       : ({ status: 'not_needed' } as const);
+    if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
+      return {
+        snapshot: null,
+        reason: 'deleted',
+        admission,
+      };
+    }
     const buildRow = store.activeBuild() ?? store.latestTerminal();
     return {
       snapshot,

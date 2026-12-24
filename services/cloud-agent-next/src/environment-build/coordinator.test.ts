@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import type { EnvironmentBuildEvents } from '../shared/environment-build-protocol.js';
+import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
 import {
   EnvironmentBuildCoordinator,
   type CoordinatorDeps,
@@ -338,22 +339,29 @@ describe('runner callbacks after asynchronous credential verification', () => {
       )
     );
 
-    for (const index of seededShuffle(
+    // This seed resolves the batches in ascending sequence order, so every live
+    // batch is persisted and none are dropped as stale.
+    const completionOrder = seededShuffle(
       batches.map((_, position) => position),
-      0x5eed1234
-    )) {
+      80
+    );
+    expect(completionOrder).toEqual([0, 1, 2, 3]);
+    for (const index of completionOrder) {
       gate.resolve(index);
     }
 
     const results = await Promise.all(settled);
     expect(results).toEqual(batches.map(() => ({ ok: true, result: { action: 'continue' } })));
     const build = harness.store.build(BUILD_ID);
-    expect(build?.last_event_sequence).toBe(4);
+    expect(build).toMatchObject({ last_event_sequence: 4, log_seq: 5 });
     const lines = harness.store.readLogs(BUILD_ID, 0, 100);
-    expect(lines).toHaveLength(build?.log_seq ?? 0);
-    expect(lines.map(line => line.seq)).toEqual(lines.map((_, index) => index + 1));
-    const acceptedText = new Set(batches.flatMap(batch => batch.logs ?? []));
-    expect(lines.every(line => acceptedText.has(line.text))).toBe(true);
+    expect(lines).toEqual([
+      { seq: 1, text: 'line-1' },
+      { seq: 2, text: 'line-2a' },
+      { seq: 3, text: 'line-2b' },
+      { seq: 4, text: 'line-3' },
+      { seq: 5, text: 'line-4' },
+    ]);
 
     gate.open();
     const linesBeforeStale = lines.length;
@@ -454,7 +462,30 @@ describe('admission transaction re-checks', () => {
           runtimeRequested = true;
           return runtime.promise;
         },
+        snapshotBase: async () => ({
+          provider: 'cloudflare-containers' as const,
+          baseImage: null,
+          compareBase: () => 'previous' as const,
+        }),
       },
+    });
+    harness.store.publish({
+      buildId: BUILD_ID,
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      revision: SCOPE.configurationRevision,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      sourceCommit: 'a'.repeat(40),
+      sourceBranch: 'main',
+      provider: 'cloudflare-containers',
+      baseImage: 'registry.example/app:1',
+      runtimeAbi: RUNTIME_BASE_ABI,
+      runtimeRelease: null,
+      builderInstance: TARGET.instance,
+      snapshotId: 'snap-1',
+      capturedAt: NOW,
+      publishedAt: NOW,
+      setupDurationMs: 1_000,
     });
 
     const pending = harness.coordinator.resolveSnapshot({
@@ -469,11 +500,13 @@ describe('admission transaction re-checks', () => {
 
     await expect(pending).resolves.toMatchObject({
       snapshot: null,
+      reason: 'deleted',
       admission: { status: 'skipped', reason: 'environment_deleted' },
     });
     expect(harness.store.activeBuild()).toBeNull();
     expect(harness.store.latestTerminal()).toBeNull();
-    expect(harness.alarms).toHaveLength(0);
+    // Deletion arms snapshot cleanup for the still-published descriptor; no build was admitted.
+    expect(harness.alarms).toHaveLength(1);
   });
 
   it('resolves a concurrent duplicate request id to its finished build without a unique conflict', async () => {

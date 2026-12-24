@@ -76,6 +76,13 @@ const accountStagedClearListeners = new Set<(droppedIds: readonly ShareId[]) => 
 // gate. The pending-share intake hook sets this as the account resolves.
 let sharePersistUserId: string | null = null;
 
+// Advances synchronously at every account boundary, before the boundary's
+// async clears run. Work that started under the previous account (an in-flight
+// share copy or a cold-start restore) compares this after its awaits so it
+// cannot land in the store after the boundary's snapshot was cleared, even
+// while the hook's account prop has not re-rendered yet.
+let shareAccountScopeRevision = 0;
+
 /** Sets the signed-in user id that scopes share persistence (null = signed out). */
 export function setSharePersistUserId(userId: string | null): void {
   sharePersistUserId = userId;
@@ -84,6 +91,11 @@ export function setSharePersistUserId(userId: string | null): void {
 /** Current persist-scoped user id, shared with share-navigation. */
 export function getSharePersistUserId(): string | null {
   return sharePersistUserId;
+}
+
+/** Current account scope revision; see {@link clearAccountStagedSharePayloads}. */
+export function getShareAccountScopeRevision(): number {
+  return shareAccountScopeRevision;
 }
 
 function defaultDeleteCachedFile(uri: string): void {
@@ -355,13 +367,14 @@ export async function restoreSharePayloads(
   if (!userId) {
     return;
   }
+  const scopeRevision = shareAccountScopeRevision;
   const { loadDraft, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft } = await getDrafts();
   const draft = await loadDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, isSharePayloadsDraft);
 
   // The identity can change while the draft read is in flight, and a restore
-  // belongs to the account it started for. When the persist scope moved, this
-  // read returns without filling the store.
-  if (sharePersistUserId !== userId) {
+  // belongs to the account it started for. When the persist scope moved or an
+  // account boundary crossed, this read returns without filling the store.
+  if (sharePersistUserId !== userId || shareAccountScopeRevision !== scopeRevision) {
     return;
   }
 
@@ -433,6 +446,9 @@ export async function restoreSharePayloads(
  * holding one pending id can tell whether its slot still names a staged entry.
  */
 export function clearAccountStagedSharePayloads(): void {
+  // Advance the scope revision before any early return: an account boundary
+  // fences in-flight captures and restores even when nothing was staged yet.
+  shareAccountScopeRevision += 1;
   const dropped = [...payloads].filter(([, entry]) => entry.stagedUserId !== null);
   const droppedIds: ShareId[] = [];
   for (const [id, entry] of dropped) {
@@ -526,6 +542,7 @@ export function __resetSharePayloadStoreForTests(): void {
   deleteCachedFile = defaultDeleteCachedFile;
   checkFileExists = defaultFileExists;
   sharePersistUserId = null;
+  shareAccountScopeRevision = 0;
 }
 
 /** Test-only: replace the cache-file delete implementation. */

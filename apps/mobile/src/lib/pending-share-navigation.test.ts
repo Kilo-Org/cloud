@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isPendingShareIntentExpired,
   isShellReadyForShare,
+  PENDING_SHARE_INTENT_TTL_MS,
   resolvePendingShareNavigation,
   resolveSupersededPendingShareId,
   SHARE_INTENT_OPTIONS,
   shouldIngestShareIntent,
+  shouldResetShareIntentOnAccountChange,
 } from './pending-share-navigation';
 
 const ready = {
@@ -150,11 +153,25 @@ describe('resolveSupersededPendingShareId', () => {
 });
 
 describe('shouldIngestShareIntent', () => {
-  it('is true only when a share intent exists and the shell is ready', () => {
-    expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady: true })).toBe(true);
-    expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady: false })).toBe(false);
-    expect(shouldIngestShareIntent({ hasShareIntent: false, isShellReady: true })).toBe(false);
-    expect(shouldIngestShareIntent({ hasShareIntent: false, isShellReady: false })).toBe(false);
+  it('is true only when a share intent exists, the shell is ready, and a userId resolved', () => {
+    expect(
+      shouldIngestShareIntent({ hasShareIntent: true, isShellReady: true, userId: 'u1' })
+    ).toBe(true);
+    expect(
+      shouldIngestShareIntent({ hasShareIntent: true, isShellReady: true, userId: undefined })
+    ).toBe(false);
+    expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady: true, userId: '' })).toBe(
+      false
+    );
+    expect(
+      shouldIngestShareIntent({ hasShareIntent: true, isShellReady: false, userId: 'u1' })
+    ).toBe(false);
+    expect(
+      shouldIngestShareIntent({ hasShareIntent: false, isShellReady: true, userId: 'u1' })
+    ).toBe(false);
+    expect(
+      shouldIngestShareIntent({ hasShareIntent: false, isShellReady: false, userId: undefined })
+    ).toBe(false);
   });
 
   it('stays in lockstep with isShellReadyForShare', () => {
@@ -162,8 +179,75 @@ describe('shouldIngestShareIntent', () => {
     // on a guard the gate does not share, the sign-in reap would delete them.
     for (const key of Object.keys(ready) as (keyof typeof ready)[]) {
       const isShellReady = isShellReadyForShare({ ...ready, [key]: !ready[key] });
-      expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady })).toBe(isShellReady);
+      expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady, userId: 'u1' })).toBe(
+        isShellReady
+      );
     }
+  });
+});
+
+describe('shouldResetShareIntentOnAccountChange', () => {
+  it('does not reset when an account has not left', () => {
+    expect(
+      shouldResetShareIntentOnAccountChange({
+        previousUserId: undefined,
+        previousHasSession: false,
+        nextUserId: 'u1',
+        nextHasSession: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldResetShareIntentOnAccountChange({
+        previousUserId: 'u1',
+        previousHasSession: true,
+        nextUserId: 'u1',
+        nextHasSession: true,
+      })
+    ).toBe(false);
+  });
+
+  it('resets on a direct account switch', () => {
+    expect(
+      shouldResetShareIntentOnAccountChange({
+        previousUserId: 'u1',
+        previousHasSession: true,
+        nextUserId: 'u2',
+        nextHasSession: true,
+      })
+    ).toBe(true);
+  });
+
+  it('resets when a session signs out, even without a resolved userId', () => {
+    expect(
+      shouldResetShareIntentOnAccountChange({
+        previousUserId: 'u1',
+        previousHasSession: true,
+        nextUserId: undefined,
+        nextHasSession: false,
+      })
+    ).toBe(true);
+    expect(
+      shouldResetShareIntentOnAccountChange({
+        previousUserId: undefined,
+        previousHasSession: true,
+        nextUserId: undefined,
+        nextHasSession: false,
+      })
+    ).toBe(true);
+  });
+});
+
+describe('isPendingShareIntentExpired', () => {
+  it('is false at or within the TTL', () => {
+    expect(
+      isPendingShareIntentExpired({ observedAt: 100, now: 100 + PENDING_SHARE_INTENT_TTL_MS })
+    ).toBe(false);
+  });
+
+  it('is true past the TTL', () => {
+    expect(
+      isPendingShareIntentExpired({ observedAt: 100, now: 101 + PENDING_SHARE_INTENT_TTL_MS })
+    ).toBe(true);
   });
 });
 

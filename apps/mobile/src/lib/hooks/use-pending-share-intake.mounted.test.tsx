@@ -1,6 +1,7 @@
-import { type ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+/* eslint-disable max-lines, class-methods-use-this -- one mounted suite covers account-scoped pending-share ownership, cold-start restore, and the copy/switch races; the File mock mirrors the instance-only native File surface. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PENDING_SHARE_INTENT_TTL_MS } from '@/lib/pending-share-navigation';
 import {
   __resetSharePayloadStoreForTests,
   clearAccountStagedSharePayloads,
@@ -31,17 +32,40 @@ vi.mock('expo-crypto', () => {
   };
 });
 
+const fileCopyGate = vi.hoisted(() => ({
+  hold: false,
+  pending: [] as (() => void)[],
+}));
+
 vi.mock('expo-file-system', () => ({
   // No cache copy exists in these cases, so the store never deletes one.
   File: class {
+    readonly size = 0;
+    uri: string;
     exists = false;
+    constructor(base: { uri: string } | string, name?: string) {
+      const baseUri = typeof base === 'string' ? base : base.uri;
+      this.uri = name === undefined ? baseUri : `${baseUri}/${name}`;
+    }
+    copy = async (): Promise<void> => {
+      if (fileCopyGate.hold) {
+        await new Promise<void>(resolve => {
+          fileCopyGate.pending.push(resolve);
+        });
+      }
+    };
   },
   Paths: { cache: { uri: 'file:///cache/' } },
 }));
 
 const shareIntentState = vi.hoisted(() => ({
   hasShareIntent: false,
-  shareIntent: { text: '', webUrl: null, meta: null, files: [] },
+  shareIntent: {
+    text: '',
+    webUrl: null as string | null,
+    meta: null as { title?: string } | null,
+    files: [] as { path: string; fileName: string; size?: number }[],
+  },
   error: null as Error | null,
   reset: vi.fn(),
 }));
@@ -55,17 +79,11 @@ vi.mock('expo-share-intent', () => ({
   }),
 }));
 
-vi.mock('@sentry/react-native', () => ({
-  captureException: vi.fn(),
-}));
+vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
-vi.mock('sonner-native', () => ({
-  toast: { error: vi.fn() },
-}));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 
-vi.mock('@/i18n', () => ({
-  i18n: { t: (key: string) => key },
-}));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 const kvStore = vi.hoisted(
   () => new Map<string, { scope: string; k: string; v: string; updatedAt: number }>()
@@ -118,15 +136,38 @@ function armDraftStorage(): void {
   );
 }
 
-type HarnessProps = {
-  userId: string | undefined;
-  isShellReady: boolean;
-  onControl: (control: PendingShareIntake) => void;
-};
+type MountProps = { userId: string | undefined; isShellReady: boolean; hasSession: boolean };
 
-function Harness({ userId, isShellReady, onControl }: HarnessProps): ReactNode {
-  onControl(usePendingShareIntake({ userId, isShellReady }));
+function Harness(props: MountProps) {
+  control = usePendingShareIntake(props);
   return null;
+}
+
+function harnessElement(props: MountProps) {
+  return <Harness {...props} />;
+}
+
+function setShare(text: string): void {
+  shareIntentState.hasShareIntent = true;
+  shareIntentState.shareIntent = { text, webUrl: null, meta: null, files: [] };
+}
+
+function unmount(renderer: TestRenderer.ReactTestRenderer): void {
+  act(() => {
+    renderer.unmount();
+  });
+}
+
+async function seedColdStartDraft(text: string): Promise<string> {
+  setSharePersistUserId('u1');
+  const id = putSharePayload({ text, files: [], failedFiles: [] });
+  setPendingShareNavigation({ href: `/(app)/agent-chat/new?shareId=${id}`, shareId: id });
+  await persistSharePayloadsNow();
+  await persistPendingShareIdDraft('u1', id);
+  await persistShareNavigationNow();
+  __resetSharePayloadStoreForTests();
+  __resetPendingShareNavigationForTests();
+  return id;
 }
 
 let control: PendingShareIntake | undefined = undefined;
@@ -157,25 +198,28 @@ async function settle(): Promise<void> {
 
 async function mount(
   userId: string | undefined,
-  isShellReady = true
+  isShellReady = true,
+  hasSession = userId !== undefined
 ): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(
-      <Harness
-        userId={userId}
-        isShellReady={isShellReady}
-        onControl={next => {
-          control = next;
-        }}
-      />
-    );
+    ref.current = TestRenderer.create(harnessElement({ userId, isShellReady, hasSession }));
   });
   await settle();
   if (!ref.current) {
     throw new Error('renderer was not created');
   }
   return ref.current;
+}
+
+async function rerender(
+  renderer: TestRenderer.ReactTestRenderer,
+  props: { userId: string | undefined; isShellReady: boolean; hasSession: boolean }
+): Promise<void> {
+  act(() => {
+    renderer.update(harnessElement(props));
+  });
+  await settle();
 }
 
 beforeEach(() => {
@@ -186,17 +230,14 @@ beforeEach(() => {
   shareIntentState.shareIntent = { text: '', webUrl: null, meta: null, files: [] };
   shareIntentState.error = null;
   shareIntentState.reset.mockReset();
+  fileCopyGate.hold = false;
+  fileCopyGate.pending.length = 0;
   control = undefined;
-});
-
-afterEach(() => {
-  vi.clearAllMocks();
 });
 
 describe('usePendingShareIntake account scoping', () => {
   it('stamps a cold-start account share with its owner and drops it on sign-out', async () => {
-    shareIntentState.hasShareIntent = true;
-    shareIntentState.shareIntent = { text: 'shared body', webUrl: null, meta: null, files: [] };
+    setShare('shared body');
 
     const renderer = await mount('u1');
 
@@ -221,22 +262,11 @@ describe('usePendingShareIntake account scoping', () => {
     expect(peekSharePayload(shareId ?? '')).toBeNull();
     expect(takePendingShareNavigation()).toBeNull();
 
-    act(() => {
-      renderer.unmount();
-    });
+    unmount(renderer);
   });
 
   it('restores the account draft and pending slot on an offline cold start', async () => {
-    setSharePersistUserId('u1');
-    const id = putSharePayload({ text: 'cold start', files: [], failedFiles: [] });
-    setPendingShareNavigation({ href: `/(app)/agent-chat/new?shareId=${id}`, shareId: id });
-    await persistSharePayloadsNow();
-    await persistPendingShareIdDraft('u1', id);
-    await persistShareNavigationNow();
-
-    // Process death: memory is gone, only the durable drafts remain.
-    __resetSharePayloadStoreForTests();
-    __resetPendingShareNavigationForTests();
+    const id = await seedColdStartDraft('cold start');
 
     const renderer = await mount('u1');
 
@@ -247,22 +277,11 @@ describe('usePendingShareIntake account scoping', () => {
       shareId: id,
     });
 
-    act(() => {
-      renderer.unmount();
-    });
+    unmount(renderer);
   });
 
   it('does not restore another account draft on a cold start', async () => {
-    setSharePersistUserId('u1');
-    const id = putSharePayload({ text: 'belongs to u1', files: [], failedFiles: [] });
-    setPendingShareNavigation({ href: `/(app)/agent-chat/new?shareId=${id}`, shareId: id });
-    await persistSharePayloadsNow();
-    await persistPendingShareIdDraft('u1', id);
-    await persistShareNavigationNow();
-
-    // Process death, then a cold start that resolves to a different account.
-    __resetSharePayloadStoreForTests();
-    __resetPendingShareNavigationForTests();
+    const id = await seedColdStartDraft('belongs to u1');
 
     const renderer = await mount('u2');
 
@@ -270,28 +289,185 @@ describe('usePendingShareIntake account scoping', () => {
     expect(peekSharePayload(id)).toBeNull();
     expect(takePendingShareNavigation()).toBeNull();
 
-    act(() => {
-      renderer.unmount();
-    });
+    unmount(renderer);
   });
 
-  it('keeps a signed-out share memory-only and out of account cleanup', async () => {
-    shareIntentState.hasShareIntent = true;
-    shareIntentState.shareIntent = { text: 'signed out', webUrl: null, meta: null, files: [] };
+  it('does not ingest a signed-out share until an account resolves, then stamps and drops it', async () => {
+    setShare('signed out');
 
-    const renderer = await mount(undefined);
+    const renderer = await mount(undefined, false, false);
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(shareIntentState.reset).not.toHaveBeenCalled();
+    expect(kvStore.size).toBe(0);
+
+    // A fresh signed-out share survives the sign-in flow and ingests once the
+    // signed-in account resolves.
+    await rerender(renderer, { userId: 'u1', isShellReady: true, hasSession: true });
 
     const shareId = currentControl().pendingShareId;
     expect(shareId).not.toBeNull();
-    expect(kvStore.size).toBe(0);
-
-    clearAccountStagedSharePayloads();
-
-    expect(currentControl().pendingShareId).toBe(shareId);
     expect(peekSharePayload(shareId ?? '')?.text).toBe('signed out');
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
 
     act(() => {
-      renderer.unmount();
+      clearAccountStagedSharePayloads();
     });
+    await settle();
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(peekSharePayload(shareId ?? '')).toBeNull();
+
+    unmount(renderer);
+  });
+
+  it('does not ingest while the session has no resolved userId', async () => {
+    setShare('no owner');
+
+    const renderer = await mount(undefined, true, true);
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('resets and fences an uningested intent on direct account switch', async () => {
+    setShare('belongs to u1');
+
+    const renderer = await mount('u1', false, true);
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(shareIntentState.reset).not.toHaveBeenCalled();
+
+    // u2 signs in while u1's share is still pending in the provider.
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('resets and fences an uningested intent on sign-out with a resolved userId', async () => {
+    setShare('belongs to u1');
+
+    const renderer = await mount('u1', false, true);
+
+    await rerender(renderer, { userId: undefined, isShellReady: false, hasSession: false });
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+
+    // The next account signs in in the same process; the discarded intent must
+    // not be ingested into it.
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('resets and fences an uningested intent when a session signs out before userId resolves', async () => {
+    setShare('unresolved owner');
+
+    const renderer = await mount(undefined, true, true);
+    expect(shareIntentState.reset).not.toHaveBeenCalled();
+
+    await rerender(renderer, { userId: undefined, isShellReady: false, hasSession: false });
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('drops an in-flight share whose copy settles after the account boundary', async () => {
+    fileCopyGate.hold = true;
+    setShare('copy in flight');
+    shareIntentState.shareIntent = {
+      text: 'copy in flight',
+      webUrl: null,
+      meta: null,
+      files: [{ path: 'file:///incoming/photo.jpg', fileName: 'photo.jpg', size: 1 }],
+    };
+
+    const renderer = await mount('u1', true, true);
+    await vi.waitFor(() => {
+      expect(fileCopyGate.pending).toHaveLength(1);
+    });
+
+    // The boundary runs while the copy is still pending and the hook still
+    // renders the departing account, as a sign-out or direct switch does.
+    act(() => {
+      clearAccountStagedSharePayloads();
+    });
+    await act(async () => {
+      for (const release of fileCopyGate.pending.splice(0)) {
+        release();
+      }
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    // The next account signs in after the boundary: the dropped share must not
+    // open its gate and no draft may carry it across.
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+    expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(kvStore.size).toBe(0);
+
+    unmount(renderer);
+  });
+
+  it('clears a share staged after the boundary before the next account opens the gate', async () => {
+    setShare('staged after boundary');
+
+    const renderer = await mount('u1', false, true);
+    act(() => {
+      clearAccountStagedSharePayloads();
+    });
+
+    // The old account's props are still rendered, so its share ingests after
+    // the boundary's synchronous clear.
+    await rerender(renderer, { userId: 'u1', isShellReady: true, hasSession: true });
+    const shareId = currentControl().pendingShareId;
+    expect(shareId).not.toBeNull();
+
+    await rerender(renderer, { userId: 'u2', isShellReady: true, hasSession: true });
+
+    expect(currentControl().pendingShareId).toBeNull();
+    expect(peekSharePayload(shareId ?? '')).toBeNull();
+
+    unmount(renderer);
+  });
+
+  it('drops an uningested signed-out share after the pending-share TTL', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      setShare('stale');
+
+      const renderer = await mount(undefined, false, false);
+      expect(currentControl().pendingShareId).toBeNull();
+
+      now += PENDING_SHARE_INTENT_TTL_MS + 1;
+      await rerender(renderer, { userId: 'u1', isShellReady: true, hasSession: true });
+
+      expect(shareIntentState.reset).toHaveBeenCalledTimes(1);
+      expect(currentControl().pendingShareId).toBeNull();
+      expect(kvStore.size).toBe(0);
+
+      unmount(renderer);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

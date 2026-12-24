@@ -13,8 +13,6 @@ on:
         options:
           - infra
           - infra/gcp
-          - infra/supabase
-          - infra/github
       mode:
         description: 'Run plan-only or apply'
         required: true
@@ -74,11 +72,7 @@ jobs:
           if [ "$TF_ROOT" = "infra" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
           fi
-          if [ -f .terraform.lock.hcl ]; then
-            tofu init -input=false -lockfile=readonly
-          else
-            tofu init -input=false
-          fi
+          tofu init -input=false -lockfile=readonly
           tofu plan -input=false -out=tfplan
           tofu show -json tfplan > tfplan.json
 

@@ -825,18 +825,53 @@ function isRevenueKpiMultiplierCategory(
   );
 }
 
-export async function getRevenueKpiMultiplierCategories(
+function selectRevenueKpiMultiplierCategories(
+  categories: readonly PromoCreditCategoryConfig[],
   includeFirstTopupCategories: boolean
-): Promise<string[]> {
-  return (await getPromoCreditCategories())
+): string[] {
+  return categories
     .filter(category => isRevenueKpiMultiplierCategory(category, includeFirstTopupCategories))
     .map(category => category.credit_category);
 }
 
-export async function getFirstTopupMultiplierCategories(): Promise<string[]> {
-  return (await getPromoCreditCategories())
+function selectFirstTopupMultiplierCategories(
+  categories: readonly PromoCreditCategoryConfig[]
+): string[] {
+  return categories
     .filter(category => category.revenue_kpi_multiplier_group === 'first-topup')
     .map(category => category.credit_category);
+}
+
+export type RevenueKpiMultiplierCategoryLists = {
+  multiplierCategories: string[];
+  firstTopupMultiplierCategories: string[];
+};
+
+export async function getRevenueKpiMultiplierCategories(
+  includeFirstTopupCategories: boolean
+): Promise<string[]> {
+  return selectRevenueKpiMultiplierCategories(
+    await getPromoCreditCategories(),
+    includeFirstTopupCategories
+  );
+}
+
+export async function getFirstTopupMultiplierCategories(): Promise<string[]> {
+  return selectFirstTopupMultiplierCategories(await getPromoCreditCategories());
+}
+
+/** Derive both revenue KPI multiplier category lists from one catalogue snapshot. */
+export async function getRevenueKpiMultiplierCategoryLists(
+  includeFirstTopupCategories: boolean
+): Promise<RevenueKpiMultiplierCategoryLists> {
+  const categories = await getPromoCreditCategories();
+  return {
+    multiplierCategories: selectRevenueKpiMultiplierCategories(
+      categories,
+      includeFirstTopupCategories
+    ),
+    firstTopupMultiplierCategories: selectFirstTopupMultiplierCategories(categories),
+  };
 }
 
 const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(

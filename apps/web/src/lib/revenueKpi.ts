@@ -1,8 +1,5 @@
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import {
-  getFirstTopupMultiplierCategories,
-  getRevenueKpiMultiplierCategories,
-} from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getRevenueKpiMultiplierCategoryLists } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { sql } from 'drizzle-orm';
 import {
   isPaidCreditReportingSql,
@@ -43,10 +40,8 @@ export async function getRevenueKpiData(
   startDate: string,
   endDate: string
 ): Promise<RevenueKpiResponse> {
-  const [multiplierCategories, firstTopupMultiplierCategories] = await Promise.all([
-    getRevenueKpiMultiplierCategories(includeFirstTopupCategories),
-    getFirstTopupMultiplierCategories(),
-  ]);
+  const { multiplierCategories, firstTopupMultiplierCategories } =
+    await getRevenueKpiMultiplierCategoryLists(includeFirstTopupCategories);
   const query = sql`
     WITH credit_rows AS (
         SELECT *, ${isPaidCreditReportingSql} AS is_paid_reporting,

@@ -5,6 +5,7 @@ import {
   getFirstTopupMultiplierCategories,
   getPromoCreditCategories,
   getRevenueKpiMultiplierCategories,
+  getRevenueKpiMultiplierCategoryLists,
 } from './promoCreditCategories';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
@@ -132,10 +133,17 @@ describe('promoCreditCategories', () => {
       'first-topup-bonus',
       'non-card-payment-promotion',
     ]);
-    expect(await getFirstTopupMultiplierCategories()).toEqual([
-      '20-usd-after-first-top-up',
-      'first-topup-bonus',
-    ]);
+    const firstTopup = await getFirstTopupMultiplierCategories();
+    expect(firstTopup).toEqual(['20-usd-after-first-top-up', 'first-topup-bonus']);
+
+    expect(await getRevenueKpiMultiplierCategoryLists(false)).toEqual({
+      multiplierCategories: coreAndPayment,
+      firstTopupMultiplierCategories: firstTopup,
+    });
+    expect(await getRevenueKpiMultiplierCategoryLists(true)).toEqual({
+      multiplierCategories: includingFirstTopup,
+      firstTopupMultiplierCategories: firstTopup,
+    });
   });
 });
 

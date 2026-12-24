@@ -634,7 +634,10 @@ function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
   return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
 }
 
-function isEmailLocalCharCode(code: number): boolean {
+const UNICODE_EMAIL_CHAR_PATTERN = /^[\p{L}\p{N}\p{M}]$/u;
+const UNICODE_LETTER_PATTERN = /^\p{L}$/u;
+
+function isAsciiEmailLocalStartCharCode(code: number): boolean {
   return (
     (code >= 48 && code <= 57) ||
     (code >= 65 && code <= 90) ||
@@ -647,7 +650,24 @@ function isEmailLocalCharCode(code: number): boolean {
   );
 }
 
-function isEmailDomainLabelCharCode(code: number): boolean {
+function isAsciiEmailLocalCharCode(code: number): boolean {
+  return (
+    isAsciiEmailLocalStartCharCode(code) ||
+    code === 33 ||
+    code === 36 ||
+    code === 38 ||
+    code === 39 ||
+    code === 42 ||
+    code === 94 ||
+    code === 96 ||
+    code === 123 ||
+    code === 124 ||
+    code === 125 ||
+    code === 126
+  );
+}
+
+function isAsciiEmailDomainLabelCharCode(code: number): boolean {
   return (
     (code >= 48 && code <= 57) ||
     (code >= 65 && code <= 90) ||
@@ -656,44 +676,81 @@ function isEmailDomainLabelCharCode(code: number): boolean {
   );
 }
 
-function isAsciiLetterCode(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+function emailUnicodeCharLength(value: string, index: number): number {
+  const codePoint = value.codePointAt(index);
+  if (codePoint === undefined || codePoint < 0x80) return 0;
+  const char = String.fromCodePoint(codePoint);
+  return UNICODE_EMAIL_CHAR_PATTERN.test(char) ? char.length : 0;
 }
 
-function matchEmailTldEnd(value: string, start: number): number | null {
-  let index = start;
-  while (index < value.length && isAsciiLetterCode(value.charCodeAt(index))) index++;
-  return index - start >= 2 ? index : null;
+function emailLocalStartCharStep(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (code < 0x80) return isAsciiEmailLocalStartCharCode(code) ? 1 : 0;
+  return emailUnicodeCharLength(value, index);
+}
+
+function emailLocalCharStep(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (code < 0x80) return isAsciiEmailLocalCharCode(code) ? 1 : 0;
+  return emailUnicodeCharLength(value, index);
+}
+
+function emailDomainLabelCharStep(value: string, index: number): number {
+  const code = value.charCodeAt(index);
+  if (code < 0x80) return isAsciiEmailDomainLabelCharCode(code) ? 1 : 0;
+  return emailUnicodeCharLength(value, index);
+}
+
+function matchQuotedEmailLocalEnd(value: string, start: number): number | null {
+  if (value.charCodeAt(start) !== 34) return null;
+  let index = start + 1;
+  while (index < value.length) {
+    const code = value.charCodeAt(index);
+    if (code === 92) {
+      if (index + 1 >= value.length) return null;
+      index += 2;
+      continue;
+    }
+    if (code === 34) return index + 1;
+    if (code === 10 || code === 13) return null;
+    index++;
+  }
+  return null;
+}
+
+function isValidEmailTld(label: string): boolean {
+  if (label.startsWith('-') || label.endsWith('-')) return false;
+  let codePointCount = 0;
+  let hasLetter = false;
+  for (const char of label) {
+    codePointCount++;
+    if (UNICODE_LETTER_PATTERN.test(char)) hasLetter = true;
+  }
+  return codePointCount >= 2 && hasLetter;
 }
 
 function matchEmailDomainEnd(value: string, start: number): number | null {
+  const labelEnds: number[] = [];
   let index = start;
-  let groups = 0;
   while (index < value.length) {
-    let labelEnd = index;
-    while (labelEnd < value.length && isEmailDomainLabelCharCode(value.charCodeAt(labelEnd))) {
-      labelEnd++;
+    const labelStart = index;
+    while (index < value.length) {
+      const step = emailDomainLabelCharStep(value, index);
+      if (step === 0) break;
+      index += step;
     }
-    if (labelEnd === index || labelEnd >= value.length || value.charCodeAt(labelEnd) !== 46) {
-      break;
-    }
-    index = labelEnd + 1;
-    groups++;
+    if (index === labelStart) break;
+    labelEnds.push(index);
+    if (index >= value.length || value.charCodeAt(index) !== 46) break;
+    if (index + 1 >= value.length || emailDomainLabelCharStep(value, index + 1) === 0) break;
+    index++;
   }
-  if (groups === 0) return null;
+  if (labelEnds.length < 2) return null;
 
-  let tldStart = index;
-  let remainingGroups = groups;
-  while (remainingGroups > 0) {
-    const tldEnd = matchEmailTldEnd(value, tldStart);
-    if (tldEnd !== null) return tldEnd;
-    if (remainingGroups === 1) break;
-    let groupStart = tldStart - 2;
-    while (groupStart > start && isEmailDomainLabelCharCode(value.charCodeAt(groupStart - 1))) {
-      groupStart--;
-    }
-    tldStart = groupStart;
-    remainingGroups--;
+  for (let labelIndex = labelEnds.length - 1; labelIndex >= 1; labelIndex--) {
+    const labelStart = labelIndex === 0 ? start : labelEnds[labelIndex - 1] + 1;
+    const labelEnd = labelEnds[labelIndex];
+    if (isValidEmailTld(value.slice(labelStart, labelEnd))) return labelEnd;
   }
   return null;
 }
@@ -705,14 +762,56 @@ function redactEmailAddresses(value: string): string {
   let index = 0;
   let copiedUntil = 0;
   let result = '';
+  let backslashRun = 0;
+  let insideQuote = false;
 
   while (index < length) {
-    while (index < length && !isEmailLocalCharCode(value.charCodeAt(index))) index++;
-    if (index >= length) break;
+    const code = value.charCodeAt(index);
+    if (code === 92) {
+      backslashRun++;
+      index++;
+      continue;
+    }
+    const escapedQuote = code === 34 && backslashRun % 2 === 1;
+    backslashRun = 0;
+
+    if (code === 34) {
+      if (escapedQuote) {
+        index++;
+        continue;
+      }
+      if (insideQuote) {
+        insideQuote = false;
+        index++;
+        continue;
+      }
+      const quotedEnd = matchQuotedEmailLocalEnd(value, index);
+      if (quotedEnd !== null && quotedEnd < length && value.charCodeAt(quotedEnd) === 64) {
+        const matchEnd = matchEmailDomainEnd(value, quotedEnd + 1);
+        if (matchEnd !== null) {
+          result += `${value.slice(copiedUntil, index)}${EMAIL_REDACTION}`;
+          copiedUntil = matchEnd;
+          index = matchEnd;
+          continue;
+        }
+      }
+      if (quotedEnd !== null) insideQuote = true;
+      index++;
+      continue;
+    }
+
+    if (emailLocalStartCharStep(value, index) === 0) {
+      index++;
+      continue;
+    }
 
     const runStart = index;
     let runEnd = index;
-    while (runEnd < length && isEmailLocalCharCode(value.charCodeAt(runEnd))) runEnd++;
+    while (runEnd < length) {
+      const step = emailLocalCharStep(value, runEnd);
+      if (step === 0) break;
+      runEnd += step;
+    }
 
     let domainEnd = -1;
 

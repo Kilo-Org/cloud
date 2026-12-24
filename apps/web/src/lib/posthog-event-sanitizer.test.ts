@@ -1356,6 +1356,34 @@ process.stdout.write(JSON.stringify(event));`;
     expect(input).toEqual(snapshot);
   });
 
+  it('redacts unicode, quoted, special, and IDN email addresses in full', () => {
+    const addresses = [
+      'josé@example.com',
+      'user@münchen.example.test',
+      "o'brien@example.com",
+      '"john.doe"@example.com',
+      ['user@example', 'xn--p1ai'].join('.'),
+      ['user@example', 'ab1cd'].join('.'),
+    ];
+    const input = {
+      uuid: '00000000-0000-4000-8000-000000000004',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Reach ${addresses.join(' ')} today`,
+      },
+    };
+
+    const sanitized = sanitizePostHogEvent(input);
+
+    expect(sanitized.properties.$el_text).toBe(
+      `Reach ${addresses.map(() => '[redacted-email]').join(' ')} today`
+    );
+    const serialized = JSON.stringify(sanitized);
+    for (const address of addresses) {
+      expect(serialized).not.toContain(address);
+    }
+  });
+
   it('does not stall on long non-email tracking tokens', () => {
     const token = `${'a'.repeat(100_000)}@invalid`;
     const input = {
@@ -1374,6 +1402,45 @@ process.stdout.write(JSON.stringify(event));`;
 
     expect(sanitized).toBe(input);
     expect(elapsedMs).toBeLessThan(2_000);
+  });
+
+  it('does not stall on long escaped quote sequences', () => {
+    const token = `${'\\"'.repeat(50_000)}@invalid`;
+    const input = {
+      uuid: '00000000-0000-4000-8000-000000000005',
+      event: '$autocapture',
+      properties: {
+        $el_text: token,
+        'attr__data-token': token,
+        $elements: [{ tag_name: 'span', $el_text: token }],
+      },
+    };
+
+    const startedAt = Date.now();
+    const sanitized = sanitizePostHogEvent(input);
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(sanitized).toBe(input);
+    expect(elapsedMs).toBeLessThan(2_000);
+  });
+
+  it('keeps quoted non-email handles and JSON intact while redacting quoted emails', () => {
+    const jsonHandle = '{"handle":"@example.com"}';
+    const input = {
+      uuid: '00000000-0000-4000-8000-000000000006',
+      event: '$autocapture',
+      properties: {
+        $el_text: `${jsonHandle} Say "hi" to "@example.com" and "john.doe"@example.com`,
+        'attr__data-json': jsonHandle,
+      },
+    };
+
+    const sanitized = sanitizePostHogEvent(input);
+
+    expect(sanitized.properties.$el_text).toBe(
+      `${jsonHandle} Say "hi" to "@example.com" and [redacted-email]`
+    );
+    expect(sanitized.properties['attr__data-json']).toBe(jsonHandle);
   });
 
   it('preserves non-email handles and labels in autocapture text', () => {

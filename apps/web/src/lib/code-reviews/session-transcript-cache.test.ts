@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import {
   SESSION_TRANSCRIPT_ACTIVE_TTL_MS,
   SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES,
+  SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES,
+  SESSION_TRANSCRIPT_CACHE_MAX_TOTAL_BYTES,
   SESSION_TRANSCRIPT_TERMINAL_TTL_MS,
   clearSessionTranscriptCache,
   getCachedSessionTranscript,
@@ -11,6 +13,7 @@ import {
 
 const baseKey = {
   reviewId: '00000000-0000-4000-8000-000000000001',
+  ownerScope: 'organization:00000000-0000-4000-8000-000000000002',
   sessionId: 'session-1',
   status: 'running',
   variant: 'v2:full',
@@ -59,6 +62,65 @@ describe('session transcript cache', () => {
     jest.advanceTimersByTime(SESSION_TRANSCRIPT_TERMINAL_TTL_MS);
     await getCachedSessionTranscript(terminalKey, terminalLoader);
     expect(terminalLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached entries separated by review and owner scope', async () => {
+    const firstLoader = jest.fn(async () => ['first review']);
+    const secondLoader = jest.fn(async () => ['second review']);
+    const thirdLoader = jest.fn(async () => ['second owner']);
+    const otherReviewKey = {
+      ...baseKey,
+      reviewId: '00000000-0000-4000-8000-000000000003',
+      ownerScope: 'organization:00000000-0000-4000-8000-000000000004',
+    };
+
+    await expect(getCachedSessionTranscript(baseKey, firstLoader)).resolves.toEqual([
+      'first review',
+    ]);
+    await expect(getCachedSessionTranscript(otherReviewKey, secondLoader)).resolves.toEqual([
+      'second review',
+    ]);
+    await expect(
+      getCachedSessionTranscript({ ...baseKey, ownerScope: 'personal:user-2' }, thirdLoader)
+    ).resolves.toEqual(['second owner']);
+    await expect(getCachedSessionTranscript(baseKey, firstLoader)).resolves.toEqual([
+      'first review',
+    ]);
+
+    expect(firstLoader).toHaveBeenCalledTimes(1);
+    expect(secondLoader).toHaveBeenCalledTimes(1);
+    expect(thirdLoader).toHaveBeenCalledTimes(1);
+    expect(getSessionTranscriptCacheSize()).toBe(3);
+  });
+
+  it('sweeps expired entries when another read or write touches the cache', async () => {
+    await getCachedSessionTranscript(baseKey, async () => ['stale']);
+    jest.advanceTimersByTime(SESSION_TRANSCRIPT_ACTIVE_TTL_MS + 1);
+    await getCachedSessionTranscript({ ...baseKey, sessionId: 'session-2' }, async () => ['fresh']);
+    expect(getSessionTranscriptCacheSize()).toBe(1);
+  });
+
+  it('skips oversized transcripts and evicts entries to stay within the byte budget', async () => {
+    const oversizedLoader = jest.fn(async () => [
+      'x'.repeat(SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES),
+    ]);
+    const oversizedKey = { ...baseKey, sessionId: 'oversized-session' };
+    await getCachedSessionTranscript(oversizedKey, oversizedLoader);
+    await getCachedSessionTranscript(oversizedKey, oversizedLoader);
+    expect(oversizedLoader).toHaveBeenCalledTimes(2);
+    expect(getSessionTranscriptCacheSize()).toBe(0);
+
+    const largeTranscript = 'y'.repeat(SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES - 100);
+    const entriesWithinBudget = Math.floor(
+      SESSION_TRANSCRIPT_CACHE_MAX_TOTAL_BYTES / (largeTranscript.length + 4)
+    );
+    for (let index = 0; index < entriesWithinBudget + 1; index += 1) {
+      await getCachedSessionTranscript(
+        { ...baseKey, sessionId: `large-${index}`, status: 'completed' },
+        async () => [largeTranscript]
+      );
+    }
+    expect(getSessionTranscriptCacheSize()).toBe(entriesWithinBudget);
   });
 
   it('keeps entries separated by status and enforces the maximum size', async () => {
@@ -111,11 +173,11 @@ describe('session transcript cache', () => {
       { ...baseKey, sessionId: 'in-flight-session' },
       () => deferred.promise
     );
-    expect(invalidateSessionTranscriptCache({ reviewId: baseKey.reviewId })).toBeGreaterThanOrEqual(
-      1
-    );
+    expect(invalidateSessionTranscriptCache({ reviewId: baseKey.reviewId })).toBe(2);
     deferred.resolve(['late result']);
     await inFlight;
+    await expect(getCachedSessionTranscript(baseKey, loader)).resolves.toEqual(['cached']);
+    expect(loader).toHaveBeenCalledTimes(3);
     const freshLoader = jest.fn(async () => ['fresh']);
     await getCachedSessionTranscript({ ...baseKey, sessionId: 'in-flight-session' }, freshLoader);
     expect(freshLoader).toHaveBeenCalledTimes(1);

@@ -875,14 +875,10 @@ describe('CodeReviewStreamView', () => {
     });
     mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
     let currentTranscript = orgTranscript({}, 'Current cached progress.');
-    mockGetStreamInfo.mockImplementation(async input =>
-      streamInfo({
-        status: input.attemptId === previousAttemptId ? 'completed' : 'running',
-      })
-    );
+    mockGetStreamInfo.mockImplementation(async () => streamInfo({ status: 'running' }));
     mockGetMessages.mockImplementation(async input =>
       input.attemptId === previousAttemptId
-        ? orgTranscript({ status: 'completed' }, 'Previous cached progress.')
+        ? orgTranscript({ status: 'running' }, 'Previous cached progress.')
         : currentTranscript
     );
     for (const attempt of attempts) {
@@ -897,13 +893,15 @@ describe('CodeReviewStreamView', () => {
           includeStreamInfo: true,
         }).queryKey,
         attempt.id === previousAttemptId
-          ? orgTranscript({ status: 'completed' }, 'Previous cached progress.')
+          ? orgTranscript({ status: 'running' }, 'Previous cached progress.')
           : currentTranscript
       );
     }
     await renderView({ attempts: attempts.map(attempt => ({ ...attempt, status: 'running' })) });
+    expect(status()).toBe('Running');
     expect(text()).toContain('Previous cached progress.');
     await navigateToAttempt(currentAttemptId);
+    expect(status()).toBe('Running');
     expect(text()).toContain('Current cached progress.');
     expect(text()).not.toContain('Previous cached progress.');
 
@@ -1023,19 +1021,18 @@ describe('CodeReviewStreamView', () => {
   );
 
   it('keeps reporting latest-attempt status changes while a historical attempt is selected', async () => {
-    let previousStatus = 'running';
     let latestStatus = 'running';
     mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
     mockGetStreamInfo.mockImplementation(async input =>
       streamInfo({
-        status: input.attemptId === previousAttemptId ? previousStatus : latestStatus,
+        status: input.attemptId === previousAttemptId ? 'completed' : latestStatus,
         cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
       })
     );
     mockGetMessages.mockImplementation(async input =>
       orgTranscript(
         {
-          status: input.attemptId === previousAttemptId ? previousStatus : latestStatus,
+          status: input.attemptId === previousAttemptId ? 'completed' : latestStatus,
           cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
         },
         'Attempt transcript.'
@@ -1043,18 +1040,13 @@ describe('CodeReviewStreamView', () => {
     );
     await renderView({ attempts, onStatusChange: mockOnStatusChange });
     expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
-
-    previousStatus = 'failed';
-    latestStatus = 'running';
-    await advanceTime(2000);
-    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
-    expect(status()).toBe('Failed');
+    expect(status()).toBe('Complete');
 
     latestStatus = 'failed';
     await advanceTime(2000);
     expect(mockOnStatusChange.mock.calls).toEqual([['running'], ['failed']]);
     expect(mockOnComplete).toHaveBeenCalledTimes(1);
-    expect(status()).toBe('Failed');
+    expect(status()).toBe('Complete');
 
     await advanceTime(6000);
     expect(mockOnStatusChange).toHaveBeenCalledTimes(2);

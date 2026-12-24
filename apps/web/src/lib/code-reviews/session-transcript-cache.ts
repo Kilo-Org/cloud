@@ -1,6 +1,8 @@
 import { isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
 
 export const SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES = 200;
+export const SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES = 1_000_000;
+export const SESSION_TRANSCRIPT_CACHE_MAX_TOTAL_BYTES = 8_000_000;
 export const SESSION_TRANSCRIPT_ACTIVE_TTL_MS = 1000;
 export const SESSION_TRANSCRIPT_TERMINAL_TTL_MS = 1500;
 
@@ -9,6 +11,7 @@ export type SessionTranscriptCacheKey = {
   sessionId: string;
   status: string;
   variant?: string;
+  ownerScope?: string;
 };
 
 type CacheEntry = {
@@ -17,6 +20,8 @@ type CacheEntry = {
   expiresAt: number;
   reviewId: string;
   sessionId: string;
+  ownerScope?: string;
+  sizeBytes: number;
 };
 
 type InFlightEntry = {
@@ -24,14 +29,22 @@ type InFlightEntry = {
   promise: Promise<unknown>;
   reviewId: string;
   sessionId: string;
+  ownerScope?: string;
   invalidated: boolean;
 };
 
 const entries = new Map<string, CacheEntry>();
 const inFlight = new Map<string, InFlightEntry>();
+let totalEntryBytes = 0;
 
 export function getSessionTranscriptCacheKey(key: SessionTranscriptCacheKey): string {
-  return `${key.sessionId}:${key.status}:${key.variant ?? 'default'}`;
+  return [
+    key.reviewId,
+    key.ownerScope ?? 'unscoped',
+    key.sessionId,
+    key.status,
+    key.variant ?? 'default',
+  ].join(':');
 }
 
 export function getSessionTranscriptCacheTtlMs(status: string): number {
@@ -40,13 +53,42 @@ export function getSessionTranscriptCacheTtlMs(status: string): number {
     : SESSION_TRANSCRIPT_ACTIVE_TTL_MS;
 }
 
+function estimateSerializedSizeBytes(value: unknown): number {
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function deleteCacheEntry(key: string) {
+  const entry = entries.get(key);
+  if (!entry) return;
+  totalEntryBytes -= entry.sizeBytes;
+  entries.delete(key);
+}
+
+function pruneExpiredEntries(now: number) {
+  for (const [key, entry] of entries) {
+    if (entry.expiresAt <= now) {
+      deleteCacheEntry(key);
+    }
+  }
+}
+
 function setCacheEntry(entry: CacheEntry) {
-  entries.delete(entry.key);
+  if (entry.sizeBytes > SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES) return;
+  pruneExpiredEntries(Date.now());
+  deleteCacheEntry(entry.key);
   entries.set(entry.key, entry);
-  while (entries.size > SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES) {
+  totalEntryBytes += entry.sizeBytes;
+  while (
+    entries.size > SESSION_TRANSCRIPT_CACHE_MAX_ENTRIES ||
+    totalEntryBytes > SESSION_TRANSCRIPT_CACHE_MAX_TOTAL_BYTES
+  ) {
     const oldestKey = entries.keys().next().value;
     if (oldestKey === undefined) break;
-    entries.delete(oldestKey);
+    deleteCacheEntry(oldestKey);
   }
 }
 
@@ -57,14 +99,12 @@ export async function getCachedSessionTranscript<T>(
 ): Promise<T> {
   const cacheKey = getSessionTranscriptCacheKey(key);
   const now = Date.now();
+  pruneExpiredEntries(now);
   const cached = entries.get(cacheKey);
   if (cached) {
-    if (cached.expiresAt > now) {
-      entries.delete(cacheKey);
-      entries.set(cacheKey, cached);
-      return cached.value as T;
-    }
     entries.delete(cacheKey);
+    entries.set(cacheKey, cached);
+    return cached.value as T;
   }
 
   const pending = inFlight.get(cacheKey);
@@ -86,17 +126,23 @@ export async function getCachedSessionTranscript<T>(
     promise: Promise.resolve(),
     reviewId: key.reviewId,
     sessionId: key.sessionId,
+    ownerScope: key.ownerScope,
     invalidated: false,
   };
   const promise = load().then(value => {
     if (!promiseEntry.invalidated && canStoreValue(value)) {
-      setCacheEntry({
-        key: cacheKey,
-        value,
-        expiresAt: Date.now() + getSessionTranscriptCacheTtlMs(key.status),
-        reviewId: key.reviewId,
-        sessionId: key.sessionId,
-      });
+      const sizeBytes = estimateSerializedSizeBytes(value);
+      if (sizeBytes <= SESSION_TRANSCRIPT_CACHE_MAX_ENTRY_BYTES) {
+        setCacheEntry({
+          key: cacheKey,
+          value,
+          expiresAt: Date.now() + getSessionTranscriptCacheTtlMs(key.status),
+          reviewId: key.reviewId,
+          sessionId: key.sessionId,
+          ownerScope: key.ownerScope,
+          sizeBytes,
+        });
+      }
     }
     return value;
   });
@@ -120,22 +166,29 @@ export async function getCachedSessionTranscript<T>(
 }
 
 function matchesInvalidation(
-  entry: { reviewId: string; sessionId: string },
-  filter: { reviewId?: string; sessionIds?: readonly (string | null | undefined)[] }
+  entry: { reviewId: string; sessionId: string; ownerScope?: string },
+  filter: {
+    reviewId?: string;
+    ownerScope?: string;
+    sessionIds?: readonly (string | null | undefined)[];
+  }
 ): boolean {
   if (filter.reviewId && entry.reviewId === filter.reviewId) return true;
+  if (filter.ownerScope && entry.ownerScope === filter.ownerScope) return true;
   if (filter.sessionIds?.some(sessionId => sessionId && entry.sessionId === sessionId)) return true;
   return false;
 }
 
 export function invalidateSessionTranscriptCache(filter?: {
   reviewId?: string;
+  ownerScope?: string;
   sessionIds?: readonly (string | null | undefined)[];
 }): number {
   let removed = 0;
-  if (!filter || (!filter.reviewId && !filter.sessionIds?.some(Boolean))) {
+  if (!filter || (!filter.reviewId && !filter.ownerScope && !filter.sessionIds?.some(Boolean))) {
     removed += entries.size;
     entries.clear();
+    totalEntryBytes = 0;
     for (const pending of inFlight.values()) {
       pending.invalidated = true;
       removed += 1;
@@ -145,7 +198,7 @@ export function invalidateSessionTranscriptCache(filter?: {
   }
   for (const [key, entry] of entries) {
     if (matchesInvalidation(entry, filter)) {
-      entries.delete(key);
+      deleteCacheEntry(key);
       removed += 1;
     }
   }
@@ -164,5 +217,6 @@ export function clearSessionTranscriptCache(): void {
 }
 
 export function getSessionTranscriptCacheSize(): number {
+  pruneExpiredEntries(Date.now());
   return entries.size;
 }

@@ -945,9 +945,13 @@ export const codeReviewRouter = createTRPCRouter({
           return withStreamInfo(successResult({ entries: [] }));
         }
 
+        const ownerScope = review.owned_by_organization_id
+          ? `organization:${review.owned_by_organization_id}`
+          : `personal:${ctx.user.id}`;
         const entries = await getCachedSessionTranscript(
           {
             reviewId: review.id,
+            ownerScope,
             sessionId: sessionIdentity,
             status: transcriptStatus,
             variant: `${isV2Transcript ? 'v2' : 'v1'}:${

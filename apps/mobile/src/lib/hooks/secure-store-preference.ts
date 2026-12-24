@@ -271,6 +271,15 @@ export function createSecureStorePreference<T>(options: {
     emit();
   };
 
+  /** Removes the pending-clear marker with the write it pairs with. A marker
+   *  that stays behind would make the next load discard the newly written value,
+   *  so the write is only treated as landed once its removal landed. */
+  const removePendingClearMarker = async (): Promise<void> => {
+    if (!(await deletePendingClearMarker(markerKey))) {
+      throw new Error('Could not remove pending-clear marker');
+    }
+  };
+
   /**
    * Writes the current target, then the newest target if one arrived while that
    * write was in flight. One write at a time keeps the disk on the last choice;
@@ -292,8 +301,8 @@ export function createSecureStorePreference<T>(options: {
         try {
           // eslint-disable-next-line no-await-in-loop -- one write at a time is the ordering guarantee
           await setAccountMetadata(key, serialize(target), async () => {
+            await removePendingClearMarker();
             markWriteLanded(targetMutationEpoch);
-            await deletePendingClearMarker(markerKey);
           });
         } catch {
           inFlight = undefined;
@@ -364,7 +373,11 @@ export function createSecureStorePreference<T>(options: {
 
   type ClearDeletionOutcome =
     | { readonly status: 'landed' }
-    | { readonly status: 'failed'; readonly needsUnlockRetry: boolean }
+    | {
+        readonly status: 'failed';
+        readonly needsUnlockRetry: boolean;
+        readonly markerMissing: boolean;
+      }
     | { readonly status: 'skipped' };
 
   /**
@@ -378,18 +391,18 @@ export function createSecureStorePreference<T>(options: {
   const deleteWithClearMarker = async (
     shouldDelete: () => boolean
   ): Promise<ClearDeletionOutcome> => {
-    const failure = { whileUnavailable: false };
+    const failure = { whileUnavailable: false, markerRecorded: true };
     try {
       const outcome = await deleteAccountMetadataWithRetry(
         key,
         async landed => {
           if (landed) {
-            await deletePendingClearMarker(markerKey);
+            await removePendingClearMarker();
           } else {
             // Capture the lock state before awaiting the marker write: an
             // unlock during that write still needs the deletion retried.
             failure.whileUnavailable = !isProtectedDataAvailable();
-            await writePendingClearMarker(markerKey);
+            failure.markerRecorded = await writePendingClearMarker(markerKey);
           }
         },
         shouldDelete
@@ -399,6 +412,7 @@ export function createSecureStorePreference<T>(options: {
       return {
         status: 'failed',
         needsUnlockRetry: failure.whileUnavailable || !isProtectedDataAvailable(),
+        markerMissing: !failure.markerRecorded,
       };
     }
   };
@@ -450,9 +464,17 @@ export function createSecureStorePreference<T>(options: {
       }
       if (
         result.status !== 'failed' ||
-        !result.needsUnlockRetry ||
         !clearStillCurrent(clearEpochAtClear, mutationEpochAtClear)
       ) {
+        return false;
+      }
+      if (result.markerMissing) {
+        // The delete failed and its marker is still unrecorded, so the cleanup
+        // stays pending until a later unlock retry can record it.
+        armClearRetryOnUnlock(clearEpochAtClear, mutationEpochAtClear);
+        return false;
+      }
+      if (!result.needsUnlockRetry) {
         return false;
       }
       if (!isProtectedDataAvailable()) {
@@ -667,11 +689,16 @@ export function createSecureStorePreference<T>(options: {
     if (result.status === 'landed') {
       return true;
     }
-    if (
-      result.status !== 'failed' ||
-      !result.needsUnlockRetry ||
-      !clearStillCurrent(clearEpochAtClear, mutationEpochAtClear)
-    ) {
+    if (result.status !== 'failed' || !clearStillCurrent(clearEpochAtClear, mutationEpochAtClear)) {
+      return false;
+    }
+    if (result.markerMissing) {
+      // The delete failed and its marker is still unrecorded, so the cleanup
+      // stays pending until a later unlock retry can record it.
+      armClearRetryOnUnlock(clearEpochAtClear, mutationEpochAtClear);
+      return false;
+    }
+    if (!result.needsUnlockRetry) {
       return false;
     }
     if (!isProtectedDataAvailable()) {
@@ -789,8 +816,8 @@ export function createSecureStorePreference<T>(options: {
       }
       try {
         await setAccountMetadata(key, serialize(next), async () => {
+          await removePendingClearMarker();
           markWriteLanded(mutation);
-          await deletePendingClearMarker(markerKey);
         });
       } catch {
         // A superseded choice is not a save failure, so it does not toast: the

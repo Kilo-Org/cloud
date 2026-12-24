@@ -34,6 +34,8 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   resetAccountToMagicLink,
   SuperadminRecoveryForbiddenError,
@@ -924,6 +926,60 @@ describe('admin.users.releaseEmailAddress', () => {
     await expect(
       db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, target.id) })
     ).resolves.toMatchObject({ google_user_email: target.google_user_email });
+  });
+
+  test('blocks a release behind the primary-mailbox advisory lock held by a claim', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const email = `Locked.Release.${crypto.randomUUID()}@example.com`;
+    const normalizedEmail = normalizeEmail(email);
+    await insertTestUser({
+      google_user_email: email,
+      normalized_email: normalizedEmail,
+      hosted_domain: hosted_domain_specials.email,
+    });
+    const duplicate = await insertTestUser({
+      id: crypto.randomUUID(),
+      google_user_email: email.toUpperCase(),
+      normalized_email: normalizedEmail,
+      email_domain: 'example.com',
+      hosted_domain: hosted_domain_specials.email,
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    let signalAcquired!: () => void;
+    const acquired = new Promise<void>(resolve => {
+      signalAcquired = resolve;
+    });
+    let releaseHolder!: () => void;
+    const holderGate = new Promise<void>(resolve => {
+      releaseHolder = resolve;
+    });
+    const holder = db.transaction(async tx => {
+      await lockAndFindConflictingPrimaryMailbox(tx, email, normalizedEmail);
+      signalAcquired();
+      await holderGate;
+    });
+
+    await acquired;
+    const release = caller.admin.users.releaseEmailAddress({
+      userId: duplicate.id,
+      expectedEmail: duplicate.google_user_email,
+    });
+    let outcome: string;
+    try {
+      outcome = await Promise.race([
+        release.then(
+          () => 'settled',
+          () => 'settled'
+        ),
+        new Promise<string>(resolve => setTimeout(() => resolve('blocked'), 500)),
+      ]);
+      expect(outcome).toBe('blocked');
+    } finally {
+      releaseHolder();
+      await holder;
+    }
+    await expect(release).resolves.toEqual({ success: true });
   });
 
   test('serializes simultaneous releases for the same normalized email', async () => {

@@ -29,6 +29,13 @@
       "when": 1796767191942,
       "tag": "0003_high_frank_castle",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796767192942,
+      "tag": "0004_created_sessions_live_indexes",
+      "breakpoints": true
     }
   ]
 }

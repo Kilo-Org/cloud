@@ -278,6 +278,131 @@ describe('SessionSyncTenantDO migration', () => {
     expect(result).toBe(true);
   });
 
+  it('adds partial live-row indexes and uses them for summary and listing queries', async () => {
+    const principal = personal(`migrate-tenant-live-${crypto.randomUUID()}`);
+    const liveTarget = JSON.stringify([principal.tenant.type, principal.tenant.id, 'ses_live']);
+    const deletedTarget = JSON.stringify([
+      principal.tenant.type,
+      principal.tenant.id,
+      'ses_deleted',
+    ]);
+    const stub = getTenantStub(testEnv, principal.tenant);
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      for (const table of ['created_sessions', 'leases', 'usage', 'user_erasure']) {
+        db.run(sql.raw(`DROP TABLE IF EXISTS ${table}`));
+      }
+      db.run(sql`DROP TABLE IF EXISTS __drizzle_migrations`);
+
+      await migrate(
+        db,
+        migrationsBefore(
+          tenantMigrations.journal,
+          tenantMigrations,
+          '0004_created_sessions_live_indexes'
+        )
+      );
+      db.run(sql`
+        INSERT INTO created_sessions (
+          target, tenant_type, tenant_id, session_id, created_at, last_activity_at, deleted_at
+        ) VALUES
+          (${liveTarget}, ${principal.tenant.type}, ${principal.tenant.id}, 'ses_live', 100, 200, NULL),
+          (${deletedTarget}, ${principal.tenant.type}, ${principal.tenant.id}, 'ses_deleted', 300, 400, 500)
+      `);
+
+      await migrate(db, tenantMigrations);
+
+      const indexes = db.all<{ name: string; sql: string | null }>(
+        sql`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'created_sessions'`
+      );
+      const indexSQL = new Map(indexes.map(index => [index.name, index.sql]));
+      expect([...indexSQL.keys()]).toEqual(
+        expect.arrayContaining([
+          'created_sessions_newest',
+          'created_sessions_activity',
+          'created_sessions_cloud_agent',
+          'created_sessions_active',
+          'created_sessions_session_live',
+          'created_sessions_activity_live',
+          'created_sessions_tenant_newest_live',
+          'created_sessions_newest_live',
+        ])
+      );
+      for (const name of [
+        'created_sessions_session_live',
+        'created_sessions_activity_live',
+        'created_sessions_tenant_newest_live',
+        'created_sessions_newest_live',
+      ]) {
+        expect(indexSQL.get(name)).toContain('WHERE "created_sessions"."deleted_at" IS NULL');
+      }
+
+      const rows = db.all<{ session_id: string; deleted_at: number | null }>(sql`
+        SELECT session_id, deleted_at FROM created_sessions ORDER BY session_id
+      `);
+      expect(rows).toEqual([
+        { session_id: 'ses_deleted', deleted_at: 500 },
+        { session_id: 'ses_live', deleted_at: null },
+      ]);
+
+      const plan = (query: string) =>
+        db
+          .all<{ detail: string }>(sql.raw(`EXPLAIN QUERY PLAN ${query}`))
+          .map(row => row.detail)
+          .join('\n');
+
+      const summaries = plan(
+        "SELECT * FROM created_sessions WHERE tenant_type = 'user' AND tenant_id = 'tenant-live' AND session_id IN ('ses_live', 'ses_missing') AND deleted_at IS NULL"
+      );
+      expect(summaries).toContain('created_sessions_session_live');
+      expect(summaries).not.toContain('created_sessions_activity ');
+
+      const lookup = plan(
+        "SELECT * FROM created_sessions WHERE deleted_at IS NULL AND session_id = 'ses_live' ORDER BY last_activity_at DESC, target DESC LIMIT 1"
+      );
+      expect(lookup).toContain('created_sessions_session_live');
+
+      const summaryList = plan(
+        "SELECT * FROM created_sessions WHERE tenant_type = 'user' AND tenant_id = 'tenant-live' AND deleted_at IS NULL ORDER BY last_activity_at DESC, target DESC LIMIT 11"
+      );
+      expect(summaryList).toContain('created_sessions_activity_live');
+      expect(summaryList).not.toMatch(/TEMP B-TREE/i);
+
+      const tenantList = plan(
+        "SELECT * FROM created_sessions WHERE deleted_at IS NULL AND tenant_type = 'user' AND tenant_id = 'tenant-live' ORDER BY created_at DESC, target DESC LIMIT 11"
+      );
+      expect(tenantList).toContain('created_sessions_tenant_newest_live');
+      expect(tenantList).not.toMatch(/TEMP B-TREE/i);
+
+      const allTenantsList = plan(
+        'SELECT * FROM created_sessions WHERE deleted_at IS NULL ORDER BY created_at DESC, target DESC LIMIT 11'
+      );
+      expect(allTenantsList).toContain('created_sessions_newest_live');
+      expect(allTenantsList).not.toMatch(/TEMP B-TREE/i);
+      return true;
+    });
+    expect(result).toBe(true);
+
+    for (const name of [
+      'created_sessions_session_live',
+      'created_sessions_activity_live',
+      'created_sessions_tenant_newest_live',
+      'created_sessions_newest_live',
+    ]) {
+      const index = getTableConfig(createdSessions).indexes.find(
+        candidate => candidate.config.name === name
+      );
+      expect(index).toBeDefined();
+      const where = index?.config.where;
+      expect(where).toBeDefined();
+      if (where === undefined) throw new Error(`Missing ${name} predicate`);
+      const serialized = new SQLiteSyncDialect().sqlToQuery(where);
+      expect(serialized.params).toEqual([]);
+      expect(serialized.sql).toBe('"created_sessions"."deleted_at" IS NULL');
+    }
+  });
+
   it('keeps the created_sessions_active index predicate aligned with ACTIVE_SESSION_STATUSES and migration 0003', () => {
     const index = getTableConfig(createdSessions).indexes.find(
       candidate => candidate.config.name === 'created_sessions_active'

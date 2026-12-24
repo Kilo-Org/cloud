@@ -53,6 +53,18 @@ export const createdSessions = sqliteTable(
     index('created_sessions_active')
       .on(table.tenant_type, table.tenant_id, table.status)
       .where(sql`${table.status} IN (${activeStatusSql})`),
+    index('created_sessions_session_live')
+      .on(table.session_id, table.tenant_type, table.tenant_id)
+      .where(sql`${table.deleted_at} IS NULL`),
+    index('created_sessions_activity_live')
+      .on(table.tenant_type, table.tenant_id, desc(table.last_activity_at), desc(table.target))
+      .where(sql`${table.deleted_at} IS NULL`),
+    index('created_sessions_tenant_newest_live')
+      .on(table.tenant_type, table.tenant_id, desc(table.created_at), desc(table.target))
+      .where(sql`${table.deleted_at} IS NULL`),
+    index('created_sessions_newest_live')
+      .on(desc(table.created_at), desc(table.target))
+      .where(sql`${table.deleted_at} IS NULL`),
   ]
 );
 

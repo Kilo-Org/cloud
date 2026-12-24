@@ -367,7 +367,24 @@ describe('connected identity isolation for organization worktrees', () => {
         identity
       )
     ).rejects.toBeInstanceOf(GitHubRepositoryPermissionsUnavailableError);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      fetchMock.mock.calls.some(([url]) => new URL(url).pathname.endsWith('/token/scoped'))
+    ).toBe(false);
+  });
+
+  it('does not resolve user permissions for a foreign public read that needs no authorization', async () => {
+    const identity = { ...auth, installationPermissions: null };
+    tokens.resolveSessionRepositoryPermissions.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+
+    expect(
+      await credential(
+        { method: 'GET', url: 'https://api.github.com/repos/public-owner/public/contents/file' },
+        identity
+      )
+    ).toBeNull();
+    expect(tokens.resolveSessionRepositoryPermissions).not.toHaveBeenCalled();
   });
 
   it('does not mint an installation-wide token for owner-read with a public repository read', async () => {

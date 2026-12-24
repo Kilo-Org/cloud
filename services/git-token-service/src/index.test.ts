@@ -3668,7 +3668,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       vi
         .mocked(fetch)
         .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
-        .some(url => url.endsWith('/applications/synthetic-client/token/scoped'))
+        .some(url => url.endsWith('/applications/synthetic-app-id/token/scoped'))
     ).toBe(false);
     expect(serviceMocks.getRepositoryOnlyTokenForRepositoryIds).not.toHaveBeenCalled();
     expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();

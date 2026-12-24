@@ -40,17 +40,6 @@ export async function authorizeGitHubTaskCredential(
         check.owner === grant.repository.owner &&
         check.name !== grant.repository.name
     );
-  let permissions: SessionRepositoryPermissions | null = null;
-  if (auth.source === 'user') {
-    const installationPermissions = auth.installationPermissions ?? null;
-    permissions =
-      narrowSessionRepositoryPermissions(installationPermissions) ??
-      (await tokens.resolveSessionRepositoryPermissions(
-        auth.installationId,
-        auth.appType,
-        installationPermissions
-      ));
-  }
   // Only trusted lookups may use an installation-wide token. The guest never receives it.
   const lookupToken = needsInstallationToken
     ? await tokens.getToken(auth.installationId, auth.appType)
@@ -67,6 +56,14 @@ export async function authorizeGitHubTaskCredential(
     return null;
   }
   if (auth.source === 'user') {
+    const installationPermissions = auth.installationPermissions ?? null;
+    const permissions: SessionRepositoryPermissions | null =
+      narrowSessionRepositoryPermissions(installationPermissions) ??
+      (await tokens.resolveSessionRepositoryPermissions(
+        auth.installationId,
+        auth.appType,
+        installationPermissions
+      ));
     if (permissions === null) throw new GitHubRepositoryPermissionsUnavailableError();
     return resources.scopeUserToken({ ...scope, permissions });
   }

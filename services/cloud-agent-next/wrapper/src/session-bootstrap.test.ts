@@ -573,7 +573,7 @@ describe('materializePromptAttachments', () => {
     expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
   });
 
-  it('falls back to a buffered read when the streaming read fails mid-transfer', async () => {
+  it('fetches the attachment again when the streaming read fails mid-transfer', async () => {
     const localPath = path.join(tmpDir, 'fallback.png');
     const prompt: WrapperPromptRequest = {
       message: {
@@ -632,17 +632,17 @@ describe('materializePromptAttachments', () => {
     expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
   });
 
-  it('falls back to the bounded streaming read when a buffered retry has no content-length', async () => {
-    const localPath = path.join(tmpDir, 'no-content-length.png');
+  it('stops a retried download at the cap when its content-length understates the body', async () => {
+    const localPath = path.join(tmpDir, 'understated.png');
     const prompt: WrapperPromptRequest = {
       message: {
-        id: 'msg_no_content_length',
+        id: 'msg_understated',
         prompt: 'Look at this image',
         attachments: [
           {
-            filename: 'no-content-length.png',
+            filename: 'understated.png',
             mime: 'image/png',
-            signedUrl: 'https://r2.example.com/no-content-length.png',
+            signedUrl: 'https://r2.example.com/understated.png',
             localPath,
           },
         ],
@@ -656,7 +656,10 @@ describe('materializePromptAttachments', () => {
       },
     };
 
+    const bodyChunks = 40;
+    const chunk = new Uint8Array(1024 * 1024);
     let attempts = 0;
+    let produced = 0;
     const result = await materializePromptAttachments(prompt, {
       attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
@@ -664,9 +667,17 @@ describe('materializePromptAttachments', () => {
         if (attempts === 1) {
           throw new Error('socket hang up');
         }
-        const response = new Response('png-bytes', { status: 200 });
-        response.headers.delete('content-length');
-        return response;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (produced === bodyChunks) {
+              controller.close();
+              return;
+            }
+            produced += 1;
+            controller.enqueue(chunk);
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-length': '9' } });
       }),
     });
 
@@ -674,13 +685,13 @@ describe('materializePromptAttachments', () => {
     expect(result.message.parts).toEqual([
       { type: 'text', text: 'Look at this image' },
       {
-        type: 'file',
-        mime: 'image/png',
-        url: `file://${localPath}`,
-        filename: 'no-content-length.png',
+        type: 'text',
+        text: 'attachment understated.png could not be retrieved (Attachment too large: bytes exceeded the 20 MiB cap)',
       },
     ]);
-    expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
+    // The cap ends the read; the rest of the body never enters the wrapper.
+    expect(produced).toBeLessThan(bodyChunks);
+    expect(fs.existsSync(localPath)).toBe(false);
   });
 
   it('retries a 500 then succeeds, and reports a 400 without retrying', async () => {

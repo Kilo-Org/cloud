@@ -39,6 +39,7 @@ import {
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
 import { fixedHomeEnvironment } from '../control-plane/workspace-home.js';
+import { isCredentialFreeProxy } from '../control-plane/proxy-url.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
 type RuntimeIsolation = 'directory-shared' | 'per-session';
@@ -61,6 +62,7 @@ export type WorktreeKiloRuntime = {
   readonly signal: AbortSignal;
 };
 const MAX_KILO_CONFIG_BYTES = 96 * 1024;
+const PROXY_ENV_NAME = /^(?:https?|all)_proxy$/i;
 const BITBUCKET_METADATA_ENV_VARS = new Set([
   KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
   KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
@@ -133,7 +135,9 @@ export function buildWorktreeKiloEnvironment(
       value !== undefined &&
       !isStrippedInheritedEnvVar(name) &&
       !INHERITED_GIT_CREDENTIALS.has(name) &&
-      !isStrippedGitConfigEnvVar(name)
+      !isStrippedGitConfigEnvVar(name) &&
+      // The agent can read this environment, so a proxy credential stays in the wrapper.
+      (!PROXY_ENV_NAME.test(name) || isCredentialFreeProxy(value))
     ) {
       env[name] = value;
     }

@@ -1764,35 +1764,35 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
 
   const anySuspected = (): boolean => [...runtimes.values()].some(runtime => runtime.isSuspected());
 
+  function join(existing: KiloRuntime, env: Record<string, string>): Promise<Harness> {
+    // One runtime holds one credential source: a proxy handle and a legacy
+    // alias must never share it. Compare presence only; a proxy handle's
+    // grant id or string is deliberately ignored.
+    if (
+      isProxyHandleToken(existing.env.KILOCODE_TOKEN) !== isProxyHandleToken(env.KILOCODE_TOKEN)
+    ) {
+      throw new KiloWorktreeCredentialClassMismatchError();
+    }
+    // A runtime is shared by every route on its key: reuse only when the
+    // materialized servers are unchanged.
+    if (mcpConfigurationSignature(existing.env) !== mcpConfigurationSignature(env)) {
+      throw new KiloWorktreeMcpMismatchError();
+    }
+    // The generated authorization policy travels with the runtime process.
+    // A route whose prepared policy differs must fail instead of running
+    // under the policy of the route that started the runtime.
+    if (
+      authorizationConfigurationSignature(existing.env) !== authorizationConfigurationSignature(env)
+    ) {
+      throw new KiloWorktreePolicyMismatchError();
+    }
+    return existing.ensure();
+  }
+
   return {
     async ensure(input) {
       const existing = runtimes.get(input.key);
-      if (existing && !existing.isUnavailable()) {
-        // One runtime holds one credential source: a proxy handle and a legacy
-        // alias must never share it. Compare presence only; a proxy handle's
-        // grant id or string is deliberately ignored.
-        if (
-          isProxyHandleToken(existing.env.KILOCODE_TOKEN) !==
-          isProxyHandleToken(input.env.KILOCODE_TOKEN)
-        ) {
-          throw new KiloWorktreeCredentialClassMismatchError();
-        }
-        // A runtime is shared by every route on its key: reuse only when the
-        // materialized servers are unchanged.
-        if (mcpConfigurationSignature(existing.env) !== mcpConfigurationSignature(input.env)) {
-          throw new KiloWorktreeMcpMismatchError();
-        }
-        // The generated authorization policy travels with the runtime process.
-        // A route whose prepared policy differs must fail instead of running
-        // under the policy of the route that started the runtime.
-        if (
-          authorizationConfigurationSignature(existing.env) !==
-          authorizationConfigurationSignature(input.env)
-        ) {
-          throw new KiloWorktreePolicyMismatchError();
-        }
-        return existing.ensure();
-      }
+      if (existing && !existing.isUnavailable()) return join(existing, input.env);
       if (existing) {
         // Retire the old runtime before awaiting its shutdown: a second session
         // on the same key must not see the shutting-down runtime (`stopped`
@@ -1800,6 +1800,10 @@ export function createKiloRuntimes(options: KiloRuntimesOptions): KiloRuntimes {
         // `retireDirectory` already delete before shutting down.
         runtimes.delete(input.key);
         await existing.shutdown();
+        // Another session on the key can have started the replacement during
+        // the shutdown. Creating a second one would orphan its Kilo server.
+        const replacement = runtimes.get(input.key);
+        if (replacement) return join(replacement, input.env);
       }
       const runtime = createRuntime({
         ...options,

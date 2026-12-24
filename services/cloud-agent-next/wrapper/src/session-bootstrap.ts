@@ -332,71 +332,8 @@ export type DownloadResult =
   | { kind: 'ok'; part: WrapperPromptPart; bytesWritten: number }
   | { kind: 'failed'; message: string; retryable: boolean };
 
-type AttachmentReadStrategy = 'stream' | 'buffer';
-
 async function sleep(ms: number): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, ms));
-}
-
-/**
- * Buffered read used when retrying a failed attachment download. The retry
- * always re-fetches over a fresh connection: the failure being worked around
- * is Bun's Web Streams reader intermittently throwing
- * (`TypeError: undefined is not a function`) mid-read, so reusing the failed
- * response's stream is not an option. The whole replacement body is pulled
- * with `response.arrayBuffer()` instead of a `getReader()` loop.
- *
- * Memory stays bounded by checking the `content-length` gate before buffering:
- * only responses advertising within the cap take this path, and the materialized
- * bytes are re-checked afterwards for a lying header. `content-length` is a
- * server-supplied hint for our own R2 presigned URLs, not the size enforcement
- * itself (the post-read check is). Responses with a missing, invalid, or
- * over-cap header fall back to the bounded streaming read, which enforces the
- * cap incrementally without trusting the header.
- */
-async function downloadBuffered(
-  parentPin: TrustedDirectoryPin,
-  filename: string,
-  response: Response,
-  signal: AbortSignal
-): Promise<{ bytesWritten: number }> {
-  signal.throwIfAborted();
-  const contentLengthHeader = response.headers.get('content-length');
-  const contentLength = contentLengthHeader === null ? undefined : Number(contentLengthHeader);
-  if (
-    contentLength === undefined ||
-    Number.isNaN(contentLength) ||
-    contentLength > MAX_ATTACHMENT_BYTES
-  ) {
-    return downloadBounded(parentPin, filename, response, signal);
-  }
-
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  signal.throwIfAborted();
-  if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-    throw new AttachmentTooLargeError(
-      `Attachment too large: bytes exceeded the ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MiB cap`
-    );
-  }
-
-  const fd = openTrustedFileAt(parentPin.fd, filename, {
-    mode: 'write',
-    createMode: 0o600,
-    lexicalParent: parentPin.path,
-  });
-  let shouldUnlink = false;
-  try {
-    writeAllSync(fd, bytes);
-  } catch (error) {
-    shouldUnlink = true;
-    throw error;
-  } finally {
-    closePinnedDescriptor(fd);
-    if (shouldUnlink) {
-      safeUnlinkAt(parentPin.fd, filename, parentPin.path);
-    }
-  }
-  return { bytesWritten: bytes.byteLength };
 }
 
 /**
@@ -410,7 +347,6 @@ async function downloadAndMaterializeAttachment(
   attachment: WrapperBootstrapAttachment,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-  strategy: AttachmentReadStrategy = 'stream',
   attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<DownloadResult> {
   signal.throwIfAborted();
@@ -449,10 +385,7 @@ async function downloadAndMaterializeAttachment(
 
     let result: { bytesWritten: number };
     try {
-      result =
-        strategy === 'buffer'
-          ? await downloadBuffered(parentPin, target.filename, response, signal)
-          : await downloadBounded(parentPin, target.filename, response, signal);
+      result = await downloadBounded(parentPin, target.filename, response, signal);
     } catch (error) {
       void response.body?.cancel().catch(() => {});
       if (error instanceof AttachmentTooLargeError) {
@@ -496,8 +429,9 @@ async function downloadAndMaterializeAttachment(
 
 /**
  * Download and materialize a single attachment, retrying transient failures.
- * The first attempt uses the bounded streaming read; later attempts re-fetch
- * and use the buffered read, which bypasses the flaky Web Streams reader.
+ * Every attempt fetches over a fresh connection and uses the bounded streaming
+ * read. Bun's stream reader can fail in the middle of a body, and a retry clears
+ * that failure without a read that could hold an oversized body in memory.
  * One overall deadline bounds the whole attachment (retries included): each
  * attempt's timeout is clamped to the remaining budget, so an in-flight
  * attempt started just under the deadline cannot run a full extra timeout.
@@ -531,7 +465,6 @@ async function materializeAttachment(
         attachment,
         fetchImpl,
         signal,
-        attempt === 1 ? 'stream' : 'buffer',
         attachmentRoot
       );
       if (result.kind === 'ok') return result.part;

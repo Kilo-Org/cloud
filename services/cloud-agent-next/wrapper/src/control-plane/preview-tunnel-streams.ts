@@ -1,4 +1,7 @@
 import {
+  PREVIEW_TUNNEL_MAX_HTTP_STREAMS,
+  PREVIEW_TUNNEL_WINDOW_BYTES,
+  PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
   PreviewTunnelFrameTooLargeError,
   previewResponseHasNoBody,
   type PreviewTunnelFrame,
@@ -20,9 +23,20 @@ import type { PreviewForwarder, PreviewForwardFailure } from './preview-forwarde
  * loopback connect runs.
  */
 
+/** Messages one dev server socket can leave unread before its stream closes. */
+export const PREVIEW_SOCKET_MAX_BUFFERED_BYTES = 4 * PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES;
+/**
+ * Unsent tunnel bytes at which a WebSocket stream closes. Every HTTP stream can
+ * fill its credit window first, so HTTP traffic alone never reaches the bound.
+ */
+export const PREVIEW_TUNNEL_MAX_BUFFERED_BYTES =
+  PREVIEW_TUNNEL_MAX_HTTP_STREAMS * PREVIEW_TUNNEL_WINDOW_BYTES + PREVIEW_SOCKET_MAX_BUFFERED_BYTES;
+
 /** What a stream needs from its tunnel. `send` is false when the tunnel is gone. */
 export type TunnelStreamPort = {
   send(frame: PreviewTunnelFrame): boolean;
+  /** Bytes accepted by `send` that the tunnel socket has not written out yet. */
+  bufferedBytes(): number;
   /** The stream is over; the tunnel forgets its id. */
   finish(id: number): void;
 };
@@ -166,7 +180,11 @@ export class HttpWrapperStream implements WrapperTunnelStream {
   }
 }
 
-/** One WebSocket. Messages pass both ways without credit, as on the Containers path. */
+/**
+ * One WebSocket. Messages pass both ways without credit, as on the Containers
+ * path. A side that does not keep up closes the stream instead of growing the
+ * wrapper's memory.
+ */
 export class WebSocketWrapperStream implements WrapperTunnelStream {
   private socket: WebSocket | null = null;
   private done = false;
@@ -218,11 +236,11 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
     if (socket === null) return 'Preview tunnel frame came before the WebSocket accept';
     switch (frame.type) {
       case 'ws_text':
-        socket.send(frame.text);
+        this.relayDown(socket, frame.text, Buffer.byteLength(frame.text));
         return null;
       case 'ws_binary':
         // The codec decoded it from the ArrayBuffer of the tunnel message.
-        socket.send(frame.bytes as Uint8Array<ArrayBuffer>);
+        this.relayDown(socket, frame.bytes as Uint8Array<ArrayBuffer>, frame.bytes.byteLength);
         return null;
       case 'ws_close':
         this.finish(frame.code, frame.reason);
@@ -236,8 +254,30 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
     this.finish(1001, 'Preview tunnel closed');
   }
 
+  private relayDown(
+    socket: WebSocket,
+    data: string | Uint8Array<ArrayBuffer>,
+    bytes: number
+  ): void {
+    // A closing socket reports its end through its own close event.
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.bufferedAmount + bytes > PREVIEW_SOCKET_MAX_BUFFERED_BYTES) {
+      this.closeBoth(1013, 'Preview server is too slow');
+      return;
+    }
+    try {
+      socket.send(data);
+    } catch {
+      this.closeBoth(1011, 'Preview server connection failed');
+    }
+  }
+
   private relayUp(data: string | ArrayBuffer): void {
     if (this.done) return;
+    if (this.port.bufferedBytes() > PREVIEW_TUNNEL_MAX_BUFFERED_BYTES) {
+      this.closeBoth(1013, 'Preview client is too slow');
+      return;
+    }
     const frame: PreviewTunnelFrame =
       typeof data === 'string'
         ? { type: 'ws_text', stream: this.id, text: data }
@@ -246,10 +286,14 @@ export class WebSocketWrapperStream implements WrapperTunnelStream {
       this.port.send(frame);
     } catch (error) {
       if (!(error instanceof PreviewTunnelFrameTooLargeError)) throw error;
-      const tooBig = { code: 1009, reason: 'Preview message is too large' };
-      this.port.send({ type: 'ws_close', stream: this.id, ...tooBig });
-      this.finish(tooBig.code, tooBig.reason);
+      this.closeBoth(1009, 'Preview message is too large');
     }
+  }
+
+  /** Ends the stream for the browser and the dev server with the same close. */
+  private closeBoth(code: number, reason: string): void {
+    this.port.send({ type: 'ws_close', stream: this.id, code, reason });
+    this.finish(code, reason);
   }
 
   private finish(code = 1000, reason = ''): void {

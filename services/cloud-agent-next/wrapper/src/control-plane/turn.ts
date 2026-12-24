@@ -74,6 +74,10 @@ import {
 import { isInteractiveSessionOrigin } from '../../../src/shared/control-plane-permission.js';
 
 const PROMPT_DELIVERY_TIMEOUT_MS = 120_000;
+/** Prompts one turn can hold until its outcome. */
+export const MAX_TURN_PROMPTS = 256;
+/** Attachments one turn can hold; the downloader limits each one to 20 MiB. */
+export const MAX_TURN_ATTACHMENTS = 128;
 const SYNTHETIC_KILO_EVENTS = new Set(['server.connected', 'server.heartbeat']);
 
 /**
@@ -696,6 +700,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     stopTickIfIdle();
   }
 
+  /** Ends a turn without an outcome and stops the work it still has in flight. */
+  function abandonTurn(sessionId: string, reason: string): void {
+    turns.get(sessionId)?.stepAbort?.abort(new Error(reason));
+    resetTurn(sessionId);
+  }
+
   async function applyPendingCredentials(runtimeKeyValue: string): Promise<void> {
     const runtime = deps.runtimes.get(runtimeKeyValue);
     if (runtime?.applyPendingCredentials === undefined) return;
@@ -1110,6 +1120,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return false;
   }
 
+  function park(turn: Turn, pending: PendingPrompt): void {
+    if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+  }
+
   function chainSubmit(turn: Turn, pending: PendingPrompt): void {
     const prompts = turn.prompts;
     turn.submitting = turn.submitting
@@ -1135,6 +1149,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
       // run a message the user already terminalized.
       return;
     }
+    // Download attachments only for a prompt that can be dispatched now.
+    if (mustPark(turn, pending)) {
+      park(turn, pending);
+      return;
+    }
     const route = turn.route;
     const runtime = deps.runtimes.get(route.runtimeKey);
     if (runtime === undefined) throw new Error('Kilo runtime is unavailable');
@@ -1156,13 +1175,13 @@ export function createTurnManager(deps: TurnManagerDeps) {
     }
     if (!isCurrent()) return;
     if (mustPark(turn, pending)) {
-      if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+      park(turn, pending);
       return;
     }
     const client = await runtime.ensure();
     if (!isCurrent()) return;
     if (runtime.isRetiredClient(client) || mustPark(turn, pending)) {
-      if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+      park(turn, pending);
       return;
     }
     const dispatchSignal = pending.abort.signal;
@@ -1171,7 +1190,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       selected = await recoverReviewCatalogBeforeDispatch(turn, pending, runtime, client);
       if (!isCurrent() || dispatchSignal.aborted) return;
       if (runtime.isRetiredClient(selected) || mustPark(turn, pending)) {
-        if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+        park(turn, pending);
         return;
       }
     }
@@ -1279,6 +1298,21 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turn.completion?.invalidate();
     const pending: PendingPrompt = { payload, receivedAt: now(), abort: new AbortController() };
     turn.prompts.push(pending);
+    const attachments = turn.prompts.reduce(
+      (total, entry) => total + (entry.payload.attachments?.length ?? 0),
+      0
+    );
+    if (turn.prompts.length > MAX_TURN_PROMPTS || attachments > MAX_TURN_ATTACHMENTS) {
+      // The outcome names the last received prompt, so it settles the whole
+      // batch and no accepted message stays open.
+      log(
+        `turn: queue limit exceeded session=${sessionId} prompts=${turn.prompts.length} attachments=${attachments}`
+      );
+      void abortKilo(route);
+      turn.stepAbort?.abort(new Error('prompt queue limit exceeded'));
+      sendOutcome(turn, 'failed', 'prompt_failed');
+      return;
+    }
     const state = queueState(route);
     if (state === 'unavailable') {
       sendOutcome(turn, 'failed', 'agent_unavailable');
@@ -2114,8 +2148,29 @@ export function createTurnManager(deps: TurnManagerDeps) {
       );
       return;
     }
-    const owner = emittingRoute(event.runtimeKey, child.parentId);
-    childRoots.set(child.childId, owner?.kiloSessionId ?? parentRoot);
+    const owner =
+      emittingRoute(event.runtimeKey, child.parentId)?.kiloSessionId ??
+      (servesRuntime(parentRoot, event.runtimeKey) ? parentRoot : undefined);
+    const tracked = resolveRootKiloSession(child.childId);
+    // A session keeps its first owner. Moving it would send its events and
+    // permission requests to another Cloud session.
+    if (owner === undefined || (tracked !== undefined && tracked !== owner)) {
+      log(
+        `turn: ignoring session.created for a child of another route child=${child.childId} parent=${child.parentId}`
+      );
+      return;
+    }
+    if (tracked === undefined) childRoots.set(child.childId, owner);
+  }
+
+  /** Whether a runtime serves this root now, or still runs its live turn after a key change. */
+  function servesRuntime(root: string, key: string | undefined): boolean {
+    if (key === undefined) return true;
+    const sessionId = turnByKiloSession.get(root);
+    if (sessionId === undefined) return false;
+    return (
+      routes.get(sessionId)?.runtimeKey === key || turns.get(sessionId)?.route.runtimeKey === key
+    );
   }
 
   /**
@@ -2414,12 +2469,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       routeSpecs.delete(sessionId);
       reviewPromptDispatched.delete(sessionId);
       catalogRestartUsed.delete(sessionId);
-      if (turns.get(sessionId)?.completion) resetTurn(sessionId);
-      else {
-        turns.get(sessionId)?.publication?.dispose();
-        turns.delete(sessionId);
-        stopTickIfIdle();
-      }
+      abandonTurn(sessionId, 'session released');
     },
 
     submit(sessionId: string, payload: ControlPlanePromptPayload): void {
@@ -2650,7 +2700,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       for (const entry of interruptedFinalizations.values()) {
         entry.abort.abort(new Error('wrapper shutting down'));
       }
-      for (const [sessionId, turn] of turns) if (turn.completion) resetTurn(sessionId);
+      for (const sessionId of [...turns.keys()]) abandonTurn(sessionId, 'wrapper shutting down');
       if (tickHandle === undefined) return;
       scheduler.clearInterval(tickHandle);
       tickHandle = undefined;

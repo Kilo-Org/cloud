@@ -9,6 +9,7 @@ import {
   SandboxExec,
   isReservedWorkloadEnvVar,
   workloadEnvironment,
+  type SandboxExecOptions,
   type SandboxProcessExit,
 } from './sandbox-exec.js';
 import {
@@ -30,6 +31,13 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+/** A leaf backed by plain files: the kernel's member list is what the wrapper wrote. */
+function fakeLeaf(flags = fsSync.constants.O_WRONLY) {
+  const procsPath = path.join(root, 'cgroup.procs');
+  fsSync.writeFileSync(procsPath, '');
+  return { procsPath, procs: fsSync.openSync(procsPath, flags) };
+}
+
 type Harness = {
   exec: SandboxExec;
   output: ControlPlaneSandboxProcessOutputFrame[];
@@ -42,6 +50,8 @@ function harness(
     initialCreditBytes?: number;
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
+    maxRetainedExits?: number;
+    workloadCgroup?: SandboxExecOptions['workloadCgroup'];
     send?: (frame: ControlPlaneSandboxProcessOutputFrame) => boolean;
     log?: (message: string) => void;
   } = {}
@@ -60,6 +70,8 @@ function harness(
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     perProcessRingBytes: options.perProcessRingBytes,
     aggregateRingBytes: options.aggregateRingBytes,
+    maxRetainedExits: options.maxRetainedExits,
+    workloadCgroup: options.workloadCgroup,
     log: options.log,
     send: frame => {
       if (options.send !== undefined) return options.send(frame);
@@ -373,6 +385,104 @@ describe('processes', () => {
       Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
     ).toBe('replay');
     await test.exec.abortAll();
+  });
+});
+
+describe('workload cgroup placement', () => {
+  it('places the command in the leaf before it runs and keeps its stdin and exit code', async () => {
+    const leaf = fakeLeaf();
+    const test = harness({ workloadCgroup: () => leaf });
+    try {
+      expect(
+        start(test, ['sh', '-c', 'echo "$$"; cat "$1"; echo; cat; exit 3', 'sh', leaf.procsPath], {
+          stdin: 'typed input',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const [pid, placed, input] = test.text().split('\n');
+      expect(Number(pid)).toBeGreaterThan(0);
+      expect(placed).toBe(pid);
+      expect(input).toBe('typed input');
+      expect(test.exits[0]?.exit.exitCode).toBe(3);
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('reports the signal that ended a placed command', async () => {
+    const leaf = fakeLeaf();
+    const test = harness({ workloadCgroup: () => leaf });
+    try {
+      expect(start(test, ['sh', '-c', 'echo ready; sleep 30']).ok).toBe(true);
+      await waitFor(() => test.text().includes('ready'));
+      test.exec.signal({
+        type: 'sandbox.process.signal',
+        requestId: 's',
+        processId: 'p1',
+        signal: 'TERM',
+      });
+      await waitFor(() => test.exits.length === 1);
+      expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('refuses the command when the placement fails or the cgroup is unavailable', async () => {
+    // A read-only descriptor rejects the member write.
+    const leaf = fakeLeaf(fsSync.constants.O_RDONLY);
+    const marker = path.join(workspace, 'ran');
+    try {
+      for (const admission of [leaf, 'unavailable'] as const) {
+        const test = harness({ workloadCgroup: () => admission });
+        expect(start(test, ['sh', '-c', 'touch "$1"', 'sh', marker])).toEqual({
+          ok: false,
+          code: 'unavailable',
+          message: 'The process could not start',
+        });
+        expect(test.exec.liveProcesses).toBe(0);
+        // A wrongly released command is another process, so only real time can show it.
+        await Bun.sleep(100);
+        expect(fsSync.existsSync(marker)).toBe(false);
+        await test.exec.abortAll();
+      }
+    } finally {
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('still names a missing program as the caller’s mistake', async () => {
+    const leaf = fakeLeaf();
+    const test = harness({ workloadCgroup: () => leaf });
+    try {
+      for (const program of ['definitely-not-a-program-7f3a', './missing-script']) {
+        expect(start(test, [program])).toMatchObject({ ok: false, code: 'command_not_found' });
+      }
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+});
+
+describe('completed process retention', () => {
+  it('drops the oldest exit over the bound and keeps live processes', async () => {
+    const test = harness({ maxRetainedExits: 2 });
+    try {
+      expect(start(test, ['sh', '-c', 'sleep 30'], { processId: 'live' }).ok).toBe(true);
+      for (const processId of ['first', 'second', 'third']) {
+        expect(start(test, ['printf', processId], { processId }).ok).toBe(true);
+        await waitFor(() => test.exits.some(exit => exit.processId === processId));
+      }
+      await waitFor(() => test.exec.replayTerminal().length === 2);
+      expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['second', 'third']);
+      expect(() => test.exec.readOutput('first', 0, 1024)).toThrow();
+      expect(test.exec.inventory()).toEqual([{ processId: 'live', status: 'running' }]);
+    } finally {
+      await test.exec.abortAll();
+    }
   });
 });
 

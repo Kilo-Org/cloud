@@ -22,26 +22,40 @@ export const WORKLOAD_SETUP_NAME = 'kilo-setup';
 
 export type SetupCgroup = { procs: number; procsPath: string };
 
+/** `unmanaged`: this host has no workload cgroup. `unavailable`: it has one that cannot be used. */
+export type SetupCgroupAdmission = SetupCgroup | 'unmanaged' | 'unavailable';
+
+/** Opens the setup leaf on first use; a failed open is tried again on the next use. */
+export function createSetupCgroup(workload: ControlWorkload): () => SetupCgroupAdmission {
+  let leaf: SetupCgroup | undefined;
+  return () => {
+    if (leaf) return leaf;
+    if (!workload.enabled || !workload.placement) return 'unmanaged';
+    const placement = admitControlWorkload(workload);
+    leaf = placement && openSetupCgroup(placement);
+    return leaf ?? 'unavailable';
+  };
+}
+
 /**
  * Setup commands run in one leaf under the workload parent, so setup, Kilo and tools together stay
  * within the parent's cap and the wrapper keeps its reserve for the connection. The leaf outlives
  * each command: daemons a setup command starts keep running, and counting, there.
  */
-export function createSetupSpawn(workload: ControlWorkload): ProcessSpawn {
-  let leaf: SetupCgroup | undefined;
+export function createSetupSpawn(
+  workload: ControlWorkload,
+  admit: () => SetupCgroupAdmission = createSetupCgroup(workload)
+): ProcessSpawn {
   const recordContainmentLoss = () => {
     if (workload.placement) workload.placement.writerContainmentLost = true;
   };
   return (command, args, options) => {
-    if (!leaf) {
-      const placement = admitControlWorkload(workload);
-      if (!placement) return spawn(command, args, options);
-      leaf = openSetupCgroup(placement);
-      if (!leaf) {
-        recordContainmentLoss();
-        console.warn('Setup command cgroup unavailable; running unmanaged');
-        return spawn(command, args, options);
-      }
+    const leaf = admit();
+    if (leaf === 'unmanaged') return spawn(command, args, options);
+    if (leaf === 'unavailable') {
+      recordContainmentLoss();
+      console.warn('Setup command cgroup unavailable; running unmanaged');
+      return spawn(command, args, options);
     }
     return spawnInCgroup(leaf, command, args, options, recordContainmentLoss);
   };
@@ -82,6 +96,36 @@ export function applySetupLimits(reference: string): void {
 }
 
 /**
+ * Moves a gated child into the leaf, then lets it exec with `input` as its stdin. Kills the child
+ * and throws when the kernel does not confirm the placement, so the command never runs outside.
+ */
+export function releaseIntoCgroup(leaf: SetupCgroup, child: ChildProcess, input?: string): void {
+  const gate = child.stdin;
+  try {
+    const pid = child.pid;
+    if (pid === undefined || !(gate instanceof Writable)) {
+      throw new Error('Workload command gate unavailable');
+    }
+    writeSync(leaf.procs, String(pid), 0, 'utf8');
+    if (!readFileSync(leaf.procsPath, 'utf8').split('\n').includes(String(pid))) {
+      throw new Error('Workload command placement unconfirmed');
+    }
+    releaseGate(gate);
+    gate.end(input);
+  } catch (error) {
+    child.on('error', () => undefined);
+    if (gate instanceof Writable) {
+      gate.on('error', () => undefined);
+      gate.end();
+    }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.kill('SIGKILL');
+    throw new Error('Workload command placement failed', { cause: error });
+  }
+}
+
+/**
  * Moves the gated child into the leaf before it execs; a placement failure falls back to a plain
  * spawn. The gate is the command's stdin and closes after `start`, so the command reads EOF as with
  * `ignore`. A setup command takes no other stdin: any other `stdio[0]` throws, because running it
@@ -99,28 +143,10 @@ export function spawnInCgroup(
     : (['ignore', 'pipe', 'pipe'] as const);
   if (stdin !== 'ignore') throw new Error('A setup command takes no stdin');
   const child = spawnGated(command, args, { ...options, stdio: ['pipe', stdout, stderr] });
-  const gate = child.stdin;
   try {
-    const pid = child.pid;
-    if (pid === undefined || !(gate instanceof Writable)) {
-      throw new Error('Setup command gate unavailable');
-    }
-    writeSync(leaf.procs, String(pid), 0, 'utf8');
-    if (!readFileSync(leaf.procsPath, 'utf8').split('\n').includes(String(pid))) {
-      throw new Error('Setup command placement unconfirmed');
-    }
-    releaseGate(gate);
-    gate.end();
+    releaseIntoCgroup(leaf, child);
     return child;
   } catch {
-    child.on('error', () => undefined);
-    if (gate instanceof Writable) {
-      gate.on('error', () => undefined);
-      gate.end();
-    }
-    child.stdout?.destroy();
-    child.stderr?.destroy();
-    child.kill('SIGKILL');
     recordContainmentLoss?.();
     console.warn('Setup command cgroup placement failed; running unmanaged');
     return spawn(command, args, options);

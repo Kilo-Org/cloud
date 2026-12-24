@@ -5042,6 +5042,32 @@ describe('createPreparationManager', () => {
 const FOREIGN_STAMP = { allocationId: 'alloc-builder', commit: 'old-commit' };
 const REPO = 'https://github.com/acme/repo.git';
 
+it('gives a proxy with credentials to the clone but not to the runtime or setup commands', async () => {
+  // Built at runtime so a secret scanner does not read it as a credential URL.
+  const proxy = `http://${['SYN_user', 'SYN_value'].join(':')}@proxy.test:3128`;
+  const setupEnvs: Array<Record<string, string>> = [];
+  const harness = createHarness(FAST_TIMERS, {
+    inheritedEnv: { HTTPS_PROXY: proxy },
+    runSetup: async (_command, _directory, env) => {
+      setupEnvs.push(env);
+      return result(0);
+    },
+  });
+  let cloneEnv: ProcessOptions['env'];
+  harness.setGit((args, options) => {
+    if (args.includes('clone')) cloneEnv = options?.env;
+    return result(0);
+  });
+  await harness.manager.prepare(
+    routeSpec({ git: { url: 'https://git.test/repo' }, setupCommands: ['true'] })
+  );
+
+  expect(cloneEnv?.HTTPS_PROXY).toBe(proxy);
+  expect(setupEnvs).toHaveLength(1);
+  expect(harness.ensureInputs).toHaveLength(1);
+  expect(JSON.stringify([setupEnvs, harness.ensureInputs])).not.toContain('SYN_value');
+});
+
 function gitKinds(calls: string[][]): string[] {
   return calls.map(args => args.slice(0, args[0] === 'remote' ? 2 : 1).join(' '));
 }

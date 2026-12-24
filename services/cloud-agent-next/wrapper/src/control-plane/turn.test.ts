@@ -22,6 +22,8 @@ import { runtimeKey } from './prepare.js';
 import { runDirectoryRewrite } from '../control/worktree-operations.js';
 import {
   createTurnManager,
+  MAX_TURN_ATTACHMENTS,
+  MAX_TURN_PROMPTS,
   MEMORY_HOLD_WARNING,
   type TurnKiloRuntime,
   type TurnManagerDeps,
@@ -1070,6 +1072,109 @@ describe('turn manager submission', () => {
   });
 });
 
+describe('turn abandonment without a native drain', () => {
+  it.each(['release', 'shutdown'] as const)('aborts an in-flight prompt on %s', async action => {
+    const h = createHarness({ nativeDrain: false });
+    h.registerRoute(routeSpec());
+    h.client(routeSpec()).setPromptImpl(() => new Promise(() => undefined));
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    const [prompt] = h.client(routeSpec()).prompts;
+    expect(prompt?.signal?.aborted).toBe(false);
+
+    if (action === 'release') h.manager.release(SESSION_ID);
+    else h.manager.shutdown();
+    await settle();
+    expect(prompt?.signal?.aborted).toBe(true);
+    expect(h.manager.hasPendingWork()).toBe(false);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+
+  it.each(['release', 'shutdown'] as const)('aborts a running finalization on %s', async action => {
+    let signal: AbortSignal | undefined;
+    const h = createHarness({
+      nativeDrain: false,
+      runAutoCommit: input => {
+        signal = input.signal;
+        return new Promise(() => undefined);
+      },
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(signal?.aborted).toBe(false);
+
+    if (action === 'release') h.manager.release(SESSION_ID);
+    else h.manager.shutdown();
+    expect(signal?.aborted).toBe(true);
+    expect(outcomeFrames(h.frames)).toEqual([]);
+  });
+});
+
+describe('turn queue limits', () => {
+  const attachment = {
+    filename: 'a.png',
+    mime: 'image/png',
+    signedUrl: 'https://r2.test/a.png',
+    localPath: '/tmp/attachments/a.png',
+  };
+
+  it('fails the batch once it holds too many prompts', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.setFlags(routeSpec(), { suspected: true });
+    for (let index = 1; index <= MAX_TURN_PROMPTS; index += 1)
+      h.manager.submit(SESSION_ID, promptPayload(`m${index}`));
+    expect(outcomeFrames(h.frames)).toEqual([]);
+
+    h.manager.submit(SESSION_ID, promptPayload('over'));
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'prompt_failed', lastMessageId: 'over' },
+    ]);
+    expect(h.client(routeSpec()).aborts).toEqual([KILO_SESSION]);
+    expect(h.manager.hasPendingWork()).toBe(false);
+  });
+
+  it('fails the batch once it holds too many attachments, before a download', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      attachments: Array.from({ length: MAX_TURN_ATTACHMENTS + 1 }, () => attachment),
+    });
+    await settle();
+    expect(h.materializeCalls()).toBe(0);
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'prompt_failed', lastMessageId: 'm1' },
+    ]);
+  });
+
+  it('downloads attachments only when Kilo can take the prompt', async () => {
+    const first = Promise.withResolvers<void>();
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.client(routeSpec()).setPromptImpl(opts =>
+      opts.messageId === 'm1' ? first.promise : Promise.resolve()
+    );
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.submit(SESSION_ID, { ...promptPayload('m2'), attachments: [attachment] });
+    h.setFlags(routeSpec(), { suspected: true });
+    first.resolve();
+    await settle();
+    expect(h.materializeCalls()).toBe(1);
+
+    h.setFlags(routeSpec(), { suspected: false });
+    h.manager.tick();
+    await settle();
+    expect(h.materializeCalls()).toBe(2);
+    expect(h.client(routeSpec()).prompts.map(call => call.messageId)).toEqual(['m1', 'm2']);
+  });
+});
+
 describe('serialized command delivery wait', () => {
   function pendingCompact(h: ReturnType<typeof createHarness>) {
     const client = h.client(routeSpec());
@@ -2033,6 +2138,58 @@ describe('turn resubmission', () => {
     const frames = h.frames.filter(frame => frame.type === 'session.events');
     expect(frames).toHaveLength(1);
     expect(frames[0]).toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('keeps the first owner of a child that a sibling route announces again', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    for (const parentID of [KILO_SESSION, routeB.kiloSessionId])
+      h.manager.observeKiloEvent(
+        kiloEvent('session.created', { info: { id: childId, parentID } }, DIRECTORY)
+      );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'child-message', sessionID: childId, role: 'assistant' } },
+        DIRECTORY
+      )
+    );
+    expect(h.frames).toMatchObject([{ type: 'session.events', sessionId: SESSION_ID }]);
+  });
+
+  it('does not adopt a child that the runtime of another route announces', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const routeB = routeSpec({
+      sessionId: 'workspace_b',
+      kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+      directory: '/workspace/dir-b',
+    });
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.registerRoute(routeB);
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'session.created',
+        { info: { id: childId, parentID: KILO_SESSION } },
+        runtimeKey(routeB)
+      )
+    );
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'message.updated',
+        { info: { id: 'child-message', sessionID: childId, role: 'assistant' } },
+        runtimeKey(routeB)
+      )
+    );
+    expect(h.frames).toEqual([]);
   });
 
   it('drops a descendant whose parent no route knows', async () => {

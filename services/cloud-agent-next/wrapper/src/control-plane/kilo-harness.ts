@@ -279,7 +279,9 @@ async function releaseKiloSessionTree(
         continue;
       }
       for (const child of children) {
-        if (child.directory === input.directory && !visited.has(child.id))
+        // Kilo records canonical paths, so a route reached through a symlink
+        // still owns the children stored under its real directory.
+        if (!visited.has(child.id) && (await sameDirectory(child.directory, input.directory)))
           queue.push({ id: child.id, depth: next.depth + 1 });
       }
     }

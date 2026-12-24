@@ -115,6 +115,7 @@ type Session = {
 const MAX_SESSIONS = 1_000;
 const MAX_EXECUTION_PARTS = 2_000;
 const MAX_MESSAGE_ROLES = 1_000;
+const MAX_EXECUTION_INTERACTIONS = 1_000;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** One process lifetime owns these clocks. No Cloud route or message is needed. */
@@ -417,7 +418,14 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
       }
     } else {
       const request = interaction(event.type, properties);
-      if (request) start(record).interactions.set(request.id, request);
+      if (request) {
+        const { interactions } = start(record);
+        if (interactions.size >= MAX_EXECUTION_INTERACTIONS && !interactions.has(request.id)) {
+          options.onObservationFailure('activity_capacity');
+          return;
+        }
+        interactions.set(request.id, request);
+      }
       if (
         [
           'question.replied',
@@ -501,6 +509,10 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
         const knownExecution = record.execution !== undefined;
         const execution = start(record);
         execution.status = item.status;
+        if (item.interactions.length > MAX_EXECUTION_INTERACTIONS) {
+          options.onObservationFailure('activity_capacity');
+          return;
+        }
         execution.interactions = new Map(item.interactions.map(request => [request.id, request]));
         const partIds = new Set<string>();
         for (const message of item.messages) {

@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
+import { spawnGated } from '../control/gated-spawn.js';
+import { releaseIntoCgroup, type SetupCgroupAdmission } from '../control/setup-cgroup.js';
+import { isCredentialFreeProxy } from './proxy-url.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 import { SANDBOX_PROCESS_INVENTORY_MAX } from '../../../src/shared/control-plane-protocol.js';
 import type {
@@ -29,6 +33,8 @@ export const SANDBOX_EXEC_KILL_GRACE_MS = 5_000;
 export const SANDBOX_EXEC_DETACHED_MAX_LIFETIME_MS = 24 * 60 * 60_000;
 /** Bound on draining the output streams after the child exits. */
 export const SANDBOX_EXEC_DRAIN_MS = 5_000;
+/** Completed processes kept for replay; a newer exit drops the oldest one. */
+export const SANDBOX_EXEC_MAX_RETAINED_EXITS = 256;
 
 const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',
@@ -65,6 +71,8 @@ export type SandboxExecOptions = {
   workspaceRoot: string;
   /** The unprivileged identity every command runs under. Null refuses execution. */
   workload: WorkloadIdentity | null;
+  /** The cgroup leaf every command runs in; `unavailable` refuses execution. */
+  workloadCgroup?: () => SetupCgroupAdmission;
   /** HOME the workload processes see. Defaults to the identity's home. */
   home?: string;
   /** Test-only: allow the current uid as a workload stand-in. */
@@ -73,6 +81,7 @@ export type SandboxExecOptions = {
   initialCreditBytes?: number;
   perProcessRingBytes?: number;
   aggregateRingBytes?: number;
+  maxRetainedExits?: number;
   defaultTimeoutMs?: number;
   /**
    * Resolves a cwd to an already-pinned directory and a path the runtime can
@@ -86,9 +95,22 @@ type RingRecord = { seq: number; stream: 'stdout' | 'stderr'; data: string };
 
 type RingIndexEntry = { seq: number; offset: number; lineBytes: number; rawBytes: number };
 
+type SandboxChild = {
+  readonly pid: number;
+  readonly exited: Promise<number | null>;
+  readonly signalCode: NodeJS.Signals | null;
+  kill(signal: NodeJS.Signals): void;
+};
+
+type SandboxSpawn = {
+  child: SandboxChild;
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+};
+
 type ProcessState = {
   processId: string;
-  child: ReturnType<typeof Bun.spawn>;
+  child: SandboxChild;
   ringPath: string;
   ringFd: number;
   ringBytes: number;
@@ -146,15 +168,7 @@ export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
     const value = inherited[key];
     if (value === undefined) continue;
     wrapper[key] = value;
-    const url = URL.parse(value);
-    if (
-      (url?.protocol === 'http:' || url?.protocol === 'https:') &&
-      url.hostname !== '' &&
-      url.username === '' &&
-      url.password === ''
-    ) {
-      workload[key] = value;
-    }
+    if (isCredentialFreeProxy(value)) workload[key] = value;
   }
   return { wrapper, workload };
 }
@@ -209,6 +223,28 @@ function spawnRefusal(
     return { ok: false, code: 'command_not_found', message: `Command not found: ${name}` };
   }
   return { ok: false, code: 'unavailable', message: 'The process could not start' };
+}
+
+/** The gate shell would report a missing program as exit code 127; refuse it before the spawn. */
+function assertProgramExists(program: string, cwd: string, searchPath: string | undefined): void {
+  const found = program.includes('/')
+    ? fs.existsSync(path.resolve(cwd, program))
+    : Bun.which(program, { PATH: searchPath ?? '' }) !== null;
+  if (!found) throw Object.assign(new Error('Command not found'), { code: 'ENOENT' });
+}
+
+function webStream(readable: Readable): ReadableStream<Uint8Array> {
+  const chunks: AsyncIterator<Uint8Array> = readable[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await chunks.next();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel() {
+      readable.destroy();
+    },
+  });
 }
 
 /**
@@ -358,19 +394,9 @@ export class SandboxExec {
       this.options.log?.('sandbox_exec_ring_unavailable');
       return { ok: false, code: 'unavailable', message: 'The output ring is unavailable' };
     }
-    let child: ReturnType<typeof Bun.spawn>;
+    let spawned: SandboxSpawn;
     try {
-      child = Bun.spawn({
-        cmd: frame.argv,
-        cwd: resolved.cwd,
-        env: workloadEnvironment(frame.env, process.env, home),
-        stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
-        stdout: 'pipe',
-        stderr: 'pipe',
-        detached: true,
-        uid: identity.uid,
-        gid: identity.gid,
-      });
+      spawned = this.spawn(frame, resolved.cwd, home, identity);
     } catch (error) {
       fs.closeSync(ringFd);
       fs.rmSync(ringPath, { force: true });
@@ -381,7 +407,7 @@ export class SandboxExec {
     }
     const state: ProcessState = {
       processId: frame.processId,
-      child,
+      child: spawned.child,
       ringPath,
       ringFd,
       ringBytes: 0,
@@ -410,11 +436,84 @@ export class SandboxExec {
       }, timeoutMs);
     }
     state.pumps.push(
-      this.pump(state, 'stdout', child.stdout as ReadableStream<Uint8Array>),
-      this.pump(state, 'stderr', child.stderr as ReadableStream<Uint8Array>)
+      this.pump(state, 'stdout', spawned.stdout),
+      this.pump(state, 'stderr', spawned.stderr)
     );
     void this.awaitExit(state);
     return { ok: true, processId: frame.processId };
+  }
+
+  /**
+   * Starts the child inside the workload cgroup, so its memory counts against
+   * the workload cap and not the wrapper's reserve. A host without a workload
+   * cgroup starts it directly; a failed placement throws and nothing runs.
+   */
+  private spawn(
+    frame: ControlPlaneSandboxProcessStartFrame,
+    cwd: string,
+    home: string,
+    identity: WorkloadIdentity
+  ): SandboxSpawn {
+    const env = workloadEnvironment(frame.env, process.env, home);
+    const leaf = this.options.workloadCgroup?.() ?? 'unmanaged';
+    if (leaf === 'unavailable') throw new Error('The workload cgroup is unavailable');
+    if (leaf === 'unmanaged') {
+      const child = Bun.spawn({
+        cmd: frame.argv,
+        cwd,
+        env,
+        stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
+        stdout: 'pipe',
+        stderr: 'pipe',
+        detached: true,
+        uid: identity.uid,
+        gid: identity.gid,
+      });
+      return {
+        child: {
+          pid: child.pid,
+          exited: child.exited,
+          get signalCode() {
+            return typeof child.signalCode === 'string' ? child.signalCode : null;
+          },
+          kill(signal) {
+            child.kill(signal);
+          },
+        },
+        stdout: child.stdout,
+        stderr: child.stderr,
+      };
+    }
+    const [program = '', ...args] = frame.argv;
+    assertProgramExists(program, cwd, env.PATH);
+    const child = spawnGated(program, args, {
+      cwd,
+      env,
+      stdio: 'pipe',
+      detached: true,
+      uid: identity.uid,
+      gid: identity.gid,
+    });
+    const exited = Promise.withResolvers<number | null>();
+    child.once('exit', code => exited.resolve(code));
+    child.once('error', () => exited.resolve(null));
+    releaseIntoCgroup(leaf, child, frame.stdin);
+    const { pid } = child;
+    if (pid === undefined) throw new Error('The process has no pid');
+    return {
+      child: {
+        pid,
+        exited: exited.promise,
+        get signalCode() {
+          return child.signalCode;
+        },
+        kill: signal => {
+          child.kill(signal);
+        },
+      },
+      stdout: webStream(child.stdout),
+      stderr: webStream(child.stderr),
+    };
   }
 
   private async pump(
@@ -867,10 +966,10 @@ export class SandboxExec {
     state.exited = true;
     if (state.killTimer !== null) clearTimeout(state.killTimer);
     this.signalGroup(state, 'SIGKILL');
-    const signaled = state.child.signalCode ?? null;
+    const signaled = state.child.signalCode;
     const exit: SandboxProcessExit = state.exit ?? {
       exitCode,
-      signal: signaled === null ? null : typeof signaled === 'string' ? signaled : String(signaled),
+      signal: signaled,
       timedOut: false,
     };
     if (!drained) {
@@ -887,8 +986,22 @@ export class SandboxExec {
     if (withheldBytes > 0) exit.withheldBytes = withheldBytes;
     this.options.sendExit(state.processId, exit);
     this.closeRing(state);
-    const cleanup = setTimeout(() => this.forget(state.processId), 5 * 60_000);
+    if (this.processes.get(state.processId) !== state) return;
+    // Move the entry to the end, so completed entries stay in exit order.
+    this.processes.delete(state.processId);
+    this.processes.set(state.processId, state);
+    this.dropOldestExits();
+    const cleanup = setTimeout(() => {
+      if (this.processes.get(state.processId) === state) this.forget(state.processId);
+    }, 5 * 60_000);
     cleanup.unref?.();
+  }
+
+  private dropOldestExits(): void {
+    const exited = [...this.processes.values()].filter(state => state.exited);
+    const excess =
+      exited.length - (this.options.maxRetainedExits ?? SANDBOX_EXEC_MAX_RETAINED_EXITS);
+    for (const state of exited.slice(0, Math.max(0, excess))) this.forget(state.processId);
   }
 
   /** Ring bytes the peer never received because no credit covered them. */

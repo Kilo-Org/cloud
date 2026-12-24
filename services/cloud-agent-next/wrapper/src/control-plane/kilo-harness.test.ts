@@ -386,6 +386,31 @@ describe('Kilo harness', () => {
     expect(f.stops).toEqual([sessionId, 'child']);
   });
 
+  it('releases children stored under the real path of a symlinked route', async () => {
+    const root = await temporaryDirectory();
+    try {
+      const real = path.join(root, 'real');
+      const link = path.join(root, 'link');
+      await fsp.mkdir(real);
+      await fsp.symlink(real, link);
+      const canonical = await fsp.realpath(real);
+      const f = fixture();
+      f.client.children = async ({ sessionId: id }) =>
+        id === sessionId ? [{ id: 'child', directory: canonical }] : [];
+      const result = await f.harness.release({
+        sessionId,
+        directory: link,
+        signal: new AbortController().signal,
+        deadlineMs: 1000,
+      });
+      expect(result).toMatchObject({ ok: true, sessions: 2, failures: 0 });
+      expect(f.aborts).toEqual([sessionId, 'child']);
+      expect(f.stops).toEqual([sessionId, 'child']);
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('retries cleanup once and bounds a hung native request', async () => {
     const f = fixture();
     let attempts = 0;

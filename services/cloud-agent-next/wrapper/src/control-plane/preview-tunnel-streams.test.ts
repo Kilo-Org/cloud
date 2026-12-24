@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'bun:test';
+import {
+  PREVIEW_TUNNEL_WS_ID_BASE,
+  type PreviewTunnelFrame,
+} from '../../../src/shared/preview-tunnel-protocol.js';
+import {
+  PREVIEW_SOCKET_MAX_BUFFERED_BYTES,
+  PREVIEW_TUNNEL_MAX_BUFFERED_BYTES,
+  WebSocketWrapperStream,
+} from './preview-tunnel-streams.js';
+
+const STREAM = PREVIEW_TUNNEL_WS_ID_BASE + 1;
+
+/** A dev server socket whose state and unread bytes the test controls. */
+class DevServerSocket extends EventTarget {
+  readyState: number = WebSocket.OPEN;
+  bufferedAmount = 0;
+  protocol = '';
+  sendFails = false;
+  received: unknown[] = [];
+  closeCode: number | null = null;
+
+  send(data: unknown): void {
+    if (this.sendFails) throw new Error('socket is broken');
+    this.received.push(data);
+  }
+
+  close(code: number): void {
+    this.closeCode = code;
+  }
+}
+
+async function openStream() {
+  const socket = new DevServerSocket();
+  const sent: PreviewTunnelFrame[] = [];
+  const finished: number[] = [];
+  const tunnel = { bufferedBytes: 0 };
+  const stream = new WebSocketWrapperStream(
+    STREAM,
+    { port: 3000, path: '/hmr', headers: [], protocols: [] },
+    {
+      send: frame => {
+        sent.push(frame);
+        return true;
+      },
+      bufferedBytes: () => tunnel.bufferedBytes,
+      finish: id => finished.push(id),
+    },
+    {
+      fetch: async () => ({ ok: false, reason: 'invalid' }),
+      openSocket: async () => ({ ok: true, value: socket as unknown as WebSocket }),
+    }
+  );
+  await stream.start();
+  sent.length = 0;
+  return { socket, sent, finished, tunnel, stream };
+}
+
+describe('preview WebSocket stream', () => {
+  it('ends only its own stream when the dev server socket refuses a message', async () => {
+    const { socket, sent, finished, stream } = await openStream();
+    socket.sendFails = true;
+
+    expect(stream.onFrame({ type: 'ws_text', stream: STREAM, text: 'hi' })).toBeNull();
+    expect(sent).toMatchObject([{ type: 'ws_close', stream: STREAM, code: 1011 }]);
+    expect(finished).toEqual([STREAM]);
+  });
+
+  it('drops a message for a closing socket and still relays the close', async () => {
+    const { socket, sent, finished, stream } = await openStream();
+    socket.readyState = WebSocket.CLOSING;
+
+    expect(
+      stream.onFrame({ type: 'ws_binary', stream: STREAM, bytes: new Uint8Array([1]) })
+    ).toBeNull();
+    expect(socket.received).toEqual([]);
+    expect(sent).toEqual([]);
+
+    socket.dispatchEvent(Object.assign(new Event('close'), { code: 4000, reason: 'app closed' }));
+    expect(sent).toEqual([{ type: 'ws_close', stream: STREAM, code: 4000, reason: 'app closed' }]);
+    expect(finished).toEqual([STREAM]);
+  });
+
+  it('closes the stream when the dev server does not read its messages', async () => {
+    const { socket, sent, finished, stream } = await openStream();
+    socket.bufferedAmount = PREVIEW_SOCKET_MAX_BUFFERED_BYTES - 2;
+    stream.onFrame({ type: 'ws_text', stream: STREAM, text: 'ok' });
+    expect(socket.received).toEqual(['ok']);
+    expect(finished).toEqual([]);
+
+    stream.onFrame({ type: 'ws_text', stream: STREAM, text: 'too' });
+    expect(socket.received).toEqual(['ok']);
+    expect(socket.closeCode).toBe(1013);
+    expect(sent).toMatchObject([{ type: 'ws_close', stream: STREAM, code: 1013 }]);
+    expect(finished).toEqual([STREAM]);
+  });
+
+  it('closes the stream when the tunnel does not drain', async () => {
+    const { socket, sent, finished, tunnel } = await openStream();
+    tunnel.bufferedBytes = PREVIEW_TUNNEL_MAX_BUFFERED_BYTES;
+    socket.dispatchEvent(new MessageEvent('message', { data: 'ok' }));
+    expect(sent).toEqual([{ type: 'ws_text', stream: STREAM, text: 'ok' }]);
+
+    tunnel.bufferedBytes += 1;
+    socket.dispatchEvent(new MessageEvent('message', { data: 'flood' }));
+    expect(sent.slice(1)).toMatchObject([{ type: 'ws_close', stream: STREAM, code: 1013 }]);
+    expect(socket.closeCode).toBe(1013);
+    expect(finished).toEqual([STREAM]);
+  });
+});

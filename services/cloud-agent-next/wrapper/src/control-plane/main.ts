@@ -20,7 +20,7 @@ import {
   initializeControlWorkload,
   readWorkloadStatsAsync,
 } from '../control/workload-cgroup.js';
-import { createSetupSpawn } from '../control/setup-cgroup.js';
+import { createSetupCgroup, createSetupSpawn } from '../control/setup-cgroup.js';
 import {
   createControlFileLogUploader,
   type ControlFileLogUploader,
@@ -768,6 +768,7 @@ async function main(
     runtimes,
   });
   const sandboxWorkload = resolveWorkloadIdentity(env);
+  const workloadCgroup = createSetupCgroup(workload);
   preparationRef.current = createPreparationManager({
     ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
@@ -805,11 +806,12 @@ async function main(
     readRecentHistory: request => historyRequests.readRecent(request),
     log: logToFile,
     inheritedEnv: env,
-    spawnSetup: createSetupSpawn(workload),
+    spawnSetup: createSetupSpawn(workload, workloadCgroup),
   });
   sandboxRef.current = createSandboxRuntime({
     preparation: preparationRef,
     workload: sandboxWorkload,
+    workloadCgroup,
     send: frame => connection.send(frame),
     log: logToFile,
     controlUrl: url,

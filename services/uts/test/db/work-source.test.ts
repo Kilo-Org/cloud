@@ -94,6 +94,23 @@ async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = r
   });
 }
 
+/** Web's removal of `subject` from `org`, through the subject store. */
+function removedFrom(org: string, subject: string) {
+  return identityStoreSubjects(new IdentityStore(app)).syncMembershipRemoval({
+    environment,
+    workload: 'web',
+    request: {
+      operation_id: randomUUID(),
+      subject,
+      actor: 'user:owner-1',
+      source_version: 7,
+      org_id: org,
+      change: 'removed',
+      notify: [],
+    },
+  });
+}
+
 async function enrolled(hash: Buffer, source = review) {
   const row = await enroll(hash, source);
   expect(row.outcome).toBe('created');
@@ -381,6 +398,11 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   authorityFixture.removeMember(bot, org);
   // The removed membership is refused live; no mirror trigger writes a local revocation.
   expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant' });
+  // Web's removal event ends the bot's grant, which names the human authorizer as its account.
+  expect(await removedFrom(org, bot)).toMatchObject({
+    outcome: 'applied',
+    feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: grant })],
+  });
 });
 
 it('requires Web resolution of a Security organization principal and rechecks membership', async () => {
@@ -448,25 +470,11 @@ it('requires Web resolution of a Security organization principal and rechecks me
 
   // The removed member's live token names only the grant, so its removal ends that grant. A member
   // no token was minted for leaves it alone.
-  const removed = (subject: string) =>
-    identityStoreSubjects(new IdentityStore(app)).syncMembershipRemoval({
-      environment,
-      workload: 'web',
-      request: {
-        operation_id: randomUUID(),
-        subject,
-        actor: 'user:owner-1',
-        source_version: 7,
-        org_id: org,
-        change: 'removed',
-        notify: [],
-      },
-    });
-  expect(await removed(await insertAccount(owner))).toEqual({
+  expect(await removedFrom(org, await insertAccount(owner))).toEqual({
     outcome: 'already_applied',
     feedEntries: [],
   });
-  expect(await removed(resolved)).toMatchObject({
+  expect(await removedFrom(org, resolved)).toMatchObject({
     outcome: 'applied',
     feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: grant })],
   });

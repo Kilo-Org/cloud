@@ -1256,7 +1256,7 @@ it("refuses a mailbox another account's email sign-in method answers for", async
   const holder = await insertAccount(owner);
   await owner.query(
     `insert into uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
-     values ($1, 'email', $2, $2)`,
+     values ($1, 'email', $2::text, $2::uts.email)`,
     [holder, first.primary_email]
   );
   // Without an email identity the snapshot names no known method, only the mailbox.

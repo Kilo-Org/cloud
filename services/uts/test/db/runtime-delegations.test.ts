@@ -1049,8 +1049,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   // An id an earlier revocation names never registers: its own would leave no new feed entry.
   const reusedId = randomUUID();
   await owner.query(
-    `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-     VALUES ('workflow_grant', $1, now() - interval '1 minute')`,
+    `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+     VALUES ('workflow_grant', $1, now() - interval '30 minutes', now() - interval '10 minutes')`,
     [reusedId]
   );
   await invalidGrant(await register({ jti: reusedId, sessionId: `workspace_${reusedId}` }));

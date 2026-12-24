@@ -498,7 +498,16 @@ export async function syncMembershipRemoval(
       .set({ status: 'revoked', revokedAt: sql`now()` })
       .where(and(eq(w.accountId, subject), eq(w.orgId, orgId), eq(w.status, 'active')))
       .returning({ id: w.id });
-    let workflowIds = revokedWorkflows.map(row => row.id);
+    // The `workflow_grant_revocation_audited` trigger wants each revocation audited under the
+    // grant's own account, which for a bot or security grant is its authorizer, not the subject.
+    const endedWorkflows = new Map([[subject, revokedWorkflows.map(row => row.id)]]);
+    const recordEndedWorkflows = (rows: readonly { id: string; accountId: string }[]) => {
+      for (const row of rows) {
+        const ids = endedWorkflows.get(row.accountId);
+        if (ids === undefined) endedWorkflows.set(row.accountId, [row.id]);
+        else ids.push(row.id);
+      }
+    };
     // The webhook bot's own grants name the human authorizer as account, so a removal of
     // the bot subject itself revokes its grants by principal + organization instead.
     if (subject === webhookBotUserId(orgId)) {
@@ -522,8 +531,8 @@ export async function syncMembershipRemoval(
               eq(w.status, 'active')
             )
           )
-          .returning({ id: w.id });
-        workflowIds = [...workflowIds, ...endedBotWorkflows.map(row => row.id)];
+          .returning({ id: w.id, accountId: w.accountId });
+        recordEndedWorkflows(endedBotWorkflows);
       }
     }
     // A `security_actor` grant names its authorizer as account and mints as whichever member Web
@@ -562,18 +571,22 @@ export async function syncMembershipRemoval(
             eq(w.status, 'active')
           )
         )
-        .returning({ id: w.id });
-      workflowIds = [...workflowIds, ...endedSecurityWorkflows.map(row => row.id)];
+        .returning({ id: w.id, accountId: w.accountId });
+      recordEndedWorkflows(endedSecurityWorkflows);
     }
     const workflowAudits: Parameters<typeof writeAuditEvents>[1][number][] = [];
-    for (let start = 0; start < workflowIds.length; start += 100) {
-      workflowAudits.push(
-        systemAuditInput('ai.kilo.uts.workflow_grant.revoked', {
-          grantIds: workflowIds.slice(start, start + 100),
-        })
-      );
+    for (const [accountId, ids] of endedWorkflows) {
+      for (let start = 0; start < ids.length; start += 100) {
+        workflowAudits.push({
+          ...systemAuditInput('ai.kilo.uts.workflow_grant.revoked', {
+            grantIds: ids.slice(start, start + 100),
+          }),
+          accountId,
+        });
+      }
     }
     if (workflowAudits.length !== 0) await writeAuditEvents(tx, workflowAudits);
+    const workflowIds = [...endedWorkflows.values()].flat();
     counts.revokedWorkflowGrants = workflowIds.length;
     workflowFeedIds.push(...workflowIds);
 

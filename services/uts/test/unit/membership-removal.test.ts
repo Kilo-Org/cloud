@@ -800,7 +800,10 @@ describe('syncMembershipRemoval', () => {
     hoisted.selectResponses.set('workflow_grants', (query: Query) =>
       query.text.includes('audit_events') ? [{ id: 'wf-security' }] : []
     );
-    hoisted.updateQueues.set('workflow_grants', [[], [{ id: 'wf-security' }]]);
+    hoisted.updateQueues.set('workflow_grants', [
+      [],
+      [{ id: 'wf-security', accountId: 'acct-authorizer' }],
+    ]);
 
     await syncMembershipRemoval(tx, input('removed'));
 
@@ -812,6 +815,11 @@ describe('syncMembershipRemoval', () => {
     expect(lookup?.params).toContain(360);
     const feedWrite = hoisted.queries.find(query => /'workflow_grant'::uts/i.test(query.text));
     expect(feedWrite?.params).toContainEqual(['wf-security']);
+    // The revocation trigger looks the audit row up by the grant's own account.
+    const audit = hoisted.queries.find(query =>
+      query.params.includes('ai.kilo.uts.workflow_grant.revoked')
+    );
+    expect(audit?.params).toContain('acct-authorizer');
     expect(auditEvents().at(-1)?.attributes).toMatchObject({ revokedWorkflowGrants: 1 });
   });
 });

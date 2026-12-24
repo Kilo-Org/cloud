@@ -4,9 +4,9 @@ import {
   OUTCOME_FILTERS,
   SECURITY_DISMISSAL_REASONS,
   SECURITY_FINDING_STATUSES,
-  SECURITY_SEVERITIES,
   SORT_OPTIONS,
   SecurityAutomationMinSeveritySchema,
+  SecuritySeveritySchema,
 } from '@kilocode/app-shared/security-agent';
 import {
   AnalysisModeSchema,
@@ -37,10 +37,10 @@ export {
   TriageSuggestedActionSchema,
 };
 
+export { SecuritySeveritySchema };
+
 // 'closed' is a UI-only filter that maps to status IN ('fixed', 'ignored').
 export const SecurityFindingStatusSchema = z.enum(SECURITY_FINDING_STATUSES);
-
-export const SecuritySeveritySchema = z.enum(SECURITY_SEVERITIES);
 
 /** Matches GitHub API dismiss reasons. */
 export const DismissReasonSchema = z.enum(SECURITY_DISMISSAL_REASONS);

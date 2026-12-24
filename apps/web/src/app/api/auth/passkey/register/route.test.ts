@@ -1293,7 +1293,7 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
       authFailedResponse: NextResponse.json({ error: 'Access denied (R1)' }, { status: 403 }),
       authorizationRefused: true,
       refusalReason: 'account_blocked',
-      refusedAccount: { id: user.id, google_user_email: user.google_user_email },
+      refusedAccount: { id: user.id, email: user.google_user_email },
     } as never);
 
     const response = await POST(createRequest({ action: 'options' }));

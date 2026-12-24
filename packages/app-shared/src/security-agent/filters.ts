@@ -20,6 +20,8 @@ export function isSecuritySeverity(value: string): value is SecuritySeverity {
   return (SECURITY_SEVERITIES as readonly string[]).includes(value);
 }
 
+export const SecuritySeveritySchema = z.enum(SECURITY_SEVERITIES);
+
 export const SecurityAutomationMinSeverity = {
   CRITICAL: SecuritySeverity.CRITICAL,
   HIGH: SecuritySeverity.HIGH,

@@ -5834,9 +5834,12 @@ describe.each([
       order: ['openai', 'azure'],
     };
     mockedGetProvider.mockImplementationOnce(async ({ request, getRoutingProviderConfig }) => {
-      const expected = { ...requestProvider, data_collection: 'deny' };
-      expect(request.body.provider).toEqual(expected);
-      expect(await getRoutingProviderConfig?.()).toEqual(expected);
+      expect(request.body.provider).toEqual({ ...requestProvider, data_collection: 'deny' });
+      expect(await getRoutingProviderConfig?.()).toEqual({
+        ...requestProvider,
+        only: ['openai'],
+        data_collection: 'deny',
+      });
       return providerResult({
         provider,
         userByok: null,
@@ -5852,6 +5855,7 @@ describe.each([
     expect(response.status).toBe(200);
     expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.provider).toEqual({
       ...requestProvider,
+      only: ['openai'],
       ignore: ['azure', 'amazon-bedrock'],
       data_collection: 'deny',
     });

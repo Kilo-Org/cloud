@@ -235,14 +235,14 @@ function managementAuthorizationInvalid(): NextResponse {
   );
 }
 
-/** Names the known account a blocked or blacklisted refusal is about on its audit row. */
+/** Names the known account an authorization refusal is about on its audit row. */
 function recordRefusedAccount(
   attempt: AuthAuditAttempt,
-  account: { id: string; google_user_email: string } | undefined
+  account: { id: string; email: string | null } | undefined
 ): void {
   if (account === undefined) return;
   attempt.userId = account.id;
-  attempt.email = account.google_user_email;
+  attempt.email = account.email;
 }
 
 /**

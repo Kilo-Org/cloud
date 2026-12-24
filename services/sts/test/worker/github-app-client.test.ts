@@ -572,7 +572,7 @@ describe('installation token revocation', () => {
     [429, { 'retry-after': '45' }, 45_000],
     [429, {}, 60_000],
   ] as const)(
-    'classifies a %s revocation whose body disconnects mid-read with retryAfterMs %s',
+    'classifies a %s revocation whose body disconnects mid-read (headers %j) with retryAfterMs %s',
     async (status, headers, expectedWait) => {
       const disconnecting = () => {
         let pulled = false;

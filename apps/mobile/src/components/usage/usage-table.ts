@@ -76,6 +76,10 @@ function parseDimension(value: string | undefined): UsageBreakdownDimension {
   if (value === 'none') {
     return 'none';
   }
+  // A route saved before Provider meant the inference provider.
+  if (value === 'provider') {
+    return 'inferenceProvider';
+  }
   return USAGE_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
 }
 

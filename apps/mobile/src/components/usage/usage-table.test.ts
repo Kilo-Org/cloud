@@ -219,6 +219,10 @@ describe('usage breakdown query params', () => {
     expect(fallback).toEqual(defaults);
   });
 
+  it('opens a saved provider grouping by inference provider', () => {
+    expect(parseUsageBreakdownQuery({ dimension: 'provider' }).dimension).toBe('inferenceProvider');
+  });
+
   it('handles literal and malformed percent sequences in filters', () => {
     const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
     const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });

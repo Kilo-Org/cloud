@@ -2086,7 +2086,7 @@ test('attacker-named tokens posing as ephemeral STS deploy tokens still raise in
         policies: [
           {
             effect: 'allow',
-            permission_groups: [{ id: '09b2857d1c31407795e75e3fed8617a1' }],
+            permission_groups: [{ id: 'bdbcd690c763475a985e8641dddc09f7' }],
             resources: { 'com.cloudflare.api.account.e115e769bcdd4c3d66af59d3332cb394': '*' },
           },
         ],

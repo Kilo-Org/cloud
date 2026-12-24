@@ -17,7 +17,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { RefreshCw, Download } from 'lucide-react';
-import { useCodeReviewDashboardStats, type FilterParams } from '@/app/admin/api/code-reviews/hooks';
+import {
+  useCodeReviewDashboardStats,
+  useCodeReviewQueueHealthStats,
+  type FilterParams,
+  type ScopeFilterParams,
+} from '@/app/admin/api/code-reviews/hooks';
 import { exportCodeReviewsToCSV } from './utils/csvExport';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
@@ -189,20 +194,31 @@ export default function CodeReviewsPage() {
     }));
   };
 
+  const scopeFilterParams: ScopeFilterParams = useMemo(
+    () => ({
+      userId: selectedUser?.id,
+      organizationId: selectedOrg?.id,
+      ownershipType: selectedUser || selectedOrg ? undefined : ownershipType,
+    }),
+    [selectedUser, selectedOrg, ownershipType]
+  );
+
   const filterParams: FilterParams = useMemo(
     () => ({
       startDate,
       endDate,
-      userId: selectedUser?.id,
-      organizationId: selectedOrg?.id,
-      ownershipType: selectedUser || selectedOrg ? undefined : ownershipType,
+      ...scopeFilterParams,
       retryAccountingMode,
     }),
-    [startDate, endDate, selectedUser, selectedOrg, ownershipType, retryAccountingMode]
+    [startDate, endDate, scopeFilterParams, retryAccountingMode]
   );
 
-  const dashboardQuery = useCodeReviewDashboardStats(filterParams);
-  const queueHealthData = dashboardQuery.data?.queueHealth;
+  const dashboardQuery = useCodeReviewDashboardStats({
+    ...filterParams,
+    includeQueueHealth: false,
+  });
+  const queueHealthQuery = useCodeReviewQueueHealthStats(scopeFilterParams);
+  const queueHealthData = queueHealthQuery.data;
   const overviewData = dashboardQuery.data?.overview;
   const dailyData = dashboardQuery.data?.daily;
   const performanceData = dashboardQuery.data?.performance;
@@ -221,12 +237,14 @@ export default function CodeReviewsPage() {
         nextPresetState.activeInterval.endDate !== endDate
       ) {
         setDateIntervalState(nextPresetState);
+        void queueHealthQuery.refetch();
         return;
       }
     }
 
     void dashboardQuery.refetch();
-  }, [isIntervalDraftInvalid, rangeType, startDate, endDate, dashboardQuery]);
+    void queueHealthQuery.refetch();
+  }, [isIntervalDraftInvalid, rangeType, startDate, endDate, dashboardQuery, queueHealthQuery]);
 
   const handleSelectUser = (user: SelectedUser) => {
     setSelectedUser(user);
@@ -284,9 +302,10 @@ export default function CodeReviewsPage() {
     }
   }, [trpcClient, filterParams, startDate, endDate, isExporting, isIntervalDraftInvalid]);
 
-  const isQueueHealthLoading = dashboardQuery.isLoading;
+  const queryError = dashboardQuery.error ?? queueHealthQuery.error;
+  const isQueueHealthLoading = queueHealthQuery.isLoading;
   const isHistoricalLoading = dashboardQuery.isLoading;
-  const isRefreshing = dashboardQuery.isFetching;
+  const isRefreshing = dashboardQuery.isFetching || queueHealthQuery.isFetching;
 
   return (
     <AdminPage
@@ -323,10 +342,10 @@ export default function CodeReviewsPage() {
           </p>
         </div>
 
-        {dashboardQuery.error && (
+        {queryError && (
           <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
             <p className="text-sm text-red-800">
-              Error loading dashboard data: {dashboardQuery.error.message || 'Unknown error'}
+              Error loading dashboard data: {queryError.message || 'Unknown error'}
             </p>
           </div>
         )}

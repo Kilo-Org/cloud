@@ -7,6 +7,7 @@ import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
+import { isUpstreamAccountError } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   JustTheCostsUsageStats,
@@ -491,26 +492,6 @@ function describeUsageReadError(error: unknown) {
   return { errorName: hasName ? error.name : typeof error };
 }
 
-const ACCOUNT_ERROR_CODES = new Set<unknown>([401, 402, 403, '401', '402', '403']);
-const ACCOUNT_ERROR_TYPES = new Set<unknown>([
-  'authentication_error',
-  'permission_error',
-  'billing_error',
-  'invalid_api_key',
-  'insufficient_quota',
-  'billing_hard_limit_reached',
-]);
-
-function isAccountError(error: UpstreamStreamError): boolean {
-  return (
-    ACCOUNT_ERROR_CODES.has(error.code) ||
-    ACCOUNT_ERROR_TYPES.has(error.code) ||
-    ACCOUNT_ERROR_TYPES.has(error.type) ||
-    ACCOUNT_ERROR_TYPES.has(error.error_type) ||
-    ACCOUNT_ERROR_TYPES.has(error.metadata?.error_type)
-  );
-}
-
 /** An upstream error identifier that is short and token-shaped, so it is safe to log. */
 function errorToken(value: unknown): string | number | undefined {
   if (typeof value === 'number') return value;
@@ -543,7 +524,7 @@ export function reportUpstreamStreamError(params: {
     errorToken(error.metadata?.error_type) ??
     errorToken(error.type);
   const message = `${label}: ${code ?? errorType ?? 'unknown'}`;
-  if (!usesUserCredentials && isAccountError(error)) {
+  if (!usesUserCredentials && isUpstreamAccountError(error)) {
     captureException(new Error(message), { tags: { source }, extra: sentryExtra });
     return;
   }

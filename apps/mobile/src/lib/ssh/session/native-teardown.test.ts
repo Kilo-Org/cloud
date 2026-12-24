@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { type SessionInfo } from '../../../../modules/kilo-ssh/src';
-import { disconnectNativeSessions } from './native-teardown';
+import {
+  disconnectNativeSessions,
+  drainInFlightConnects,
+  trackInFlightConnect,
+} from './native-teardown';
 
 const HOST = 'bastion';
 
@@ -148,5 +152,179 @@ describe('disconnectNativeSessions post-disconnect verification', () => {
 
     expect(result).toBe(true);
     expect([...registry.keys()]).toEqual(['unrelated']);
+  });
+});
+
+function deferred() {
+  let resolveDeferred: () => void = () => undefined;
+  let rejectDeferred: (reason?: unknown) => void = () => undefined;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolveDeferred = resolve;
+    rejectDeferred = reject;
+  });
+  return { promise, resolve: resolveDeferred, reject: rejectDeferred };
+}
+
+async function flushMicrotasks(turns = 5): Promise<void> {
+  if (turns <= 0) {
+    return;
+  }
+  await Promise.resolve();
+  await flushMicrotasks(turns - 1);
+}
+
+describe('drainInFlightConnects', () => {
+  it('resolves immediately without scheduling timers when no connects are in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      await expect(drainInFlightConnects()).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a stalled connect pending before the default deadline and resolves false at 2000ms', async () => {
+    vi.useFakeTimers();
+    const stalled = deferred();
+    try {
+      void trackInFlightConnect(stalled.promise);
+      let settled = false;
+      const drain = (async () => {
+        const result = await drainInFlightConnects();
+        settled = true;
+        return result;
+      })();
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(settled).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(drain).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      stalled.resolve();
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces an explicit custom timeout boundary and leaves no timers behind', async () => {
+    vi.useFakeTimers();
+    const stalled = deferred();
+    try {
+      void trackInFlightConnect(stalled.promise);
+      let settled = false;
+      const drain = (async () => {
+        const result = await drainInFlightConnects(50);
+        settled = true;
+        return result;
+      })();
+
+      await vi.advanceTimersByTimeAsync(49);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(drain).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      stalled.resolve();
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves true promptly and clears the timer when a connect resolves before the deadline', async () => {
+    vi.useFakeTimers();
+    const connect = deferred();
+    try {
+      void trackInFlightConnect(connect.promise);
+      const drain = drainInFlightConnects();
+
+      connect.resolve();
+      await expect(drain).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      connect.resolve();
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves true promptly and clears the timer when a connect rejects before the deadline', async () => {
+    vi.useFakeTimers();
+    const connect = deferred();
+    try {
+      void trackInFlightConnect(connect.promise);
+      const drain = drainInFlightConnects();
+
+      connect.reject(new Error('connect failed'));
+      await expect(drain).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      connect.resolve();
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares the original deadline across chained rounds and clears the prior round timer', async () => {
+    vi.useFakeTimers();
+    const first = deferred();
+    const second = deferred();
+    try {
+      void trackInFlightConnect(first.promise);
+      let settled = false;
+      const drain = (async () => {
+        const result = await drainInFlightConnects();
+        settled = true;
+        return result;
+      })();
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1200);
+      void trackInFlightConnect(second.promise);
+      first.resolve();
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(799);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(drain).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      first.resolve();
+      second.resolve();
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves false without scheduling a timer when timeoutMs is zero or negative', async () => {
+    vi.useFakeTimers();
+    const stalled = deferred();
+    try {
+      void trackInFlightConnect(stalled.promise);
+
+      await expect(drainInFlightConnects(0)).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await expect(drainInFlightConnects(-10)).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      stalled.resolve();
+      await flushMicrotasks();
+      vi.useRealTimers();
+    }
   });
 });

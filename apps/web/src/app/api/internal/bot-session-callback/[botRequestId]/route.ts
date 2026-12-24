@@ -24,7 +24,7 @@ import {
 } from '@/lib/bot/cloud-agent-session-groups';
 import { markBotRequestCloudAgentSessionTerminalStrict } from '@/lib/bot/request-logging';
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
-import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
+import { PROMPT_CONTEXT_TAGS, escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import {
@@ -272,7 +272,8 @@ function formatCloudAgentResultForPrompt(
   const finalMessage = result.missingSummary
     ? result.finalMessage
     : truncate(result.finalMessage, MAX_CALLBACK_TEXT_LENGTH);
-  return `${label}:\n<cloud_agent_session>\n${formatCloudAgentSessionMetadata(result.session)}\n</cloud_agent_session>\n<cloud_agent_result>${escapeClosingTag('cloud_agent_result', finalMessage)}</cloud_agent_result>`;
+  const resultTag = PROMPT_CONTEXT_TAGS.cloudAgentResult;
+  return `${label}:\n<cloud_agent_session>\n${formatCloudAgentSessionMetadata(result.session)}\n</cloud_agent_session>\n<${resultTag}>${escapeClosingTag(resultTag, finalMessage)}</${resultTag}>`;
 }
 
 function formatCloudAgentResultsForPrompt(results: CloudAgentResultForPrompt[]): string {
@@ -466,10 +467,11 @@ async function handleCompletedCallback(
     return true;
   }
 
+  const userMessageTag = PROMPT_CONTEXT_TAGS.userMessage;
   const continuationPrompt = `One or more Cloud Agent sessions you started have completed. Continue from their results and decide the next step.
 
 Original user request:
-<user_message>${escapeClosingTag('user_message', requestRow.user_message)}</user_message>
+<${userMessageTag}>${escapeClosingTag(userMessageTag, requestRow.user_message)}</${userMessageTag}>
 
 ${cloudAgentResultsForPrompt}`;
 

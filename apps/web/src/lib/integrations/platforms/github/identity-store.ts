@@ -5,6 +5,7 @@ import { user_github_app_tokens } from '@kilocode/db/schema';
 import {
   assertGitHubIdentityPrecondition,
   GitHubIdentityConflictError,
+  hasActiveGitHubDisconnectReservation,
   tryLockGitHubGrant,
   tryLockGitHubIdentityWrites,
   type GitHubIdentityPrecondition,
@@ -70,6 +71,9 @@ export async function storeGitHubIdentity(
       const existing = await assertGitHubIdentityPrecondition(tx, values.kilo_user_id, expected);
       const conflict = await findStoreConflict(tx, values, existing);
       if (conflict) return conflict;
+      if (existing && (await hasActiveGitHubDisconnectReservation(tx, existing.id))) {
+        throw new GitHubIdentityConflictError();
+      }
       const replacement = {
         ...values,
         connection_generation: generation,

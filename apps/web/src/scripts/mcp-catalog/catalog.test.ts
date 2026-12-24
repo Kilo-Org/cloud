@@ -154,6 +154,9 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
       expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
       expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);
+      // Webhook request details carry raw captured headers/body, so they stay web-internal.
+      expect(isDenylistedPath('webhookTriggers.listRequestSummaries')).toBe(true);
+      expect(isDenylistedPath('webhookTriggers.getRequestDetails')).toBe(true);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);

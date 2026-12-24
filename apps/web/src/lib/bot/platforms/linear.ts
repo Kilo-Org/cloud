@@ -1,5 +1,5 @@
 import { createLinearLinkToken } from '@/lib/bot/linear-link-token';
-import { sanitizeForDelimiters, truncate } from '@/lib/bot/platforms/shared';
+import { PROMPT_CONTEXT_TAGS, sanitizeForDelimiters, truncate } from '@/lib/bot/platforms/shared';
 import type { BotPlatform, RequesterInfo } from '@/lib/bot/platforms/types';
 import { BOT_CONTEXT_MESSAGE_LIMIT } from '@/lib/bot/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -128,7 +128,8 @@ function formatLinearComment(comment: LinearIssueComment): string {
   const body = sanitizeForDelimiters(
     truncate(comment.body.trim() || '(empty comment)', MAX_COMMENT_BODY_LENGTH)
   );
-  return `<linear_comment id="${comment.id}" author="${author}" time="${comment.createdAt}">${body}</linear_comment>`;
+  const tag = PROMPT_CONTEXT_TAGS.linearComment;
+  return `<${tag} id="${comment.id}" author="${author}" time="${comment.createdAt}">${body}</${tag}>`;
 }
 
 async function getLinearConversationContext(
@@ -166,9 +167,9 @@ async function getLinearConversationContext(
     lines.push(
       '',
       'Issue description:',
-      `<linear_issue_description>${sanitizeForDelimiters(
+      `<${PROMPT_CONTEXT_TAGS.linearIssueDescription}>${sanitizeForDelimiters(
         truncate(issueContext.description, MAX_ISSUE_DESCRIPTION_LENGTH)
-      )}</linear_issue_description>`
+      )}</${PROMPT_CONTEXT_TAGS.linearIssueDescription}>`
     );
   }
 

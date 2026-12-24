@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
+import {
+  googleEmailIsAuthoritative,
+  preferredProfileDisplayName,
+  UTS_APPLE_ISSUER,
+} from '@kilocode/uts-contracts';
 import {
   type JWK,
   type JWTPayload,
@@ -737,7 +741,6 @@ export const IdTokenClaimsSchema = z.looseObject({
  * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
  * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
  */
-const ProfileNameSchema = z.string().trim().min(1).max(256);
 const ProfileNamePartSchema = z.string().trim().min(1);
 const ProfilePictureSchema = z.string().trim().min(1).max(2048);
 const ProviderSidSchema = z
@@ -747,21 +750,6 @@ const ProviderSidSchema = z
 const RawAttributesSchema = z.record(z.string(), z.unknown());
 /** Read apart: a provider's malformed `auth_time` fails only a flow that needs it. */
 const AuthTimeSchema = z.number().nonnegative();
-const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
-
-function isUsableDisplayName(value: string | undefined): value is string {
-  return (
-    value !== undefined &&
-    !value.includes('@') &&
-    !value.includes('＠') &&
-    !PLACEHOLDER_DISPLAY_NAME_RE.test(value)
-  );
-}
-
-function isEmailLocalPart(value: string, email?: string | null): boolean {
-  const localPart = email?.split('@')[0]?.toLowerCase();
-  return localPart !== undefined && localPart.length > 0 && value.toLowerCase() === localPart;
-}
 
 /**
  * The `name` claim, else the given and family names. Prefers a real name over
@@ -769,16 +757,11 @@ function isEmailLocalPart(value: string, email?: string | null): boolean {
  * private addresses never enter display-name fields.
  */
 function displayNameOf(payload: JWTPayload, email?: string | null): string | undefined {
-  const rawName = ProfileNameSchema.safeParse(payload.name).data;
-  const name = isUsableDisplayName(rawName) ? rawName : undefined;
   const parts = [payload.given_name, payload.family_name].flatMap(
     part => ProfileNamePartSchema.safeParse(part).data ?? []
   );
-  const rawFull = ProfileNameSchema.safeParse(parts.join(' ')).data;
-  const fullName = isUsableDisplayName(rawFull) ? rawFull : undefined;
-  if (name !== undefined && !isEmailLocalPart(name, email)) return name;
-  if (fullName !== undefined && !isEmailLocalPart(fullName, email)) return fullName;
-  return name ?? fullName;
+  const preferred = preferredProfileDisplayName(payload.name, parts.join(' '), email);
+  return preferred.length > 0 ? preferred : undefined;
 }
 
 export async function verifyIdToken(

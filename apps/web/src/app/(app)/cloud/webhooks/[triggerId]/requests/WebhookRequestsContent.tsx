@@ -8,7 +8,10 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
 import type { EnrichedCapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import type { AdminWebhookRequestSummary } from '@/lib/webhook-agent/request-projection';
+import type {
+  AdminWebhookRequestSummary,
+  WebhookRequestSummary,
+} from '@/lib/webhook-agent/request-projection';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { WebhookRequestLogs } from './WebhookRequestLogs';
 
@@ -129,7 +132,7 @@ function formatTimestamp(isoString: string): { absolute: string; relative: strin
 }
 
 function isAdminSummary(
-  request: EnrichedCapturedRequest | AdminWebhookRequestSummary
+  request: EnrichedCapturedRequest | AdminWebhookRequestSummary | WebhookRequestSummary
 ): request is AdminWebhookRequestSummary {
   return 'bodyByteLength' in request;
 }
@@ -152,26 +155,46 @@ export function formatRequestBody(body: string): string {
 export function WebhookRequestDetails({
   request,
   defaultOpen = false,
+  loadedDetails = null,
+  detailsError = false,
+  onOpenChange,
 }: {
-  request: EnrichedCapturedRequest | AdminWebhookRequestSummary;
+  request: EnrichedCapturedRequest | AdminWebhookRequestSummary | WebhookRequestSummary;
   defaultOpen?: boolean;
+  loadedDetails?: EnrichedCapturedRequest | null;
+  detailsError?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const isScheduled = request.triggerSource === 'scheduled';
+  const adminSummary = isAdminSummary(request) ? request : null;
+  const fullRequest = adminSummary
+    ? null
+    : 'headers' in request && 'body' in request
+      ? (request as EnrichedCapturedRequest)
+      : loadedDetails;
+  const displayRequest = adminSummary ?? fullRequest;
   const formattedHeaders = useMemo(
-    () => (isOpen && !isScheduled ? JSON.stringify(headersForDisplay(request), null, 2) : null),
-    [isOpen, isScheduled, request]
+    () =>
+      isOpen && !isScheduled && displayRequest
+        ? JSON.stringify(headersForDisplay(displayRequest), null, 2)
+        : null,
+    [isOpen, isScheduled, displayRequest]
   );
   const formattedBody = useMemo(() => {
-    if (!isOpen || isScheduled || isAdminSummary(request)) return null;
-    return formatRequestBody(request.body);
-  }, [isOpen, isScheduled, request]);
+    if (!isOpen || isScheduled || adminSummary || !fullRequest) return null;
+    return formatRequestBody(fullRequest.body);
+  }, [isOpen, isScheduled, adminSummary, fullRequest]);
 
   return (
     <details
       open={isOpen}
       className="shrink-0 overflow-auto rounded-md border p-3 open:max-h-[35%]"
-      onToggle={event => setIsOpen(event.currentTarget.open)}
+      onToggle={event => {
+        const open = event.currentTarget.open;
+        setIsOpen(open);
+        onOpenChange?.(open);
+      }}
     >
       <summary className="cursor-pointer text-sm font-medium">Request details</summary>
       <div className="mt-3 space-y-4">
@@ -188,6 +211,10 @@ export function WebhookRequestDetails({
               The rendered prompt sent to the bot is not currently stored.
             </p>
           </div>
+        ) : !displayRequest ? (
+          <p className="text-muted-foreground text-xs">
+            {detailsError ? 'Failed to load request details.' : 'Loading request details...'}
+          </p>
         ) : (
           <>
             {/* Headers */}
@@ -201,9 +228,9 @@ export function WebhookRequestDetails({
             {/* Body */}
             <div>
               <p className="mb-2 text-sm font-medium">Body</p>
-              {isAdminSummary(request) ? (
+              {adminSummary ? (
                 <p className="text-muted-foreground text-xs">
-                  Payload body length: {request.bodyByteLength} bytes
+                  Payload body length: {adminSummary.bodyByteLength} bytes
                 </p>
               ) : (
                 <pre
@@ -231,7 +258,13 @@ export function WebhookRequestsContent({
   const trpc = useTRPC();
 
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const [detailsRequestId, setDetailsRequestId] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const closeRequestDialog = useCallback(() => {
+    setSelectedRequestId(null);
+    setDetailsRequestId(null);
+  }, []);
 
   // Build URLs based on context
   const routes = getWebhookRoutes(organizationId);
@@ -289,8 +322,8 @@ export function WebhookRequestsContent({
   );
 
   // Fetch requests, refreshing every 10 seconds only while at least one request
-  // is still being processed. The admin query returns the server-side projection;
-  // the owner query returns raw captured requests.
+  // is still being processed. Both queries return server-side summary
+  // projections; raw headers and body load on demand when details expand.
   const {
     data: adminRequests,
     isLoading: isLoadingAdminRequests,
@@ -314,7 +347,7 @@ export function WebhookRequestsContent({
     error: ownerRequestsError,
     refetch: refetchOwnerRequests,
   } = useQuery({
-    ...trpc.webhookTriggers.listRequests.queryOptions(
+    ...trpc.webhookTriggers.listRequestSummaries.queryOptions(
       {
         triggerId,
         organizationId: organizationId ?? undefined,
@@ -325,6 +358,17 @@ export function WebhookRequestsContent({
     ),
     refetchOnMount: 'always', // Always fetch fresh data on navigation
     refetchInterval: getRequestsRefetchInterval,
+  });
+  const detailsQuery = useQuery({
+    ...trpc.webhookTriggers.getRequestDetails.queryOptions(
+      {
+        triggerId,
+        requestId: detailsRequestId ?? '00000000-0000-4000-8000-000000000001',
+        organizationId: organizationId ?? undefined,
+        includeLegacySessionIds: true,
+      },
+      { enabled: !adminScope && detailsRequestId !== null }
+    ),
   });
 
   const adminQueryActive = !!adminScope;
@@ -629,7 +673,10 @@ export function WebhookRequestsContent({
                     <TableCell>
                       <Dialog
                         open={selectedRequestId === request.id}
-                        onOpenChange={open => setSelectedRequestId(open ? request.id : null)}
+                        onOpenChange={open => {
+                          if (open) setSelectedRequestId(request.id);
+                          else closeRequestDialog();
+                        }}
                       >
                         <DialogTrigger asChild>
                           <Button variant="outline" size="sm" className="min-h-11 gap-2 sm:min-h-8">
@@ -659,7 +706,7 @@ export function WebhookRequestsContent({
                               variant="ghost"
                               size="icon"
                               aria-label="Close execution logs"
-                              onClick={() => setSelectedRequestId(null)}
+                              onClick={closeRequestDialog}
                             >
                               <X className="h-4 w-4" />
                             </Button>
@@ -681,7 +728,24 @@ export function WebhookRequestsContent({
                               Session viewer access is required to view execution logs.
                             </p>
                           )}
-                          <WebhookRequestDetails request={request} />
+                          <WebhookRequestDetails
+                            request={request}
+                            loadedDetails={
+                              !isAdminView && detailsQuery.data?.id === request.id
+                                ? detailsQuery.data
+                                : null
+                            }
+                            detailsError={
+                              !isAdminView &&
+                              detailsRequestId === request.id &&
+                              detailsQuery.isError
+                            }
+                            onOpenChange={open => {
+                              if (!isAdminView && request.triggerSource !== 'scheduled') {
+                                setDetailsRequestId(open ? request.id : null);
+                              }
+                            }}
+                          />
                         </DialogContent>
                       </Dialog>
                     </TableCell>

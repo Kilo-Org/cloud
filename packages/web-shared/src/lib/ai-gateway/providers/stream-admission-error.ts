@@ -11,6 +11,14 @@ import { CLAUDE_BILLING_REFUSALS } from '@kilocode/web-shared/lib/ai-gateway/cla
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import {
+  UPSTREAM_ERROR_CODES,
+  UPSTREAM_MESSAGES_ACCOUNT_ERROR_TYPES,
+  UPSTREAM_MESSAGES_AUTH_ERROR_TYPES,
+  UPSTREAM_MESSAGES_SPEND_LIMIT_CODES,
+  UPSTREAM_OPENAI_ADMISSION_CODES,
+  UPSTREAM_ROUTER_ADMISSION_CODES,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 
 // Responses snapshots can repeat the entire tool catalogue. Bound both the queued bytes on
 // the original response and the wait before handing a normal stream to the caller.
@@ -29,16 +37,8 @@ function onlyZeroCounters(value: unknown): boolean {
 // Only explicit admission failures. A generic server error, timeout or disconnect can
 // follow billable work even when no usage made it onto the wire.
 const admissionCode = z.enum([
-  'rate_limit_exceeded',
-  'insufficient_quota',
-  'insufficient_credits',
-  'billing_hard_limit_reached',
-  'usage_limit_reached',
+  ...UPSTREAM_OPENAI_ADMISSION_CODES,
   ...ChatGptSharingLimitCodeSchema.options,
-  'invalid_api_key',
-  'authentication_error',
-  'billing_error',
-  'model_not_found',
 ]);
 
 const openAiError = z
@@ -53,17 +53,21 @@ const openAiError = z
     resets_in_seconds: z.number().finite().nonnegative().optional(),
   })
   .refine(({ code, type, param }) => {
-    if (param === 'model' && code !== 'model_not_found') return false;
-    if (type === 'tokens' || type === 'requests') return code === 'rate_limit_exceeded';
+    if (param === 'model' && code !== UPSTREAM_ERROR_CODES.modelNotFound) return false;
+    if (type === 'tokens' || type === 'requests')
+      return code === UPSTREAM_ERROR_CODES.rateLimitExceeded;
     // OpenAI also wraps ChatGPT subscription limits in this generic client-error type.
     if (type === 'invalid_request_error')
       return (
-        code === 'invalid_api_key' ||
-        code === 'model_not_found' ||
+        code === UPSTREAM_ERROR_CODES.invalidApiKey ||
+        code === UPSTREAM_ERROR_CODES.modelNotFound ||
         ChatGptSharingLimitCodeSchema.safeParse(code).success
       );
     return code
-      ? !type || type === code || (type === 'authentication_error' && code === 'invalid_api_key')
+      ? !type ||
+          type === code ||
+          (type === UPSTREAM_ERROR_CODES.authenticationError &&
+            code === UPSTREAM_ERROR_CODES.invalidApiKey)
       : !!type;
   })
   .transform(({ code, type, resets_in_seconds }) => {
@@ -74,7 +78,7 @@ const openAiError = z
 
 // OpenRouter also sends HTTP-style codes inside a standalone SSE error envelope.
 const routerError = z.strictObject({
-  code: z.literal([401, 402, 429, '401', '402', '429']),
+  code: z.literal(UPSTREAM_ROUTER_ADMISSION_CODES),
   message: z.string(),
   metadata: z.strictObject({ provider_name: z.string().nullable().optional() }).optional(),
 });
@@ -87,20 +91,18 @@ const limitDetails = z.strictObject({
   error_code: z.enum([
     CLAUDE_BILLING_REFUSALS.spendingLimit,
     CLAUDE_BILLING_REFUSALS.billingUnavailable,
-    'contract_spend_limit_reached',
-    'enforced_spend_limit_reached',
-    'ramp_limit_exceeded',
+    ...UPSTREAM_MESSAGES_SPEND_LIMIT_CODES,
   ]),
 });
 const messagesError = z.strictObject({
   type: z.literal('error'),
   error: z.discriminatedUnion('type', [
     z.strictObject({
-      type: z.enum(['authentication_error', 'overloaded_error']),
+      type: z.enum(UPSTREAM_MESSAGES_AUTH_ERROR_TYPES),
       message: z.string(),
     }),
     z.strictObject({
-      type: z.enum(['billing_error', 'rate_limit_error']),
+      type: z.enum(UPSTREAM_MESSAGES_ACCOUNT_ERROR_TYPES),
       message: z.string(),
       details: limitDetails.optional(),
     }),

@@ -1,7 +1,5 @@
 import 'server-only';
 
-import { isIP } from 'net';
-
 import { after, NextResponse } from 'next/server';
 
 import { isCloudflareIP } from '@kilocode/web-shared/lib/cloudflare-ip';
@@ -9,6 +7,7 @@ import {
   firstForwardedHop,
   platformForwardedFor,
 } from '@kilocode/web-shared/lib/http/forwarded-hop';
+import { bareIpLiteral } from '@kilocode/web-shared/lib/http/ip-literal';
 import {
   isServerSideProductFeature,
   type FeatureValue,
@@ -23,6 +22,8 @@ import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/or
 import type { BalancePayer } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+
+export { bareIpLiteral };
 
 /**
  * The gateway awaits decide immediately before the upstream call, so this bounds the latency it
@@ -42,24 +43,6 @@ export function rawClientIp(
   runtime?: Readonly<Record<string, string | undefined>>
 ): string | undefined {
   return firstForwardedHop(platformForwardedFor(request.headers, runtime)) ?? undefined;
-}
-
-/**
- * Bouncer's typia types accept a bare IPv4/IPv6 literal only. `x-forwarded-for`
- * can carry an IPv6 bracket, a port, or a value that is not an address at all,
- * so drop the wrapper and return `undefined` unless a literal remains.
- */
-export function bareIpLiteral(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(value);
-  const ipv4WithPort = /^([^:]+):\d+$/.exec(value);
-  const candidate = bracketed?.[1] ?? ipv4WithPort?.[1] ?? value;
-  // A scope id passes `isIP`, and bouncer's typia format rejects it. Drop it rather
-  // than send a value that fails the whole event.
-  if (candidate.includes('%')) {
-    return undefined;
-  }
-  return isIP(candidate) ? candidate : undefined;
 }
 
 /**

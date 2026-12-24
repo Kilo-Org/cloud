@@ -1,3 +1,4 @@
+import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/app-shared/auth';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
@@ -61,7 +62,9 @@ export type AuthErrorType =
   | 'ADMISSION_REQUIRED'
   | 'SSO_ERROR'
   | 'EMAIL-REQUIRED'
-  | 'SIGN-IN-METHOD-SSO-REQUIRED';
+  | typeof SIGN_IN_METHOD_SSO_REQUIRED_ERROR;
+
+export { SIGN_IN_METHOD_SSO_REQUIRED_ERROR };
 
 /**
  * The sign-in methods a signup step-up can ask for, in display order. Bouncer may list other

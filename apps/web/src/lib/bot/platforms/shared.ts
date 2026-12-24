@@ -15,7 +15,36 @@ export function createProviderLogger(provider: 'Linear' | 'Slack'): Logger {
 
 export const MAX_MESSAGE_TEXT_LENGTH = 400;
 
-const PLATFORM_CONTEXT_TAG = 'platform_conversation_context';
+/**
+ * Canonical XML tag names for untrusted prompt-context blocks. Emitters and the
+ * bot system prompt both derive their tag names from this map so the untrusted
+ * boundary cannot drift when tags are added or renamed.
+ */
+export const PROMPT_CONTEXT_TAGS = {
+  platformConversationContext: 'platform_conversation_context',
+  githubDescription: 'github_description',
+  githubComment: 'github_comment',
+  githubReviewComment: 'github_review_comment',
+  githubDiffHunk: 'github_diff_hunk',
+  linearIssueDescription: 'linear_issue_description',
+  linearComment: 'linear_comment',
+  userMessage: 'user_message',
+  cloudAgentResult: 'cloud_agent_result',
+} as const;
+
+/**
+ * Ordered tags that may appear inside a platform conversation context block.
+ * The system prompt declares this exact list as untrusted.
+ */
+export const UNTRUSTED_CONVERSATION_CONTEXT_TAGS = [
+  PROMPT_CONTEXT_TAGS.githubDescription,
+  PROMPT_CONTEXT_TAGS.githubComment,
+  PROMPT_CONTEXT_TAGS.githubReviewComment,
+  PROMPT_CONTEXT_TAGS.githubDiffHunk,
+  PROMPT_CONTEXT_TAGS.linearIssueDescription,
+  PROMPT_CONTEXT_TAGS.linearComment,
+  PROMPT_CONTEXT_TAGS.userMessage,
+] as const;
 
 /** Escape every closing sequence for `tag` in `text`. Case-insensitive. */
 export function escapeClosingTag(tag: string, text: string): string {
@@ -30,10 +59,8 @@ export function escapeClosingTag(tag: string, text: string): string {
 export function formatPlatformConversationContext(platform: Platform, body: string): string {
   const trimmed = body.trim();
   if (!trimmed) return '';
-  return `<${PLATFORM_CONTEXT_TAG} platform="${platform}">\n${escapeClosingTag(
-    PLATFORM_CONTEXT_TAG,
-    trimmed
-  )}\n</${PLATFORM_CONTEXT_TAG}>`;
+  const tag = PROMPT_CONTEXT_TAGS.platformConversationContext;
+  return `<${tag} platform="${platform}">\n${escapeClosingTag(tag, trimmed)}\n</${tag}>`;
 }
 
 export type ContextTriggerMessage = Pick<Message, 'author' | 'id' | 'text'> & {
@@ -96,5 +123,6 @@ export async function collectMessages(
 }
 
 export function formatUserMessage(msg: FormattedMessage): string {
-  return `<user_message author="${msg.authorName}" time="${msg.time}">${msg.text}</user_message>`;
+  const tag = PROMPT_CONTEXT_TAGS.userMessage;
+  return `<${tag} author="${msg.authorName}" time="${msg.time}">${msg.text}</${tag}>`;
 }

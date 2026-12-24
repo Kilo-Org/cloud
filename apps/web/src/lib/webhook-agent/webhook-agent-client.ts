@@ -720,6 +720,43 @@ export async function listWorkerRequests(
   };
 }
 
+export async function getWorkerRequestDetails(
+  userId: string | undefined,
+  organizationId: string | undefined,
+  triggerId: string,
+  requestId: string
+): Promise<WorkerResponse<CapturedRequest>> {
+  const namespace = buildNamespace(userId, organizationId);
+  const result = await workerFetch<unknown>(
+    `${buildTriggerPath(namespace, triggerId)}/requests/${encodeURIComponent(requestId)}`,
+    { method: 'GET' }
+  );
+  if (!result.success) return result;
+  const parsed = z
+    .object({
+      id: z.string(),
+      timestamp: z.string(),
+      method: z.string(),
+      path: z.string(),
+      queryString: z.string().nullable(),
+      headers: z.record(z.string(), z.string()),
+      body: z.string(),
+      contentType: z.string().nullable(),
+      sourceIp: z.string().nullable(),
+      startedAt: z.string().nullable(),
+      completedAt: z.string().nullable(),
+      processStatus: z.enum(['captured', 'inprogress', 'success', 'failed']),
+      cloudAgentSessionId: z.string().nullable(),
+      errorMessage: z.string().nullable(),
+      triggerSource: z.enum(['webhook', 'scheduled']),
+    })
+    .safeParse(result.data);
+  if (!parsed.success || parsed.data.id !== requestId) {
+    return { success: false, error: 'Invalid request response', status: 502 };
+  }
+  return { ...result, data: parsed.data };
+}
+
 export async function getWorkerRequest(
   userId: string | undefined,
   organizationId: string | undefined,

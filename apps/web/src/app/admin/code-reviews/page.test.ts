@@ -31,6 +31,15 @@ const mockDashboardHook = jest.fn((_params: unknown) => ({
   refetch: mockDashboardRefetch,
 }));
 
+const mockQueueHealthRefetch = jest.fn<() => Promise<void>>(() => Promise.resolve());
+const mockQueueHealthHook = jest.fn((_params: unknown) => ({
+  data: mockDashboardData.queueHealth as typeof mockDashboardData.queueHealth | undefined,
+  isLoading: false,
+  isFetching: false,
+  error: null as Error | null,
+  refetch: mockQueueHealthRefetch,
+}));
+
 const mockIndividualRefetch = jest.fn<() => Promise<void>>(() => Promise.resolve());
 const mockIndividualHook = jest.fn((_params: unknown) => ({
   data: undefined,
@@ -41,7 +50,7 @@ const mockIndividualHook = jest.fn((_params: unknown) => ({
 }));
 
 const mockIndividualHooks = {
-  useCodeReviewQueueHealthStats: jest.fn((params: unknown) => mockIndividualHook(params)),
+  useCodeReviewQueueHealthStats: jest.fn((params: unknown) => mockQueueHealthHook(params)),
   useCodeReviewOverviewStats: jest.fn((params: unknown) => mockIndividualHook(params)),
   useCodeReviewDailyStats: jest.fn((params: unknown) => mockIndividualHook(params)),
   useCodeReviewPerformanceStats: jest.fn((params: unknown) => mockIndividualHook(params)),
@@ -124,8 +133,7 @@ jest.mock('@/components/ui/switch', () => {
         id,
         type: 'checkbox',
         checked: checked ?? false,
-        onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
-          onCheckedChange?.(event.target.checked),
+        onChange: () => onCheckedChange?.(!checked),
       }),
   };
 });
@@ -260,36 +268,97 @@ describe('CodeReviewsPage dashboard query', () => {
     return match;
   }
 
-  function expectOnlyDashboardHookUsed() {
+  function expectOnlyQueueHealthAndDashboardHooksUsed() {
     expect(mockDashboardHook).toHaveBeenCalled();
-    for (const hook of Object.values(mockIndividualHooks)) {
+    expect(mockQueueHealthHook).toHaveBeenCalled();
+    for (const [name, hook] of Object.entries(mockIndividualHooks)) {
+      if (name === 'useCodeReviewQueueHealthStats') continue;
       expect(hook).not.toHaveBeenCalled();
     }
     expect(mockIndividualHook).not.toHaveBeenCalled();
   }
 
-  it('issues a single consolidated dashboard query on render, filter change, and refresh', () => {
+  it('keeps queue health scoped while consolidating historical dashboard queries', () => {
     render();
     expect(mockDashboardHook).toHaveBeenCalledTimes(1);
-    expectOnlyDashboardHookUsed();
+    expect(mockDashboardHook.mock.calls[0]?.[0]).toMatchObject({
+      includeQueueHealth: false,
+      ownershipType: 'all',
+    });
+    expect(mockQueueHealthHook).toHaveBeenCalledTimes(1);
+    expect(mockQueueHealthHook.mock.calls[0]?.[0]).toEqual({
+      userId: undefined,
+      organizationId: undefined,
+      ownershipType: 'all',
+    });
+    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     act(() => buttonContaining('Personal only').click());
-    expect(mockDashboardHook.mock.calls.length).toBeGreaterThan(1);
     expect(mockDashboardHook.mock.calls.at(-1)?.[0]).toMatchObject({
       ownershipType: 'personal',
+      includeQueueHealth: false,
     });
-    expectOnlyDashboardHookUsed();
+    expect(mockQueueHealthHook.mock.calls.at(-1)?.[0]).toEqual({
+      userId: undefined,
+      organizationId: undefined,
+      ownershipType: 'personal',
+    });
+    expectOnlyQueueHealthAndDashboardHooksUsed();
 
     const intervalRadio = container.querySelector<HTMLInputElement>('input[value="interval"]');
     if (!intervalRadio) throw new Error('Interval range radio missing');
     act(() => intervalRadio.click());
     expect(container.textContent).toContain('Start datetime');
 
+    const retrySwitch = container.querySelector<HTMLInputElement>('#retry-aware-metrics');
+    if (!retrySwitch) throw new Error('Retry accounting switch missing');
+    act(() => retrySwitch.click());
+    expect(mockDashboardHook.mock.calls.at(-1)?.[0]).toMatchObject({
+      retryAccountingMode: 'all_attempts',
+      includeQueueHealth: false,
+    });
+    expect(mockQueueHealthHook.mock.calls.at(-1)?.[0]).toEqual({
+      userId: undefined,
+      organizationId: undefined,
+      ownershipType: 'personal',
+    });
+    expectOnlyQueueHealthAndDashboardHooksUsed();
+
     mockDashboardRefetch.mockClear();
+    mockQueueHealthRefetch.mockClear();
     act(() => buttonContaining('Refresh').click());
     expect(mockDashboardRefetch).toHaveBeenCalledTimes(1);
+    expect(mockQueueHealthRefetch).toHaveBeenCalledTimes(1);
     expect(mockIndividualRefetch).not.toHaveBeenCalled();
-    expectOnlyDashboardHookUsed();
+    expectOnlyQueueHealthAndDashboardHooksUsed();
+  });
+
+  it('refreshes queue health without refetching the superseded preset interval', () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-01-10T12:00:30.000Z'));
+      render();
+      const initialDashboardParams = mockDashboardHook.mock.calls.at(-1)?.[0] as {
+        startDate: string;
+        endDate: string;
+      };
+
+      jest.setSystemTime(new Date('2026-01-10T12:05:30.000Z'));
+      mockDashboardRefetch.mockClear();
+      mockQueueHealthRefetch.mockClear();
+      act(() => buttonContaining('Refresh').click());
+
+      const refreshedDashboardParams = mockDashboardHook.mock.calls.at(-1)?.[0] as {
+        startDate: string;
+        endDate: string;
+      };
+      expect(refreshedDashboardParams.startDate).not.toBe(initialDashboardParams.startDate);
+      expect(refreshedDashboardParams.endDate).not.toBe(initialDashboardParams.endDate);
+      expect(mockDashboardRefetch).not.toHaveBeenCalled();
+      expect(mockQueueHealthRefetch).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('renders a single shared dashboard error instead of attributing it to one section', () => {
@@ -305,6 +374,21 @@ describe('CodeReviewsPage dashboard query', () => {
 
     expect(container.textContent).toContain('Error loading dashboard data: dashboard failed');
     expect(container.textContent).not.toContain('Error loading queue health');
+    expect(container.textContent?.match(/Error loading dashboard data:/g)).toHaveLength(1);
+  });
+
+  it('renders queue health errors in the shared error alert', () => {
+    mockQueueHealthHook.mockImplementationOnce(() => ({
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      error: new Error('queue health failed'),
+      refetch: mockQueueHealthRefetch,
+    }));
+
+    render();
+
+    expect(container.textContent).toContain('Error loading dashboard data: queue health failed');
     expect(container.textContent?.match(/Error loading dashboard data:/g)).toHaveLength(1);
   });
 });

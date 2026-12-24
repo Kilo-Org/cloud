@@ -478,7 +478,8 @@ export function gatewayUsageContextBase(
     mode: extractHeaderAndLimitLength(request, 'x-kilocode-mode'),
     session_id:
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
-      extractHeaderAndLimitLength(request, 'x-kilo-session'),
+      extractHeaderAndLimitLength(request, 'x-kilo-session') ??
+      extractHeaderAndLimitLength(request, 'x-session-id'),
     parent_session_id: extractParentSessionId(request),
     posthog_distinct_id:
       caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,

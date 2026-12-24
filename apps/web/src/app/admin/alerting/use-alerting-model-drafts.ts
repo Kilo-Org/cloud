@@ -1,18 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import type { AlertingConfigInput } from '@kilocode/app-shared/observability';
 import type { AlertingDraft } from '@/app/admin/alerting/types';
 import { DEFAULT_ERROR_RATE_PERCENT, DEFAULT_MIN_REQUESTS } from '@/app/admin/alerting/utils';
 
-type AlertingConfigItem = {
-  model: string;
-  enabled: boolean;
-  errorRateSlo: number;
-  minRequestsPerWindow: number;
-};
-
 type UseAlertingModelDraftsParams = {
-  configs: AlertingConfigItem[] | null | undefined;
+  configs: AlertingConfigInput[] | null | undefined;
 };
 
 export function useAlertingModelDrafts({ configs }: UseAlertingModelDraftsParams) {

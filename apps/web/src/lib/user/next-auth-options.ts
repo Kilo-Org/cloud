@@ -1,5 +1,8 @@
 import 'server-only';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+} from '@kilocode/app-shared/auth';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { cookies, headers } from 'next/headers';
 
@@ -1582,7 +1585,7 @@ const baseAuthOptions = {
               change: 'link',
               provider: accountInfo.provider,
             });
-            linkRefusal = authorization.refusal ? 'SIGN-IN-METHOD-SSO-REQUIRED' : null;
+            linkRefusal = authorization.refusal ? SIGN_IN_METHOD_SSO_REQUIRED_ERROR : null;
             linkSsoAuthority = authorization.ssoAuthority;
           }
           if (linkRefusal) {

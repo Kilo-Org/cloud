@@ -17,6 +17,7 @@ let deleteWorkerTrigger!: Client['deleteWorkerTrigger'];
 let getWorkerTrigger!: Client['getWorkerTrigger'];
 let getOrgWorkerTriggerExecutionUserIds!: Client['getOrgWorkerTriggerExecutionUserIds'];
 let getWorkerRequest!: Client['getWorkerRequest'];
+let getWorkerRequestDetails!: Client['getWorkerRequestDetails'];
 let invokeWorkerScheduledTrigger!: Client['invokeWorkerScheduledTrigger'];
 let isWebhookAgentConfigured!: Client['isWebhookAgentConfigured'];
 let listWorkerRequests!: Client['listWorkerRequests'];
@@ -43,6 +44,7 @@ beforeAll(async () => {
     getWorkerTrigger,
     getOrgWorkerTriggerExecutionUserIds,
     getWorkerRequest,
+    getWorkerRequestDetails,
     invokeWorkerScheduledTrigger,
     isWebhookAgentConfigured,
     listWorkerRequests,
@@ -70,6 +72,35 @@ describe('webhook agent client variant forwarding', () => {
     expect(fetchSpy.mock.calls[0]?.[0]).toEqual(expect.stringContaining(path));
     expect(fetchSpy.mock.calls[0]?.[0]).toEqual(
       expect.stringContaining('/trigger/requests/request-id')
+    );
+  });
+
+  it('fetches full request details including headers and body for one request', async () => {
+    const data = {
+      id: 'request-id',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'POST',
+      path: '/hook',
+      queryString: null,
+      headers: { authorization: 'secret' },
+      body: '{"hello":"world"}',
+      contentType: 'application/json',
+      sourceIp: '198.51.100.7',
+      startedAt: null,
+      completedAt: null,
+      processStatus: 'success',
+      cloudAgentSessionId: 'cloud-id',
+      errorMessage: null,
+      triggerSource: 'webhook',
+    };
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data }), { status: 200 }));
+    expect(
+      await getWorkerRequestDetails(undefined, 'org-id', 'trigger', 'request-id')
+    ).toMatchObject({ success: true, data });
+    expect(fetchSpy.mock.calls[0]?.[0]).toEqual(
+      expect.stringContaining('/org/org-id/trigger/requests/request-id')
     );
   });
 
@@ -585,6 +616,9 @@ describe('unconfigured webhook agent worker', () => {
       await expect(getWorkerRequest('user-1', undefined, 'trigger', 'request')).resolves.toEqual(
         unavailable
       );
+      await expect(
+        getWorkerRequestDetails('user-1', undefined, 'trigger', 'request')
+      ).resolves.toEqual(unavailable);
       await expect(invokeWorkerScheduledTrigger('user-1', undefined, 'trigger')).resolves.toEqual(
         unavailable
       );

@@ -16,6 +16,7 @@ import {
   type UtsSignInLinkResponse,
   type UtsSignInRefusalReason,
 } from '@kilocode/uts-contracts';
+import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/app-shared/auth';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { readMediaBody } from '../request-body';
@@ -746,7 +747,7 @@ const WEB_LINK_ERRORS: Record<
 > = {
   method_in_use: 'ACCOUNT-ALREADY-LINKED',
   provider_already_linked: 'PROVIDER-ALREADY-LINKED',
-  sso_required: 'SIGN-IN-METHOD-SSO-REQUIRED',
+  sso_required: SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
   refused: WEB_LINK_FAILED,
 };
 

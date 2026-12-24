@@ -64,11 +64,15 @@ export function useInvokeWebhookTrigger(organizationId?: string) {
       onSettled: (_data, _error, variables) => {
         invocationInFlightRef.current = false;
         setInvokingTriggerId(null);
+        const input = {
+          triggerId: variables.triggerId,
+          organizationId: variables.organizationId,
+        };
         void queryClient.invalidateQueries({
-          queryKey: trpc.webhookTriggers.listRequests.queryKey({
-            triggerId: variables.triggerId,
-            organizationId: variables.organizationId,
-          }),
+          queryKey: trpc.webhookTriggers.listRequests.queryKey(input),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.webhookTriggers.listRequestSummaries.queryKey(input),
         });
       },
     }),

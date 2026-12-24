@@ -114,10 +114,16 @@ jobs:
         run: |
           set -euo pipefail
           target_root="$PWD/target-repo"
-          base_args=(--repo-root "$target_root" --manifest "$MANIFEST_PATH" --visibility "$VISIBILITY")
-          if [ -d "$target_root/services/sts/policy" ]; then
-            base_args+=(--sts-policy-dir "$target_root/services/sts/policy")
-          fi
+          # Always load STS secret names from the trusted Kilo-Org/cloud engine checkout, never
+          # from the candidate PR checkout (which could delete or edit policy files to bypass
+          # the secret-leak guardrail).
+          trusted_sts_policy_dir="$PWD/engine/services/sts/policy"
+          base_args=(
+            --repo-root "$target_root"
+            --manifest "$MANIFEST_PATH"
+            --visibility "$VISIBILITY"
+            --sts-policy-dir "$trusted_sts_policy_dir"
+          )
 
           validate_args=("${base_args[@]}")
           if [ -n "$TARGET_FILTER" ]; then

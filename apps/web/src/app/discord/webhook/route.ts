@@ -16,11 +16,7 @@ import {
   addDiscordReaction,
   removeDiscordReaction,
 } from '@/lib/integrations/discord-service';
-import {
-  stripDiscordBotMention,
-  replaceDiscordUserMentionsWithNames,
-  truncateForDiscord,
-} from '@/lib/discord-bot/discord-utils';
+import { stripDiscordBotMention, truncateForDiscord } from '@/lib/discord-bot/discord-utils';
 import { getDevUserSuffix } from '@/lib/slack-bot/dev-user-info';
 import {
   parseForwardedGatewayMessageEvent,
@@ -164,20 +160,13 @@ async function processGatewayMessage(event: ForwardedGatewayEvent) {
 
   const cleanedText = stripDiscordBotMention(content, event.botUserId);
 
-  // Resolve user mentions to display names, reusing gateway payload names
-  const resolvedText = await replaceDiscordUserMentionsWithNames(
-    cleanedText,
-    guildId,
-    message.mentions
-  );
-
   // Add processing reaction
   await addDiscordReaction(channelId, messageId, PROCESSING_EMOJI);
 
   const startTime = Date.now();
 
   // Process through bot
-  const result = await processDiscordBotMessage(resolvedText, guildId, {
+  const result = await processDiscordBotMessage(cleanedText, guildId, {
     channelId,
     guildId,
     userId: author.id,

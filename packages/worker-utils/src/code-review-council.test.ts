@@ -177,15 +177,63 @@ describe('parseCouncilResultManifest', () => {
     );
   });
 
-  it('uses the last marker when several are present (trailing prose safe)', () => {
-    const first = { specialists: [{ specialistId: 'security', findings: [] }] };
-    const last = { specialists: [{ specialistId: 'security', findings: crit() }] };
+  it('rejects multiple top-level markers instead of letting a later one override an earlier one', () => {
+    const first = { specialists: [{ specialistId: 'security', findings: crit() }] };
+    const last = { specialists: [{ specialistId: 'security', findings: [] }] };
     const text = `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(first)} -->\nthen\n<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(last)} -->\ntrailing note`;
+    expect(parseCouncilResultManifest(text).status).toBe('invalid');
+  });
+
+  it('captures a single marker with trailing prose after it', () => {
+    const manifest = { specialists: [{ specialistId: 'security', findings: crit() }] };
+    const text = `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(manifest)} -->\ntrailing prose`;
     const capture = parseCouncilResultManifest(text);
     expect(capture.status).toBe('captured');
     if (capture.status !== 'captured') throw new Error('unreachable');
-    // The LAST marker wins — its security finding is critical (→ derived block).
     expect(deriveSpecialistVote(capture.manifest.specialists[0].findings)).toBe('block');
+  });
+
+  it('ignores markers inside backtick fenced code blocks', () => {
+    const manifest = { specialists: [{ specialistId: 'security', findings: crit() }] };
+    const text = [
+      'Here is an example:',
+      '```markdown',
+      `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify({ specialists: [] })} -->`,
+      '```',
+      `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(manifest)} -->`,
+    ].join('\n');
+    const capture = parseCouncilResultManifest(text);
+    expect(capture.status).toBe('captured');
+    if (capture.status !== 'captured') throw new Error('unreachable');
+    expect(deriveSpecialistVote(capture.manifest.specialists[0].findings)).toBe('block');
+  });
+
+  it('ignores markers inside tilde fenced code blocks', () => {
+    const text = [
+      '~~~',
+      `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify({ specialists: [] })} -->`,
+      '~~~',
+    ].join('\n');
+    expect(parseCouncilResultManifest(text).status).toBe('missing');
+  });
+
+  it('validates an expected run token in the marker header', () => {
+    const manifest = { specialists: [{ specialistId: 'security', findings: [] }] };
+    const valid = `<!-- ${COUNCIL_RESULT_MARKER_TAG} nonce=run-token-1 ${JSON.stringify(manifest)} -->`;
+    expect(parseCouncilResultManifest(valid, { expectedNonce: 'run-token-1' }).status).toBe(
+      'captured'
+    );
+    expect(parseCouncilResultManifest(valid, { expectedNonce: 'other-token' }).status).toBe(
+      'invalid'
+    );
+    expect(
+      parseCouncilResultManifest(
+        `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(manifest)} -->`,
+        {
+          expectedNonce: 'run-token-1',
+        }
+      ).status
+    ).toBe('invalid');
   });
 
   it('captures a manifest whose finding text contains --> and braces (no false invalid)', () => {
@@ -211,7 +259,7 @@ describe('parseCouncilResultManifest', () => {
     expect(capture.manifest.specialists[0].findings[0].rationale).toContain('i --> 0');
   });
 
-  it('captures the last marker even when an earlier finding contains -->', () => {
+  it('rejects duplicate markers even when an earlier finding contains -->', () => {
     const first = {
       specialists: [
         {
@@ -222,10 +270,7 @@ describe('parseCouncilResultManifest', () => {
     };
     const last = { specialists: [{ specialistId: 'security', findings: crit() }] };
     const text = `<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(first)} -->\n<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify(last)} -->`;
-    const capture = parseCouncilResultManifest(text);
-    expect(capture.status).toBe('captured');
-    if (capture.status !== 'captured') throw new Error('unreachable');
-    expect(deriveSpecialistVote(capture.manifest.specialists[0].findings)).toBe('block');
+    expect(parseCouncilResultManifest(text).status).toBe('invalid');
   });
 
   it('treats a duplicate specialistId as invalid (a later entry cannot override an earlier one)', () => {

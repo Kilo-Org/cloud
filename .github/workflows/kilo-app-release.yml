@@ -121,8 +121,11 @@ jobs:
           # merged PR must not release the same code again, or every release starts
           # the next one.
           if [ "$CHANGES" = "apps/mobile/app.config.ts" ]; then
-            OTHER=$(git diff -U0 "$LAST_TAG"..HEAD -- apps/mobile/app.config.ts | grep '^[+-][^+-]' | grep -cv "^[+-]  version: '" || true)
-            if [ "$OTHER" = "0" ]; then
+            DIFF=$(git diff -U0 "$LAST_TAG"..HEAD -- apps/mobile/app.config.ts | awk '/^@@ /{in_hunk=1; next} /^diff --git /{in_hunk=0} in_hunk && /^[+-]/')
+            REMOVED=$(printf '%s\n' "$DIFF" | grep -c "^-  version: '[0-9][0-9.]*',$" || true)
+            ADDED=$(printf '%s\n' "$DIFF" | grep -c "^+  version: '[0-9][0-9.]*',$" || true)
+            TOTAL=$(printf '%s\n' "$DIFF" | grep -c '^[+-]' || true)
+            if [ "$REMOVED" = "1" ] && [ "$ADDED" = "1" ] && [ "$TOTAL" = "2" ]; then
               echo "Only the version line changed since $LAST_TAG — skipping build"
               echo "should_build=false" >> "$GITHUB_OUTPUT"
               exit 0

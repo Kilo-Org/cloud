@@ -94,6 +94,7 @@ describe('UTS MCP route authority', () => {
       expect(fetchImpl).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}`, {
         method: 'GET',
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
         headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
       });
     }
@@ -117,6 +118,7 @@ describe('UTS MCP route authority', () => {
       {
         method: 'GET',
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
         headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
       }
     );
@@ -153,6 +155,7 @@ describe('UTS MCP route authority', () => {
       {
         method: 'GET',
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
         headers: {
           Accept: 'application/json',
           Authorization: 'Bearer delegated',
@@ -843,6 +846,7 @@ describe('UTS /mcp handler wiring', () => {
     expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}${query}`, {
       method,
       redirect: 'manual',
+      signal: expect.any(AbortSignal),
       headers: {
         Accept: 'application/json',
         Authorization: 'Bearer delegated',

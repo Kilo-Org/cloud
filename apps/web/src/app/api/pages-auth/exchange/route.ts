@@ -26,6 +26,11 @@ import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/
 import { verifyPagesUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
 import {
+  EMPTY_PAGES_AUTH_QUOTA_SIGNALS,
+  loadPagesAuthQuotaSignals,
+  resolvePagesAuthPageLimit,
+} from '@/lib/pages-auth/pages-auth-quota';
+import {
   createPagesMemberSearchProof,
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
@@ -144,7 +149,12 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * The answer is identity only, and no Kilo token is issued:
  *
  *     { "user": { "id", "name", "verified_email"?, "image_url" }, "organizations": [...],
- *       "directory": { "capabilities": [...] }, "member_search_proof"? }
+ *       "directory": { "capabilities": [...] }, "member_search_proof"?, "page_limit"? }
+ *
+ * `page_limit` is an optional positive integer reflecting the user's highest
+ * applicable Pages quota tier (`1000` for members of an admitted paid or SSO
+ * organization, `500` for active Kilo Pass subscribers, omitted on the free
+ * tier so Pages applies its own default quota).
  *
  * `image_url` is a validated HTTPS profile picture URL (credential-free, public
  * host), or `null` when the account has none or the stored value is invalid.
@@ -272,10 +282,11 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(403, 'account_unavailable');
   }
 
-  const [organizations, providers, quarantine] = await Promise.all([
+  const [organizations, providers, quarantine, quotaSignals] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
     readAccountMailboxProofQuarantine(user.id),
+    loadPagesAuthQuotaSignals(user.id).catch(() => EMPTY_PAGES_AUTH_QUOTA_SIGNALS),
   ]);
   let ssoPolicies = new Map<string, EffectiveOrganizationSsoPolicy>();
   try {
@@ -292,6 +303,11 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const admittedOrganizations = organizations.filter(organization => {
     const policy = ssoPolicies.get(organization.id.toLowerCase());
     return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+  const pageLimit = resolvePagesAuthPageLimit({
+    admittedOrganizations,
+    ssoPolicies,
+    signals: quotaSignals,
   });
   const verified =
     !quarantine.quarantined &&
@@ -316,6 +332,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       organizations: admittedOrganizations,
       directory: { capabilities },
       ...(memberSearchProof === null ? {} : { member_search_proof: memberSearchProof }),
+      ...(pageLimit !== undefined ? { page_limit: pageLimit } : {}),
     },
     { headers: { 'Cache-Control': 'no-store' } }
   );

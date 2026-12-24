@@ -22,8 +22,8 @@ jobs:
     # already the base repo, so the guard is a no-op there and only blocks the
     # fork-triggerable path.
     if: github.repository == 'Kilo-Org/cloud'
-    # Not a required check: this lightweight PR/dispatch check runs on ARM64 flex.
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm;scheduling=flex
+    # Use the standard default runner; ARM64 flex queues starve PR checks indefinitely.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
       contents: read

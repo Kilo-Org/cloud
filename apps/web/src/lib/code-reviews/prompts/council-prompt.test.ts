@@ -89,9 +89,12 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'performance', name: 'Performance', role: 'performance' }),
       ],
       aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
     });
 
     expect(prompt).toContain(COUNCIL_RESULT_MARKER_TAG);
+    expect(prompt).toContain(`<!-- ${COUNCIL_RESULT_MARKER_TAG} nonce=run-nonce-123 {`);
+    expect(prompt).toContain('emit EXACTLY ONE machine-readable manifest');
     expect(prompt).toContain('subagent_type "security"');
     expect(prompt).toContain('subagent_type "performance"');
     expect(prompt).toContain('BASE REVIEW CONTEXT');
@@ -108,6 +111,7 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'performance', name: 'Performance', role: 'performance' }),
       ],
       aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
     });
 
     // Owns publishing (specialists are read-only), following the base publication instructions.
@@ -130,6 +134,7 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'correctness', name: 'Correctness', role: 'correctness' }),
       ],
       aggregationStrategy: 'unanimous',
+      manifestNonce: 'run-nonce-123',
     });
 
     // Distinct findings that share a line must NOT be deduped away; group and keep every lens.
@@ -150,6 +155,7 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'performance', name: 'Performance', role: 'performance' }),
       ],
       aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
     });
 
     // 1. Startup line names the specialists AND the formatted governance label.

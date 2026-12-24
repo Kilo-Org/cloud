@@ -10,7 +10,11 @@ import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference
 import { REMOTE_MCP_SERVERS_KEY } from '@/lib/storage-keys';
 
 import { isReservedMcpServerId } from './mcp-server-namespace';
-import { clearRemoteMcpOAuth, forgetRemoteMcpOAuth } from './remote-mcp-oauth-store';
+import {
+  clearRemoteMcpOAuth,
+  forgetRemoteMcpOAuth,
+  waitForRemoteMcpOAuthClear,
+} from './remote-mcp-oauth-store';
 import { normalizeRemoteMcpUrl, sameRemoteMcpEndpoint } from './remote-mcp-url';
 
 export type RemoteMcpStoreProblem = 'duplicateUrl' | 'notFound';
@@ -436,4 +440,9 @@ export function clearRemoteMcpServers(): void {
   store.clear();
   clearRemoteMcpOAuth();
   clearRemoteMcpSessions();
+}
+
+/** Wait for the durable remote-MCP deletes scheduled by clearRemoteMcpServers. */
+export async function waitForRemoteMcpServersClear(): Promise<void> {
+  await Promise.all([store.whenCleared(), waitForRemoteMcpOAuthClear()]);
 }

@@ -3928,6 +3928,13 @@
       "when": 1798022320262,
       "tag": "0560_usage_backfill_pacing",
       "breakpoints": true
+    },
+    {
+      "idx": 561,
+      "version": "7",
+      "when": 1798083062409,
+      "tag": "0561_drop_uts_web_authority_sender_fences",
+      "breakpoints": true
     }
   ]
 }

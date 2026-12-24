@@ -53,10 +53,12 @@ import {
   BotKeyRecordSchema,
   PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
+  WorkloadNameSchema as RootWorkloadNameSchema,
   type BotKeyRecord,
   type PatRecord,
 } from './index';
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
+import { WorkloadNameSchema } from './service-names';
 import {
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
@@ -359,6 +361,13 @@ describe('bundle results', () => {
 
   it('keeps the HTTP path the route table serves', () => {
     expect(STS_BUNDLE_HTTP_PATH).toBe('/v1/bundle');
+  });
+
+  it('re-exports the canonical workload-name schema from the root entrypoint', () => {
+    expect(RootWorkloadNameSchema).toBe(WorkloadNameSchema);
+    expect(WorkloadNameSchema.safeParse('uts-feed-local').success).toBe(true);
+    expect(WorkloadNameSchema.safeParse('Session-Sync').success).toBe(false);
+    expect(WorkloadNameSchema.safeParse('a'.repeat(64)).success).toBe(false);
   });
 
   it('derives every caller denial reason list and schema from CALLER_DENIED_REASONS', () => {

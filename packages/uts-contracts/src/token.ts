@@ -10,6 +10,9 @@ import {
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
+  STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   STS_UTS_RECOVERY_CLEAR,
   UTS_SCOPE_PATTERN,
@@ -177,11 +180,13 @@ const UtsAccessTokenClaimShape = {
   cloud_session: z.string().min(1).max(255).optional(),
   /**
    * The signed approval-decision binding: an STS secret-CRUD decision, only on an
-   * approve-scope token; one credential-recovery clear, only on a `uts:recovery.clear` token
-   * and bound to that clear's exact subject and operation id; one signing-key removal, only
-   * on a `uts:keys.revoke-kid` token and bound to that removal's exact kid; or one
-   * internal-read-proxy mint, only on an `internal-read-proxy:staff.manage` token and bound
-   * to that mint's exact service, TTL days, and canonical parameter digest.
+   * approve-scope token; an STS secret-CRUD blind write, only on a `sts:secret-crud` token
+   * and bound to that write's exact request id and secret-value SHA-256 digest; one
+   * credential-recovery clear, only on a `uts:recovery.clear` token and bound to that clear's
+   * exact subject and operation id; one signing-key removal, only on a `uts:keys.revoke-kid`
+   * token and bound to that removal's exact kid; or one internal-read-proxy mint, only on an
+   * `internal-read-proxy:staff.manage` token and bound to that mint's exact service, TTL days,
+   * and canonical parameter digest.
    */
   decision_binding: z
     .discriminatedUnion('action', [
@@ -192,6 +197,11 @@ const UtsAccessTokenClaimShape = {
           .string()
           .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
           .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+      }),
+      z.strictObject({
+        action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
+        request_id: z.uuid(),
+        value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
       }),
       z.strictObject({
         action: z.literal('recovery_clear'),
@@ -271,10 +281,11 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
       if (claims.scope === STS_SECRET_CRUD_APPROVE.scope) {
         return (
           binding !== undefined &&
-          binding.action !== 'recovery_clear' &&
-          binding.action !== 'revoke_kid' &&
-          binding.action !== 'read_proxy_mint'
+          (binding.action === 'secret_crud_approve' || binding.action === 'secret_crud_reject')
         );
+      }
+      if (claims.scope === STS_SECRET_CRUD.scope) {
+        return binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION;
       }
       if (claims.scope === STS_UTS_RECOVERY_CLEAR.scope) {
         return binding !== undefined && binding.action === 'recovery_clear';

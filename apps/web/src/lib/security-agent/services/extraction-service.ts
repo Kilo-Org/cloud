@@ -11,19 +11,16 @@
 import 'server-only';
 import type OpenAI from 'openai';
 import type { SecurityFinding } from '@kilocode/db/schema';
-import type { SecurityFindingSandboxAnalysis, SandboxSuggestedAction } from '../core/types';
+import {
+  SANDBOX_SUGGESTED_ACTIONS,
+  SandboxSuggestedActionSchema,
+  type SecurityFindingSandboxAnalysis,
+} from '../core/types';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '../core/constants';
 import { runStructuredOutputAnalysis } from './structured-output';
 import type { ChatMessage } from './structured-output';
-
-const VALID_SUGGESTED_ACTIONS: SandboxSuggestedAction[] = [
-  'dismiss',
-  'open_pr',
-  'manual_review',
-  'monitor',
-];
 
 const log = sentryLogger('security-agent:extraction', 'info');
 const warn = sentryLogger('security-agent:extraction', 'warning');
@@ -106,7 +103,7 @@ const SUBMIT_EXTRACTION_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
         suggestedAction: {
           type: 'string',
-          enum: ['dismiss', 'open_pr', 'manual_review', 'monitor'],
+          enum: [...SANDBOX_SUGGESTED_ACTIONS],
           description:
             'Recommended next action: dismiss (not exploitable), open_pr (exploitable with clear fix), manual_review (needs human review), monitor (low risk, keep open).',
         },
@@ -197,7 +194,8 @@ function parseExtractionResult(
       return null;
     }
 
-    if (!VALID_SUGGESTED_ACTIONS.includes(parsed.suggestedAction)) {
+    const suggestedAction = SandboxSuggestedActionSchema.safeParse(parsed.suggestedAction);
+    if (!suggestedAction.success) {
       logError('Invalid suggestedAction', { value: parsed.suggestedAction });
       return null;
     }
@@ -213,7 +211,7 @@ function parseExtractionResult(
       exploitabilityReasoning: parsed.exploitabilityReasoning,
       usageLocations: parsed.usageLocations.map(String),
       suggestedFix: parsed.suggestedFix,
-      suggestedAction: parsed.suggestedAction,
+      suggestedAction: suggestedAction.data,
       summary: parsed.summary,
       rawMarkdown,
       analysisAt: new Date().toISOString(),

@@ -1,13 +1,29 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
   organizationBillingProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { organization_audit_logs } from '@kilocode/db/schema';
+import { organization_audit_logs, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, lt, gt, desc, asc, count, min, max, ilike, gte, lte, inArray } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  lt,
+  gt,
+  desc,
+  asc,
+  count,
+  min,
+  max,
+  ilike,
+  gte,
+  lte,
+  inArray,
+  isNull,
+} from 'drizzle-orm';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { AuditDetailColumn } from '@kilocode/app-shared/organizations';
 import {
@@ -47,8 +63,39 @@ type AuditLogsResponse = {
   newestTimestamp: string | null;
 };
 
+// Audit logs are an Enterprise-only owner surface: customer members must hold
+// the owner role (not billing_manager), and the organization must be on the
+// enterprise plan. Support grants still pass through `organizationBillingProcedure`
+// so allowlisted support reads keep working on enterprise organizations with
+// masked staff actors.
+const organizationAuditLogProcedure = organizationBillingProcedure.use(
+  async ({ ctx, input, next }) => {
+    if (ctx.organizationAccess.kind === 'member' && ctx.organizationAccess.role !== 'owner') {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Only organization owners can view audit logs.',
+      });
+    }
+
+    const [organization] = await db
+      .select({ plan: organizations.plan })
+      .from(organizations)
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+      .limit(1);
+
+    if (organization?.plan !== 'enterprise') {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Audit logs are available on the Enterprise plan.',
+      });
+    }
+
+    return next();
+  }
+);
+
 export const organizationAuditLogRouter = createTRPCRouter({
-  list: organizationBillingProcedure
+  list: organizationAuditLogProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
     .input(ListAuditLogsInputSchema)
     .query(async ({ input, ctx }) => {
@@ -138,13 +185,13 @@ export const organizationAuditLogRouter = createTRPCRouter({
     }),
 
   // Get all possible action types from the AuditLogAction enum
-  getActionTypes: organizationBillingProcedure.input(OrganizationIdInputSchema).query(async () => {
+  getActionTypes: organizationAuditLogProcedure.input(OrganizationIdInputSchema).query(async () => {
     // Return all possible action types from the enum
     return AuditLogAction.options;
   }),
 
   // Get audit log summary statistics
-  getSummary: organizationBillingProcedure
+  getSummary: organizationAuditLogProcedure
     .input(OrganizationIdInputSchema)
     .query(async ({ input }) => {
       const { organizationId } = input;

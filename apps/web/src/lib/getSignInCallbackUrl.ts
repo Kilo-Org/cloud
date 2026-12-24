@@ -1,6 +1,11 @@
 import { ADMIN_SIGN_IN_CALLBACK_PATHS } from '@kilocode/uts-contracts';
 import { STANDARD_OAUTH_PLATFORMS } from '@/lib/integrations/oauth/paths';
 import { APP_SHELL_HANDOFF_START_PATH, appShellTargetSchema } from '@/lib/app-shell/shell-paths';
+import {
+  IMPACT_AFFILIATE_QUERY_PARAMS,
+  IMPACT_REFERRAL_QUERY_PARAMS,
+  IMPACT_UTM_QUERY_PARAMS,
+} from '@/lib/impact/query-params';
 
 const CALLBACK_PATH_REGEX = /^\/(users\/)?[-a-zA-Z0-9]+\/?(\?.*)?(#.*)?$/;
 const PLACEHOLDER_ORIGIN = 'https://placeholder.invalid';
@@ -117,16 +122,9 @@ function isValidIntegrationOAuthConnectCallbackPath(path: string): boolean {
  */
 export const PRESERVED_SIGN_IN_QUERY_PARAMS = [
   'source',
-  'im_ref',
-  '_saasquatch',
-  'rsCode',
-  'rsShareMedium',
-  'rsEngagementMedium',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
+  IMPACT_AFFILIATE_QUERY_PARAMS.trackingId,
+  ...Object.values(IMPACT_REFERRAL_QUERY_PARAMS),
+  ...Object.values(IMPACT_UTM_QUERY_PARAMS),
 ] as const;
 
 export default function getSignInCallbackUrl(searchParams?: NextAppSearchParams): string {

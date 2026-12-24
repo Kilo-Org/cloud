@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 export { KNOWN_PLATFORMS as KNOWN_SESSION_PLATFORMS } from '@kilocode/app-shared/platforms';
 
+export const MAX_SESSION_MODEL_ID_LENGTH = 256;
+
 export const TerminationReasons = [
   'completed',
   'error',
@@ -49,7 +51,7 @@ export const SessionMetricsParamsSchema = z.object({
    */
   metricsBounded: z.boolean().optional().default(false),
 
-  model: z.string().optional().default(''),
+  model: z.string().max(MAX_SESSION_MODEL_ID_LENGTH).optional().default(''),
 
   ingestVersion: z.number().int().nonnegative().default(0),
 });

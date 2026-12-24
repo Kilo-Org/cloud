@@ -77,6 +77,15 @@ export function subscribeNeedsInputReplyDraft(listener: () => void): () => void 
   };
 }
 
+/** Drop every held answer at an account boundary. */
+export function clearAllNeedsInputReplyDrafts(): void {
+  if (drafts.size === 0) {
+    return;
+  }
+  drafts.clear();
+  notifyListeners();
+}
+
 /** Test-only: empty the slot so one case cannot see another's answer. */
 export function _resetNeedsInputReplyDraftForTests(): void {
   drafts.clear();

@@ -58,78 +58,84 @@ function complianceTone(compliance: number): DashboardMetricTone {
   return compliance < 90 ? 'warning' : 'neutral';
 }
 
-// Every finding belongs to one of the four severities, so a detail line that
-// names only critical and high leaves the rest of the tile's number unexplained.
-// The combined bucket is omitted while it is empty, and mobile words the same
-// two shapes through its own catalog keys.
-function severityBreakdownDetail(counts: Record<Severity, number>): string {
-  const mediumLow = counts.medium + counts.low;
-  const breakdown = `${counts.critical} critical, ${counts.high} high`;
-  return mediumLow > 0 ? `${breakdown}, ${mediumLow} medium & low` : breakdown;
+export type SecuritySeverityBreakdown = {
+  critical: number;
+  high: number;
+  mediumLow: number;
+};
+
+export type SecurityDashboardMetricValues = {
+  openFindings: {
+    count: number;
+    severity: SecuritySeverityBreakdown;
+    tone: DashboardMetricTone;
+  };
+  exploitable: { count: number; tone: DashboardMetricTone };
+  needsReview: { count: number; tone: DashboardMetricTone };
+  analysisIncomplete: { count: number; tone: DashboardMetricTone };
+  slaCompliance: {
+    measured: boolean;
+    percentage: number | null;
+    withinSla: number;
+    total: number;
+    tone: DashboardMetricTone;
+  };
+  deadlinePassed: {
+    count: number;
+    severity: SecuritySeverityBreakdown;
+    tone: DashboardMetricTone;
+  };
+  dueSoon: { count: number; exploitable: number; tone: DashboardMetricTone };
+  noDeadline: { count: number; tone: DashboardMetricTone };
+};
+
+function toSeverityBreakdown(counts: Record<Severity, number>): SecuritySeverityBreakdown {
+  return {
+    critical: counts.critical,
+    high: counts.high,
+    mediumLow: counts.medium + counts.low,
+  };
 }
 
-// Formulas mirror apps/web/src/components/security-agent/SecurityDashboard.tsx:398
-// (buildDashboardMetrics) — kept in sync deliberately; do not copy web class
-// names or icons into this pure helper.
-export function buildSecurityDashboardMetrics(
+/**
+ * Single source of truth for every value, breakdown, and tone shown on the
+ * Security dashboard. Both the English `buildSecurityDashboardMetrics` helper
+ * and mobile's localized metric builder derive from these values so the two
+ * surfaces cannot disagree about a number or its tone.
+ */
+export function buildSecurityDashboardMetricValues(
   data: DashboardStats,
-  slaEnabled: boolean
-): DashboardMetric[] {
-  if (!slaEnabled) {
-    return [
-      {
-        id: 'openFindings',
-        label: 'Open findings',
-        value: String(data.analysis.total),
-        detail: severityBreakdownDetail(data.severity),
-        tone: 'danger',
-      },
-      {
-        id: 'exploitable',
-        label: 'Confirmed exploitable',
-        value: String(data.analysis.exploitable),
-        detail: 'Project risk confirmed by analysis',
-        tone: 'danger',
-      },
-      {
-        id: 'needsReview',
-        label: 'Needs your review',
-        value: String(data.analysis.needsReview),
-        detail: 'Human decision required',
-        tone: 'warning',
-      },
-      {
-        id: 'analysisIncomplete',
-        label: 'Analysis not complete',
-        value: String(getAnalysisIncompleteCount(data.analysis)),
-        detail: 'Project risk still unknown',
-        tone: 'neutral',
-      },
-    ];
-  }
-
+  _slaEnabled: boolean
+): SecurityDashboardMetricValues {
   // With no SLA-tracked findings there's nothing to divide — showing "100%"
   // reads as "fully compliant" when compliance was never actually measured.
-  const hasSlaData = data.sla.overall.total > 0;
-  const compliance = hasSlaData
+  const measured = data.sla.overall.total > 0;
+  const percentage = measured
     ? Math.round((data.sla.overall.withinSla / data.sla.overall.total) * 100)
     : null;
 
-  return [
-    {
-      id: 'slaCompliance',
-      label: 'SLA compliance',
-      value: compliance === null ? 'Not measured' : `${compliance}%`,
-      detail: hasSlaData
-        ? `${data.sla.overall.withinSla} of ${data.sla.overall.total} within deadline`
-        : 'No findings with an SLA deadline yet',
-      tone: compliance === null ? 'neutral' : complianceTone(compliance),
+  return {
+    openFindings: {
+      count: data.analysis.total,
+      severity: toSeverityBreakdown(data.severity),
+      tone: 'danger',
     },
-    {
-      id: 'deadlinePassed',
-      label: 'Deadline passed',
-      value: String(data.sla.overall.overdue),
-      detail: severityBreakdownDetail({
+    exploitable: { count: data.analysis.exploitable, tone: 'danger' },
+    needsReview: { count: data.analysis.needsReview, tone: 'warning' },
+    analysisIncomplete: {
+      count: getAnalysisIncompleteCount(data.analysis),
+      tone: 'neutral',
+    },
+    slaCompliance: {
+      measured,
+      percentage,
+      withinSla: data.sla.overall.withinSla,
+      total: data.sla.overall.total,
+      tone: percentage === null ? 'neutral' : complianceTone(percentage),
+    },
+    deadlinePassed: {
+      count: data.sla.overall.overdue,
+      severity: toSeverityBreakdown({
         critical: data.sla.bySeverity.critical.overdue,
         high: data.sla.bySeverity.high.overdue,
         medium: data.sla.bySeverity.medium.overdue,
@@ -137,19 +143,98 @@ export function buildSecurityDashboardMetrics(
       }),
       tone: data.sla.overall.overdue > 0 ? 'danger' : 'neutral',
     },
+    dueSoon: {
+      count: data.sla.dueSoon.total,
+      exploitable: data.sla.dueSoon.exploitable,
+      tone: data.sla.dueSoon.total > 0 ? 'warning' : 'neutral',
+    },
+    noDeadline: { count: data.sla.untrackedCount, tone: 'neutral' },
+  };
+}
+
+// Every finding belongs to one of the four severities, so a detail line that
+// names only critical and high leaves the rest of the tile's number unexplained.
+// The combined bucket is omitted while it is empty, and mobile words the same
+// two shapes through its own catalog keys.
+function severityBreakdownDetail(breakdown: SecuritySeverityBreakdown): string {
+  const summary = `${breakdown.critical} critical, ${breakdown.high} high`;
+  return breakdown.mediumLow > 0 ? `${summary}, ${breakdown.mediumLow} medium & low` : summary;
+}
+
+// Formulas mirror apps/web/src/components/security-agent/SecurityDashboard.tsx:398
+// (buildDashboardMetrics) — kept in sync deliberately; do not copy web class
+// names or icons into this pure helper.
+export function buildSecurityDashboardMetrics(
+  data: DashboardStats,
+  slaEnabled: boolean,
+  values: SecurityDashboardMetricValues = buildSecurityDashboardMetricValues(data, slaEnabled)
+): DashboardMetric[] {
+  if (!slaEnabled) {
+    return [
+      {
+        id: 'openFindings',
+        label: 'Open findings',
+        value: String(values.openFindings.count),
+        detail: severityBreakdownDetail(values.openFindings.severity),
+        tone: values.openFindings.tone,
+      },
+      {
+        id: 'exploitable',
+        label: 'Confirmed exploitable',
+        value: String(values.exploitable.count),
+        detail: 'Project risk confirmed by analysis',
+        tone: values.exploitable.tone,
+      },
+      {
+        id: 'needsReview',
+        label: 'Needs your review',
+        value: String(values.needsReview.count),
+        detail: 'Human decision required',
+        tone: values.needsReview.tone,
+      },
+      {
+        id: 'analysisIncomplete',
+        label: 'Analysis not complete',
+        value: String(values.analysisIncomplete.count),
+        detail: 'Project risk still unknown',
+        tone: values.analysisIncomplete.tone,
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'slaCompliance',
+      label: 'SLA compliance',
+      value:
+        values.slaCompliance.percentage === null
+          ? 'Not measured'
+          : `${values.slaCompliance.percentage}%`,
+      detail: values.slaCompliance.measured
+        ? `${values.slaCompliance.withinSla} of ${values.slaCompliance.total} within deadline`
+        : 'No findings with an SLA deadline yet',
+      tone: values.slaCompliance.tone,
+    },
+    {
+      id: 'deadlinePassed',
+      label: 'Deadline passed',
+      value: String(values.deadlinePassed.count),
+      detail: severityBreakdownDetail(values.deadlinePassed.severity),
+      tone: values.deadlinePassed.tone,
+    },
     {
       id: 'dueSoon',
       label: 'Due this week',
-      value: String(data.sla.dueSoon.total),
-      detail: `${data.sla.dueSoon.exploitable} confirmed exploitable`,
-      tone: data.sla.dueSoon.total > 0 ? 'warning' : 'neutral',
+      value: String(values.dueSoon.count),
+      detail: `${values.dueSoon.exploitable} confirmed exploitable`,
+      tone: values.dueSoon.tone,
     },
     {
       id: 'noDeadline',
       label: 'No deadline',
-      value: String(data.sla.untrackedCount),
-      detail: data.sla.untrackedCount > 0 ? 'Review SLA assignment' : 'All open findings tracked',
-      tone: 'neutral',
+      value: String(values.noDeadline.count),
+      detail: values.noDeadline.count > 0 ? 'Review SLA assignment' : 'All open findings tracked',
+      tone: values.noDeadline.tone,
     },
   ];
 }

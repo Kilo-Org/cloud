@@ -28,6 +28,8 @@ const Service = z.object({
 });
 
 const Block = z.object({
+  workers_dev: z.boolean().optional(),
+  preview_urls: z.boolean().optional(),
   vars: z.record(z.string(), z.string()),
   hyperdrive: z.array(z.object({ binding: z.string() })).optional(),
   version_metadata: z.object({ binding: z.string() }).optional(),
@@ -62,6 +64,12 @@ describe('security-auto-analysis wrangler.jsonc', () => {
     });
 
     expect(manifest.secrets_store_secrets).toBeUndefined();
+  });
+
+  it('disables workers.dev and Cloudflare Preview URLs on production', () => {
+    const manifest = Manifest.parse(config);
+    expect(manifest.workers_dev).toBe(false);
+    expect(manifest.preview_urls).toBe(false);
   });
 
   it('declares every wrangler.jsonc production and development var and binding', () => {

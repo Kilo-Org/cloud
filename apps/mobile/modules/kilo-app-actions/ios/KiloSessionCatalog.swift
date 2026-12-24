@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// One session the App Intents entity catalog can offer.
 ///
@@ -69,11 +71,15 @@ public enum KiloSessionCatalogStore {
   /// lock has to hold: the entity queries answer Siri and Shortcuts from a
   /// process the lock surface does not cover.
   public static func entries() -> [KiloSessionCatalogEntry] {
+    entries(defaults: .standard, now: Date())
+  }
+
+  static func entries(defaults: UserDefaults, now: Date = Date()) -> [KiloSessionCatalogEntry] {
     queue.sync {
-      if isWithheld() {
+      if isWithheld(defaults: defaults, now: now) {
         return []
       }
-      return read()
+      return read(defaults: defaults)
     }
   }
 
@@ -96,28 +102,45 @@ public enum KiloSessionCatalogStore {
     }
   }
 
+  static func entries(
+    forIdentifiers identifiers: [String],
+    defaults: UserDefaults,
+    now: Date = Date()
+  ) -> [KiloSessionCatalogEntry] {
+    let wanted = Set(identifiers)
+    return queue.sync {
+      let withheld = isWithheld(defaults: defaults, now: now)
+      return read(defaults: defaults)
+        .filter { wanted.contains($0.id) }
+        .map { withheld ? KiloSessionCatalogEntry(id: $0.id, title: "") : $0 }
+    }
+  }
+
   /// Replaces the whole list. True means the stored bytes changed.
   @discardableResult
-  static func replace(_ entries: [KiloSessionCatalogEntry]) -> Bool {
+  static func replace(
+    _ entries: [KiloSessionCatalogEntry],
+    defaults: UserDefaults = .standard
+  ) -> Bool {
     let cleaned = cleaned(entries)
     return queue.sync {
       let encoded = encode(cleaned)
-      if encoded == UserDefaults.standard.data(forKey: key) {
+      if encoded == defaults.data(forKey: key) {
         return false
       }
-      UserDefaults.standard.set(encoded, forKey: key)
+      defaults.set(encoded, forKey: key)
       return true
     }
   }
 
   /// Wipes the list. True means there was something to wipe.
   @discardableResult
-  static func clear() -> Bool {
+  static func clear(defaults: UserDefaults = .standard) -> Bool {
     queue.sync {
-      guard UserDefaults.standard.object(forKey: key) != nil else {
+      guard defaults.object(forKey: key) != nil else {
         return false
       }
-      UserDefaults.standard.removeObject(forKey: key)
+      defaults.removeObject(forKey: key)
       return true
     }
   }
@@ -132,9 +155,12 @@ public enum KiloSessionCatalogStore {
   /// only owner, so its switch and interval cannot drift from the interval the
   /// app applies to its own surface; turning the lock off drops the window with
   /// it.
-  static func setLock(enabled: Bool, interval: TimeInterval) {
+  static func setLock(
+    enabled: Bool,
+    interval: TimeInterval,
+    defaults: UserDefaults = .standard
+  ) {
     queue.sync {
-      let defaults = UserDefaults.standard
       defaults.set(enabled, forKey: lockEnabledKey)
       defaults.set(interval, forKey: lockIntervalKey)
       if !enabled {
@@ -156,12 +182,12 @@ public enum KiloSessionCatalogStore {
   /// While the lock is off, none of this applies: the store answers its stored
   /// titles, because there is nothing to keep from the person holding the
   /// device.
-  static func setVisible(_ visible: Bool) {
+  static func setVisible(_ visible: Bool, defaults: UserDefaults = .standard) {
     visibility.set(visible)
     if visible {
-      // The app is in use, so no window is running.
+      // The app is unlocked and in use, so no background lock window is running.
       queue.sync {
-        UserDefaults.standard.removeObject(forKey: backgroundedAtKey)
+        defaults.removeObject(forKey: backgroundedAtKey)
       }
     }
   }
@@ -169,8 +195,10 @@ public enum KiloSessionCatalogStore {
   /// Whether the stored titles must stay out of every App Intents answer.
   ///
   /// Only called inside `queue`, so it never takes the queue itself.
-  private static func isWithheld(now: Date = Date()) -> Bool {
-    let defaults = UserDefaults.standard
+  private static func isWithheld(
+    defaults: UserDefaults = .standard,
+    now: Date = Date()
+  ) -> Bool {
     guard defaults.bool(forKey: lockEnabledKey) else {
       return false
     }
@@ -181,26 +209,47 @@ public enum KiloSessionCatalogStore {
       return false
     }
     let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
-    return now.timeIntervalSince1970 - backgroundedAt >= interval
+    let elapsed = now.timeIntervalSince1970 - backgroundedAt
+    return elapsed < 0 || elapsed >= interval
   }
 
   /// Writes the instant the app left the foreground, while the lock is on.
-  private static func recordBackgroundedAt() {
+  static func recordBackgroundedAt(
+    defaults: UserDefaults = .standard,
+    now: Date = Date()
+  ) {
     queue.sync {
-      let defaults = UserDefaults.standard
       guard defaults.bool(forKey: lockEnabledKey) else {
         return
       }
-      defaults.set(Date().timeIntervalSince1970, forKey: backgroundedAtKey)
+      defaults.set(now.timeIntervalSince1970, forKey: backgroundedAtKey)
     }
   }
 
-  /// Drops the window the moment the app is in the foreground again: from there
-  /// the lock's owner decides, and it hides the titles whenever the app is not
-  /// unlocked.
-  private static func clearBackgroundedAt() {
+  /// Reconciles foreground return without reopening an expired lock before JS
+  /// hides visibility: if the background grace interval already elapsed (or the
+  /// clock moved backwards), titles stay withheld and visibility drops until
+  /// `setVisible(true)` runs after unlock. Only an unexpired return clears the
+  /// timestamp so staying in the foreground does not later expire.
+  static func handleDidBecomeActive(
+    defaults: UserDefaults = .standard,
+    now: Date = Date()
+  ) {
     queue.sync {
-      UserDefaults.standard.removeObject(forKey: backgroundedAtKey)
+      guard defaults.bool(forKey: lockEnabledKey) else {
+        defaults.removeObject(forKey: backgroundedAtKey)
+        return
+      }
+      guard let backgroundedAt = defaults.object(forKey: backgroundedAtKey) as? Double else {
+        return
+      }
+      let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
+      let elapsed = now.timeIntervalSince1970 - backgroundedAt
+      if elapsed >= 0 && elapsed < interval {
+        defaults.removeObject(forKey: backgroundedAtKey)
+      } else {
+        visibility.set(false)
+      }
     }
   }
 
@@ -209,6 +258,7 @@ public enum KiloSessionCatalogStore {
   /// and the notifications arrive on the thread that posts them, which is the
   /// main thread for both.
   private static let observeApplicationLifecycle: Void = {
+    #if canImport(UIKit)
     let center = NotificationCenter.default
     center.addObserver(
       forName: UIApplication.didEnterBackgroundNotification,
@@ -222,14 +272,15 @@ public enum KiloSessionCatalogStore {
       object: nil,
       queue: nil
     ) { _ in
-      KiloSessionCatalogStore.clearBackgroundedAt()
+      KiloSessionCatalogStore.handleDidBecomeActive()
     }
+    #endif
   }()
 
   /// The stored list, decoded. A missing or unreadable value is an empty
   /// catalog: a corrupt store must not break the query that answers Siri.
-  private static func read() -> [KiloSessionCatalogEntry] {
-    guard let data = UserDefaults.standard.data(forKey: key),
+  private static func read(defaults: UserDefaults = .standard) -> [KiloSessionCatalogEntry] {
+    guard let data = defaults.data(forKey: key),
           let decoded = try? JSONDecoder().decode([KiloSessionCatalogEntry].self, from: data)
     else {
       return []

@@ -3,7 +3,11 @@ import { z } from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { agent_configs, organizations, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
-import { CachedBitbucketRepositoryListSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  CachedBitbucketRepositoryListSchema,
+  CanonicalBitbucketUuidSchema,
+  normalizeBitbucketUuid,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
@@ -55,10 +59,6 @@ const BITBUCKET_TERMINAL_DELIVERY_EVENTS = new Set([
   'pullrequest:rejected',
 ]);
 
-const CanonicalUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => value === value.toLowerCase());
 const WorkspaceSlugSchema = z
   .string()
   .min(1)
@@ -98,13 +98,6 @@ type TransactionResult = {
   created: boolean;
   branchExclusionScope?: BranchExclusionScope;
 };
-
-function normalizeBitbucketUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = CanonicalUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
-}
 
 function selectedRepositoryFromParsedConfig(
   integrationRepositories: unknown,
@@ -273,7 +266,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   const { integrationId: integrationIdValue } = await context.params;
-  const integrationId = CanonicalUuidSchema.safeParse(integrationIdValue);
+  const integrationId = CanonicalBitbucketUuidSchema.safeParse(integrationIdValue);
   if (!integrationId.success) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   const hookUuid = normalizeBitbucketUuid(request.headers.get('x-hook-uuid'));

@@ -37,10 +37,15 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
-import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
+import {
+  isSafeOssGitHubUrl,
+  MAX_OSS_MONTHLY_CREDITS_DOLLARS,
+} from '@/lib/oss-sponsorship/constants';
 
 const OssCsvRowSchema = z.object({
-  githubUrl: z.string().url(),
+  githubUrl: z.string().url().refine(isSafeOssGitHubUrl, {
+    message: 'GitHub URL must be an https://github.com URL',
+  }),
   email: z.string().email(),
   creditsDollars: z.number().nonnegative().max(MAX_OSS_MONTHLY_CREDITS_DOLLARS),
   tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
@@ -50,12 +55,12 @@ function escapeIlikePattern(str: string): string {
   return str.replace(/[%_\\]/g, match => `\\${match}`);
 }
 
-function extractRepoNameFromUrl(githubUrl: string): string | null {
+export function extractRepoNameFromUrl(githubUrl: string): string | null {
+  if (!isSafeOssGitHubUrl(githubUrl)) {
+    return null;
+  }
   try {
     const parsed = new URL(githubUrl);
-    if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
-      return null;
-    }
     const pathParts = parsed.pathname.split('/').filter(Boolean);
     if (pathParts.length < 2) {
       return null;

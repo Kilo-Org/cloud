@@ -421,6 +421,10 @@ export function createSecureStorePreference<T>(options: {
     },
     /** Resolves once every requested value has been written or dropped. */
     whenPersisted,
+    /** Resolves once the delete queued by the latest clear() has settled. */
+    whenCleared: async () => {
+      await clearDeletion;
+    },
     /**
      * Whether a choice is queued or on its way to disk. The language follow
      * reads this to admit a device change only when no manual pick is

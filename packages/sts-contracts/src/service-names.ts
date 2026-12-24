@@ -7,6 +7,9 @@ import { z } from 'zod';
  * grants and receiver checks stay with their owners.
  */
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+/** A workload name equals the Worker name or the policy file name. */
+export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
 /** Audience of the runtime-credential-proxy handle JWT shared by UTS and Worker callers. */
 export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
 /** Audience of the AI Attribution Worker, shared by STS, UTS contracts and BFF guards. */
@@ -116,6 +119,44 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
+
+const ORG_MEMBERSHIP_REVOCATION_PREFIX = 'uts_org_member\u001f';
+const ORG_MEMBERSHIP_REVOCATION_HASH_PREFIX = 'uts_org_member_sha256\u001f';
+const ORG_MEMBERSHIP_REVOCATION_MAX_LENGTH = 255;
+const BASE64URL_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function encodeBase64UrlBytes(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const b1 = bytes[i + 1];
+    const b2 = bytes[i + 2];
+    out += BASE64URL_CHARS.charAt(b0 >> 2);
+    out += BASE64URL_CHARS.charAt(((b0 & 3) << 4) | ((b1 ?? 0) >> 4));
+    if (b1 !== undefined) {
+      out += BASE64URL_CHARS.charAt(((b1 & 15) << 2) | ((b2 ?? 0) >> 6));
+    }
+    if (b2 !== undefined) {
+      out += BASE64URL_CHARS.charAt(b2 & 63);
+    }
+  }
+  return out;
+}
+
+/**
+ * Canonical `revoked_before` key for one `(subject, orgId)` membership removal cutoff.
+ * Uses a reserved `uts_org_member` prefix and ASCII Unit Separator so it cannot collide with any
+ * subject identifier, and hashes overflow pairs with SHA-256 so the key always fits inside the
+ * 255-character `uts.revocations.subject_id` bound.
+ */
+export async function orgMembershipRevocationKey(subject: string, orgId: string): Promise<string> {
+  const normalizedOrg = orgId.toLowerCase();
+  const raw = `${ORG_MEMBERSHIP_REVOCATION_PREFIX}${normalizedOrg}\u001f${subject}`;
+  if (raw.length <= ORG_MEMBERSHIP_REVOCATION_MAX_LENGTH) return raw;
+  const payload = new TextEncoder().encode(`${normalizedOrg}\u001f${subject}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
+  return `${ORG_MEMBERSHIP_REVOCATION_HASH_PREFIX}${encodeBase64UrlBytes(digest)}`;
+}
 
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
@@ -258,6 +299,7 @@ export const STS_GITHUB_EGRESS_REST_SCOPES = [
   'web',
   'cloudflare-security-sync',
   'security-auto-analysis',
+  'factory',
 ].map(caller => stsScope(STS_GITHUB_EGRESS_REST_AUDIENCE, caller));
 export const STS_GITHUB_EGRESS_GIT_SCOPES = [
   'git-token-service',
@@ -318,4 +360,7 @@ export const STS_SECRET_CRUD_APPROVE = stsScope('sts', 'secret-crud.approve');
 export const SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH = 32;
 export const SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH = 128;
 export const SECRET_CRUD_APPROVAL_ACTIONS = ['secret_crud_approve', 'secret_crud_reject'] as const;
+export const SECRET_CRUD_EXECUTE_WRITE_ACTION = 'secret_crud_execute_write' as const;
+/** Lowercase hex SHA-256 digest (64 chars) binding a blind-write staff token to one value. */
+export const SECRET_CRUD_VALUE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const SECRET_CRUD_DECISIONS = ['approve', 'reject'] as const;

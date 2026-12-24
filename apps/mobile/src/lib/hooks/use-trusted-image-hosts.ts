@@ -92,6 +92,11 @@ export function clearTrustedImageHosts(): void {
   store.clear();
 }
 
+/** Wait for the durable trusted-image-host delete scheduled by clearTrustedImageHosts. */
+export async function waitForTrustedImageHostsClear(): Promise<void> {
+  await store.whenCleared();
+}
+
 export function getTrustedImageHostsHasLoaded(): boolean {
   return store.getHasLoaded();
 }

@@ -15,6 +15,7 @@ import type {
   PlatformIntegration,
 } from '@kilocode/db/schema';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   CALLBACK_DELIVERY_ATTEMPT_HEADER,
   CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
@@ -584,6 +585,7 @@ function mockCreatedInfraRetryFlow(
 
 // --- Tests ---
 
+import type { deriveCouncilManifestNonce as deriveCouncilManifestNonceType } from '@/lib/code-reviews/council/finalize-council-result';
 import type {
   POST as POSTType,
   isWorkspaceCapacityFailure as isWorkspaceCapacityFailureType,
@@ -593,6 +595,7 @@ import type {
 let POST: typeof POSTType;
 let isWorkspaceCapacityFailure: typeof isWorkspaceCapacityFailureType;
 let getGitHubFailureStatus: typeof getGitHubFailureStatusType;
+let deriveCouncilManifestNonce: typeof deriveCouncilManifestNonceType;
 let USAGE_LAG_RECHECK_DELAY_MS: number;
 let AUTOMATIC_RETRY_ATTEMPT_LIMIT: number;
 
@@ -695,6 +698,9 @@ beforeEach(async () => {
   );
   mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
   mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
+  // Load after the module mocks above are registered so the council persistence write stays mocked.
+  ({ deriveCouncilManifestNonce } =
+    await import('@/lib/code-reviews/council/finalize-council-result'));
   ({ POST, isWorkspaceCapacityFailure, getGitHubFailureStatus, USAGE_LAG_RECHECK_DELAY_MS } =
     await import('./route'));
   ({ AUTOMATIC_RETRY_ATTEMPT_LIMIT } = await import('@/lib/code-reviews/retry-review'));
@@ -5279,8 +5285,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
   describe('council decision gate', () => {
     const crit = [{ path: 'a.ts', line: 1, severity: 'critical', rationale: 'x' }];
 
-    const councilManifest = (specialists: unknown[]): string =>
-      `Council review complete.\n<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify({ specialists })} -->`;
+    const councilManifest = (specialists: unknown[], nonce?: string | null): string => {
+      const manifestNonce =
+        nonce === undefined ? deriveCouncilManifestNonce(REVIEW_ID, CALLBACK_SECRET) : nonce;
+      return `Council review complete.\n<!-- ${COUNCIL_RESULT_MARKER_TAG}${manifestNonce ? ` nonce=${manifestNonce}` : ''} ${JSON.stringify({ specialists })} -->`;
+    };
 
     const makeCouncilReview = (
       aggregationStrategy: 'advisory' | 'unanimous' | 'majority',
@@ -5327,6 +5336,67 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       const call = mockUpdateCheckRun.mock.calls.at(-1) as any[] | undefined;
       return call?.[4]?.conclusion as string | undefined;
     };
+
+    it('returns 503 without persisting a result when the derivation value is unavailable', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      let callbackSecretReads = 0;
+      installServerSecretRead(async (name, fallback) => {
+        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+        callbackSecretReads += 1;
+        if (callbackSecretReads === 1) return fallback;
+        throw Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        });
+      });
+      try {
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(503);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
+
+    it('returns 503 without persisting a result when the callback value cannot be read', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(async (name, fallback) => {
+        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+        throw Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        });
+      });
+      try {
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(503);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
 
     it('reports a block decision but does NOT gate a manual council run (check stays green)', async () => {
       // Council is manual-only today, so a council review is always a manual run. Manual runs never
@@ -5399,6 +5469,54 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
       expect(response.status).toBe(200);
       expect(findCheckRunConclusion()).toBe('success');
+    });
+
+    it('records a block decision when a second top-level marker is appended', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: `${councilManifest([
+            { specialistId: 'security', findings: crit },
+            { specialistId: 'performance', findings: [] },
+          ])}\n${councilManifest([
+            { specialistId: 'security', findings: [] },
+            { specialistId: 'performance', findings: [] },
+          ])}`,
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCodeReviewCouncilResult).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ decision: 'block' })
+      );
+    });
+
+    it('records a block decision when the completion marker omits the run token', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: councilManifest(
+            [
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ],
+            null
+          ),
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCodeReviewCouncilResult).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ decision: 'block' })
+      );
     });
 
     it('never gates in advisory mode even with a blocking finding', async () => {

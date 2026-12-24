@@ -44,6 +44,7 @@ import type { Env } from '../env';
 import { renameArm, type KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import {
   activeOrganizationJoinCondition,
+  hasEffectiveOrganizationAccess,
   organizationMembershipJoinCondition,
   parentOrganizationJoinCondition,
   parentOrganizationMembershipJoinCondition,
@@ -953,192 +954,207 @@ api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
   return notifyWorkspaceUpdates(c, body.data.organizationId, body.data.worktreeIds);
 });
 
-api.post('/session', zodJsonValidator(createSessionSchema), async c => {
-  const body = c.req.valid('json');
-  const runtime = c.get('runtimeSession');
-  if (!runtimeSessionAllowed(runtime, body.sessionId)) {
-    return c.json(RUNTIME_SESSION_REFUSED, 403);
-  }
-  const personalOnly = c.get('userBearer') === 'uts' && runtime === undefined;
-  const parent = sessionIdSchema
-    .optional()
-    .safeParse(personalOnly ? body.parentSessionId : undefined);
-  if (!parent.success) return c.json({ success: false, error: 'Invalid parent session ID' }, 400);
+api.post(
+  '/session',
+  bodyLimit({ maxSize: 2048 }),
+  zodJsonValidator(createSessionSchema),
+  async c => {
+    const body = c.req.valid('json');
+    const runtime = c.get('runtimeSession');
+    if (!runtimeSessionAllowed(runtime, body.sessionId)) {
+      return c.json(RUNTIME_SESSION_REFUSED, 403);
+    }
+    const personalOnly = c.get('userBearer') === 'uts' && runtime === undefined;
+    const parent = sessionIdSchema
+      .optional()
+      .safeParse(personalOnly ? body.parentSessionId : undefined);
+    if (!parent.success) return c.json({ success: false, error: 'Invalid parent session ID' }, 400);
 
-  // Persist a placeholder session row.
-  // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  const kiloUserId = c.get('user_id');
-  const parentSessionId = parent.data;
+    // Persist a placeholder session row.
+    // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const kiloUserId = c.get('user_id');
+    const parentSessionId = parent.data;
+    let cacheEpoch: number | undefined;
+    try {
+      cacheEpoch = await getSessionAccessCacheDO(c.env, { kiloUserId }).getInvalidationEpoch();
+    } catch {
+      cacheEpoch = undefined;
+    }
 
-  // Old clear and worktree deletion tombstones can exist without a SQL
-  // retirement. Refuse them before inserting a placeholder.
-  // Each probe gets its own 2-second budget: the second probe runs after the
-  // insert and must not inherit a deadline spent inside the Postgres transaction.
-  const probeTombstone = () => {
-    const deadlineAt = Date.now() + 2_000;
-    return withCallScope({ deadlineAt }, () =>
-      getSessionIngestDO(
-        c.env,
-        { kiloUserId, sessionId: body.sessionId },
-        { retry: stubRetryForDeadline(deadlineAt) }
-      ).isDeleted()
-    );
-  };
+    // Old clear and worktree deletion tombstones can exist without a SQL
+    // retirement. Refuse them before inserting a placeholder.
+    // Each probe gets its own 2-second budget: the second probe runs after the
+    // insert and must not inherit a deadline spent inside the Postgres transaction.
+    const probeTombstone = () => {
+      const deadlineAt = Date.now() + 2_000;
+      return withCallScope({ deadlineAt }, () =>
+        getSessionIngestDO(
+          c.env,
+          { kiloUserId, sessionId: body.sessionId },
+          { retry: stubRetryForDeadline(deadlineAt) }
+        ).isDeleted()
+      );
+    };
 
-  const result = await db
-    .transaction(async tx => {
-      const retirement = await sessionRetirementForCreation(tx, {
-        kiloUserId,
-        sessionId: body.sessionId,
-      });
-      if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
-      // The DO tombstone probe is independent of the Postgres admission and parent reads: start it
-      // now, then await it before any early return so a tombstoned ID still preempts
-      // not_admitted/session_not_found and never reaches the insert.
-      const preflightTombstone = probeTombstone().catch(() => false);
-      const canCreate = await canCreateCliSessionForUser(tx, kiloUserId);
-      let parentFound = false;
-      if (canCreate && parentSessionId && parentSessionId !== body.sessionId) {
-        const [parent] = await tx
-          .select({ id: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, parentSessionId),
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              isNull(cli_sessions_v2.organization_id)
-            )
-          )
-          .limit(1)
-          .for('share');
-        parentFound = parent !== undefined;
-      }
-      if (await preflightTombstone) return { status: 'session_deleted' } as const;
-      if (!canCreate) {
-        return { status: 'not_admitted' } as const;
-      }
-      if (parentSessionId && (parentSessionId === body.sessionId || !parentFound)) {
-        return { status: 'session_not_found' } as const;
-      }
-
-      const [createdRow] = await tx
-        .insert(cli_sessions_v2)
-        .values({
-          session_id: body.sessionId,
-          kilo_user_id: kiloUserId,
-          ...(runtime !== undefined && { organization_id: runtime.organizationId }),
-          ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
-        })
-        .onConflictDoNothing({
-          target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
-        })
-        .returning();
-
-      if (runtime !== undefined) {
-        // A runtime root registers only in its token's tenant, and an organization tenant needs
-        // the owner's live membership; otherwise nothing this statement wrote survives.
-        if (
-          !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, runtime.organizationId))
-        ) {
-          throw new RuntimeTenantRefused();
-        }
-      } else if (personalOnly && !createdRow) {
-        const [personal] = await tx
-          .select({ id: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, body.sessionId),
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              isNull(cli_sessions_v2.organization_id),
-              parentSessionId ? eq(cli_sessions_v2.parent_session_id, parentSessionId) : undefined
-            )
-          )
-          .limit(1);
-        if (!personal) return { status: 'session_not_found' } as const;
-      }
-
-      // A failed final probe rolls back the placeholder while the retirement fence
-      // is still held; a concurrent creator cannot adopt it before that decision.
-      if (await probeTombstone()) throw new SessionDeletedDuringCreate();
-      return { status: 'admitted', createdRow } as const;
-    })
-    .catch((error: unknown) => {
-      if (error instanceof SessionDeletedDuringCreate)
-        return { status: 'session_deleted' } as const;
-      if (error instanceof RuntimeTenantRefused) return { status: 'session_not_found' } as const;
-      const deadlineExceeded = isDurableObjectRetryDeadline(error);
-      const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
-      if (retryable) {
-        console.warn({
-          event: 'session_create_tombstone_probe_unavailable',
-          outcome: deadlineExceeded ? 'timeout' : 'transient_failure',
-        });
-        return { status: 'unavailable' } as const;
-      }
-      throw error;
-    });
-
-  if (result.status === 'unavailable') {
-    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-      'cache-control': 'no-store',
-      'retry-after': '5',
-    });
-  }
-  if (result.status === 'session_retired' || result.status === 'session_deleted') {
-    return c.json({ success: false, error: result.status }, 409);
-  }
-  if (result.status === 'not_admitted') {
-    return c.json({ success: false, error: 'User account not found' }, 403);
-  }
-  if (result.status === 'session_not_found') {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
-
-  const { createdRow } = result;
-
-  if (createdRow) {
-    const session = mapSessionEventRow(createdRow);
-    notifyUserSessionEventFromContext(c, kiloUserId, {
-      type: 'session.created',
-      data: { source: 'v2', session, changedAt: session.updatedAt },
-    });
-    // The session-ready push fires from UserConnectionDO when a CLI heartbeat
-    // first reports the session as remote-controllable — not here.
-  }
-
-  if (createdRow) {
-    // The cache warm is best-effort: run it on the response context so the
-    // create response never waits for the access cache DO.
-    const warmCache = (async () => {
-      try {
-        await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated({
-          sessionId: body.sessionId,
-          organizationId: runtime?.organizationId ?? null,
-          cloudAgentSessionScopeId: null,
-        });
-      } catch (error) {
-        console.error('Failed to warm session access cache after create', {
+    const result = await db
+      .transaction(async tx => {
+        const retirement = await sessionRetirementForCreation(tx, {
           kiloUserId,
           sessionId: body.sessionId,
-          error: error instanceof Error ? error.message : String(error),
+          ...(parentSessionId !== undefined && { parentSessionId }),
         });
-      }
-    })();
-    const executionCtx = honoExecutionCtx(c);
-    if (executionCtx) executionCtx.waitUntil(warmCache);
-    else void warmCache;
-  }
+        if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
+        // The DO tombstone probe is independent of the Postgres admission and parent reads: start it
+        // now, then await it before any early return so a tombstoned ID still preempts
+        // not_admitted/session_not_found and never reaches the insert.
+        const preflightTombstone = probeTombstone().catch(() => false);
+        const canCreate = await canCreateCliSessionForUser(tx, kiloUserId);
+        let parentFound = false;
+        if (canCreate && parentSessionId && parentSessionId !== body.sessionId) {
+          const [parent] = await tx
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, parentSessionId),
+                eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+                isNull(cli_sessions_v2.organization_id)
+              )
+            )
+            .limit(1)
+            .for('share');
+          parentFound = parent !== undefined;
+        }
+        if (await preflightTombstone) return { status: 'session_deleted' } as const;
+        if (!canCreate) {
+          return { status: 'not_admitted' } as const;
+        }
+        if (parentSessionId && (parentSessionId === body.sessionId || !parentFound)) {
+          return { status: 'session_not_found' } as const;
+        }
 
-  return c.json(
-    {
-      id: body.sessionId,
-      ingestPath: `/api/session/${body.sessionId}/ingest`,
-    },
-    200
-  );
-});
+        const [createdRow] = await tx
+          .insert(cli_sessions_v2)
+          .values({
+            session_id: body.sessionId,
+            kilo_user_id: kiloUserId,
+            ...(runtime !== undefined && { organization_id: runtime.organizationId }),
+            ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+          })
+          .onConflictDoNothing({
+            target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+          })
+          .returning();
+
+        if (runtime !== undefined) {
+          // A runtime root registers only in its token's tenant, and an organization tenant needs
+          // the owner's live membership; otherwise nothing this statement wrote survives.
+          if (
+            !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, runtime.organizationId))
+          ) {
+            throw new RuntimeTenantRefused();
+          }
+        } else if (personalOnly && !createdRow) {
+          const [personal] = await tx
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, body.sessionId),
+                eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+                isNull(cli_sessions_v2.organization_id),
+                parentSessionId ? eq(cli_sessions_v2.parent_session_id, parentSessionId) : undefined
+              )
+            )
+            .limit(1);
+          if (!personal) return { status: 'session_not_found' } as const;
+        }
+
+        // A failed final probe rolls back the placeholder while the retirement fence
+        // is still held; a concurrent creator cannot adopt it before that decision.
+        if (await probeTombstone()) throw new SessionDeletedDuringCreate();
+        return { status: 'admitted', createdRow } as const;
+      })
+      .catch((error: unknown) => {
+        if (error instanceof SessionDeletedDuringCreate)
+          return { status: 'session_deleted' } as const;
+        if (error instanceof RuntimeTenantRefused) return { status: 'session_not_found' } as const;
+        const deadlineExceeded = isDurableObjectRetryDeadline(error);
+        const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
+        if (retryable) {
+          console.warn({
+            event: 'session_create_tombstone_probe_unavailable',
+            outcome: deadlineExceeded ? 'timeout' : 'transient_failure',
+          });
+          return { status: 'unavailable' } as const;
+        }
+        throw error;
+      });
+
+    if (result.status === 'unavailable') {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': '5',
+      });
+    }
+    if (result.status === 'session_retired' || result.status === 'session_deleted') {
+      return c.json({ success: false, error: result.status }, 409);
+    }
+    if (result.status === 'not_admitted') {
+      return c.json({ success: false, error: 'User account not found' }, 403);
+    }
+    if (result.status === 'session_not_found') {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+
+    const { createdRow } = result;
+
+    if (createdRow) {
+      const session = mapSessionEventRow(createdRow);
+      notifyUserSessionEventFromContext(c, kiloUserId, {
+        type: 'session.created',
+        data: { source: 'v2', session, changedAt: session.updatedAt },
+      });
+      // The session-ready push fires from UserConnectionDO when a CLI heartbeat
+      // first reports the session as remote-controllable — not here.
+    }
+
+    if (createdRow && cacheEpoch !== undefined) {
+      // The cache warm is best-effort: run it on the response context so the
+      // create response never waits for the access cache DO.
+      const warmCache = (async () => {
+        try {
+          await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated(
+            {
+              sessionId: body.sessionId,
+              organizationId: runtime?.organizationId ?? null,
+              cloudAgentSessionScopeId: null,
+            },
+            cacheEpoch
+          );
+        } catch (error) {
+          console.error('Failed to warm session access cache after create', {
+            kiloUserId,
+            sessionId: body.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      })();
+      const executionCtx = honoExecutionCtx(c);
+      if (executionCtx) executionCtx.waitUntil(warmCache);
+      else void warmCache;
+    }
+
+    return c.json(
+      {
+        id: body.sessionId,
+        ingestPath: `/api/session/${body.sessionId}/ingest`,
+      },
+      200
+    );
+  }
+);
 
 api.delete('/session/:sessionId/managed-personal', async c => {
   const session = z
@@ -2318,7 +2334,10 @@ api.post('/session/:sessionId/unshare', async c => {
   try {
     previous = await db.transaction(async tx => {
       const [session] = await tx
-        .select({ publicId: cli_sessions_v2.public_id })
+        .select({
+          publicId: cli_sessions_v2.public_id,
+          organizationId: cli_sessions_v2.organization_id,
+        })
         .from(cli_sessions_v2)
         .where(
           and(
@@ -2330,12 +2349,16 @@ api.post('/session/:sessionId/unshare', async c => {
         .limit(1)
         .for('update');
       const [liveShared] = await tx
-        .select({ publicId: shared_cloud_agent_sessions.public_id })
+        .select({
+          publicId: shared_cloud_agent_sessions.public_id,
+          organizationId: shared_cloud_agent_sessions.organization_id,
+        })
         .from(shared_cloud_agent_sessions)
         .where(
           and(
             eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
             eq(shared_cloud_agent_sessions.session_id, parsed.data),
+            personalOnly ? isNull(shared_cloud_agent_sessions.organization_id) : undefined,
             isNull(shared_cloud_agent_sessions.revoked_at)
           )
         )
@@ -2343,6 +2366,14 @@ api.post('/session/:sessionId/unshare', async c => {
         .limit(1)
         .for('update');
       if (!session && !liveShared) return null;
+      const organizationIds = new Set<string>();
+      if (session?.organizationId != null) organizationIds.add(session.organizationId);
+      if (liveShared?.organizationId != null) organizationIds.add(liveShared.organizationId);
+      for (const organizationId of organizationIds) {
+        if (!(await hasEffectiveOrganizationAccess(tx, { kiloUserId, organizationId }))) {
+          return null;
+        }
+      }
       if (session) {
         await tx
           .update(cli_sessions_v2)
@@ -2362,6 +2393,7 @@ api.post('/session/:sessionId/unshare', async c => {
           and(
             eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
             eq(shared_cloud_agent_sessions.session_id, parsed.data),
+            personalOnly ? isNull(shared_cloud_agent_sessions.organization_id) : undefined,
             isNull(shared_cloud_agent_sessions.revoked_at)
           )
         );

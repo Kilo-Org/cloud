@@ -1,7 +1,10 @@
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import {
+  renderedSegmentHeaderLength,
   renderedSegmentLength,
   renderSegment,
+  renderSegmentBody,
+  segmentHeaderLine,
   type RequestSegment,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
 
@@ -35,7 +38,6 @@ function splitsPair(text: string, index: number): boolean {
 const OMITTED_BEGINNING = ', beginning omitted';
 const OMITTED_END = ', end omitted';
 const BOTH_OMITTED = ', beginning and end omitted';
-const LONGEST_SLICE_HEADER_EXTRA = '[]'.length + BOTH_OMITTED.length;
 
 /**
  * Text repeated from the end of a slice at the start of the next slice of the same segment, so
@@ -67,8 +69,8 @@ function segmentUnits(
     units.push({ text: renderSegment(segment), segment: segmentIndex });
     return;
   }
-  const longestHeader = header.length + LONGEST_SLICE_HEADER_EXTRA;
-  const step = maxScanCharacters - longestHeader - 1 - ENKRYPT_SLICE_OVERLAP_CHARACTERS;
+  const longestHeader = renderedSegmentHeaderLength(header, BOTH_OMITTED);
+  const step = maxScanCharacters - longestHeader - ENKRYPT_SLICE_OVERLAP_CHARACTERS;
   const length = body.length;
   let startHeaderLine: string | undefined;
   let middleHeaderLine: string | undefined;
@@ -83,14 +85,16 @@ function segmentUnits(
     const ending = end < length;
     let headerLine: string;
     if (!beginning) {
-      headerLine = ending ? (startHeaderLine ??= `[${header}${OMITTED_END}]`) : `[${header}]`;
+      headerLine = ending
+        ? (startHeaderLine ??= segmentHeaderLine(header, OMITTED_END))
+        : segmentHeaderLine(header);
     } else if (ending) {
-      headerLine = middleHeaderLine ??= `[${header}${BOTH_OMITTED}]`;
+      headerLine = middleHeaderLine ??= segmentHeaderLine(header, BOTH_OMITTED);
     } else {
-      headerLine = endHeaderLine ??= `[${header}${OMITTED_BEGINNING}]`;
+      headerLine = endHeaderLine ??= segmentHeaderLine(header, OMITTED_BEGINNING);
     }
     units.push({
-      text: `${headerLine}\n${body.slice(start, end)}`,
+      text: renderSegmentBody(headerLine, body.slice(start, end)),
       segment: segmentIndex,
       bodyRange: { start, end },
     });

@@ -66,13 +66,13 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
     steps:
       - name: Authorize pinned deployment operator
-        if: inputs.pinned_version_id != ''
+        if: inputs.pinned_version_id != '' || inputs.manual
         shell: bash
         run: |
           for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
             case "${actor,,}" in
               iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
-              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a pinned deployment' >&2; exit 1 ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a manual or pinned deployment' >&2; exit 1 ;;
             esac
           done
 

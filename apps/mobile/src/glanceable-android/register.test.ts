@@ -230,6 +230,18 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     await runWidgetClickTask(handleWidgetTask, width, 'approve');
     expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
+
+  it('opens the app without failure copy when approval requires Biometric App Lock', async () => {
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'locked' });
+    const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+    const renders = await runWidgetClickTask(handleWidgetTask, width, 'approve');
+    const last = renders.at(-1)?.light;
+    expect(collectText(last)).not.toContain(
+      width >= 266 ? "Couldn't approve. Tap Approve to try again." : 'Could not approve'
+    );
+    expect(collectControls(last)).toContain('Approve');
+    expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+  });
 });
 
 it('applies the selected language before a headless render', async () => {

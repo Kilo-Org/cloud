@@ -10,18 +10,24 @@
 <data-extraction-rules>
   <cloud-backup>
     <include domain="sharedpref" path="."/>
-    <exclude domain="sharedpref" path="SecureStore"/>
+    <exclude domain="sharedpref" path="SecureStore.xml"/>
     <exclude domain="sharedpref" path="SecureStore.xml.bak"/>
-    <exclude domain="sharedpref" path="home-widget-refresh"/>
-    <exclude domain="sharedpref" path="appsflyer-data"/>
-    <exclude domain="sharedpref" path="appsflyer-purchase-data"/>
+    <exclude domain="sharedpref" path="home-widget-refresh.xml"/>
+    <exclude domain="sharedpref" path="home-widget-refresh.xml.bak"/>
+    <exclude domain="sharedpref" path="appsflyer-data.xml"/>
+    <exclude domain="sharedpref" path="appsflyer-data.xml.bak"/>
+    <exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>
+    <exclude domain="sharedpref" path="appsflyer-purchase-data.xml.bak"/>
   </cloud-backup>
   <device-transfer>
     <include domain="sharedpref" path="."/>
-    <exclude domain="sharedpref" path="SecureStore"/>
+    <exclude domain="sharedpref" path="SecureStore.xml"/>
     <exclude domain="sharedpref" path="SecureStore.xml.bak"/>
-    <exclude domain="sharedpref" path="home-widget-refresh"/>
-    <exclude domain="sharedpref" path="appsflyer-data"/>
-    <exclude domain="sharedpref" path="appsflyer-purchase-data"/>
+    <exclude domain="sharedpref" path="home-widget-refresh.xml"/>
+    <exclude domain="sharedpref" path="home-widget-refresh.xml.bak"/>
+    <exclude domain="sharedpref" path="appsflyer-data.xml"/>
+    <exclude domain="sharedpref" path="appsflyer-data.xml.bak"/>
+    <exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>
+    <exclude domain="sharedpref" path="appsflyer-purchase-data.xml.bak"/>
   </device-transfer>
 </data-extraction-rules>

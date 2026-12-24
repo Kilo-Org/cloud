@@ -129,6 +129,21 @@ describe('scoped interrupt dispatch', () => {
     expect(dispatchInterrupt).not.toHaveBeenCalled();
   });
 
+  it('rejects oversized JSON bodies on both interrupt routes with 413', async () => {
+    const oversized = { ...selection, padding: 'x'.repeat(3000) };
+    const dispatchRes = await interrupt(oversized);
+    expect(dispatchRes.status).toBe(413);
+    expect(dispatchRes.headers.get('cache-control')).toBe('no-store');
+
+    const ticketRes = await mintTicket(oversized);
+    expect(ticketRes.status).toBe(413);
+    expect(ticketRes.headers.get('cache-control')).toBe('no-store');
+
+    expect(readInterruptFence).not.toHaveBeenCalled();
+    expect(dispatchInterrupt).not.toHaveBeenCalled();
+    expect(mintInterrupt).not.toHaveBeenCalled();
+  });
+
   it('rejects malformed session ids and accepts legacy stored ids', async () => {
     expect((await interrupt({ ...selection, sessionId: 'bad/session' })).status).toBe(400);
     expect((await interrupt({ ...selection, sessionId: '' })).status).toBe(400);

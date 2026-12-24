@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { type SshForward } from './forwards';
 import {
   adoptForwards,
+  autoStartForwards,
   clearAllSessionForwards,
   forwardsSnapshot,
   handleForwardError,
@@ -13,7 +14,11 @@ import {
 
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
 
-const native = vi.hoisted(() => ({ stopForwardById: vi.fn(), startLocalForward: vi.fn() }));
+const native = vi.hoisted(() => ({
+  stopForwardById: vi.fn(),
+  startLocalForward: vi.fn(),
+  startRemoteForward: vi.fn(),
+}));
 vi.mock('./native', () => ({
   sshPackage: () => Promise.resolve(native),
   nativeErrorCode: () => null,
@@ -169,4 +174,46 @@ it('waits for in-flight stops started by a forward error during account teardown
   stop.resolve(undefined);
   await Promise.all([failed, clearing]);
   expect(cleared).toBe(true);
+});
+
+it('abandons auto-start when the account clears during the session reset', async () => {
+  adoptForwards('a', 'native-a', [{ forwardId: 'old', nativeForwardId: 'listener-a', port: 8080 }]);
+  const stopping = Promise.withResolvers<undefined>();
+  native.stopForwardById.mockReturnValueOnce(stopping.promise);
+  const autoStarted = autoStartForwards('a', 'native-a', [
+    { ...localForward('row'), autoStart: true },
+  ]);
+  await vi.waitFor(() => {
+    expect(native.stopForwardById).toHaveBeenCalledWith('listener-a');
+  });
+
+  const clearing = clearAllSessionForwards();
+  stopping.resolve(undefined);
+  await Promise.all([autoStarted, clearing]);
+
+  expect(native.startLocalForward).not.toHaveBeenCalled();
+  expect(native.startRemoteForward).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().size).toBe(0);
+  expect(forwardsSnapshot().get('a')).toBeUndefined();
+});
+
+it('stops an auto-started listener that resolves after account teardown', async () => {
+  const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
+  native.startLocalForward.mockReturnValueOnce(opening.promise);
+  const autoStarted = autoStartForwards('a', 'native-a', [
+    { ...localForward('row'), autoStart: true },
+  ]);
+  await vi.waitFor(() => {
+    expect(native.startLocalForward).toHaveBeenCalled();
+  });
+
+  await clearAllSessionForwards();
+  expect(forwardsSnapshot().size).toBe(0);
+  const stop = vi.fn().mockResolvedValue(undefined);
+  opening.resolve({ port: 8080, stop });
+  await autoStarted;
+
+  expect(stop).toHaveBeenCalledOnce();
+  expect(forwardsSnapshot().size).toBe(0);
+  expect(forwardsSnapshot().get('a')).toBeUndefined();
 });

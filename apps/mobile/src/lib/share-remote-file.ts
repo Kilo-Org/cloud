@@ -4,6 +4,8 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 import * as Sharing from 'expo-sharing';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+
 import { registerTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
 import { resolveAllowedRedirectTarget } from './url-authority';
@@ -363,7 +365,14 @@ export async function shareLocalFile(
   localUri: string,
   options?: { mimeType?: string }
 ): Promise<void> {
+  const epoch = currentAuthEpoch();
   const available = await Sharing.isAvailableAsync();
+  if (!isCurrentAuthEpoch(epoch)) {
+    // The caller owns the file: a borrowed attachment must survive the
+    // account change, and an owned copy is cleaned up by the code that
+    // materialized it.
+    return;
+  }
   if (!available) {
     throw new ShareRemoteFileError('sharing-unavailable');
   }
@@ -378,18 +387,27 @@ export async function shareMaterializedRemoteFile(
   file: MaterializedRemoteFile,
   shareFile: (uri: string) => Promise<void> = shareLocalFile
 ): Promise<void> {
+  const epoch = currentAuthEpoch();
   try {
     await shareFile(file.uri);
-    // `shareAsync` resolves when the share sheet closes, not when the
-    // receiving app finished reading the uri (Android hands the target a
-    // lazily-read content:// uri). Deleting here truncates that read, so the
-    // copy goes to the TTL reap instead.
-    registerTempFile(file.uri);
   } catch (error) {
     // Nothing consumed the copy on the failure path, so drop it now.
     file.delete();
     throw error;
   }
+  if (!isCurrentAuthEpoch(epoch)) {
+    try {
+      file.delete();
+    } catch {
+      // Best-effort: the copy belongs to an account that is already gone.
+    }
+    return;
+  }
+  // `shareAsync` resolves when the share sheet closes, not when the
+  // receiving app finished reading the uri (Android hands the target a
+  // lazily-read content:// uri). Deleting here truncates that read, so the
+  // copy goes to the TTL reap instead.
+  registerTempFile(file.uri);
 }
 
 export async function shareRemoteFile({
@@ -411,6 +429,7 @@ export async function shareRemoteFile({
   isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
 }): Promise<void> {
+  const epoch = currentAuthEpoch();
   // Every attempt keeps its own name: a second share of the same key must not
   // rewrite the file whose uri the first one already handed to a receiving app.
   const cacheFilename = tokenizedFilename(
@@ -427,6 +446,14 @@ export async function shareRemoteFile({
     isAllowedUrl,
     signal,
   });
+  if (!isCurrentAuthEpoch(epoch)) {
+    try {
+      materialized.delete();
+    } catch {
+      // Best-effort: the copy belongs to an account that is already gone.
+    }
+    return;
+  }
   await shareMaterializedRemoteFile(materialized);
 }
 

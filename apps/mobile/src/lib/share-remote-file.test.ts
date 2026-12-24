@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one suite: the transfer's streaming, deadline, and failure boundaries plus the share naming contract read against one fake disk */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
@@ -230,6 +231,21 @@ describe('shareLocalFile', () => {
     await shareLocalFile('file:///tmp/b.png');
     expect(expoSharingMock.shareAsync).toHaveBeenCalledWith('file:///tmp/b.png', undefined);
   });
+
+  it('does not open the share sheet and keeps a borrowed file when the auth epoch changes while checking availability', async () => {
+    const available = Promise.withResolvers<boolean>();
+    expoSharingMock.isAvailableAsync.mockReturnValueOnce(available.promise);
+    const record = fileSystem.recordFor('file:///tmp/a.pdf');
+    record.exists = true;
+
+    const sharing = shareLocalFile('file:///tmp/a.pdf');
+    bumpAuthEpoch();
+    available.resolve(true);
+    await sharing;
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(fileSystem.recordFor('file:///tmp/a.pdf').exists).toBe(true);
+  });
 });
 
 describe('shareMaterializedRemoteFile', () => {
@@ -268,6 +284,45 @@ describe('shareMaterializedRemoteFile', () => {
         }
       )
     ).rejects.toThrow('share failed');
+    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('deletes the copy and skips the temp registry when the auth epoch changes during sharing', async () => {
+    const share = Promise.withResolvers<undefined>();
+    const deleted: string[] = [];
+    const sharing = shareMaterializedRemoteFile(
+      {
+        uri: 'file:///cache/org-invoices/a.pdf',
+        delete: () => {
+          deleted.push('file:///cache/org-invoices/a.pdf');
+        },
+      },
+      () => share.promise
+    );
+    bumpAuthEpoch();
+    share.resolve(undefined);
+    await sharing;
+
+    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('deletes an owned copy and skips the sheet when the auth epoch changes while checking availability', async () => {
+    const available = Promise.withResolvers<boolean>();
+    expoSharingMock.isAvailableAsync.mockReturnValueOnce(available.promise);
+    const deleted: string[] = [];
+    const sharing = shareMaterializedRemoteFile({
+      uri: 'file:///cache/org-invoices/a.pdf',
+      delete: () => {
+        deleted.push('file:///cache/org-invoices/a.pdf');
+      },
+    });
+    bumpAuthEpoch();
+    available.resolve(true);
+    await sharing;
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
     expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
   });
@@ -633,6 +688,22 @@ describe('shareRemoteFile', () => {
     expect(sharedUri.startsWith('file:///cache/invoices/in_1-a')).toBe(true);
     expect(sharedUri.endsWith('.pdf')).toBe(true);
     expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(sharedUri);
+  });
+
+  it('deletes the materialized copy without sharing when the auth epoch changes during download', async () => {
+    expoFetchMock.mockImplementationOnce(() => {
+      bumpAuthEpoch();
+      return Promise.resolve(okResponse(new Uint8Array([1, 2, 3])));
+    });
+
+    await shareRemoteFile(shareInput());
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    const registeredUris = tempFileRegistryMock.registerTempFile.mock.calls.map(
+      ([uri]) => uri as string
+    );
+    expect(registeredUris.some(uri => !uri.includes('.part-'))).toBe(false);
+    expect(survivingRecords()).toEqual([]);
   });
 
   it('gives two shares of one key distinct copies, and keeps both when a third fails', async () => {

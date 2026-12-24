@@ -219,6 +219,44 @@ describe('guarded settings ask the person first', () => {
     }
   );
 
+  it.each([
+    ['gatewayTranscription', 'preferences.gatewayTranscriptionSubtitle'],
+    ['toolSummaryTranslation', 'preferences.toolSummaryTranslationSubtitle'],
+  ] as const)(
+    'requires confirmation to enable %s and writes disabling without prompting',
+    async (name, summaryKey) => {
+      answer(true);
+      await Effect.runPromise(settingsService().write(name, false));
+      expect(confirmSettingChange).not.toHaveBeenCalled();
+      expect(await read(name)).toBe(false);
+
+      // Enabling asks first; declining leaves the opt-in off.
+      answer(false);
+      const refused = await Effect.runPromise(Effect.result(settingsService().write(name, true)));
+      expect(Result.isFailure(refused)).toBe(true);
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(confirmSettingChange.mock.calls[0]?.[0]).toBe(
+        `${i18n.t(summaryKey)} (${name} = true)`
+      );
+      expect(await read(name)).toBe(false);
+
+      // Confirming enables the preference.
+      answer(true);
+      const report = await Effect.runPromise(settingsService().write(name, true));
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(confirmSettingChange.mock.calls[0]?.[0]).toBe(
+        `${i18n.t(summaryKey)} (${name} = true)`
+      );
+      expect(report).toContain(name);
+      expect(await read(name)).toBe(true);
+
+      // Disabling writes at once and restores the default-off state.
+      await Effect.runPromise(settingsService().write(name, false));
+      expect(confirmSettingChange).toHaveBeenCalledTimes(1);
+      expect(await read(name)).toBe(false);
+    }
+  );
+
   it('turns an alert channel back on through the mutation', async () => {
     answer(true);
 

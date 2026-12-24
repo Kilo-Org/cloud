@@ -140,12 +140,14 @@ const BOOLEAN_TOGGLES: readonly BooleanToggle[] = [
     description: 'Transcribe voice input through the Kilo gateway instead of on device.',
     read: isGatewayTranscriptionEnabled,
     write: setGatewayTranscriptionEnabled,
+    confirmWhen: value => guardedChangeSummary('gatewayTranscription', value),
   },
   {
     name: 'toolSummaryTranslation',
     description: 'Translate tool summaries in the transcript to the app language.',
     read: isToolSummaryTranslationEnabled,
     write: setToolSummaryTranslationEnabled,
+    confirmWhen: value => guardedChangeSummary('toolSummaryTranslation', value),
   },
 ];
 

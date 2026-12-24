@@ -22,6 +22,7 @@ export const REASONING_EFFORTS = [
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
 export * from './model-catalog-schemas';
+export { modelNameWithRetirement, retirementNoteSuffix } from './model-retirement-note';
 
 export type ModelVariant = {
   reasoning?: { enabled?: boolean; effort?: ReasoningEffort };

@@ -37,15 +37,6 @@ export {
  * the bytes match the hash.
  */
 
-/**
- * A feed object gets this long to answer a list read before the next one is read. A feed object
- * gets `UTS_FEED_HEAD_TIMEOUT_MS` to answer a head read: the verifier gives the whole head stage
- * 2.5 s; when both objects are healthy, hedging starts after `UTS_FEED_HEAD_HEDGE_DELAY_MS`
- * (1.7 s worst case), and a sequential fallback onto a skipped object reserves
- * `HTTPS_READ_OVERHEAD_MS` below the slot deadline (2.0 s worst case) so both paths stay well
- * inside the 2.5 s budget.
- */
-
 /** Response/network margin kept below `HTTPS_READ_DEADLINE_MS` for sequential fallbacks. */
 const HTTPS_READ_OVERHEAD_MS = 500;
 

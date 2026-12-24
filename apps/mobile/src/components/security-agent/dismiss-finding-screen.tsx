@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- the sheet draws the whole-body load, permission, paused and terminal failure states beside the form from one draft */
-import { useRouter } from 'expo-router';
 import { ShieldOff } from '@/components/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,6 +27,7 @@ import {
   resolveDismissFailure,
 } from '@/components/security-agent/dismiss-finding-failure';
 import { useSecurityAgentCapability } from '@/lib/hooks/use-security-agent';
+import { usePopOnce } from '@/lib/navigation/pop-once';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import {
   isSecurityTrialRefusal,
@@ -37,6 +37,7 @@ import {
 import { useSecurityDismissDraft } from '@/lib/hooks/use-security-dismiss-draft';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   useDismissSecurityFinding,
   useRetrySecurityFinding,
@@ -70,7 +71,7 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
 }
 
 function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindingScreenProps>) {
-  const router = useRouter();
+  const popOnce = usePopOnce();
   const { t } = useTranslation();
   // The route is a formSheet pushed over the scope dashboard, so the sheet
   // settles a status-bar inset below the window top and the header reserves no
@@ -131,18 +132,18 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
         // Pop only once the command is accepted — the scope command observer
         // reports the terminal (success/failure) toast once it resolves.
         onSuccess: () => {
-          if (!isCurrentAuthEpoch(authEpoch)) {
+          if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
             return;
           }
           // Authoritative accept: the intent is recorded server-side, so the
           // durable draft is no longer needed.
           dismissDraft.clear();
           if (mountedRef.current) {
-            router.back();
+            popOnce();
           }
         },
         onError: error => {
-          if (!isCurrentAuthEpoch(authEpoch)) {
+          if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
             return;
           }
           dismissDraft.persist({
@@ -309,9 +310,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
       <SheetHeader
         title={t('securityAgent.dismiss.title')}
         topInset={headerTopInset}
-        onCancel={() => {
-          router.back();
-        }}
+        onCancel={popOnce}
         onDone={onSubmit}
         // The commit waits for the reason the backend requires, and for a
         // terminal rejection it stays down: the inline copy explains why.

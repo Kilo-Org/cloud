@@ -18,6 +18,8 @@ import { i18n } from '@/i18n';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { type SecurityFinding } from '@/lib/security-agent';
 import { mapSecurityDismissOperationError } from '@/lib/security-agent-ledger';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
@@ -59,6 +61,7 @@ function trialRefusal(): Error {
 }
 
 const routerBack = vi.hoisted(() => vi.fn());
+const nav = vi.hoisted(() => ({ focused: true }));
 type MockedFinding = Pick<
   SecurityFinding,
   'status' | 'title' | 'repo_full_name' | 'package_name' | 'package_ecosystem'
@@ -126,6 +129,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   Platform: { OS: 'android' },
   I18nManager: { isRTL: false },
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: sideInsets.left, right: sideInsets.right }),
@@ -137,9 +141,16 @@ vi.mock('react-native-keyboard-controller', () => ({
 vi.mock('@/lib/tab-bar-clearance', () => ({ useEffectiveTabBarHeight: () => 0 }));
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: () => undefined }));
 vi.mock('@/components/ui/icons', () => ({ ShieldOff: 'ShieldOff' }));
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ back: routerBack }),
-}));
+vi.mock('expo-router', () => {
+  const router = { back: routerBack };
+  const navigation = {
+    isFocused: () => nav.focused,
+    addListener: () => () => undefined,
+    getState: () => ({ index: 1, routes: [{ key: 'below' }, { key: 'this' }] }),
+    getParent: () => undefined,
+  };
+  return { useRouter: () => router, useNavigation: () => navigation };
+});
 // The refusal hooks read the reader's role through the organization query
 // chain; this harness has no organization provider and the chain pulls the Expo
 // runtime it cannot load, so the boundary is stubbed and the real money-role
@@ -300,6 +311,12 @@ function renderFailure(tree: R): I {
   }
   return nodes[0] as I;
 }
+
+beforeEach(() => {
+  nav.focused = true;
+  resetLeaveSettle();
+  setSignOutActive(false);
+});
 
 describe('DismissFindingScreen dismissal CTA states', () => {
   beforeEach(() => {
@@ -787,6 +804,61 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     expect(routerBack).not.toHaveBeenCalled();
   });
 
+  it('ignores an accept callback that settles while sign-out teardown is in progress', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    setSignOutActive(true);
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(dismissDraft.clear).not.toHaveBeenCalled();
+    expect(routerBack).not.toHaveBeenCalled();
+  });
+
+  it('leaves the screen below alone when the sheet blurred before the acceptance settled', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    nav.focused = false;
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(dismissDraft.clear).toHaveBeenCalledTimes(1);
+    expect(routerBack).not.toHaveBeenCalled();
+  });
+
+  it('pops at most once when the sheet closed before the acceptance settled', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onSuccess?: () => void;
+    };
+    act(() => {
+      (sheetHeader.props.onCancel as () => void)();
+    });
+    act(() => {
+      options.onSuccess?.();
+    });
+
+    expect(routerBack).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores a failure callback after the auth epoch changed', () => {
     renderScreen();
     selectReason();
@@ -798,6 +870,24 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       onError?: (error: Error) => void;
     };
     bumpAuthEpoch();
+    act(() => {
+      options.onError?.(new Error('operation_in_progress'));
+    });
+
+    expect(dismissDraft.persist).not.toHaveBeenCalled();
+  });
+
+  it('ignores a failure callback that settles while sign-out teardown is in progress', () => {
+    renderScreen();
+    selectReason();
+
+    submit();
+    dismissDraft.persist.mockClear();
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onError?: (error: Error) => void;
+    };
+    setSignOutActive(true);
     act(() => {
       options.onError?.(new Error('operation_in_progress'));
     });

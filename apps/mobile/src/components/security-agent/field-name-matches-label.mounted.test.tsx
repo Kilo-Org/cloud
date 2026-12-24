@@ -24,6 +24,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   Switch: 'Switch',
   Platform: { OS: 'android' },
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   StatusBar: { currentHeight: 0 },
   useColorScheme: () => 'light',
   Alert: { alert: vi.fn() },
@@ -40,6 +41,9 @@ vi.mock('expo-router', () => ({
   useNavigation: () => ({
     dispatch: vi.fn(),
     goBack: vi.fn(),
+    isFocused: () => true,
+    getState: () => undefined,
+    getParent: () => undefined,
     // `useSettledReplace` hears the navigator's transition events; this suite's
     // config is enabled, so the bounce never dispatches.
     addListener: () => () => undefined,

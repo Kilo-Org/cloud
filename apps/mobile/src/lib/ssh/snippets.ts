@@ -5,9 +5,11 @@ import {
   booleanValue,
   readRow,
   readRows,
+  requireAccountId,
   type SshDatabase,
   updateRow,
 } from './database';
+import { getHost } from './hosts';
 import { newId } from './id';
 
 const COLUMNS = `
@@ -45,20 +47,30 @@ export const snippetInputSchema = z.object({
 export type SshSnippetInput = z.input<typeof snippetInputSchema>;
 
 export function listSnippets(db: SshDatabase): SshSnippet[] {
+  const accountId = requireAccountId(db);
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_snippets order by sort_order, label`,
+    source: `select ${COLUMNS} from ssh_snippets
+      where account_id = ? order by sort_order, label`,
+    params: [accountId],
     schema: snippetRowSchema,
   });
 }
 
 export function getSnippet(db: SshDatabase, id: string): SshSnippet | null {
+  const accountId = requireAccountId(db);
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_snippets where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_snippets where id = ? and account_id = ?`,
+    params: [id, accountId],
     schema: snippetRowSchema,
   });
+}
+
+function assertHostInAccount(db: SshDatabase, hostId: string | null): void {
+  if (hostId !== null && getHost(db, hostId) === null) {
+    throw new Error(`ssh_snippets: host ${hostId} is not stored for this account`);
+  }
 }
 
 export function createSnippet(
@@ -66,14 +78,17 @@ export function createSnippet(
   input: SshSnippetInput,
   at: number = Date.now()
 ): SshSnippet {
+  const accountId = requireAccountId(db);
   const snippet = snippetInputSchema.parse(input);
+  assertHostInAccount(db, snippet.hostId);
   const id = newId();
   db.runSync(
-    `insert into ssh_snippets (id, label, command, append_newline, host_id, sort_order,
+    `insert into ssh_snippets (id, account_id, label, command, append_newline, host_id, sort_order,
        created_at, updated_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?)`,
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
+      accountId,
       snippet.label,
       snippet.command,
       Number(snippet.appendNewline),
@@ -99,7 +114,11 @@ export function updateSnippet(
   id: string,
   patch: SshSnippetPatch
 ): SshSnippet | null {
+  requireAccountId(db);
   const snippet = snippetPatchSchema.parse(patch);
+  if (snippet.hostId !== undefined) {
+    assertHostInAccount(db, snippet.hostId);
+  }
   updateRow({
     db,
     table: 'ssh_snippets',
@@ -116,7 +135,8 @@ export function updateSnippet(
 }
 
 export function deleteSnippet(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_snippets where id = ?', [id]);
+  const accountId = requireAccountId(db);
+  db.runSync('delete from ssh_snippets where id = ? and account_id = ?', [id, accountId]);
 }
 
 /**
@@ -129,6 +149,7 @@ export function deleteSnippet(db: SshDatabase, id: string): void {
  * refused before anything is written.
  */
 export function reorderSnippets(db: SshDatabase, orderedIds: readonly string[]): void {
+  const accountId = requireAccountId(db);
   const storedIds = new Set(listSnippets(db).map(snippet => snippet.id));
   const seen = new Set<string>();
   for (const id of orderedIds) {
@@ -142,7 +163,11 @@ export function reorderSnippets(db: SshDatabase, orderedIds: readonly string[]):
   }
   db.withTransactionSync(() => {
     for (const [index, id] of orderedIds.entries()) {
-      db.runSync('update ssh_snippets set sort_order = ? where id = ?', [index, id]);
+      db.runSync('update ssh_snippets set sort_order = ? where id = ? and account_id = ?', [
+        index,
+        id,
+        accountId,
+      ]);
     }
   });
 }

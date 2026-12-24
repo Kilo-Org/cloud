@@ -5,11 +5,50 @@ export type SqlValue = string | number | null;
 
 /** The part of an Expo database these stores use, so a test can supply one. */
 export type SshDatabase = {
+  /** The authenticated account every row read or written through this handle belongs to. */
+  readonly accountId: string;
   readonly getAllSync: <T>(source: string, params: SqlValue[]) => T[];
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
   readonly withTransactionSync: (task: () => void) => void;
+  /** Whether this connection currently has an open transaction. */
+  readonly isInTransactionSync: () => boolean;
 };
+
+export type SshTable =
+  | 'ssh_keys'
+  | 'ssh_hosts'
+  | 'ssh_known_hosts'
+  | 'ssh_snippets'
+  | 'ssh_forwards';
+
+const SSH_TABLES_CHILD_FIRST: readonly SshTable[] = [
+  'ssh_forwards',
+  'ssh_snippets',
+  'ssh_known_hosts',
+  'ssh_hosts',
+  'ssh_keys',
+];
+
+const SSH_TABLES_PARENT_FIRST: readonly SshTable[] = [...SSH_TABLES_CHILD_FIRST].toReversed();
+
+/** Returns the canonical account id, or null when none was given. */
+export function normalizeAccountId(accountId: string | null | undefined): string | null {
+  if (!accountId) {
+    return null;
+  }
+  const trimmed = accountId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** The authenticated account a store operation runs as, failing closed when absent. */
+export function requireAccountId(db: SshDatabase): string {
+  const accountId = normalizeAccountId(db.accountId);
+  if (accountId === null) {
+    throw new Error('ssh: an authenticated account id is required');
+  }
+  return accountId;
+}
 
 type ReadOptions<S extends z.ZodType> = {
   db: SshDatabase;
@@ -24,6 +63,7 @@ export function readRows<S extends z.ZodType>({
   schema,
   params = [],
 }: ReadOptions<S>): z.infer<S>[] {
+  requireAccountId(db);
   return db.getAllSync<unknown>(source, params).map(row => schema.parse(row));
 }
 
@@ -33,12 +73,13 @@ export function readRow<S extends z.ZodType>(options: ReadOptions<S>): z.infer<S
 
 type UpdateOptions = {
   db: SshDatabase;
-  table: 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
+  table: SshTable;
   id: string;
   updates: Record<string, SqlValue | undefined>;
 };
 
 export function updateRow({ db, table, id, updates }: UpdateOptions): void {
+  const accountId = requireAccountId(db);
   const entries = Object.entries(updates).filter(
     (entry): entry is [string, SqlValue] => entry[1] !== undefined
   );
@@ -46,10 +87,69 @@ export function updateRow({ db, table, id, updates }: UpdateOptions): void {
     return;
   }
   const assignments = entries.map(([column]) => `${column} = ?`).join(', ');
-  db.runSync(`update ${table} set ${assignments} where id = ?`, [
+  db.runSync(`update ${table} set ${assignments} where id = ? and account_id = ?`, [
     ...entries.map(([, value]) => value),
     id,
+    accountId,
   ]);
+}
+
+/**
+ * Deletes the leaving account's SSH rows plus any legacy unscoped rows.
+ *
+ * A sign-out that could not name the account deletes every row: privacy wins
+ * over keeping another account's credentials through an unknown boundary.
+ * Children go before parents so foreign keys stay satisfied in one transaction.
+ */
+export function wipeSshRows(db: SshDatabase, accountId: string | null | undefined): void {
+  const account = normalizeAccountId(accountId);
+  db.withTransactionSync(() => {
+    for (const table of SSH_TABLES_CHILD_FIRST) {
+      if (account === null) {
+        db.runSync(`delete from ${table}`, []);
+      } else {
+        db.runSync(`delete from ${table} where account_id = ? or account_id = ''`, [account]);
+      }
+    }
+  });
+}
+
+/** Deletes legacy unscoped rows without claiming them for any account. */
+export function purgeLegacySshRows(db: SshDatabase): void {
+  db.withTransactionSync(() => {
+    for (const table of SSH_TABLES_CHILD_FIRST) {
+      db.runSync(`delete from ${table} where account_id = ''`, []);
+    }
+  });
+}
+
+/**
+ * Claims legacy unscoped rows for the account whose session was restored.
+ *
+ * A legacy known-host pin that collides with one the account already owns is
+ * dropped, leaving the account's own pin in place. Everything else moves as-is.
+ */
+export function claimLegacySshRows(db: SshDatabase, accountId: string | null | undefined): void {
+  const account = normalizeAccountId(accountId);
+  if (account === null) {
+    throw new Error('ssh: an authenticated account id is required to claim legacy rows');
+  }
+  db.withTransactionSync(() => {
+    db.runSync(
+      `delete from ssh_known_hosts
+       where account_id = ''
+         and exists (
+           select 1 from ssh_known_hosts existing
+           where existing.account_id = ?
+             and existing.host_pattern = ssh_known_hosts.host_pattern
+             and existing.key_algorithm = ssh_known_hosts.key_algorithm
+         )`,
+      [account]
+    );
+    for (const table of SSH_TABLES_PARENT_FIRST) {
+      db.runSync(`update ${table} set account_id = ? where account_id = ''`, [account]);
+    }
+  });
 }
 
 export const booleanColumn = z

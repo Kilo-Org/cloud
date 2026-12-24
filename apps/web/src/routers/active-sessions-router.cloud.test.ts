@@ -826,15 +826,33 @@ describe('active-sessions-router.list cloud merge', () => {
     });
 
     fetchSpy = mockWorkerSessions([]);
-    const selectSpy = jest.spyOn(db, 'select');
+    // Match by projection: cloud candidates project `run_open`, while heartbeat
+    // enrichment projects `session_id` without it. The account-wide SSO
+    // prefetch also selects rows, so count the list reads by projection.
+    const isCloudSelect = (fields: unknown): boolean =>
+      fields !== null && typeof fields === 'object' && 'run_open' in fields;
+    const isEnrichmentSelect = (fields: unknown): boolean =>
+      fields !== null &&
+      typeof fields === 'object' &&
+      'session_id' in fields &&
+      !isCloudSelect(fields);
+    const originalSelect = db.select.bind(db);
+    let cloudSelects = 0;
+    let enrichmentSelects = 0;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+      if (isCloudSelect(fields)) cloudSelects++;
+      if (isEnrichmentSelect(fields)) enrichmentSelects++;
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    });
 
     try {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
 
       expect(result.sessions.map(s => s.id)).toEqual([sessionId]);
-      // Exactly one select (cloud candidates) — enrichment skipped when ids empty.
-      expect(selectSpy).toHaveBeenCalledTimes(1);
+      // Exactly one cloud-candidate select — enrichment skipped when ids empty.
+      expect(cloudSelects).toBe(1);
+      expect(enrichmentSelects).toBe(0);
     } finally {
       selectSpy.mockRestore();
     }

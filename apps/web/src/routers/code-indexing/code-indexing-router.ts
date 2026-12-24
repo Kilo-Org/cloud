@@ -710,51 +710,53 @@ export const codeIndexingRouter = createTRPCRouter({
         ? sql`AND file_path ILIKE ${'%' + input.fileSearch + '%'}`
         : sql``;
 
-      // Use a subquery to get unique file stats to avoid double-counting when a file exists in multiple branches
-      const countResult = await db.execute(sql`
-        SELECT
-          COUNT(*)::int as total,
-          COALESCE(SUM(total_lines), 0)::int as total_lines,
-          COALESCE(SUM(total_ai_lines), 0)::int as total_ai_lines
-        FROM (
-          SELECT DISTINCT ON (file_path)
+      // Both queries read the same manifest slice and do not depend on each other.
+      const [countResult, { rows }] = await Promise.all([
+        // Use a subquery to get unique file stats to avoid double-counting when a file exists in multiple branches
+        db.execute(sql`
+          SELECT
+            COUNT(*)::int as total,
+            COALESCE(SUM(total_lines), 0)::int as total_lines,
+            COALESCE(SUM(total_ai_lines), 0)::int as total_ai_lines
+          FROM (
+            SELECT DISTINCT ON (file_path)
+              file_path,
+              total_lines,
+              total_ai_lines
+            FROM ${sql.identifier(manifestTableName)}
+            WHERE organization_id = ${organizationId}
+              AND project_id = ${input.projectId}
+              ${branchFilter}
+              ${fileSearchFilter}
+            ORDER BY file_path, created_at DESC
+          ) unique_files
+        `),
+        // Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
+        db.execute(sql`
+          SELECT
             file_path,
-            total_lines,
-            total_ai_lines
+            SUM(chunk_count)::int as chunk_count,
+            ${chunkCountToSizeKbSql(sql.raw('SUM(chunk_count)'))} as size_kb,
+            ARRAY_AGG(DISTINCT git_branch ORDER BY git_branch) as branches,
+            COALESCE(MAX(total_lines), 0)::int as total_lines,
+            COALESCE(MAX(total_ai_lines), 0)::int as total_ai_lines
           FROM ${sql.identifier(manifestTableName)}
           WHERE organization_id = ${organizationId}
             AND project_id = ${input.projectId}
             ${branchFilter}
             ${fileSearchFilter}
-          ORDER BY file_path, created_at DESC
-        ) unique_files
-      `);
+          GROUP BY file_path
+          ORDER BY SUM(chunk_count) DESC
+          LIMIT ${input.pageSize}
+          OFFSET ${offset}
+        `),
+      ]);
 
       const total = Number(countResult.rows[0]?.total || 0);
       const totalPages = Math.ceil(total / input.pageSize);
       const totalLines = Number(countResult.rows[0]?.total_lines || 0);
       const totalAILines = Number(countResult.rows[0]?.total_ai_lines || 0);
       const percentageOfAILines = totalLines > 0 ? (totalAILines / totalLines) * 100 : 0;
-
-      // Use MAX for total_lines and total_ai_lines since they should be the same across branches for the same file
-      const { rows } = await db.execute(sql`
-        SELECT
-          file_path,
-          SUM(chunk_count)::int as chunk_count,
-          ${chunkCountToSizeKbSql(sql.raw('SUM(chunk_count)'))} as size_kb,
-          ARRAY_AGG(DISTINCT git_branch ORDER BY git_branch) as branches,
-          COALESCE(MAX(total_lines), 0)::int as total_lines,
-          COALESCE(MAX(total_ai_lines), 0)::int as total_ai_lines
-        FROM ${sql.identifier(manifestTableName)}
-        WHERE organization_id = ${organizationId}
-          AND project_id = ${input.projectId}
-          ${branchFilter}
-          ${fileSearchFilter}
-        GROUP BY file_path
-        ORDER BY SUM(chunk_count) DESC
-        LIMIT ${input.pageSize}
-        OFFSET ${offset}
-      `);
 
       const files = rows.map(row => {
         const fileTotalLines = Number(row.total_lines || 0);

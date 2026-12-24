@@ -4,6 +4,7 @@ import type {
   SetupSecretRequestInput,
 } from '@kilocode/cloud-agent-profile';
 import { captureException } from '@sentry/nextjs';
+import pLimit from 'p-limit';
 import type { Owner } from '@/lib/integrations/core/types';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@/lib/integrations/platforms/github/adapter';
 
 const MAX_REFERENCES = 10;
+const MAX_REFERENCE_FETCH_CONCURRENCY = 4;
 const PLATFORM_GITHUB = 'github';
 
 function integrationOwner(owner: EnvironmentOwner): Owner {
@@ -76,36 +78,59 @@ export async function verifySecretReferences(
 
   const refsByRepo = new Map<string, string>();
   const contents = new Map<string, string | null>();
+  const repos = new Map<string, { owner: string; repo: string }>();
   for (const pair of pairs) {
+    if (repos.has(pair.repoFullName)) continue;
     const split = splitRepoFullName(pair.repoFullName);
-    if (!split) continue;
-    try {
-      let ref = refsByRepo.get(pair.repoFullName);
-      if (ref === undefined) {
-        ref = await fetchGitHubRepositoryDefaultBranch({
+    if (split) repos.set(pair.repoFullName, split);
+  }
+
+  await Promise.all(
+    [...repos].map(async ([repoFullName, split]) => {
+      try {
+        const ref = await fetchGitHubRepositoryDefaultBranch({
           token,
           owner: split.owner,
           repo: split.repo,
         });
-        refsByRepo.set(pair.repoFullName, ref);
+        refsByRepo.set(repoFullName, ref);
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'environment-setup', op: 'secret-reference-fetch' },
+          extra: { repoFullName },
+        });
       }
-      contents.set(
-        referenceContentKey(pair.repoFullName, pair.path),
-        await fetchGitHubRootTextFileAtRef({
-          token,
-          owner: split.owner,
-          repo: split.repo,
-          path: pair.path,
-          ref,
-        })
-      );
-    } catch (error) {
-      captureException(error, {
-        tags: { source: 'environment-setup', op: 'secret-reference-fetch' },
-        extra: { repoFullName: pair.repoFullName, path: pair.path },
-      });
-    }
+    })
+  );
+
+  const fetchLimit = pLimit(MAX_REFERENCE_FETCH_CONCURRENCY);
+  const fileFetches: Promise<void>[] = [];
+  for (const pair of pairs) {
+    const split = repos.get(pair.repoFullName);
+    if (!split) continue;
+    const ref = refsByRepo.get(pair.repoFullName);
+    if (ref === undefined) continue;
+    fileFetches.push(
+      fetchLimit(async () => {
+        try {
+          const content = await fetchGitHubRootTextFileAtRef({
+            token,
+            owner: split.owner,
+            repo: split.repo,
+            path: pair.path,
+            ref,
+          });
+          contents.set(referenceContentKey(pair.repoFullName, pair.path), content);
+        } catch (error) {
+          captureException(error, {
+            tags: { source: 'environment-setup', op: 'secret-reference-fetch' },
+            extra: { repoFullName: pair.repoFullName, path: pair.path },
+          });
+        }
+      })
+    );
   }
+  await Promise.all(fileFetches);
 
   return requests.map(request => ({
     ...request,

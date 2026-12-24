@@ -218,32 +218,34 @@ export const organizationRequestLogsRouter = createTRPCRouter({
   getEnkryptRequestDetails: organizationBillingProcedure
     .input(OrganizationIdInputSchema.extend({ requestId: z.uuid() }))
     .query(async ({ input }) => {
-      const calls = await selectEnkryptCalls(
-        readDb,
-        and(
-          enkryptUsageOfOrganization(input.organizationId),
-          eq(enkrypt_usage_v2.microdollar_usage_id, input.requestId)
-        )
-      ).orderBy(asc(enkrypt_usage_v2.created_at));
+      const [calls, [request], metadata] = await Promise.all([
+        selectEnkryptCalls(
+          readDb,
+          and(
+            enkryptUsageOfOrganization(input.organizationId),
+            eq(enkrypt_usage_v2.microdollar_usage_id, input.requestId)
+          )
+        ).orderBy(asc(enkrypt_usage_v2.created_at)),
+        readDb
+          .select({
+            model: microdollar_usage.model,
+            requested_model: microdollar_usage.requested_model,
+            inference_provider: microdollar_usage.inference_provider,
+            cost: microdollar_usage.cost,
+          })
+          .from(microdollar_usage)
+          .where(
+            and(
+              eq(microdollar_usage.id, input.requestId),
+              eq(microdollar_usage.organization_id, input.organizationId)
+            )
+          )
+          .limit(1),
+        readRequestLogMetadata(input.requestId),
+      ]);
       if (calls.length === 0) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
       }
-
-      const [request] = await readDb
-        .select({
-          model: microdollar_usage.model,
-          requested_model: microdollar_usage.requested_model,
-          inference_provider: microdollar_usage.inference_provider,
-          cost: microdollar_usage.cost,
-        })
-        .from(microdollar_usage)
-        .where(
-          and(
-            eq(microdollar_usage.id, input.requestId),
-            eq(microdollar_usage.organization_id, input.organizationId)
-          )
-        )
-        .limit(1);
 
       return {
         calls: calls.map(toEnkryptCall),
@@ -261,7 +263,7 @@ export const organizationRequestLogsRouter = createTRPCRouter({
               cost_microdollars: request.cost,
             }
           : null,
-        metadata: await readRequestLogMetadata(input.requestId),
+        metadata,
       };
     }),
 

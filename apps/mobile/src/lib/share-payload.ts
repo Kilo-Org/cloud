@@ -570,7 +570,282 @@ export function composeShareText(shareIntent: ShareIntentLike): string {
   return base;
 }
 
+const OWN_CONTENT_AUTHORITY = 'com.kilocode.kiloapp';
+
+/** Subtrees of an Apple app-group container that hold app-private files. */
+const APPLE_SHARED_PRIVATE_SUBPATHS = [
+  'artifacts',
+  'Library',
+  'SystemData',
+  '.com.apple.mobile_container_manager.metadata.plist',
+] as const;
+
+const LINUX_PSEUDO_FILESYSTEMS = ['/proc', '/sys', '/dev'] as const;
+
+/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
+function hasControlOrBackslash(value: string): boolean {
+  if (value.includes('\\')) {
+    return true;
+  }
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+/* oxlint-enable unicorn/number-literal-case */
+
+function decodeSharePath(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function hasTraversalSegment(value: string): boolean {
+  return value.split('/').some(segment => segment === '..');
+}
+
+/** Collapses slashes and dot segments, and folds the macOS /private aliases. */
+function canonicalPosixPath(path: string): string | null {
+  if (!path.startsWith('/')) {
+    return null;
+  }
+  const segments: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '..') {
+      segments.pop();
+    } else if (segment !== '' && segment !== '.') {
+      segments.push(segment);
+    }
+  }
+  let canonical = `/${segments.join('/')}`;
+  const lower = canonical.toLowerCase();
+  if (lower === '/private/var' || lower.startsWith('/private/var/')) {
+    canonical = canonical.slice('/private'.length);
+  } else if (lower === '/private/tmp' || lower.startsWith('/private/tmp/')) {
+    canonical = canonical.slice('/private'.length);
+  }
+  return canonical;
+}
+
+function canonicalRoot(raw: string | null): string | null {
+  if (raw === null) {
+    return null;
+  }
+  const decoded = decodeSharePath(raw);
+  if (decoded === null) {
+    return null;
+  }
+  if (/^file:\/\//i.test(decoded)) {
+    const rest = decoded.slice(7);
+    const slash = rest.indexOf('/');
+    if (slash === -1) {
+      return null;
+    }
+    const authority = rest.slice(0, slash);
+    if (authority !== '' && authority.toLowerCase() !== 'localhost') {
+      return null;
+    }
+    return canonicalPosixPath(rest.slice(slash));
+  }
+  return decoded.startsWith('/') ? canonicalPosixPath(decoded) : null;
+}
+
+type PathRoot = { uri?: string };
+
+function readOptionalPath(read: () => PathRoot | null | undefined): string | null {
+  try {
+    const uri = read()?.uri;
+    if (uri === undefined || uri === '') {
+      return null;
+    }
+    return uri;
+  } catch {
+    return null;
+  }
+}
+
+function readSharedContainerPaths(): string[] {
+  const containers: string[] = [];
+  try {
+    const shared = Paths.appleSharedContainers as Record<string, PathRoot> | undefined;
+    if (shared) {
+      for (const value of Object.values(shared)) {
+        const path = readOptionalPath(() => value);
+        if (path !== null) {
+          containers.push(path);
+        }
+      }
+    }
+  } catch {
+    // The platform may not expose app-group containers.
+  }
+  return containers;
+}
+
+/** The non-root data container that owns Paths.document / Paths.cache. */
+function parentAppDataContainer(root: string): string | null {
+  const segments = root.split('/').filter(Boolean);
+  const lower = segments.map(segment => segment.toLowerCase());
+  const last = lower.at(-1);
+  if (last === 'caches' && lower.at(-2) === 'library') {
+    const parent = segments.slice(0, -2);
+    return parent.length > 0 ? `/${parent.join('/')}` : null;
+  }
+  if (last === 'documents' || last === 'files' || last === 'cache') {
+    const parent = segments.slice(0, -1);
+    return parent.length > 0 ? `/${parent.join('/')}` : null;
+  }
+  return null;
+}
+
+function androidPackageFromRoot(root: string): string | null {
+  const match = /^\/data\/(?:data|user\/[^/]+|user_de\/[^/]+)\/([^/]+)(?:\/|$)/i.exec(root);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
+function isWithinRoot(target: string, root: string): boolean {
+  const path = target.toLowerCase();
+  const base = root.toLowerCase();
+  return path === base || path.startsWith(`${base}/`);
+}
+
+function isAndroidPrivatePath(target: string, packages: ReadonlySet<string>): boolean {
+  const segments = target.toLowerCase().split('/').filter(Boolean);
+  if (segments[0] !== 'data') {
+    return false;
+  }
+  const kind = segments[1];
+  if (kind === 'data') {
+    return packages.has(segments[2] ?? '');
+  }
+  if (kind === 'user' || kind === 'user_de') {
+    return packages.has(segments[3] ?? '');
+  }
+  return false;
+}
+
+type ForbiddenShareRoots = { roots: string[]; packages: Set<string> };
+
+function forbiddenShareRoots(): ForbiddenShareRoots {
+  const deviceRoots = [
+    canonicalRoot(readOptionalPath(() => Paths.cache)),
+    canonicalRoot(readOptionalPath(() => Paths.document)),
+    canonicalRoot(readOptionalPath(() => Paths.bundle)),
+  ].filter((root): root is string => root !== null);
+  const sharedRoots = readSharedContainerPaths()
+    .map(root => canonicalRoot(root))
+    .filter((root): root is string => root !== null);
+  const roots = [...deviceRoots];
+  for (const root of deviceRoots) {
+    const container = parentAppDataContainer(root);
+    if (container !== null) {
+      roots.push(container);
+    }
+  }
+  for (const root of sharedRoots) {
+    for (const subpath of APPLE_SHARED_PRIVATE_SUBPATHS) {
+      roots.push(`${root}/${subpath}`);
+    }
+  }
+  roots.push(...LINUX_PSEUDO_FILESYSTEMS);
+  const packages = new Set<string>([OWN_CONTENT_AUTHORITY]);
+  for (const root of deviceRoots) {
+    const pkg = androidPackageFromRoot(root);
+    if (pkg !== null) {
+      packages.add(pkg);
+    }
+  }
+  return { roots, packages };
+}
+
+function contentAuthority(rest: string): string {
+  const end = rest.search(/[/?#]/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+/**
+ * Whether a share source may be probed and copied into cache: local file paths,
+ * local file:// URIs, and third-party content:// URIs outside app-private
+ * storage. Traversal segments and malformed encodings are refused outright.
+ */
+function isAllowedShareSourcePath(source: unknown): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- native share-intent file entries can omit path or carry a non-string value
+  if (typeof source !== 'string' || source === '') {
+    return false;
+  }
+  if (hasControlOrBackslash(source)) {
+    return false;
+  }
+  const decoded = decodeSharePath(source);
+  if (decoded === null || hasControlOrBackslash(decoded)) {
+    return false;
+  }
+  if (hasTraversalSegment(source) || hasTraversalSegment(decoded)) {
+    return false;
+  }
+
+  let canonical: string | null = null;
+  if (source.startsWith('/')) {
+    canonical = canonicalPosixPath(decoded);
+  } else if (/^file:\/\//i.test(source)) {
+    const rawRest = source.slice(7);
+    const decodedRest = decoded.slice(7);
+    if (rawRest.includes('?') || rawRest.includes('#')) {
+      return false;
+    }
+    const rawSlash = rawRest.indexOf('/');
+    const decodedSlash = decodedRest.indexOf('/');
+    if (rawSlash === -1 || decodedSlash === -1) {
+      return false;
+    }
+    const rawAuthority = rawRest.slice(0, rawSlash);
+    const decodedAuthority = decodedRest.slice(0, decodedSlash);
+    for (const authority of [rawAuthority, decodedAuthority]) {
+      if (authority !== '' && authority.toLowerCase() !== 'localhost') {
+        return false;
+      }
+    }
+    const decodedPath = decodedRest.slice(decodedSlash);
+    if (!decodedPath.startsWith('/')) {
+      return false;
+    }
+    canonical = canonicalPosixPath(decodedPath);
+  } else if (/^content:\/\//i.test(source)) {
+    const rawRest = source.slice(10);
+    const decodedRest = decoded.slice(10);
+    for (const authority of [contentAuthority(rawRest), contentAuthority(decodedRest)]) {
+      const host = authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
+      if (host === '') {
+        return false;
+      }
+      if (host === OWN_CONTENT_AUTHORITY || host.startsWith(`${OWN_CONTENT_AUTHORITY}.`)) {
+        return false;
+      }
+    }
+    return true;
+  } else {
+    return false;
+  }
+
+  if (canonical === null) {
+    return false;
+  }
+  const { roots, packages } = forbiddenShareRoots();
+  if (isAndroidPrivatePath(canonical, packages)) {
+    return false;
+  }
+  return !roots.some(root => isWithinRoot(canonical, root));
+}
+
 async function defaultCopyToCache(args: { from: string; fileName: string }): Promise<string> {
+  if (!isAllowedShareSourcePath(args.from)) {
+    throw new Error('The shared file source is not allowed');
+  }
   const safeName = args.fileName.replaceAll(/[/\\]/g, '_') || 'shared-file';
   const destination = new File(Paths.cache, `share-${Crypto.randomUUID()}-${safeName}`);
   await new File(args.from).copy(destination);
@@ -629,6 +904,11 @@ export async function normalizeShareIntent(
   let attachable = 0;
   for (const file of shareIntent.files ?? []) {
     const name = file.fileName || 'shared-file';
+    if (!isAllowedShareSourcePath(file.path)) {
+      failedFiles.push(name);
+      // eslint-disable-next-line no-continue -- refused sources must not reach the size probe or copy
+      continue;
+    }
     const size = sharedFileSize(file);
     if (attempts >= SHARE_MAX_COPIES) {
       pastCopyLimit.push(name);

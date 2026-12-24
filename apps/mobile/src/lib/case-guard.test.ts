@@ -86,6 +86,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'components/profiles/profile-agents-model.ts': 'agent-slug comparison',
   'components/profiles/kilo-command-form-sheet.tsx': 'slash-command name normalization',
   'components/profiles/repo-bindings-model.ts': 'repository full-name search and comparison',
+  'lib/share-payload.ts': 'share source path and authority comparison',
   'lib/url-authority.ts': 'URL scheme and hostname normalization',
   'lib/system-search-families.ts': 'URL scheme comparison',
   'lib/code-reviewer-council.ts': 'council label dedupe comparison',

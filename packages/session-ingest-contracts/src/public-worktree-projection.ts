@@ -99,6 +99,12 @@ function safeDecodePercent(token: string): string {
   });
 }
 
+/** Whether text names a worktree, including a percent-encoded spelling of the prefix. */
+function hasWorktreeName(text: string): boolean {
+  if (WORKTREE_NAME_PATTERN.test(text)) return true;
+  return text.includes('%') && WORKTREE_NAME_PATTERN.test(safeDecodePercent(text));
+}
+
 /** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
 function canonicalPath(path: string): string {
   const leading = /^\/+/.exec(path)?.[0] ?? '';
@@ -292,13 +298,13 @@ function createTextProjector(
 
   return text => {
     // Every spelling is at least as long as the directory and names its worktree.
-    if (text.length < minimumLength || !WORKTREE_NAME_PATTERN.test(text)) return text;
+    if (text.length < minimumLength || !hasWorktreeName(text)) return text;
     let projected = WORKTREE_MARKER_PATTERN.test(text) ? replace(text) : text;
     if (projected.includes('%')) projected = replaceEncoded(projected);
-    if (!WORKTREE_NAME_PATTERN.test(projected)) return projected;
+    if (!hasWorktreeName(projected)) return projected;
     if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
       projected = projected.replace(PATH_TOKEN_PATTERN, token => {
-        if (!WORKTREE_NAME_PATTERN.test(token)) return token;
+        if (!hasWorktreeName(token)) return token;
         const canonical = canonicalPath(token);
         const replaced = replace(canonical);
         return replaced === canonical ? token : replaced;
@@ -306,7 +312,7 @@ function createTextProjector(
     }
     if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
     return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
-      if (!WORKTREE_NAME_PATTERN.test(token) || !ENCODED_PATH_PATTERN.test(token)) return token;
+      if (!ENCODED_PATH_PATTERN.test(token)) return token;
       const isMixed = token.includes('/');
       const decoded = safeDecodePercent(token);
       const canonical = canonicalPath(decoded);

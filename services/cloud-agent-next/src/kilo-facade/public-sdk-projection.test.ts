@@ -338,6 +338,28 @@ describe('projectPrivateWorktreePaths', () => {
     ).toEqual({ text: `Read ${publicDirectory}${suffix}` });
   });
 
+  it.each(['worktree%5F', '%77orktree%5F'])(
+    'projects a directory whose worktree prefix is encoded as %s',
+    encodedPrefix => {
+      const spelled = privateDirectory.replace('worktree_', encodedPrefix);
+      const text = `Read ${spelled}/file.txt`;
+      expect(
+        projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+      ).toEqual({ text: `Read ${publicDirectory}/file.txt` });
+    }
+  );
+
+  it('projects a fully URI-encoded directory with an encoded worktree prefix', () => {
+    const encoded = encodeURIComponent(`${privateDirectory}/file.txt`).replace(
+      'worktree_',
+      '%77orktree%5F'
+    );
+    const text = `Read ${encoded}`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${encodeURIComponent(`${publicDirectory}/file.txt`)}` });
+  });
+
   it('leaves another URI-encoded worktree unchanged', () => {
     const value = {
       text: `?path=%2Fworkspace%2F%2Fother%2Fworktrees%2Fworktree_${generatedUuid(9)}%2Fa.ts`,

@@ -30,7 +30,7 @@ export { extractBearerToken } from './extract-bearer-token.js';
 
 export { sha256Hex, sha384Hex, sha512Hex } from './sha256.js';
 
-export { createErrorHandler } from './error-handler.js';
+export { createErrorHandler, redactErrorForLog } from './error-handler.js';
 
 export { createNotFoundHandler } from './not-found-handler.js';
 

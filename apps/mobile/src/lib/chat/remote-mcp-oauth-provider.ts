@@ -4,6 +4,7 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import {
   readRemoteMcpOAuth,
@@ -69,6 +70,7 @@ const NO_PKCE_VERIFIER = 'No PKCE verifier is saved for this server.';
 function isActiveOAuthServer(server: OAuthServer, epoch: number): boolean {
   const current = listRemoteMcpServers().find(entry => entry.id === server.id);
   return (
+    !isSignOutActive() &&
     currentAuthEpoch() === epoch &&
     current !== undefined &&
     current.enabled &&

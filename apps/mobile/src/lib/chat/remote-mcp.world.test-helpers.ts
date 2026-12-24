@@ -21,11 +21,13 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
 const world = vi.hoisted(() => ({
   servers: [] as StoredRemoteMcpServer[],
   epoch: 0,
+  signOutActive: false,
   calls: [] as {
     readonly server: RemoteMcpServer;
     readonly deps: RemoteMcpClientDeps;
   }[],
   listeners: [] as (() => void)[],
+  mutationListeners: [] as (() => void)[],
   /** Whether the stored list has been read, and what reading it later does. */
   loaded: true,
   load: undefined as (() => void) | undefined,
@@ -40,6 +42,12 @@ vi.mock('./remote-mcp-store', () => ({
       world.listeners = world.listeners.filter(current => current !== listener);
     };
   },
+  subscribeRemoteMcpServerMutations: (listener: () => void) => {
+    world.mutationListeners.push(listener);
+    return () => {
+      world.mutationListeners = world.mutationListeners.filter(current => current !== listener);
+    };
+  },
   getRemoteMcpServersHasLoaded: () => world.loaded,
   whenRemoteMcpServersLoaded: async () => {
     const { promise, resolve } = Promise.withResolvers<undefined>();
@@ -51,6 +59,7 @@ vi.mock('./remote-mcp-store', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => world.epoch }));
+vi.mock('@/lib/auth/sign-out-state', () => ({ isSignOutActive: () => world.signOutActive }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   getCommittedConnectivityStatus: () => world.connectivity,
   connectionRefusesWrites: () => world.connectivity === 'offline',
@@ -103,9 +112,16 @@ export { discovery, world };
 /** The default answer, kept aside so every case starts from the same world. */
 const answerWithAlphaTool = discovery.answer;
 
-/** What the app does when the stored list changes. */
+/** What the app does when a stored-list write lands. */
 export function emitServers(): void {
   for (const listener of world.listeners) {
+    listener();
+  }
+}
+
+/** What the app does synchronously when the stored list is asked to change. */
+export function emitMutations(): void {
+  for (const listener of world.mutationListeners) {
     listener();
   }
 }
@@ -114,6 +130,7 @@ export function emitServers(): void {
 export function resetWorld(): void {
   world.servers = [];
   world.epoch = 0;
+  world.signOutActive = false;
   world.calls.length = 0;
   world.loaded = true;
   world.load = undefined;

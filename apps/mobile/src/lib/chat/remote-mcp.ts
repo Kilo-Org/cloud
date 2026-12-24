@@ -10,6 +10,7 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
@@ -44,6 +45,7 @@ import {
   getRemoteMcpServersHasLoaded,
   listRemoteMcpServers,
   type StoredRemoteMcpServer,
+  subscribeRemoteMcpServerMutations,
   subscribeRemoteMcpServers,
   whenRemoteMcpServersLoaded,
 } from './remote-mcp-store';
@@ -139,6 +141,7 @@ function depsFor(
   const revision = revisionOf(server.id);
   const active = (): boolean => {
     if (
+      isSignOutActive() ||
       currentAuthEpoch() !== epoch ||
       attempt.generation !== generation ||
       revisionOf(server.id) !== revision
@@ -552,8 +555,14 @@ export function forgetRemoteMcp(): void {
   publish();
 }
 
-subscribeRemoteMcpServers(() => {
+function syncWithStore(): void {
   dropStaleAnswers();
   publish();
-});
+}
+
+/* A change to the stored list is reconciled as it is requested, so every
+   intermediate state is answered even when two writes coalesce before either
+   lands, and again when the write lands so the durable list stays in step. */
+subscribeRemoteMcpServerMutations(syncWithStore);
+subscribeRemoteMcpServers(syncWithStore);
 publish();

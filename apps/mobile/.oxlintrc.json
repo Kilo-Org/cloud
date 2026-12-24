@@ -576,6 +576,14 @@
       }
     },
     {
+      // The store owns its list mutations and their synchronous notification
+      // together so a coalesced write cannot hide an intermediate state.
+      "files": ["src/lib/chat/remote-mcp-store.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The kilo-ssh Expo module files mirror the native module and view names
       // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
       // Expo module layout the native side and the generated bindings use.

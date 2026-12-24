@@ -67,8 +67,9 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
   return stale;
 }
 
-/** Drops every recorded config and attempt, as a sign-out or a changed account does. */
+/** Drops every recorded config, attempt and revision, as a sign-out or a changed account does. */
 export function forgetCache(): void {
   observedConfigs.clear();
   attempts.clear();
+  revisions.clear();
 }

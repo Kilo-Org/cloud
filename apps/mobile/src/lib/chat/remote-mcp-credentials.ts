@@ -6,6 +6,7 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { remoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import { listRemoteMcpServers, type StoredRemoteMcpServer } from './remote-mcp-store';
@@ -40,7 +41,7 @@ function tokenOf(
   epoch: number
 ): Effect.Effect<string, RemoteMcpError> {
   const stored =
-    currentAuthEpoch() === epoch
+    currentAuthEpoch() === epoch && !isSignOutActive()
       ? listRemoteMcpServers().find(
           entry => entry.id === serverId && entry.enabled && sameRemoteMcpEndpoint(entry.url, url)
         )

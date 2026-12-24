@@ -5,6 +5,7 @@ import { mcpCallResultOf } from './remote-mcp-call-results';
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
+  emitMutations,
   emitServers,
   ensureRemoteMcp,
   flush,
@@ -232,7 +233,7 @@ describe('a revoked server’s dependencies', () => {
     await ensureRemoteMcp(place);
     const deps = world.calls[0]?.deps;
     if (deps?.token === undefined) {
-      throw new Error('the discovery was handed no bearer deps');
+      throw new Error('the discovery was handed no accessor');
     }
     world.servers = [{ ...alpha, enabled: false }];
     emitServers();
@@ -283,6 +284,53 @@ describe('a revoked server’s dependencies', () => {
       { kind: 'unauthorized' }
     );
     expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('drops cached tools and fences old deps when disable and enable coalesce before a write lands', async () => {
+    const alpha = server({ id: 'alpha', auth: { type: 'bearer', token: 'secret' } });
+    world.servers = [alpha];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    await ensureRemoteMcp(place);
+    expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
+    const deps = world.calls[0]?.deps;
+    if (deps?.token === undefined) {
+      throw new Error('the discovery was handed no accessor');
+    }
+
+    world.servers = [{ ...alpha, enabled: false }];
+    emitMutations();
+    world.servers = [alpha];
+    emitMutations();
+    emitServers();
+
+    expect(remoteServerToolNames()).toEqual([]);
+    await expect(deps.fetch('https://alpha.example/mcp', { method: 'POST' })).rejects.toMatchObject(
+      { kind: 'unauthorized' }
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const tokenError = await Effect.runPromise(Effect.flip(deps.token()));
+    expect(tokenError.kind).toBe('unauthorized');
+    fetchSpy.mockRestore();
+  });
+
+  it('fences deps and tokens once sign-out starts before the auth epoch changes', async () => {
+    const alpha = server({ id: 'alpha', auth: { type: 'bearer', token: 'secret' } });
+    world.servers = [alpha];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    await ensureRemoteMcp(place);
+    const deps = world.calls[0]?.deps;
+    if (deps?.token === undefined) {
+      throw new Error('the discovery was handed no accessor');
+    }
+
+    world.signOutActive = true;
+    await expect(deps.fetch('https://alpha.example/mcp', { method: 'POST' })).rejects.toMatchObject(
+      { kind: 'unauthorized' }
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const tokenError = await Effect.runPromise(Effect.flip(deps.token()));
+    expect(tokenError.kind).toBe('unauthorized');
     fetchSpy.mockRestore();
   });
 });

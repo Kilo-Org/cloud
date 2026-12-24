@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import React, { type FormEvent, type ReactNode, useEffect, useReducer } from 'react';
+import React, { type FormEvent, type ReactNode, useEffect, useReducer, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { isTRPCClientError } from '@trpc/client';
 import { differenceInCalendarDays, format as formatCalendarDateLabel } from 'date-fns';
@@ -306,6 +306,7 @@ export function SecurityAuditReportPage() {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const currentSearchParams = searchParams.toString();
   const { isOrg, organizationId, canViewAuditReport } = useSecurityAgent();
   const requestedRange = {
     startDate: searchParams.get('startDate') ?? '',
@@ -334,8 +335,14 @@ export function SecurityAuditReportPage() {
     isRangePickerOpen,
     isSelectingRangeEnd,
   } = controlsState;
+  const pendingUrlReplacementRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (pendingUrlReplacementRef.current !== null) {
+      const isSelfReplacement = pendingUrlReplacementRef.current === currentSearchParams;
+      pendingUrlReplacementRef.current = null;
+      if (isSelfReplacement) return;
+    }
     dispatchControlsState({
       type: 'sync-from-url',
       range: { startDate: initialStartDate, endDate: initialEndDate },
@@ -345,7 +352,14 @@ export function SecurityAuditReportPage() {
         repository: initialRepository,
       },
     });
-  }, [initialStartDate, initialEndDate, initialSeverity, initialState, initialRepository]);
+  }, [
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+  ]);
 
   const completeDraftRange = toAuditReportDateRange(draftRange);
   const latestSelectableDate = utcDateAsLocalCalendarDate(new Date());
@@ -371,6 +385,7 @@ export function SecurityAuditReportPage() {
     ...queryOptions,
     enabled: canLoadReport,
     retry: shouldRetryAuditReportQuery,
+    staleTime: 0,
   });
   const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
   const showPermissionNotice = !canViewAuditReport || isPermissionError;
@@ -398,16 +413,36 @@ export function SecurityAuditReportPage() {
 
   useEffect(() => {
     if (staleSubmittedRepository === null) return;
+    const cleanup = getStaleRepositoryCleanupDecision({
+      staleRepository: staleSubmittedRepository,
+      submittedRepository: submittedFilters.repository,
+      urlRepository: initialRepository,
+    });
+    if (!cleanup.clearSubmitted) return;
     dispatchControlsState({
       type: 'clear-stale-repository',
       repository: staleSubmittedRepository,
     });
-    const queryString = buildAuditReportSearchParams(searchParams.toString(), submittedRange, {
-      ...submittedFilters,
-      repository: null,
-    });
+    if (!cleanup.rewriteUrl) return;
+    const queryString = buildAuditReportSearchParams(
+      currentSearchParams,
+      { startDate: initialStartDate, endDate: initialEndDate },
+      { severity: initialSeverity, state: initialState, repository: null }
+    );
+    pendingUrlReplacementRef.current = queryString;
     router.replace(`${pathname}?${queryString}`, { scroll: false });
-  }, [staleSubmittedRepository, submittedFilters, submittedRange, pathname, router, searchParams]);
+  }, [
+    staleSubmittedRepository,
+    submittedFilters.repository,
+    initialStartDate,
+    initialEndDate,
+    initialSeverity,
+    initialState,
+    initialRepository,
+    currentSearchParams,
+    pathname,
+    router,
+  ]);
 
   function handleGenerateReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1449,6 +1484,19 @@ export function normalizeAuditReportRepositoryFilter(
 ): AuditReportFilters {
   if (filters.repository === null || repositoryOptions.includes(filters.repository)) return filters;
   return { ...filters, repository: null };
+}
+
+export function getStaleRepositoryCleanupDecision(params: {
+  staleRepository: string | null;
+  submittedRepository: string | null;
+  urlRepository: string | null;
+}): { clearSubmitted: boolean; rewriteUrl: boolean } {
+  const clearSubmitted =
+    params.staleRepository !== null && params.submittedRepository === params.staleRepository;
+  return {
+    clearSubmitted,
+    rewriteUrl: clearSubmitted && params.urlRepository === params.staleRepository,
+  };
 }
 
 export function filterSecurityAgentAuditReport(

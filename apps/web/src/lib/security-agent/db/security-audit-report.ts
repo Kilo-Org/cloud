@@ -647,8 +647,11 @@ export function buildSecurityAgentAuditReportFromRows(params: {
         }
         if (filters.state !== undefined) {
           const matchesState =
-            descriptor.displayState === filters.state ||
-            (filters.state === 'ignored' && descriptor.displayState === 'dismissed');
+            filters.state === 'closed'
+              ? descriptor.displayState === 'fixed' || descriptor.displayState === 'dismissed'
+              : filters.state === 'ignored'
+                ? descriptor.displayState === 'dismissed'
+                : descriptor.displayState === filters.state;
           if (!matchesState) return false;
         }
         return true;

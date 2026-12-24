@@ -18,6 +18,7 @@ import {
   getDefaultAuditReportDateRange,
   getAuditReportRepositoryHref,
   getAuditReportRepositoryOptions,
+  getStaleRepositoryCleanupDecision,
   hasSecurityAgentAuditReportOwnerContext,
   isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
@@ -466,6 +467,37 @@ describe('audit report filters', () => {
     expect(normalizeAuditReportRepositoryFilter(validFilters, ['kilo/api', 'kilo/web'])).toBe(
       validFilters
     );
+  });
+
+  it('clears stale submitted repositories without rewriting a URL that already navigated away', () => {
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'legacy/renamed',
+        urlRepository: 'legacy/renamed',
+      })
+    ).toEqual({ clearSubmitted: true, rewriteUrl: true });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'legacy/renamed',
+        urlRepository: 'kilo/web',
+      })
+    ).toEqual({ clearSubmitted: true, rewriteUrl: false });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'kilo/web',
+        urlRepository: 'legacy/renamed',
+      })
+    ).toEqual({ clearSubmitted: false, rewriteUrl: false });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: null,
+        submittedRepository: null,
+        urlRepository: null,
+      })
+    ).toEqual({ clearSubmitted: false, rewriteUrl: false });
   });
 });
 

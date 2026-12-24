@@ -223,7 +223,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const chatPlatform = params.thread.adapter.name;
   const botPlatform = await getBotPlatform(params.thread.adapter);
   const linearTeamId = params.platformIntegration.platform_installation_id;
-  const linearUserId = sourceMessage?.author.userId ?? params.message.author.userId;
+  const linearUserId = sourceMessage?.author.userId;
   const linearLinkIdentity: PlatformIdentity | null =
     linearTeamId && linearUserId
       ? { platform: 'linear', teamId: linearTeamId, userId: linearUserId }

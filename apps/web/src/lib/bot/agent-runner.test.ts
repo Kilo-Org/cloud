@@ -573,6 +573,45 @@ describe('Linear link authorization', () => {
     expect((input as { identity?: unknown }).identity).toBeUndefined();
   });
 
+  it('does not derive a Linear identity from a callback synthetic author', async () => {
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
+    delete params.rawMessage;
+    params.message = {
+      ...params.message,
+      author: { ...params.message.author, userId: 'user-1' },
+    } as Message;
+
+    await runBotAgent(params);
+
+    const input = mockAssertLinearBotLinkAuthorized.mock.calls[0]?.[0];
+    expect(input).toMatchObject({ kiloUserId: 'user-1' });
+    expect((input as { identity?: unknown }).identity).toBeUndefined();
+  });
+
+  it('uses the fetched source message identity for a Linear callback', async () => {
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
+    const sourceMessage = params.rawMessage;
+    delete params.rawMessage;
+    params.callbackSourceMessage = sourceMessage;
+    params.message = {
+      ...params.message,
+      author: { ...params.message.author, userId: 'user-1' },
+    } as Message;
+
+    await runBotAgent(params);
+
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          platform: 'linear',
+          teamId: 'linear-workspace-1',
+          userId: 'requester-1',
+        }),
+        kiloUserId: 'user-1',
+      })
+    );
+  });
+
   it('does not unlink a differently owned live Linear mapping on a user mismatch', async () => {
     const state = { delete: jest.fn() };
     jest.mocked(getBotState).mockReturnValue(state as never);

@@ -4,6 +4,7 @@ import { linkKiloUser } from '@/lib/bot-identity';
 
 const mockFindUserById = jest.fn();
 const mockAssertOrganizationSso = jest.fn();
+const mockGetPlatformIntegrationById = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUserById(...args),
@@ -16,6 +17,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
     blocked_at?: string | null;
     personal_account_disabled?: boolean;
   }) => !user.blocked_at && !user.personal_account_disabled,
+  getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegrationById(...args),
 }));
 
 import {
@@ -89,6 +91,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockFindUserById.mockResolvedValue(baseUser);
   mockAssertOrganizationSso.mockResolvedValue(undefined);
+  mockGetPlatformIntegrationById.mockReset();
 });
 
 describe('assertLinearBotLinkAuthorized', () => {
@@ -243,5 +246,192 @@ describe('assertLinearBotLinkAuthorized', () => {
       assertAuthorized(state, { ...integration, id: 'integration-2' })
     ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
     expect(deleteMock).toHaveBeenCalled();
+  });
+
+  test('keeps a fresh mapping stored while the rejected link was being checked', async () => {
+    const { state, values, deleteMock } = createState();
+    const key = botIdentityRedisKey('linear', identity.teamId, identity.userId);
+    await storeLinearLink(state);
+    const refreshed = {
+      ...(values.get(key) as Record<string, unknown>),
+      kiloUserId: 'kilo-user-2',
+      linkedAt: '2026-03-01T00:00:00.000Z',
+      expiresAt: '2026-03-31T00:00:00.000Z',
+    };
+    mockFindUserById.mockImplementationOnce(async () => {
+      values.set(key, refreshed);
+      return { ...baseUser, web_session_pepper: 'web-pepper-2' };
+    });
+
+    await expect(assertAuthorized(state)).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(values.get(key)).toEqual(refreshed);
+  });
+
+  test('deletes only the observed snapshot when the client supports compare-and-delete', async () => {
+    const { state, values, deleteMock } = createState();
+    const key = botIdentityRedisKey('linear', identity.teamId, identity.userId);
+    await storeLinearLink(state);
+    const storedRaw = JSON.stringify(values.get(key));
+    const evalMock = jest.fn(
+      async (
+        _script: string,
+        { keys, arguments: expected }: { keys: string[]; arguments: string[] }
+      ) => {
+        if (keys[0] === `chat-sdk:cache:${key}` && expected[0] === storedRaw) {
+          values.delete(key);
+          return 1;
+        }
+        return 0;
+      }
+    );
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({
+        get: async (rawKey: string) => (rawKey === `chat-sdk:cache:${key}` ? storedRaw : null),
+        eval: evalMock,
+      }),
+    };
+    mockFindUserById.mockResolvedValue({ ...baseUser, web_session_pepper: 'web-pepper-2' });
+
+    await expect(
+      assertLinearBotLinkAuthorized({
+        state: stateWithClient as never,
+        identity,
+        platformIntegration: integration as never,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(evalMock).toHaveBeenCalledWith(expect.any(String), {
+      keys: [`chat-sdk:cache:${key}`],
+      arguments: [storedRaw],
+    });
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(values.has(key)).toBe(false);
+  });
+
+  test('resolves an integration id so its organization SSO policy is checked', async () => {
+    const { state, deleteMock } = createState();
+    await storeLinearLink(state);
+    mockGetPlatformIntegrationById.mockResolvedValue(integration);
+    mockAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    await expect(
+      assertLinearBotLinkAuthorized({
+        state: state as never,
+        integrationId: integration.id,
+        linearUserId: identity.userId,
+        kiloUserId,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(mockGetPlatformIntegrationById).toHaveBeenCalledWith(integration.id);
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, 'org-1');
+    expect(deleteMock).toHaveBeenCalled();
+  });
+
+  test('finds a matching link for the Kilo user without a provider identity', async () => {
+    const { state, values } = createState();
+    await storeLinearLink(state);
+    const key = botIdentityRedisKey('linear', identity.teamId, identity.userId);
+    const rawKey = `chat-sdk:cache:${key}`;
+    const storedRaw = JSON.stringify(values.get(key));
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({
+        async *scanIterator() {
+          yield rawKey;
+        },
+        async mGet() {
+          return [storedRaw];
+        },
+      }),
+    };
+
+    await expect(
+      assertLinearBotLinkAuthorized({
+        state: stateWithClient as never,
+        platformIntegration: integration as never,
+        kiloUserId,
+        deadlineMs: Date.now() + 60_000,
+      })
+    ).resolves.toBeUndefined();
+    expect(mockFindUserById).toHaveBeenCalledWith(kiloUserId);
+  });
+
+  test('stops before scanning when the fallback deadline has passed', async () => {
+    const { state } = createState();
+    const scanIterator = jest.fn(async function* () {
+      yield `chat-sdk:cache:${botIdentityRedisKey('linear', identity.teamId, identity.userId)}`;
+    });
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({ scanIterator }),
+    };
+
+    await expect(
+      assertLinearBotLinkAuthorized({
+        state: stateWithClient as never,
+        platformIntegration: integration as never,
+        kiloUserId,
+        deadlineMs: Date.now() - 1,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(scanIterator).not.toHaveBeenCalled();
+  });
+
+  test('stops before scanning when the caller signal is aborted', async () => {
+    const { state } = createState();
+    const scanIterator = jest.fn(async function* () {
+      yield `chat-sdk:cache:${botIdentityRedisKey('linear', identity.teamId, identity.userId)}`;
+    });
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({ scanIterator }),
+    };
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      assertLinearBotLinkAuthorized({
+        state: stateWithClient as never,
+        platformIntegration: integration as never,
+        kiloUserId,
+        signal: controller.signal,
+        deadlineMs: Date.now() + 60_000,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(scanIterator).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when the fallback scan exceeds its key budget', async () => {
+    const { state } = createState();
+    const keys = Array.from(
+      { length: 1001 },
+      (_, index) => `chat-sdk:cache:identity:linear:${identity.teamId}:member-${index}`
+    );
+    const mGet = jest.fn(async (batch: string[]) => batch.map(() => null));
+    const stateWithClient = {
+      ...state,
+      getClient: async () => ({
+        async *scanIterator() {
+          for (let index = 0; index < keys.length; index += 100) {
+            yield keys.slice(index, index + 100);
+          }
+        },
+        mGet,
+      }),
+    };
+
+    await expect(
+      assertLinearBotLinkAuthorized({
+        state: stateWithClient as never,
+        platformIntegration: integration as never,
+        kiloUserId,
+        deadlineMs: Date.now() + 60_000,
+      })
+    ).rejects.toBeInstanceOf(LinearBotLinkReconnectRequired);
+    expect(mGet).toHaveBeenCalledTimes(10);
+    expect(mockFindUserById).not.toHaveBeenCalled();
   });
 });

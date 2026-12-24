@@ -196,7 +196,8 @@ export function normalizeLinearBotBrowserSso(
 
 function parseDateValue(value: unknown): Date | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return new Date(value);
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
   if (typeof value === 'string' && value.length > 0) {
     const parsed = new Date(value);

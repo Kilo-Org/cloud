@@ -460,6 +460,40 @@ describe('structured Linear bot links', () => {
     }
   });
 
+  test('rejects out-of-range numeric link timestamps without throwing', async () => {
+    const { state, values } = createLinearState();
+    values.set(linearKey, {
+      kiloUserId: targetKiloUserId,
+      integrationId: 'integration-fixture',
+      organizationId: linearIdentity.teamId,
+      webSessionPepperHash: 'web-hash',
+      apiTokenPepperHash: 'api-hash',
+      browserSso: {},
+      linkedAt: 1e20,
+      expiresAt: '2026-01-31T00:00:00.000Z',
+    });
+
+    await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBeNull();
+    await expect(
+      linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+        integrationId: 'integration-fixture',
+        organizationId: linearIdentity.teamId,
+        webSessionPepper: 'web-pepper',
+        apiTokenPepper: 'api-pepper',
+        linkedAt: 1e20,
+      })
+    ).rejects.toThrow('Invalid Linear bot link timestamp');
+    await expect(
+      linkKiloUser(state as never, linearIdentity, targetKiloUserId, {
+        integrationId: 'integration-fixture',
+        organizationId: linearIdentity.teamId,
+        webSessionPepper: 'web-pepper',
+        apiTokenPepper: 'api-pepper',
+        expiresAt: 1e20,
+      })
+    ).rejects.toThrow('Invalid Linear bot link expiry');
+  });
+
   test('purges structured Linear links by their stored Kilo user id', async () => {
     const rawPrefix = 'chat-sdk:cache:';
     const rawKey = `${rawPrefix}${linearKey}`;

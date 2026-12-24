@@ -898,6 +898,8 @@ describe('account access connection release', () => {
       if (text.includes('"oidc_trust_policies"')) {
         return { rows: [] };
       }
+      if (text.includes('pg_try_advisory_xact_lock_shared')) return { rows: [{ locked: true }] };
+      if (text.includes('as fenced')) return { rows: [{ fenced: false }] };
       return undefined;
     };
   }

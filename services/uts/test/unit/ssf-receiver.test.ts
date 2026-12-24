@@ -733,9 +733,9 @@ describe('SSF push receiver: transient JWKS failures and refresh cooldown', () =
     expect(h.applied.map(input => input.operation)).toEqual(['revoke']);
     expect(h.published.flat()).toHaveLength(1);
 
-    // The upstream failure spent nothing; the SET checked during the cooldown spent one refusal.
+    // Each SET that failed against the cached keys without a fresh key set spent one refusal.
     const untrusted = await signSet({ iss: 'https://attacker.example.com' });
-    for (let refused = 0; refused < 29; refused += 1) {
+    for (let refused = 0; refused < 28; refused += 1) {
       expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(400);
     }
     expect((await handleSsfEvents(post(untrusted), deps)).status).toBe(429);

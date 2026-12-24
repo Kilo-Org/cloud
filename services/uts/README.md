@@ -2129,7 +2129,7 @@ and at most 30 seconds in the future. An invalid SET answers `400 { err, descrip
 (`invalid_request`, `invalid_issuer`, `invalid_key`, `invalid_audience`); a valid one answers
 `202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
 after that every request from it answers `429` with `Retry-After` before its body is read. A SET no
-cached key verifies while the forced key refresh cools down answers `503` and counts as refused.
+cached key verifies answers `503` and counts as refused when the forced key refresh cools down or fails.
 
 CAEP 1.0 `session-revoked`, `credential-change` (other than `create`), `assurance-level-change`
 with `change_direction: decrease`, `device-compliance-change` to `not-compliant`, and

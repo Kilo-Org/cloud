@@ -856,6 +856,32 @@ describe('model and provider dimensions', () => {
   });
 });
 
+describe('inference provider dimension', () => {
+  beforeEach(async () => {
+    await usage({ inferenceProvider: 'bedrock', requestCount: 1 });
+    await usage({ inferenceProvider: 'amazon-bedrock', requestCount: 2 });
+    await usage({ inferenceProvider: 'Amazon Bedrock', requestCount: 4 });
+    await usage({ inferenceProvider: ' Acme_Labs ', requestCount: 8 });
+    await usage({ inferenceProvider: 'private-a1b2c3d4e5', requestCount: 6 });
+    await usage({ inferenceProvider: 'private-f6g7h8i9j0', requestCount: 10 });
+    await usage({ inferenceProvider: '', requestCount: 32 });
+  });
+
+  test('merges the spellings of one provider, and private providers', async () => {
+    await expect(breakdownOf('inferenceProvider')).resolves.toEqual({
+      bedrock: 7,
+      'acme-labs': 8,
+      private: 16,
+      unknown: 32,
+    });
+  });
+
+  test.each(['bedrock', 'amazon-bedrock'])('filters every spelling by %s', async provider => {
+    await expect(summaryRequests({ inferenceProviders: [provider] })).resolves.toBe(7);
+    await expect(summaryRequests({ excludedInferenceProviders: [provider] })).resolves.toBe(56);
+  });
+});
+
 describe('model dimension', () => {
   test('filters a missing model as unknown even without an unknown lookup entry', async () => {
     await usage({ requestedModel: null, model: null, requestCount: 2 });

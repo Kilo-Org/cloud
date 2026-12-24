@@ -15,8 +15,8 @@ const mockEmptyFilters = {
   excludedModes: [],
   userIds: [],
   excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
+  inferenceProviders: [],
+  excludedInferenceProviders: [],
   projects: [],
   excludedProjects: [],
 };

@@ -10,8 +10,8 @@ export type UsageFilters = {
   excludedModes: string[];
   userIds: string[];
   excludedUserIds: string[];
-  providers: string[];
-  excludedProviders: string[];
+  inferenceProviders: string[];
+  excludedInferenceProviders: string[];
   projects: string[];
   excludedProjects: string[];
 };
@@ -25,8 +25,8 @@ export const EMPTY_FILTERS: UsageFilters = {
   excludedModes: [],
   userIds: [],
   excludedUserIds: [],
-  providers: [],
-  excludedProviders: [],
+  inferenceProviders: [],
+  excludedInferenceProviders: [],
   projects: [],
   excludedProjects: [],
 };
@@ -88,13 +88,13 @@ function pickFiltersInput(filters: UsageFilters) {
     features: nonEmpty(filters.features),
     models: nonEmpty(filters.models),
     modes: nonEmpty(filters.modes),
-    providers: nonEmpty(filters.providers),
+    inferenceProviders: nonEmpty(filters.inferenceProviders),
     projects: nonEmpty(filters.projects),
     userIds: nonEmpty(filters.userIds),
     excludedFeatures: nonEmpty(filters.excludedFeatures),
     excludedModels: nonEmpty(filters.excludedModels),
     excludedModes: nonEmpty(filters.excludedModes),
-    excludedProviders: nonEmpty(filters.excludedProviders),
+    excludedInferenceProviders: nonEmpty(filters.excludedInferenceProviders),
     excludedProjects: nonEmpty(filters.excludedProjects),
     excludedUserIds: nonEmpty(filters.excludedUserIds),
   };

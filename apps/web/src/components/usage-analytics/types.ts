@@ -30,7 +30,7 @@ export const VALID_USAGE_VIEWS: readonly UsageView[] = [
   'spend-alerts',
 ];
 
-export type Dimension = Exclude<RouterDimension, 'autoModel' | 'inferenceProvider'>;
+export type Dimension = Exclude<RouterDimension, 'autoModel' | 'provider'>;
 
 export type MetricKey = Metric;
 
@@ -83,7 +83,7 @@ export const DIMENSION_LABELS: Record<Dimension, string> = {
   model: 'Model',
   mode: 'Mode',
   user: 'User',
-  provider: 'Provider',
+  inferenceProvider: 'Provider',
   project: 'Project',
 };
 

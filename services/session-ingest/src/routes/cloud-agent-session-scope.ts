@@ -638,11 +638,15 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   }
 
   const kiloUserId = c.get('user_id');
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: sessionId.data,
-    expectedCloudAgentSessionScopeId: assertion.cloudAgentSessionId,
-  });
+  const accessibleSession = await resolveAccessibleKiloSession(
+    c.env,
+    {
+      kiloUserId,
+      kiloSessionId: sessionId.data,
+      expectedCloudAgentSessionScopeId: assertion.cloudAgentSessionId,
+    },
+    getOptionalExecutionContext(c)
+  );
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -788,7 +792,9 @@ cloudAgentSessionScopeApi.get('/session/:sessionId/export', async c => {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
 
-  const exported = await getSessionExport(c.env, sessionId.data, kiloUserId);
+  const exported = await getSessionExport(c.env, sessionId.data, kiloUserId, {
+    executionContext: getOptionalExecutionContext(c),
+  });
   if (exported.status !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }

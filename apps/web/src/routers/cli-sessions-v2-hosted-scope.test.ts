@@ -36,6 +36,8 @@ import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/or
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
+  organization_sso_domains,
+  organizations,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
@@ -192,10 +194,84 @@ describe('hosted list and search tenant scope', () => {
     expect(result.cliSessions.map(row => row.session_id).sort()).toEqual(
       [PERSONAL_SESSION, ORG_SESSION].sort()
     );
-    expect(mockCandidates).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ organizationId: undefined })
-    );
+    expect(mockCandidates.mock.calls.map(([, query]) => query.organizationId)).toEqual([
+      null,
+      organization.id,
+    ]);
+  });
+
+  it('leaves out an organization whose SSO policy refuses the credential', async () => {
+    const ssoOrganization = await createTestOrganization('hosted-scope-sso', user.id, 0);
+    await db
+      .update(organizations)
+      .set({ external_org_id: `workos_${crypto.randomUUID()}` })
+      .where(eq(organizations.id, ssoOrganization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: ssoOrganization.id,
+      domain: `${crypto.randomUUID()}.hosted-scope.example.com`,
+    });
+    const ssoSession = 'ses_33333333333333333333333333';
+    const ssoRepo = 'https://github.com/o/sso-repo';
+    await db.insert(cli_sessions_v2).values({
+      session_id: ssoSession,
+      kilo_user_id: user.id,
+      organization_id: ssoOrganization.id,
+      title: 'Legacy sso',
+      git_url: ssoRepo,
+      created_on_platform: 'cli',
+    });
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: user.id,
+      organization_id: ssoOrganization.id,
+      git_url: ssoRepo,
+      session_manifest: [
+        {
+          sessionId: 'ses_ffffffffffffffffffffffffff',
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const listed = await caller.cliSessionsV2.list({});
+      const searched = await caller.cliSessionsV2.search({ search_string: 'legacy' });
+      const repositories = await caller.cliSessionsV2.recentRepositories({
+        updatedSince: new Date(Date.now() - 86_400_000).toISOString(),
+      });
+
+      expect(listed.cliSessions.map(row => row.session_id).sort()).toEqual([
+        PERSONAL_SESSION,
+        ORG_SESSION,
+      ]);
+      expect(searched.results.map(row => row.session_id)).not.toContain(ssoSession);
+      expect(repositories.repositories.map(row => row.gitUrl)).not.toContain(ssoRepo);
+      expect(mockCandidates.mock.calls.map(([, query]) => query.organizationId)).not.toContain(
+        ssoOrganization.id
+      );
+    } finally {
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.organization_id, ssoOrganization.id));
+      await db
+        .delete(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.organization_id, ssoOrganization.id));
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+    }
+  });
+
+  it('refuses unbounded search and filter input', async () => {
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.cliSessionsV2.search({ search_string: 'x'.repeat(257) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.cliSessionsV2.list({ gitUrl: Array.from({ length: 101 }, () => 'https://a.test/b') })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('returns no rows for an empty search needle', async () => {

@@ -128,6 +128,10 @@ export const adminSessionViewAuditRedisKey = (input: {
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
 
+/** Fixed-window counter for one limited tRPC procedure; `digest` is a hex SHA-256 of the subject. */
+export const procedureRateLimitRedisKey = (operation: string, digest: string, bucket: number) =>
+  redisKey(`procedure-rate-limit:v1:${operation}:${digest}:${bucket}`);
+
 /** Per-user fixed-window counter for GitHub signing-key generation (AWS KMS CreateKey). */
 export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:github-signing-key-generation:v1:${userId}:${bucket}`);

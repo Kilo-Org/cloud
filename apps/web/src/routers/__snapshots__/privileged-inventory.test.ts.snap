@@ -465,7 +465,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "debug.unhandledError query [admin] -> trpc.debug.unhandledError",
   "organizations.admin.addMember mutation [admin] -> trpc.organizations.admin",
   "organizations.admin.bindDirectoryGroup mutation [admin] -> trpc.organizations.admin",
-  "organizations.admin.clearKiloPassPaymentReview mutation [admin] -> trpc.organizations.admin",
+  "organizations.admin.clearKiloPassPaymentReview mutation [admin,credit_manager] -> trpc.organizations.admin",
   "organizations.admin.create mutation [admin] -> trpc.organizations.admin",
   "organizations.admin.creditTransactions query [admin] -> trpc.organizations.admin",
   "organizations.admin.delete mutation [admin] -> trpc.organizations.admin",

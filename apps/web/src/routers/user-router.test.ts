@@ -2220,6 +2220,30 @@ describe('user router - register push token', () => {
     });
   });
 
+  it('refuses an oversized token and keeps only the newest registrations of an account', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    await expect(
+      caller.user.registerPushToken({ token: 'x'.repeat(1025), platform: 'ios' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const seeded = Array.from({ length: 50 }, (_, index) => `${tokenUser.id}-cap-${index}`);
+    await db.insert(user_push_tokens).values(
+      seeded.map((token, index) => ({
+        user_id: tokenUser.id,
+        token,
+        platform: 'ios' as const,
+        updated_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+      }))
+    );
+    const newest = `${tokenUser.id}-cap-newest`;
+    await caller.user.registerPushToken({ token: newest, platform: 'ios' });
+
+    const tokens = (await caller.user.getMyPushTokens()).map(row => row.token);
+    expect(tokens).toHaveLength(50);
+    expect(tokens).toContain(newest);
+    expect(tokens).not.toContain(seeded[0]);
+  });
+
   it('rejects a token registered by another account and leaves the row with its owner', async () => {
     const owner = await createCallerForUser(tokenUser.id);
     const otherCaller = await createCallerForUser(otherTokenUser.id);
@@ -2424,6 +2448,46 @@ describe('user router - register activity token', () => {
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, tokenUser.id));
     expect(rows).toHaveLength(0);
+  });
+
+  it('keeps only the newest activity registrations and never removes widget rows', async () => {
+    const seeded = Array.from({ length: 200 }, (_, index) => ({
+      user_id: tokenUser.id,
+      token: apnsToken(`cap-${index}`),
+      kind: 'ios_push_to_start' as const,
+      platform: 'ios' as const,
+      updated_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    }));
+    const widgetToken = apnsToken('cap-widget');
+    await db.insert(user_activity_tokens).values([
+      ...seeded,
+      {
+        user_id: tokenUser.id,
+        token: widgetToken,
+        kind: 'ios_widget',
+        platform: 'ios',
+        updated_at: '2025-01-01T00:00:00.000Z',
+      },
+    ]);
+    const newest = apnsToken('cap-newest');
+    await (
+      await createCallerForUser(tokenUser.id)
+    ).user.registerActivityToken({
+      token: newest,
+      kind: 'ios_push_to_start',
+      platform: 'ios',
+      organizationId: null,
+    });
+
+    const tokens = (
+      await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.user_id, tokenUser.id))
+    ).map(row => row.token);
+    expect(tokens).toHaveLength(201);
+    expect(tokens).toEqual(expect.arrayContaining([newest, widgetToken]));
+    expect(tokens).not.toContain(seeded[0]?.token);
   });
 
   it('accepts APNs tokens at both allowed length boundaries', async () => {

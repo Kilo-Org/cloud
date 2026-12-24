@@ -37,6 +37,7 @@ import {
   UsageAnalyticsFiltersSchema,
   usageAnalyticsRouter,
 } from './usage-analytics-router';
+import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from './timeseries-limits';
 
 const createCaller = createCallerFactory(usageAnalyticsRouter);
 
@@ -2092,6 +2093,29 @@ describe('input validation', () => {
         groupBy: ['provider', 'inferenceProvider', 'project', 'feature'],
       }).success
     ).toBe(false);
+  });
+
+  test('bounds the timeseries window per granularity', () => {
+    const accepts = (granularity: string, startDate: string) =>
+      TimeseriesInputSchema.safeParse({
+        ...baseInput,
+        metric: 'cost',
+        granularity,
+        startDate,
+        endDate: '2026-01-01T00:00:00.000Z',
+      }).success;
+
+    expect(accepts('hour', '2025-10-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('hour', '2025-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('day', '2025-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('day', '2020-01-01T00:00:00.000Z')).toBe(false);
+    expect(accepts('month', '2020-01-01T00:00:00.000Z')).toBe(true);
+    expect(accepts('month', '2000-01-01T00:00:00.000Z')).toBe(false);
+  });
+
+  test('refuses a timeseries answer past the row cap', () => {
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT - 1)).not.toThrow();
+    expect(() => assertTimeseriesRowLimit(TIMESERIES_QUERY_LIMIT)).toThrow('Too many data points');
   });
 
   test('requires an ordered date window on every procedure', async () => {

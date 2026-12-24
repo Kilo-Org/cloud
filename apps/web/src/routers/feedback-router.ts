@@ -7,6 +7,9 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { submitUserFeedback } from '@/lib/feedback/submit';
+import { boundedJsonObject } from './bounded-json-object';
+
+const feedbackLabelField = z.string().min(1).max(256);
 
 /**
  * MCP-facing feedback entry point. `feedback.submit` is the tRPC twin of the
@@ -15,12 +18,12 @@ import { submitUserFeedback } from '@/lib/feedback/submit';
  * unauthenticated tRPC caller is refused by `createTRPCContext`, which throws
  * `UNAUTHORIZED` before this procedure runs.
  */
-const SubmitFeedbackInputSchema = z.object({
-  feedback_text: z.string().optional().default(''),
-  feedback_for: z.string().min(1).default(FeedbackFor.Unknown),
-  feedback_batch: z.string().min(1).optional(),
-  source: z.string().min(1).default(FeedbackSource.Web),
-  context_json: z.record(z.string(), z.unknown()).default({}),
+export const SubmitFeedbackInputSchema = z.object({
+  feedback_text: z.string().max(50_000).optional().default(''),
+  feedback_for: feedbackLabelField.default(FeedbackFor.Unknown),
+  feedback_batch: feedbackLabelField.optional(),
+  source: feedbackLabelField.default(FeedbackSource.Web),
+  context_json: boundedJsonObject({ maxBytes: 64 * 1024, maxDepth: 32 }).default({}),
 });
 
 export const feedbackRouter = createTRPCRouter({

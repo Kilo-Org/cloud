@@ -1379,14 +1379,14 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     );
     expect(threadRequests).toHaveLength(1);
     expect((threadRequests[0] as [string, { query: string }])[1].query).toContain(
-      'comments(first: 100)'
+      'comments(first: 10)'
     );
 
     const batchRequests = octokit.request.mock.calls.filter((call: unknown[]) =>
       (call[1] as { query: string }).query.includes('PrReviewThreadCommentsBatch')
     );
-    // 12 overflow threads -> 2 batched requests (10 + 2), not one per thread.
-    expect(batchRequests).toHaveLength(2);
+    // 12 overflow threads -> 3 batched requests (5 + 5 + 2), not one per thread.
+    expect(batchRequests).toHaveLength(3);
     for (const call of octokit.request.mock.calls) {
       const args = call[1] as { request?: { signal?: unknown } };
       expect(args.request?.signal).toBeInstanceOf(AbortSignal);
@@ -2093,6 +2093,29 @@ describe('githubPrReviewRouter.listInbox', () => {
 
     expect(octokit.request).not.toHaveBeenCalled();
     expect(getGitHubUserAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('answers a stalled inbox read retryably for a caller with no mobile budget', async () => {
+    jest.useFakeTimers();
+    try {
+      getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+      const caller = createCaller({ user: { id: 'user-1' } as User });
+      buildOctokit('t1').request.mockImplementation(() => new Promise(() => {}));
+
+      let caught: unknown;
+      void caller.listInbox({ direction: 'forward' }).catch((error: unknown) => {
+        caught = error;
+      });
+      await jest.advanceTimersByTimeAsync(REVIEW_THREADS_READ_TIMEOUT_MS + 1_000);
+
+      expect(isControlPlaneReadBudgetExceededError(caught)).toBe(true);
+      expect(caught).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Your review inbox took too long to load. Try again.',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('maps search nodes to inbox items and returns nextCursor from pageInfo', async () => {

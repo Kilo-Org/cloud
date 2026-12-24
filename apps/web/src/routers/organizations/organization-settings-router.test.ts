@@ -2237,6 +2237,37 @@ describe('organizations settings trpc router', () => {
       ).rejects.toThrow();
     });
 
+    it('refuses alert recipients the organization cannot speak for', async () => {
+      const gmailMember = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@gmail.com`,
+      });
+      await addUserToOrganization(testOrganization.id, gmailMember.id, 'member');
+      await mutateOrganizationSettings(testOrganization.id, () => ({
+        minimum_balance: 5,
+        minimum_balance_alert_email: ['saved@outside.test'],
+      }));
+      const caller = await createCallerForUser(owner.id);
+      const save = (recipients: string[]) =>
+        caller.organizations.settings.updateMinimumBalanceAlert({
+          organizationId: testOrganization.id,
+          enabled: true,
+          minimum_balance: 100,
+          minimum_balance_alert_email: recipients,
+        });
+
+      for (const recipient of ['victim@outside.test', 'stranger@gmail.com']) {
+        await expect(save([recipient])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      const tooMany = Array.from({ length: 51 }, (_, index) => `alert${index}@example.com`);
+      await expect(save(tooMany)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(
+        (await getOrganizationById(testOrganization.id))?.settings.minimum_balance_alert_email
+      ).toEqual(['saved@outside.test']);
+
+      const allowed = ['saved@outside.test', gmailMember.google_user_email, 'ops@example.com'];
+      expect((await save(allowed)).settings.minimum_balance_alert_email).toEqual(allowed);
+    });
+
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
       const caller = await createCallerForUser(member.id);
 

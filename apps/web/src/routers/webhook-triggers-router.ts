@@ -1588,7 +1588,18 @@ export const webhookTriggersRouter = createTRPCRouter({
       }
 
       // Verify ownership via PostgreSQL
-      await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      if (input.organizationId) {
+        // Captured requests carry the headers and body the execution user's runs received, so
+        // they follow the same rule as `getRequestLogs`.
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, userId);
+      }
 
       const result = await listWorkerRequests(
         input.organizationId ? undefined : userId,

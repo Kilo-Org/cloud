@@ -514,6 +514,38 @@ describe('organization review agent router: patchReviewConfig', () => {
     expect(stored?.is_enabled).toBe(false);
   });
 
+  it('refuses unbounded fields and a delta that grows the selection past the cap', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const patch = (field: object) =>
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        ...field,
+      });
+    const ids = (count: number, from = 0) => Array.from({ length: count }, (_, i) => from + i);
+
+    for (const field of [
+      { focusAreas: Array.from({ length: 51 }, () => 'bugs') },
+      { customInstructions: 'x'.repeat(50_001) },
+      { modelSlug: 'x'.repeat(513) },
+      { selectedRepositoryIds: ids(1001) },
+      { councilEnabledRepositoryIds: ids(1001) },
+      { selectedRepositoryIds: ['x'.repeat(101)] },
+    ]) {
+      await expect(patch(field)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+
+    await patch({ selectedRepositoryIds: ids(900) });
+    await expect(
+      patch({ selectedRepositoryDelta: { add: ids(101, 900), remove: [] } })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'At most 1000 repositories can be selected.',
+    });
+    await patch({ selectedRepositoryDelta: { add: ids(100, 900), remove: [] } });
+  });
+
   it('saves an offered compute allocation and returns it on read', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const caller = await createCallerForUser(owner.id);

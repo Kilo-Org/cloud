@@ -105,6 +105,7 @@ import {
   PublicOrganizationMembersSchema,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { enforceProcedureRateLimit } from '../procedure-rate-limit';
 
 const MAX_DAILY_LIMIT_USD = 2000;
 
@@ -236,6 +237,26 @@ function ownerRoleDenied(): TRPCError {
   return new TRPCError({
     code: 'UNAUTHORIZED',
     message: 'You do not have the required organizational role to access this feature',
+  });
+}
+
+/** Invitations and resends share these limits, so revoking and inviting again resets nothing. */
+async function enforceInviteEmailLimits(
+  actorId: string,
+  organizationId: string,
+  email: string
+): Promise<void> {
+  await enforceProcedureRateLimit({
+    operation: 'organization-invite-actor',
+    subject: actorId,
+    limit: 200,
+    windowSeconds: 3600,
+  });
+  await enforceProcedureRateLimit({
+    operation: 'organization-invite-recipient',
+    subject: `${organizationId}:${normalizeEmail(email)}`,
+    limit: 10,
+    windowSeconds: 3600,
   });
 }
 
@@ -431,7 +452,18 @@ export const organizationsMembersRouter = createTRPCRouter({
             });
           }
 
-          await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);
+          // An owner's limit is part of the owner's membership, so only an owner may set it.
+          const authority = await requireOwnerAuthority(ctx, organizationId, {
+            currentRole: targetMember.role,
+          });
+          await withOwnerAuthorityAudit(
+            ctx,
+            organizationId,
+            'members.update',
+            authority,
+            { memberKiloUserId: memberId },
+            () => updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd)
+          );
         }
         return successResult({ updated: 'limit' });
       }
@@ -934,6 +966,9 @@ export const organizationsMembersRouter = createTRPCRouter({
       // owners everywhere else.
       await requireOwnerAuthority(ctx, organizationId, { currentRole: targetMember.role });
 
+      // The decision above used an unlocked read; the removal repeats it on the locked role.
+      let lockedHeldRoles: OrganizationRole[] | undefined;
+
       return runElevatedOrganizationWrite(
         ctx,
         {
@@ -943,16 +978,43 @@ export const organizationsMembersRouter = createTRPCRouter({
           message: 'Removed member',
 
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role },
+          lateHeldRoles: () => lockedHeldRoles,
         },
         async () => {
-          const result = await removeUserFromOrganization(organizationId, memberId, user.id).catch(
-            (error: unknown) => {
-              if (error instanceof OrganizationMembershipRemovalLimitError) {
-                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
-              }
-              throw error;
+          const result = await removeUserFromOrganization(
+            organizationId,
+            memberId,
+            user.id,
+            undefined,
+            false,
+            {
+              authorization: {
+                actorId: user.id,
+                async check(lockedRole, actorRoles) {
+                  if (lockedRole !== targetMember.role) {
+                    throw new TRPCError({
+                      code: 'CONFLICT',
+                      message: 'Member role changed; retry the operation',
+                    });
+                  }
+                  const lockedAuthority = await requireOwnerAuthority(
+                    ctx,
+                    organizationId,
+                    { currentRole: lockedRole },
+                    actorRoles
+                  );
+                  if (lockedAuthority.staffAdmitted) {
+                    lockedHeldRoles = [...new Set(actorRoles.map(row => row.role))];
+                  }
+                },
+              },
             }
-          );
+          ).catch((error: unknown) => {
+            if (error instanceof OrganizationMembershipRemovalLimitError) {
+              throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
+            }
+            throw error;
+          });
           if (result.rowCount === 0) {
             throw new TRPCError({
               code: 'NOT_FOUND',
@@ -991,6 +1053,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       if (role !== 'member') {
         await requireOwnerAuthority(ctx, organizationId, { nextRole: role });
       }
+      await enforceInviteEmailLimits(user.id, organizationId, email);
 
       // The invitee's address stays out of the audit log; inviting oneself
       // (turning elevation into lasting membership) is flagged explicitly.
@@ -1258,6 +1321,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       const ownerAuthority = await requireOwnerAuthority(ctx, organizationId, {
         currentRole: invitation.role,
       });
+      await enforceInviteEmailLimits(ctx.user.id, organizationId, invitation.email);
 
       return withOwnerAuthorityAudit(
         ctx,

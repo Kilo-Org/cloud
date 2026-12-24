@@ -116,7 +116,7 @@ import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   fetchPullRequestByNumber,
@@ -263,7 +263,10 @@ const privateTranscriptPathFields = new Set([
 const privateTranscriptPathArrays = new Set(['files', 'visibleFiles', 'openTabs']);
 
 function isPrivateTranscriptPath(value: string, directory: string): boolean {
-  return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(value) && !value.startsWith(`${directory}/`);
+  return (
+    /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(value) &&
+    (!value.startsWith(`${directory}/`) || value.split(/[\\/]/).includes('..'))
+  );
 }
 
 function projectGroupedTranscriptPaths(value: unknown, directory: string): void {
@@ -317,6 +320,8 @@ function projectGroupedSessionTranscript<T extends object>(
 
 const PAGE_SIZE = 10;
 const RECENT_DAYS_LIMIT = 200;
+/** One Session Sync read budget shared by every tenant of a list or search. */
+const HOSTED_CANDIDATES_READ_BUDGET_MS = 5_000;
 /**
  * The largest row offset a search page may name. With Session Sync answering, the legacy arm
  * reads from the start so the merged page can be sliced, and its `LIMIT` is the requested offset
@@ -1060,12 +1065,17 @@ function sessionOrderColumn(orderBy: 'created_at' | 'updated_at' | 'activity'): 
   return sql<string>`${cli_sessions_v2.updated_at}`;
 }
 
+const createdOnPlatformFilter = z.union([
+  createdOnPlatformField,
+  z.array(createdOnPlatformField).min(1).max(100),
+]);
+const gitUrlFilterField = z.string().max(2048);
+const gitUrlFilter = z.union([gitUrlFilterField, z.array(gitUrlFilterField).min(1).max(100)]);
+
 const WorkspaceListInputSchema = z.object({
   organizationId: z.uuid().nullable(),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1).max(100)]).optional(),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
+  gitUrl: gitUrlFilter.optional(),
   sortMode: workspaceOrderSchema.optional(),
   limit: z.number().int().min(1).max(200).optional(),
   cursor: z.number().int().min(0).optional(),
@@ -1107,19 +1117,17 @@ const ListSessionsInputSchema = z.object({
   includeChildren: z.boolean().optional().default(false),
   standaloneOnly: z.boolean().optional().default(false),
   sharedOnly: z.boolean().optional().default(false),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
   worktreeId: cloudAgentWorktreeIdSchema.optional(),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  gitUrl: gitUrlFilter.optional(),
   updatedSince: z.iso.datetime().optional(),
   version: z.number().optional(),
   fetchReviewDecision: z.boolean().optional().default(false),
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1),
+  search_string: z.string().min(1).max(WORKSPACE_LIST_SEARCH_MAX_LENGTH),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
   offset: z.number().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional().default(0),
   /**
@@ -1129,14 +1137,12 @@ const SearchInputSchema = z.object({
    */
   cursor: z.number().int().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional(),
   orderBy: z.enum(['created_at', 'updated_at', 'activity']).optional().default('updated_at'),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
   worktreeId: cloudAgentWorktreeIdSchema.optional(),
   includeChildren: z.boolean().optional().default(false),
   sharedOnly: z.boolean().optional().default(false),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 const GetSessionInputSchema = z.object({
@@ -1234,11 +1240,14 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
   whereConditions.push(inArray(cli_sessions_v2.git_url, urls));
 }
 
-async function addOrganizationCondition(
-  whereConditions: SQL[],
+/**
+ * The tenants a list or search reads, where `null` is the personal tenant. The SQL and hosted
+ * (Session Sync) arms share this one answer, so neither can read a tenant the other refuses.
+ */
+async function resolveSessionTenants(
   ctx: CliSessionTenantContext,
   organizationId: string | null | undefined
-): Promise<void> {
+): Promise<(string | null)[]> {
   const scopedOrganizationId =
     organizationId === undefined ? ctx.signedOrganizationId : organizationId;
   assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
@@ -1247,46 +1256,52 @@ async function addOrganizationCondition(
     if (organizationId !== undefined && organizationId !== null) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
-    whereConditions.push(isNull(cli_sessions_v2.organization_id));
-    return;
+    return [null];
   }
   // The mobile app's personal grant lists an organization only when the input names it; an
   // omitted organization stays personal.
   if (isPersonalUtsBearer(ctx) && (organizationId === undefined || organizationId === null)) {
-    whereConditions.push(isNull(cli_sessions_v2.organization_id));
-    return;
+    return [null];
   }
 
   if (scopedOrganizationId === undefined) {
     // Staff included: a session in an organization the caller does not belong
     // to is listed only through an explicit `organizationId`, which the
-    // organization access check admits.
-    whereConditions.push(activeOrganizationAccessSql(cli_sessions_v2.organization_id, ctx.user.id));
-    return;
+    // organization access check admits. An organization whose SSO policy refuses
+    // this credential is left out, as an explicit read of it would be.
+    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
   }
 
   if (scopedOrganizationId === null) {
-    whereConditions.push(isNull(cli_sessions_v2.organization_id));
-    return;
+    return [null];
   }
 
   await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
-  whereConditions.push(eq(cli_sessions_v2.organization_id, scopedOrganizationId));
+  return [scopedOrganizationId];
 }
 
-/**
- * The tenant a hosted (Session Sync) read uses, mirroring `addOrganizationCondition`: a
- * personal-only UTS grant never widens, the mobile app's personal grant reads only the
- * organization its input names, a signed organization is the caller's tenant when the input
- * omits one, and an unbound caller keeps every accessible tenant.
- */
-function hostedOrganizationScope(
-  ctx: CliSessionTenantContext,
-  organizationId: string | null | undefined
-): string | null | undefined {
-  if (isPersonalOnlyUtsBearer(ctx)) return null;
-  if (isPersonalUtsBearer(ctx)) return organizationId ?? null;
-  return organizationId === undefined ? ctx.signedOrganizationId : organizationId;
+/** Hosted sessions of every resolved tenant, or a failure when any tenant read fails. */
+async function readTenantHostedSessionCandidates(
+  userId: string,
+  tenants: readonly (string | null)[],
+  search?: string
+): Promise<{ ok: boolean; candidates: HostedSessionCandidate[] }> {
+  const deadlineAt = Date.now() + HOSTED_CANDIDATES_READ_BUDGET_MS;
+  const candidates = new Map<string, HostedSessionCandidate>();
+  for (const organizationId of tenants) {
+    const read = await readHostedSessionCandidates(db, {
+      userId,
+      organizationId,
+      limit: SESSION_SYNC_LIST_MAX_LIMIT,
+      deadlineAt,
+      ...(search === undefined ? {} : { search }),
+    });
+    if (!read.ok) return read;
+    for (const candidate of read.candidates) {
+      candidates.set(candidate.summary.sessionID, candidate);
+    }
+  }
+  return { ok: true, candidates: [...candidates.values()] };
 }
 
 /**
@@ -2067,12 +2082,11 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const orderColumn = sessionOrderColumn(orderBy);
 
-      const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
-
-      // A UTS bearer is personal-only when its grant names no organization; a signed organization
-      // is the tenant, and an unbound caller keeps every accessible tenant. `addOrganizationCondition`
-      // owns that rule for the SQL arm, and the hosted arm below mirrors it.
-      await addOrganizationCondition(whereConditions, ctx, organizationId);
+      const tenants = await resolveSessionTenants(ctx, organizationId);
+      const whereConditions: SQL[] = [
+        eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+        tenantCondition(cli_sessions_v2.organization_id, tenants),
+      ];
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -2111,12 +2125,6 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
-      // No organization filter reads every tenant the caller can reach, so an organization chat
-      // is never dropped from the merged list.
-      const hostedScope = {
-        userId: ctx.user.id,
-        organizationId: hostedOrganizationScope(ctx, organizationId),
-      };
       const hostedAvailable =
         hostedSummariesConfigured() &&
         !sharedOnly &&
@@ -2124,13 +2132,13 @@ export const cliSessionsV2Router = createTRPCRouter({
       // Session Sync is authoritative for hosted sessions whenever it answers; the legacy arm then
       // lists only the local CLI rows, so a hosted session is never counted twice.
       const hosted = hostedAvailable
-        ? await readHostedSessionCandidates(db, {
-            ...hostedScope,
-            limit: SESSION_SYNC_LIST_MAX_LIMIT,
-          })
+        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants)
         : null;
       if (hostedAvailable && hosted !== null && !hosted.ok) {
-        logHostedSummaryFallback('session_list', hostedScope);
+        logHostedSummaryFallback('session_list', {
+          userId: ctx.user.id,
+          organizationId: tenants.length === 1 ? tenants[0] : undefined,
+        });
       }
       if (hosted?.ok === true) {
         // Session Sync answers for a chat it knows; a dual-written hosted row whose summary is
@@ -2235,9 +2243,11 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const orderColumn = sessionOrderColumn(orderBy);
 
-      const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
-
-      await addOrganizationCondition(whereConditions, ctx, organizationId);
+      const tenants = await resolveSessionTenants(ctx, organizationId);
+      const whereConditions: SQL[] = [
+        eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+        tenantCondition(cli_sessions_v2.organization_id, tenants),
+      ];
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -2301,10 +2311,6 @@ export const cliSessionsV2Router = createTRPCRouter({
         whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
       }
 
-      const hostedScope = {
-        userId: ctx.user.id,
-        organizationId: hostedOrganizationScope(ctx, organizationId),
-      };
       // `#` and blank input match nothing: the legacy arm already answers zero rows, so the
       // hosted read must not add recent matches for an empty needle.
       const hostedAvailable = hostedSummariesConfigured() && !sharedOnly && needle.length > 0;
@@ -2312,14 +2318,13 @@ export const cliSessionsV2Router = createTRPCRouter({
       // legacy arm then holds only local CLI rows. A failed read falls back to the full legacy
       // search with a counted fallback event.
       const hosted = hostedAvailable
-        ? await readHostedSessionCandidates(db, {
-            ...hostedScope,
-            limit: SESSION_SYNC_LIST_MAX_LIMIT,
-            ...(needle.length === 0 ? {} : { search: needle }),
-          })
+        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, needle)
         : null;
       if (hostedAvailable && hosted !== null && !hosted.ok) {
-        logHostedSummaryFallback('session_search', hostedScope);
+        logHostedSummaryFallback('session_search', {
+          userId: ctx.user.id,
+          organizationId: tenants.length === 1 ? tenants[0] : undefined,
+        });
       }
       if (hosted?.ok === true) {
         // The same union as `list`: a hosted chat Session Sync cannot answer for yet keeps its
@@ -2386,19 +2391,15 @@ export const cliSessionsV2Router = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      const tenants = await resolveSessionTenants(ctx, input.organizationId);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+        tenantCondition(cli_sessions_v2.organization_id, tenants),
         isNull(cli_sessions_v2.parent_session_id),
         isNotNull(cli_sessions_v2.git_url),
         gte(cli_sessions_v2.updated_at, input.updatedSince),
         sql`${cli_sessions_v2.created_on_platform} != 'app-builder'`,
       ];
-
-      // The same effective tenant as list and search: a UTS bearer that omits the organization
-      // with no signed organization reads personal only, a signed organization is the tenant, and
-      // an unbound caller keeps every accessible tenant.
-      const scopedOrganizationId = hostedOrganizationScope(ctx, input.organizationId);
-      await addOrganizationCondition(whereConditions, ctx, input.organizationId);
 
       const { rows } = await db.execute<{
         git_url: string;
@@ -2415,22 +2416,14 @@ export const cliSessionsV2Router = createTRPCRouter({
       // last edit time stands in for the retired session activity, so the lists merge cleanly.
       const workspaceConditions: SQL[] = [
         eq(cloud_agent_worktrees.kilo_user_id, ctx.user.id),
+        tenantCondition(cloud_agent_worktrees.organization_id, tenants),
         isNotNull(cloud_agent_worktrees.git_url),
         gte(cloud_agent_worktrees.updated_at, input.updatedSince),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at),
         sql`jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0`,
       ];
-      if (scopedOrganizationId === undefined) {
-        workspaceConditions.push(
-          activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, ctx.user.id) as SQL
-        );
-      } else if (scopedOrganizationId === null) {
-        workspaceConditions.push(isNull(cloud_agent_worktrees.organization_id));
-      } else {
-        await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
-        workspaceConditions.push(eq(cloud_agent_worktrees.organization_id, scopedOrganizationId));
-      }
+
       const workspaceRepositories = await db
         .select({
           gitUrl: cloud_agent_worktrees.git_url,

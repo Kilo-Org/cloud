@@ -1391,7 +1391,18 @@ describe('organizations trpc router', () => {
   });
 
   describe('creditTransactions procedure', () => {
-    it('does not expose internal creator attribution to organization members', async () => {
+    it('is refused to a member without a billing role', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      const input = { organizationId: testOrganization.id };
+      await expect(caller.organizations.creditTransactions(input)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(caller.organizations.creditTransactionsPage(input)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    });
+
+    it('does not expose internal creator attribution to organization owners', async () => {
       const [transaction] = await db
         .insert(credit_transactions)
         .values({
@@ -1404,7 +1415,7 @@ describe('organizations trpc router', () => {
         .returning({ id: credit_transactions.id });
       if (!transaction) throw new Error('Failed to create organization credit transaction');
 
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForUser(regularUser.id);
       const result = await caller.organizations.creditTransactions({
         organizationId: testOrganization.id,
       });
@@ -1416,6 +1427,48 @@ describe('organizations trpc router', () => {
       expect(returnedTransaction).not.toHaveProperty('created_by_user_email');
 
       await db.delete(credit_transactions).where(eq(credit_transactions.id, transaction.id));
+    });
+  });
+
+  describe('getCreditBlocks procedure', () => {
+    it('lists bounded deductions for billing roles only and never consumption rows', async () => {
+      const org = await createOrganization('Credit block ledger', regularUser.id);
+      try {
+        await addUserToOrganization(org.id, memberUser.id, 'member');
+        await db.insert(credit_transactions).values([
+          ...Array.from({ length: 101 }, (_, index) => ({
+            kilo_user_id: regularUser.id,
+            organization_id: org.id,
+            amount_microdollars: -1,
+            is_free: false,
+            description: `Adjustment ${index}`,
+            credit_category: 'manual_decrement',
+          })),
+          {
+            kilo_user_id: regularUser.id,
+            organization_id: org.id,
+            amount_microdollars: -1,
+            is_free: false,
+            description: 'Consumption',
+            credit_category: `kpo:consumption:ai-gateway:${crypto.randomUUID()}`,
+            created_at: '2099-01-01T00:00:00Z',
+          },
+        ]);
+        const read = async (userId: string) =>
+          (await createCallerForUser(userId)).organizations.getCreditBlocks({
+            organizationId: org.id,
+          });
+
+        const ownerView = await read(regularUser.id);
+        expect(ownerView.deductions).toHaveLength(100);
+        expect(ownerView.deductions.map(row => row.description)).not.toContain('Consumption');
+        const memberView = await read(memberUser.id);
+        expect(memberView.deductions).toEqual([]);
+        expect(memberView.totalBalance_mUsd).toBe(ownerView.totalBalance_mUsd);
+      } finally {
+        await db.delete(credit_transactions).where(eq(credit_transactions.organization_id, org.id));
+        await db.delete(organizations).where(eq(organizations.id, org.id));
+      }
     });
   });
 

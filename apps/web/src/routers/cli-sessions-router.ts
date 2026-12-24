@@ -45,7 +45,7 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -166,19 +166,25 @@ const ListSessionsCursorSchema = z.union([
   z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
 ]);
 
+const createdOnPlatformFilterField = z.string().max(100);
+const createdOnPlatformFilter = z.union([
+  createdOnPlatformFilterField,
+  z.array(createdOnPlatformFilterField).min(1).max(100),
+]);
+
 const ListSessionsInputSchema = z.object({
   cursor: ListSessionsCursorSchema.optional(),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  createdOnPlatform: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
   organizationId: z.uuid().nullable().optional(),
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1),
+  search_string: z.string().min(1).max(256),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).optional().default(0),
-  createdOnPlatform: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  offset: z.number().int().min(0).max(4000).optional().default(0),
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
 });
 
@@ -464,11 +470,10 @@ async function attachForkedSessionCopy(
  * Used by both list and search procedures to ensure consistent filtering.
  */
 function buildScopeConditions(opts: {
-  userId: string;
+  tenants: readonly (string | null)[];
   createdOnPlatform?: string | string[];
-  organizationId?: string | null;
 }): SQL[] {
-  const conditions: SQL[] = [];
+  const conditions: SQL[] = [tenantCondition(cliSessions.organization_id, opts.tenants)];
 
   if (opts.createdOnPlatform) {
     const platforms = Array.isArray(opts.createdOnPlatform)
@@ -483,19 +488,6 @@ function buildScopeConditions(opts: {
     } else {
       conditions.push(inArray(cliSessions.created_on_platform, platforms));
     }
-  }
-
-  if (opts.organizationId !== undefined) {
-    if (opts.organizationId === null) {
-      conditions.push(isNull(cliSessions.organization_id));
-    } else {
-      conditions.push(eq(cliSessions.organization_id, opts.organizationId));
-    }
-  } else {
-    // Unfiltered lists keep only personal rows and rows whose organization
-    // still grants the caller access, so a removed member's organization
-    // sessions disappear instead of staying readable by owner id alone.
-    conditions.push(activeOrganizationAccessSql(cliSessions.organization_id, opts.userId));
   }
 
   return conditions;
@@ -519,30 +511,30 @@ async function assertCliSessionTenant(
 }
 
 /**
- * The organization filter a list may use: a personal-only delegated grant
- * reads personal rows only, a signed organization credential reads its own
- * organization, and any named organization needs live access.
+ * The tenants a list may read, where `null` is the personal tenant: a
+ * personal-only delegated grant reads personal rows only, a signed organization
+ * credential reads its own organization, and any named organization needs live
+ * access. An unfiltered list reads personal rows and the live organizations
+ * whose SSO policy admits the credential.
  */
-async function resolveCliSessionListScope(
+async function resolveCliSessionListTenants(
   ctx: CliSessionTenantContext & { signedOrganizationId?: string; utsPersonalScopeOnly?: true },
   organizationId: string | null | undefined
-): Promise<string | null | undefined> {
+): Promise<(string | null)[]> {
   if (ctx.utsPersonalScopeOnly === true) {
     assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-    return null;
-  }
-  if (organizationId) {
-    await ensureOrganizationAccess(ctx, organizationId);
-    return organizationId;
+    return [null];
   }
   if (organizationId === null) {
     assertSignedOrganizationScope(ctx, undefined);
-    return null;
+    return [null];
   }
-  if (ctx.signedOrganizationId !== undefined) {
-    await ensureOrganizationAccess(ctx, ctx.signedOrganizationId);
+  const scopedOrganizationId = organizationId ?? ctx.signedOrganizationId;
+  if (scopedOrganizationId === undefined) {
+    return [null, ...(await resolveAccessibleOrganizationIds(ctx))];
   }
-  return ctx.signedOrganizationId;
+  await ensureOrganizationAccess(ctx, scopedOrganizationId);
+  return [scopedOrganizationId];
 }
 
 /** The tenant predicate a session write binds to the tenant it authorized. */
@@ -554,11 +546,11 @@ function sessionTenantCondition(organizationId: string | null): SQL {
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy } = input;
-    const organizationId = await resolveCliSessionListScope(ctx, input.organizationId);
+    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
-      ...buildScopeConditions({ userId: ctx.user.id, createdOnPlatform, organizationId }),
+      ...buildScopeConditions({ tenants, createdOnPlatform }),
     ];
 
     const orderColumn = orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
@@ -604,7 +596,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform } = input;
-    const organizationId = await resolveCliSessionListScope(ctx, input.organizationId);
+    const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
 
     const whereCondition = and(
       eq(cliSessions.kilo_user_id, ctx.user.id),
@@ -612,7 +604,7 @@ export const cliSessionsRouter = createTRPCRouter({
         ilike(cliSessions.title, `%${search_string}%`),
         sql`${cliSessions.session_id}::text ILIKE ${`%${search_string}%`}`
       ),
-      ...buildScopeConditions({ userId: ctx.user.id, createdOnPlatform, organizationId })
+      ...buildScopeConditions({ tenants, createdOnPlatform })
     );
 
     const [[countResult], results] = await Promise.all([

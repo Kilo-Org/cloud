@@ -2330,6 +2330,28 @@ describe('webhook trigger request listing', () => {
     expect(mockDbUpdate).not.toHaveBeenCalled();
   });
 
+  it("refuses an organization member the captured requests of another user's trigger", async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).listRequests({ triggerId: 'trigger-id', organizationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockListWorkerRequests).not.toHaveBeenCalled();
+
+    for (const executionUserId of [user.id, null]) {
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId },
+      });
+      await expect(
+        createCaller({ user }).listRequests({ triggerId: 'trigger-id', organizationId })
+      ).resolves.toEqual([]);
+    }
+  });
+
   it('does not delete the PostgreSQL record when the worker reports a missing trigger', async () => {
     mockListWorkerRequests.mockResolvedValueOnce({
       success: false,

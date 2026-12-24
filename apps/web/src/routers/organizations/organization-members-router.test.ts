@@ -54,6 +54,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { sendOrganizationInviteEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchQueuedInviteEmails } from '@/lib/organizations/dispatch-invite-email-outbox';
+import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
+import type * as MemberRemovalModule from '@/lib/organizations/organization-member-removal';
 import { resetInviteEmailForResend } from '@kilocode/db/external-side-effect-outbox';
 import {
   assertInviteSeatCapacity,
@@ -137,6 +139,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
     inviteUserToOrganization: jest.fn(
       actual.inviteUserToOrganization as typeof inviteUserToOrganization
     ),
+  };
+});
+
+jest.mock('@/lib/organizations/organization-member-removal', () => {
+  const actual = jest.requireActual<typeof MemberRemovalModule>(
+    '@/lib/organizations/organization-member-removal'
+  );
+  return {
+    ...actual,
+    removeUserFromOrganization: jest.fn(actual.removeUserFromOrganization),
   };
 });
 
@@ -972,6 +984,32 @@ describe('organizations members trpc router', () => {
         code: 'FORBIDDEN',
         message: 'You cannot change your own daily usage limit',
       });
+    });
+
+    it('refuses an organization admin changing the daily usage limit of an owner', async () => {
+      const caller = await createCallerForUser(orgAdminUser.id);
+
+      await expect(
+        caller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: regularUser.id,
+          dailyUsageLimitUsd: 0,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Only an organization owner can manage owners',
+      });
+      expect(
+        await db
+          .select()
+          .from(organization_user_limits)
+          .where(
+            and(
+              eq(organization_user_limits.organization_id, testOrganization.id),
+              eq(organization_user_limits.kilo_user_id, regularUser.id)
+            )
+          )
+      ).toEqual([]);
     });
 
     it('lets an organization admin update a member role, matching owner authority', async () => {
@@ -3344,6 +3382,36 @@ describe('organizations members trpc router', () => {
           memberId: targetUser.id,
         })
       ).rejects.toThrow('Only an organization owner can manage owners');
+    });
+
+    it('does not let an administrator remove a target promoted after admission', async () => {
+      const target = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const caller = await createCallerForUser(orgAdminUser.id);
+      const real = jest.requireActual<typeof MemberRemovalModule>(
+        '@/lib/organizations/organization-member-removal'
+      );
+      jest.mocked(removeUserFromOrganization).mockImplementationOnce(async (...args) => {
+        await updateUserRoleInOrganization(testOrganization.id, target.id, 'owner');
+        return real.removeUserFromOrganization(...args);
+      });
+
+      await expect(
+        caller.organizations.members.remove({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, testOrganization.id),
+            eq(organization_memberships.kilo_user_id, target.id)
+          )
+        );
+      expect(membership?.role).toBe('owner');
     });
 
     it('should reject billing managers removing owners', async () => {

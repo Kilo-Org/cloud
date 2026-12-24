@@ -363,19 +363,11 @@ describe('workspaceFolders persistence and validation', () => {
     const foreignId = newWorktreeId();
     await insertWorktree({ worktree_id: foreignId, kilo_user_id: OTHER_USER_ID });
     await insertSession({ cloud_agent_worktree_id: foreignId, kilo_user_id: OTHER_USER_ID });
-    await expect(
-      callerFor().reorderWorktrees({ ...input, worktreeIds: [WORKTREE_ID, foreignId] })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    for (const metadata of [
-      { kilo_user_id: OTHER_USER_ID },
-      { organization_id: ORGANIZATION_ID },
-    ]) {
-      const worktreeId = newWorktreeId();
-      await insertSession({ cloud_agent_worktree_id: worktreeId });
-      await insertWorktree({ worktree_id: worktreeId, ...metadata });
+    // A foreign worktree and an unknown one get the same answer, and neither is stored.
+    for (const worktreeId of [foreignId, newWorktreeId()]) {
       await expect(
         callerFor().reorderWorktrees({ ...input, worktreeIds: [WORKTREE_ID, worktreeId] })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      ).resolves.toEqual({ success: true });
     }
     expect(
       (await readFolders()).find(folder => folder.id === smart.id)?.manual_worktree_order

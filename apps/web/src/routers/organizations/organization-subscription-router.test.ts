@@ -10,7 +10,12 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { handleUpdateSeatCount, retrieveSubscription } from '@/lib/stripe';
+import {
+  getStripeSeatsCheckoutUrl,
+  handleUpdateSeatCount,
+  retrieveSubscription,
+} from '@/lib/stripe';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { scheduleOrganizationPassCapacity } from '@/lib/kilo-pass-org/service';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
@@ -21,6 +26,8 @@ import { organizationsSubscriptionRouter } from './organization-subscription-rou
 jest.mock('@/lib/stripe', () => ({
   retrieveSubscription: jest.fn(),
   handleUpdateSeatCount: jest.fn(),
+  getSubscriptionsForStripeCustomerId: jest.fn(async () => []),
+  getStripeSeatsCheckoutUrl: jest.fn(async () => 'https://checkout.stripe.test/session'),
   KNOWN_SEAT_PRICE_IDS: new Set(['price_teams_monthly']),
   getPlanForPriceId: jest.fn(() => 'teams'),
   getPriceIdForPlanAndCycle: jest.fn(() => 'price_teams_annual'),
@@ -417,6 +424,28 @@ describe('concurrent organization billing cycle changes', () => {
     jest.mocked(retrieveSubscription).mockRejectedValueOnce(new Error('Read failed'));
 
     await expectOriginalFailure(error);
+  });
+});
+
+describe('seat checkout cancel URL', () => {
+  it.each([
+    ['https://phishing.example/billing?step=1', `${APP_URL}/billing?step=1`],
+    [`${APP_URL}/organizations/org?tab=seats`, `${APP_URL}/organizations/org?tab=seats`],
+    ['javascript:alert(1)', `${APP_URL}/`],
+  ])('returns %s to the app at %s', async (cancelUrl, expected) => {
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+    await caller.getSubscriptionStripeUrl({
+      organizationId,
+      seats: 1,
+      cancelUrl,
+      billingCycle: 'monthly',
+    });
+    expect(getStripeSeatsCheckoutUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ cancelUrl: expected })
+    );
   });
 });
 

@@ -6,6 +6,7 @@ import {
   sharedCliSessions,
   organizations,
   organization_memberships,
+  organization_sso_domains,
 } from '@kilocode/db/schema';
 import { CliSessionSharedState } from '@/types/cli-session-shared-state';
 import {
@@ -118,6 +119,60 @@ describe('cli-sessions-router', () => {
     jest.mocked(generateSignedUrls).mockReset();
     jest.mocked(copyBlobs).mockReset();
     jest.mocked(deleteBlobs).mockReset();
+  });
+
+  describe('unfiltered list and search tenants', () => {
+    it('leaves out an organization whose SSO policy refuses the credential', async () => {
+      const user = await insertTestUser();
+      const [openOrganization, ssoOrganization] = await db
+        .insert(organizations)
+        .values([
+          { name: 'CLI Open Org', created_by_kilo_user_id: user.id },
+          {
+            name: 'CLI SSO Org',
+            created_by_kilo_user_id: user.id,
+            external_org_id: `workos_${crypto.randomUUID()}`,
+          },
+        ])
+        .returning();
+      if (!openOrganization || !ssoOrganization) throw new Error('Expected both organizations');
+      await db.insert(organization_memberships).values(
+        [openOrganization, ssoOrganization].map(organization => ({
+          organization_id: organization.id,
+          kilo_user_id: user.id,
+          role: 'member' as const,
+        }))
+      );
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganization.id,
+        domain: `${crypto.randomUUID()}.cli-sessions.example.com`,
+      });
+      await db.insert(cliSessions).values(
+        [null, openOrganization.id, ssoOrganization.id].map(organizationId => ({
+          kilo_user_id: user.id,
+          organization_id: organizationId,
+          title: 'Tenant scoped',
+        }))
+      );
+
+      const caller = await createCallerForUser(user.id);
+      const listed = await caller.cliSessions.list({});
+      const searched = await caller.cliSessions.search({ search_string: 'Tenant' });
+
+      expect(listed.cliSessions).toHaveLength(2);
+      expect(searched.total).toBe(2);
+      await db.delete(cliSessions).where(eq(cliSessions.organization_id, ssoOrganization.id));
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+    });
+
+    it('refuses an unbounded search string', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessions.search({ search_string: 'x'.repeat(257) })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
   });
 
   describe('list procedure', () => {

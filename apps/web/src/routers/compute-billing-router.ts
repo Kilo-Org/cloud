@@ -2,7 +2,10 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -49,6 +52,7 @@ export const computeBillingRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       const status = await readCodeReviewComputeBilling(
         input.organizationId
@@ -81,6 +85,7 @@ export const computeBillingRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       return readContainersBilling(
         input.organizationId
@@ -91,9 +96,12 @@ export const computeBillingRouter = createTRPCRouter({
     }),
   personalBillingMode: baseProcedure
     .input(z.object({ instance: z.enum(CLOUDFLARE_CONTAINERS_INSTANCES) }))
-    .query(async ({ ctx, input }) => ({
-      billingMode: await readPersonalContainersBillingMode(ctx.user.id, input.instance),
-    })),
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      return {
+        billingMode: await readPersonalContainersBillingMode(ctx.user.id, input.instance),
+      };
+    }),
   sessionCharges: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(
@@ -103,6 +111,7 @@ export const computeBillingRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const session = await queryAccessibleCloudAgentSession(db, {
         kiloUserId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
@@ -124,6 +133,7 @@ export const computeBillingRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(computeChargesInputSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId === undefined) {
         return readComputeCharges(db, {
           ...input,

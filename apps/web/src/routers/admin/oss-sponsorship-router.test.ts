@@ -182,6 +182,37 @@ describe('OSS sponsorship router', () => {
     }
   });
 
+  it('creates and funds one organization when two uploads name the same repository', async () => {
+    const caller = await createStaffCaller(true);
+    const row = ossOrgRow();
+    const name = extractRepoNameFromUrl(row.githubUrl)!;
+    try {
+      const results = (
+        await Promise.all([caller.processOssCsv([row]), caller.processOssCsv([row])])
+      ).flat();
+
+      expect(results.filter(result => result.success)).toHaveLength(1);
+      expect(results.find(result => !result.success)?.error).toContain('already exists');
+      const created = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.name, name));
+      expect(created).toHaveLength(1);
+      expect(
+        await db
+          .select({ id: credit_transactions.id })
+          .from(credit_transactions)
+          .where(eq(credit_transactions.organization_id, created[0]!.id))
+      ).toHaveLength(1);
+    } finally {
+      const created = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.name, name));
+      await cleanupOrganizations(created.map(org => org.id));
+    }
+  });
+
   it('sends the new-user invite email only after the enrollment transaction commits', async () => {
     const caller = await createStaffCaller(true);
     const row = ossOrgRow();

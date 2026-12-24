@@ -597,6 +597,10 @@ describe('cli-sessions-v2-router', () => {
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
       ],
+      [
+        `/cloud-agent/sessions/${sessionId}/../../private/app.ts`,
+        `/cloud-agent/sessions/${sessionId}`,
+      ],
       [`/cloud-agent/sessions/${sessionId}-other/src/app.ts`, `/cloud-agent/sessions/${sessionId}`],
       ['/unrecognized/private/src/app.ts', `/cloud-agent/sessions/${sessionId}`],
       ['C:\\private\\src\\app.ts', `/cloud-agent/sessions/${sessionId}`],

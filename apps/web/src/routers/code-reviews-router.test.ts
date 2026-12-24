@@ -4731,6 +4731,35 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     expect(stored?.is_enabled).toBe(false);
   });
 
+  it.each([
+    { focusAreas: Array.from({ length: 51 }, () => 'bugs') },
+    { focusAreas: ['x'.repeat(201)] },
+    { customInstructions: 'x'.repeat(50_001) },
+    { modelSlug: 'x'.repeat(513) },
+    {
+      manuallyAddedRepositories: Array.from({ length: 1001 }, (_, id) => ({
+        id,
+        name: 'repo',
+        full_name: 'acme/repo',
+        private: false,
+      })),
+    },
+  ])('refuses an unbounded field %#', async field => {
+    const caller = await createCallerForUser(testUser.id);
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({ platform: 'github', ...field })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        ...field,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('persists skipBotPullRequests from a patch and keeps the stored value when a patch omits it', async () => {
     await seedPersonalGithubConfig();
     const caller = await createCallerForUser(testUser.id);

@@ -675,6 +675,33 @@ export async function getSetupRunBySession(
   return run ? parseSetupRun(run) : null;
 }
 
+export type OpenSetupRunSummary = Pick<
+  CloudAgentEnvironmentSetupRun,
+  'id' | 'status' | 'draft_environment_id' | 'target_environment_id' | 'published_environment_id'
+>;
+
+export async function listOpenSetupRunsForOwner(
+  db: Pick<WorkerDb, 'select'>,
+  owner: EnvironmentOwner
+): Promise<OpenSetupRunSummary[]> {
+  return db
+    .select({
+      id: runs.id,
+      status: runs.status,
+      draft_environment_id: runs.draft_environment_id,
+      target_environment_id: runs.target_environment_id,
+      published_environment_id: runs.published_environment_id,
+    })
+    .from(runs)
+    .where(
+      and(
+        setupRunOwnershipCondition(owner),
+        setupRunStatusInSql(runs.status, OPEN_SETUP_RUN_STATUSES)
+      )
+    )
+    .orderBy(desc(runs.created_at));
+}
+
 export async function listSetupRunsForEnvironment(
   db: WorkerDb,
   environmentId: string,

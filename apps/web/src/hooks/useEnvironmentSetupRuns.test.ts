@@ -41,6 +41,17 @@ const mockTrpc = {
       get: { queryOptions: queryOptionsFor('get', { status: 'completed' }) },
       getBySession: { queryOptions: queryOptionsFor('getBySession', { status: 'completed' }) },
       listForEnvironment: { queryOptions: queryOptionsFor('listForEnvironment', []) },
+      listOpenForOwner: {
+        queryOptions: queryOptionsFor('listOpenForOwner', [
+          {
+            id: 'run-1',
+            status: 'running',
+            draftEnvironmentId: 'environment-1',
+            targetEnvironmentId: null,
+            publishedEnvironmentId: null,
+          },
+        ]),
+      },
     },
   },
 } as unknown as ReturnType<typeof useTRPC>;
@@ -52,6 +63,8 @@ const {
   useEnvironmentSetupRun,
   useEnvironmentSetupRunBySession,
   useEnvironmentSetupRunsForEnvironment,
+  useOpenEnvironmentSetupRuns,
+  openSetupRunEnvironmentIds,
 } = require('./useEnvironmentSetupRuns') as typeof SetupRuns;
 
 describe('environment setup run read hooks', () => {
@@ -116,6 +129,63 @@ describe('environment setup run read hooks', () => {
     });
     await flush();
     expect(rpcCalls).toEqual(['listForEnvironment']);
+  });
+
+  it('loads open setup runs once for the owner', async () => {
+    let data: unknown;
+    mount(() => {
+      const result = useOpenEnvironmentSetupRuns({ organizationId: 'org-1' });
+      data = result.data;
+    });
+    await flush();
+    expect(rpcCalls).toEqual(['listOpenForOwner']);
+    expect(data).toEqual([
+      {
+        id: 'run-1',
+        status: 'running',
+        draftEnvironmentId: 'environment-1',
+        targetEnvironmentId: null,
+        publishedEnvironmentId: null,
+      },
+    ]);
+  });
+
+  it('does not query open setup runs when disabled', async () => {
+    mount(() => {
+      useOpenEnvironmentSetupRuns({ organizationId: 'org-1', enabled: false });
+    });
+    await flush();
+    expect(rpcCalls).toEqual([]);
+  });
+
+  it('collects target, draft, and published environment ids for open runs only', () => {
+    expect(
+      [
+        ...openSetupRunEnvironmentIds([
+          {
+            id: 'run-1',
+            status: 'running',
+            draftEnvironmentId: 'draft',
+            targetEnvironmentId: 'target',
+            publishedEnvironmentId: null,
+          },
+          {
+            id: 'run-2',
+            status: 'verifying',
+            draftEnvironmentId: null,
+            targetEnvironmentId: null,
+            publishedEnvironmentId: 'published',
+          },
+          {
+            id: 'run-3',
+            status: 'published',
+            draftEnvironmentId: 'closed-draft',
+            targetEnvironmentId: 'closed-target',
+            publishedEnvironmentId: 'closed-published',
+          },
+        ]),
+      ].sort()
+    ).toEqual(['draft', 'published', 'target']);
   });
 
   it('issues zero RPCs for null identifiers and does not call isEnabled', async () => {

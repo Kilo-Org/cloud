@@ -12,8 +12,10 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 Object.assign(globalThis, { React });
 
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
+  openSetupRunEnvironmentIds: () => new Set<string>(),
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
   useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
+  useOpenEnvironmentSetupRuns: () => ({ data: [] }),
   useEnvironmentSetupRunMutations: () => ({
     resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
   }),

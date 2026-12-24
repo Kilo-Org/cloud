@@ -9,8 +9,30 @@ export type { SetupRunResponse };
 
 type Options = { organizationId?: string; enabled?: boolean };
 
+export type OpenEnvironmentSetupRun = Pick<
+  SetupRunResponse,
+  'id' | 'status' | 'draftEnvironmentId' | 'targetEnvironmentId' | 'publishedEnvironmentId'
+>;
+
 export function isOpenEnvironmentSetupRun(status: SetupRunResponse['status'] | undefined) {
   return status !== undefined && isOpenSetupRunStatus(status);
+}
+
+export function openSetupRunEnvironmentIds(
+  runs: readonly OpenEnvironmentSetupRun[] | undefined
+): Set<string> {
+  const ids = new Set<string>();
+  for (const run of runs ?? []) {
+    if (!isOpenEnvironmentSetupRun(run.status)) continue;
+    for (const id of [
+      run.targetEnvironmentId,
+      run.draftEnvironmentId,
+      run.publishedEnvironmentId,
+    ]) {
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 const POLL_INTERVAL_MS = 5000;
@@ -78,6 +100,20 @@ export function useEnvironmentSetupRunsForEnvironment(
   );
 }
 
+export function useOpenEnvironmentSetupRuns(options: Options = {}) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.cloudEnvironments.setupRuns.listOpenForOwner.queryOptions(
+      { organizationId: options.organizationId },
+      {
+        enabled: options.enabled !== false,
+        refetchInterval: query =>
+          query.state.data?.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
+      }
+    )
+  );
+}
+
 export function useEnvironmentSetupRunMutations() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -87,6 +123,7 @@ export function useEnvironmentSetupRunMutations() {
         trpc.cloudEnvironments.setupRuns.get.queryKey(),
         trpc.cloudEnvironments.setupRuns.getBySession.queryKey(),
         trpc.cloudEnvironments.setupRuns.listForEnvironment.queryKey(),
+        trpc.cloudEnvironments.setupRuns.listOpenForOwner.queryKey(),
         trpc.cloudEnvironments.list.queryKey(),
         trpc.cloudEnvironments.listAll.queryKey(),
         trpc.cloudEnvironments.get.queryKey(),

@@ -6,6 +6,7 @@ import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import { createRequire } from 'node:module';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
+import type * as EnvironmentSetupRunsHooks from '@/hooks/useEnvironmentSetupRuns';
 import type { EnvironmentRepositoryChoice } from '@/hooks/useEnvironmentRepositoryChoices';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
@@ -22,6 +23,7 @@ let mockListHasData = true;
 let mockListLoading = false;
 let mockListError = false;
 let mockListOptions: { organizationId?: string; enabled?: boolean } | null = null;
+let mockOwnerListRenderCount = 0;
 const mockBuildStatus = jest.fn(() => ({ data: undefined }));
 
 const mockRefetchList = jest.fn(async () => undefined);
@@ -86,31 +88,52 @@ const mockStartSetup = jest.fn<(input: StartSetupInput) => Promise<{ kiloSession
 );
 const mockRouterPush = jest.fn();
 const setupModel = 'anthropic/claude-sonnet-4.5';
-
-jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
-  useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
-  isOpenEnvironmentSetupRun: () => false,
-  useEnvironmentSetupEnabled: () => ({
-    data: { enabled: true, canStart: mockSetupCanStart },
-    isLoading: false,
-  }),
-  useEnvironmentSetupRunMutations: () => {
-    const react = jest.requireActual<typeof React>('react');
-    const [isPending, setPending] = react.useState(false);
-    const mutateAsync = async (input: StartSetupInput) => {
-      setPending(true);
-      try {
-        return await mockStartSetup(input);
-      } finally {
-        setPending(false);
-      }
-    };
-    return {
-      resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
-      start: { isPending, mutateAsync },
-    };
-  },
+let mockOpenSetupRuns: Array<{
+  id: string;
+  status: string;
+  draftEnvironmentId: string | null;
+  targetEnvironmentId: string | null;
+  publishedEnvironmentId: string | null;
+}> = [];
+const mockUseOpenEnvironmentSetupRuns = jest.fn(
+  (_options: { organizationId?: string; enabled?: boolean }) => ({ data: mockOpenSetupRuns })
+);
+const mockUseEnvironmentSetupRunsForEnvironment = jest.fn((_environmentId: string | null) => ({
+  data: [],
 }));
+
+jest.mock('@/hooks/useEnvironmentSetupRuns', () => {
+  const actual = jest.requireActual<typeof EnvironmentSetupRunsHooks>(
+    '@/hooks/useEnvironmentSetupRuns'
+  );
+  return {
+    ...actual,
+    useEnvironmentSetupRunsForEnvironment: (environmentId: string | null) =>
+      mockUseEnvironmentSetupRunsForEnvironment(environmentId),
+    useOpenEnvironmentSetupRuns: (options: { organizationId?: string; enabled?: boolean }) =>
+      mockUseOpenEnvironmentSetupRuns(options),
+    useEnvironmentSetupEnabled: () => ({
+      data: { enabled: true, canStart: mockSetupCanStart },
+      isLoading: false,
+    }),
+    useEnvironmentSetupRunMutations: () => {
+      const react = jest.requireActual<typeof React>('react');
+      const [isPending, setPending] = react.useState(false);
+      const mutateAsync = async (input: StartSetupInput) => {
+        setPending(true);
+        try {
+          return await mockStartSetup(input);
+        } finally {
+          setPending(false);
+        }
+      };
+      return {
+        resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
+        start: { isPending, mutateAsync },
+      };
+    },
+  };
+});
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockRouterPush }),
@@ -158,6 +181,7 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
       organizationId?: string;
       enabled?: boolean;
     }) => {
+      mockOwnerListRenderCount += 1;
       mockListOptions = options;
       return {
         data: mockListHasData ? mockEnvironments : undefined,
@@ -389,6 +413,9 @@ beforeEach(() => {
   ];
   nextCreatedId = 'env-created';
   mockSetupCanStart = false;
+  mockOpenSetupRuns = [];
+  mockUseOpenEnvironmentSetupRuns.mockClear();
+  mockUseEnvironmentSetupRunsForEnvironment.mockClear();
   mockStartSetup.mockClear();
   mockRouterPush.mockClear();
   mockDetailErrorId = null;
@@ -396,6 +423,7 @@ beforeEach(() => {
   mockListLoading = false;
   mockListError = false;
   mockListOptions = null;
+  mockOwnerListRenderCount = 0;
   mockConfirm.mockReset();
   mockConfirm.mockReturnValue(true);
   mockToastSuccess.mockClear();
@@ -705,6 +733,83 @@ describe('EnvironmentsSection inline detail pane', () => {
       expect(row?.querySelector('[data-slot="badge"]')).toBeNull();
     } finally {
       mounted.cleanup();
+    }
+  });
+
+  test('loads open setup runs once and shows progress badges for matching environments', () => {
+    mockEnvironments.push(makeEnvironmentSummary('env-3', 'Third Environment', 'Kilo-Org/cli'));
+    mockDetails['env-3'] = makeEnvironmentDetail('env-3', 'Third Environment', 'Kilo-Org/cli');
+    mockOpenSetupRuns = [
+      {
+        id: 'run-draft',
+        status: 'running',
+        draftEnvironmentId: 'env-1',
+        targetEnvironmentId: null,
+        publishedEnvironmentId: null,
+      },
+      {
+        id: 'run-target',
+        status: 'needs_input',
+        draftEnvironmentId: null,
+        targetEnvironmentId: 'env-2',
+        publishedEnvironmentId: null,
+      },
+      {
+        id: 'run-published',
+        status: 'verifying',
+        draftEnvironmentId: null,
+        targetEnvironmentId: null,
+        publishedEnvironmentId: 'env-3',
+      },
+    ];
+    const mounted = mount(renderSection(true));
+    try {
+      expect(mockOwnerListRenderCount).toBeGreaterThan(0);
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalledTimes(mockOwnerListRenderCount);
+      for (const [options] of mockUseOpenEnvironmentSetupRuns.mock.calls) {
+        expect(options).toMatchObject({ organizationId: undefined, enabled: true });
+      }
+      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
+      for (const [name, repo] of [
+        ['Kilo Environment', 'Kilo-Org/kilocode'],
+        ['Other Environment', 'Kilo-Org/cloud'],
+        ['Third Environment', 'Kilo-Org/cli'],
+      ]) {
+        const row = mounted.container.querySelector(`[aria-label="Edit environment ${name}"]`);
+        expect(row?.textContent).toContain(repo);
+        expect(row?.textContent).toContain('Setup in progress');
+      }
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('disables the batched setup-run query when inactive or the list is empty', () => {
+    const inactive = mount(
+      React.createElement(EnvironmentsSection, { canManage: true, active: false })
+    );
+    try {
+      expect(mockOwnerListRenderCount).toBeGreaterThan(0);
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalledTimes(mockOwnerListRenderCount);
+      for (const [options] of mockUseOpenEnvironmentSetupRuns.mock.calls) {
+        expect(options).toMatchObject({ enabled: false });
+      }
+    } finally {
+      inactive.cleanup();
+    }
+
+    mockUseOpenEnvironmentSetupRuns.mockClear();
+    mockOwnerListRenderCount = 0;
+    mockEnvironments = [];
+    const empty = mount(renderSection(true));
+    try {
+      expect(mockOwnerListRenderCount).toBeGreaterThan(0);
+      expect(mockUseOpenEnvironmentSetupRuns).toHaveBeenCalledTimes(mockOwnerListRenderCount);
+      for (const [options] of mockUseOpenEnvironmentSetupRuns.mock.calls) {
+        expect(options).toMatchObject({ enabled: false });
+      }
+    } finally {
+      empty.cleanup();
     }
   });
 

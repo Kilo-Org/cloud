@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- every await on the headless answer path is fenced on the app's auth epoch, sign-out state, and owner. */
 /**
  * Headless entry point for the notification Approve and Reply actions.
  *
@@ -58,9 +59,16 @@ import {
 import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { SESSION_INGEST_WS_URL } from '@/lib/config';
+import {
+  getAuthenticatedOwner,
+  isCurrentOwner,
+  subscribeAuthenticatedOwner,
+} from '@/lib/context-scope';
 import {
   presentedRaiseGate,
   readPresentedRaiseState,
@@ -182,6 +190,12 @@ const DEFAULT_POLL_INTERVAL_MS = 100;
  */
 const DEFAULT_MISSING_RAISE_SETTLE_MS = 1000;
 
+function captureAuthFence(): () => boolean {
+  const authEpoch = currentAuthEpoch();
+  const capturedOwner = getAuthenticatedOwner();
+  return () => !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(capturedOwner);
+}
+
 export async function runNeedsInputInteraction({
   kiloSessionId,
   action,
@@ -189,6 +203,10 @@ export async function runNeedsInputInteraction({
   text,
   deps,
 }: NeedsInputInteractionInput): Promise<NeedsInputActionOutcome> {
+  const isAuthCurrent = captureAuthFence();
+  if (!isAuthCurrent()) {
+    return 'retryable';
+  }
   const replyText = text ?? '';
   // A reply with no answer text has nothing to send. Nothing is created and
   // the raise is untouched: the notification keeps its actions so the user can
@@ -202,6 +220,11 @@ export async function runNeedsInputInteraction({
   const sleep = deps?.sleep ?? defaultSleep;
   const store = deps?.store ?? createStore();
   const ack = deps?.ack ?? ackSessionAttention;
+  const ackCurrent = (status: string, statusUpdatedAt?: string | null) => {
+    if (isAuthCurrent()) {
+      ack(kiloSessionId, status, statusUpdatedAt);
+    }
+  };
   const getSession = deps?.getSession ?? defaultGetSession;
   const getUserId = deps?.getUserId ?? defaultGetUserId;
   const createManager = deps?.createManager ?? defaultCreateManager;
@@ -221,6 +244,9 @@ export async function runNeedsInputInteraction({
   let ackRaiseId: string | null = raiseId ?? null;
   try {
     const session = await getSession(kiloSessionId);
+    if (!isAuthCurrent()) {
+      return 'retryable';
+    }
     organizationId = session.organization_id ?? undefined;
     // A row already reporting a different status has moved on from this raise:
     // its time names the next one, so the ack keeps the status alone.
@@ -229,14 +255,17 @@ export async function runNeedsInputInteraction({
     // The answer is sent only while the row waits on the raise the
     // notification presents; the ack names that raise.
     if (!rowWaitsOnPresentedRaise(session, raiseId)) {
-      ack(kiloSessionId, answeredStatus, ackRaiseId);
+      ackCurrent(answeredStatus, ackRaiseId);
       return 'unavailable';
     }
   } catch (error) {
+    if (!isAuthCurrent()) {
+      return 'retryable';
+    }
     // A session the user can no longer see is stale, not retryable; every
     // other read failure (deadline, 5xx, offline) may succeed on a later tap.
     if (readTrpcErrorField(error, 'code') === 'NOT_FOUND') {
-      ack(kiloSessionId, answeredStatus, ackRaiseId);
+      ackCurrent(answeredStatus, ackRaiseId);
       return 'unavailable';
     }
     return 'retryable';
@@ -244,12 +273,18 @@ export async function runNeedsInputInteraction({
 
   try {
     const userId = (await getUserId()) ?? '';
+    if (!isAuthCurrent()) {
+      return 'retryable';
+    }
     const manager = createManager({ store, organizationId, userId });
     try {
       // The id arrives from the notification payload as a plain string; the
       // session read above proved it is a real session, which is the invariant
       // the branded type stands for.
       await manager.switchSession(kiloSessionId as KiloSessionId);
+      if (!isAuthCurrent()) {
+        return 'retryable';
+      }
       let requestId = await waitForPendingRequestId({
         store,
         manager,
@@ -258,7 +293,11 @@ export async function runNeedsInputInteraction({
         sleep,
         waitBudgetMs,
         pollIntervalMs,
+        isAuthCurrent,
       });
+      if (!isAuthCurrent()) {
+        return 'retryable';
+      }
       if (requestId === null) {
         const resolution = await resolveMissingRequestId({
           store,
@@ -270,15 +309,19 @@ export async function runNeedsInputInteraction({
           pollIntervalMs,
           missingRaiseSettleMs,
           getSession,
+          isAuthCurrent,
           // A raise that cannot be answered ends the raise for the user: it
           // was answered elsewhere, or no agent ever asked it (a status-only
           // raise). Ack it so the Agents row and tab badge stop offering a tap
           // that can no longer do anything — the same clear a successful
           // answer performs.
           ackGone: () => {
-            ack(kiloSessionId, answeredStatus, ackRaiseId);
+            ackCurrent(answeredStatus, ackRaiseId);
           },
         });
+        if (!isAuthCurrent()) {
+          return 'retryable';
+        }
         if (resolution.kind === 'answered') {
           requestId = resolution.requestId;
         } else if (resolution.kind === 'ended') {
@@ -287,14 +330,28 @@ export async function runNeedsInputInteraction({
           return 'retryable';
         }
       }
-      const gate = await presentedRaiseGate({ getSession, kiloSessionId, action, raiseId, ack });
+      const gate = await presentedRaiseGate({
+        getSession,
+        kiloSessionId,
+        action,
+        raiseId,
+        ack: (_sessionId, status, statusUpdatedAt) => {
+          ackCurrent(status, statusUpdatedAt);
+        },
+      });
+      if (!isAuthCurrent()) {
+        return 'retryable';
+      }
       if (gate !== 'answer') {
         return gate;
       }
       await (action === 'approve'
         ? manager.respondToPermission(requestId, 'once')
         : manager.answerQuestion(requestId, [[replyText]]));
-      ack(kiloSessionId, answeredStatus, ackRaiseId);
+      if (!isAuthCurrent()) {
+        return 'retryable';
+      }
+      ackCurrent(answeredStatus, ackRaiseId);
       return 'ok';
     } finally {
       manager.destroy();
@@ -335,10 +392,14 @@ async function waitForPendingRequestId(args: {
   sleep: (ms: number) => Promise<void>;
   waitBudgetMs: number;
   pollIntervalMs: number;
+  isAuthCurrent: () => boolean;
 }): Promise<string | null> {
-  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs } = args;
+  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isAuthCurrent } = args;
   const deadlineMs = now() + waitBudgetMs;
   for (;;) {
+    if (!isAuthCurrent()) {
+      return null;
+    }
     const requestId = readPendingRequestId(store, manager, action);
     if (requestId !== null) {
       return requestId;
@@ -348,6 +409,9 @@ async function waitForPendingRequestId(args: {
     }
     // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
     await sleep(pollIntervalMs);
+    if (!isAuthCurrent()) {
+      return null;
+    }
   }
 }
 
@@ -422,6 +486,7 @@ async function resolveMissingRequestId(args: {
   missingRaiseSettleMs: number;
   /** Fresh session read that yields the raise's current server-side status. */
   getSession: (kiloSessionId: string) => Promise<SessionRow>;
+  isAuthCurrent: () => boolean;
   /** Clears the raise's attention once it is proven gone. */
   ackGone: () => void;
 }): Promise<
@@ -442,6 +507,7 @@ async function resolveMissingRequestId(args: {
     pollIntervalMs,
     missingRaiseSettleMs,
     getSession,
+    isAuthCurrent,
     ackGone,
   } = args;
   const anyRaisePending = () =>
@@ -450,8 +516,14 @@ async function resolveMissingRequestId(args: {
 
   const polls = pollIntervalMs > 0 ? Math.ceil(missingRaiseSettleMs / pollIntervalMs) : 0;
   for (let poll = 0; poll < polls; poll += 1) {
+    if (!isAuthCurrent()) {
+      return { kind: 'retryable' };
+    }
     // eslint-disable-next-line no-await-in-loop -- bounded settle poll cadence
     await sleep(pollIntervalMs);
+    if (!isAuthCurrent()) {
+      return { kind: 'retryable' };
+    }
     const requestId = readPendingRequestId(store, manager, action);
     if (requestId !== null) {
       return { kind: 'answered', requestId };
@@ -464,7 +536,13 @@ async function resolveMissingRequestId(args: {
   if (!liveSnapshotLanded(store, manager) || anyRaisePending()) {
     return { kind: 'retryable' };
   }
+  if (!isAuthCurrent()) {
+    return { kind: 'retryable' };
+  }
   const raiseState = await readPresentedRaiseState({ getSession, kiloSessionId, raiseId });
+  if (!isAuthCurrent()) {
+    return { kind: 'retryable' };
+  }
   if (raiseState === 'unknown') {
     return { kind: 'retryable' };
   }
@@ -512,17 +590,61 @@ async function defaultSleep(ms: number): Promise<void> {
  * the in-app connection uses.
  */
 function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSessionManager {
-  return createMobileAgentSessionManager({
-    store: options.store,
-    userWebConnection: createUserWebConnection({
-      websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
-      getAuthToken: async () => {
-        const result = await trpcClient.activeSessions.createWebTicket.mutate();
-        return result.token;
-      },
-      lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
-    }),
-    organizationId: options.organizationId,
-    userId: options.userId,
+  const isAuthCurrent = captureAuthFence();
+  const connection = createUserWebConnection({
+    websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
+    getAuthToken: async () => {
+      if (!isAuthCurrent()) {
+        throw new Error('Authenticated owner changed');
+      }
+      const result = await trpcClient.activeSessions.createWebTicket.mutate();
+      if (!isAuthCurrent()) {
+        throw new Error('Authenticated owner changed');
+      }
+      return result.token;
+    },
+    lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
   });
+  let destroyed = false;
+  let unsubscribeOwner: (() => void) | null = null;
+  let unsubscribeSignOut: (() => void) | null = null;
+  const destroyConnection = () => {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    unsubscribeOwner?.();
+    unsubscribeSignOut?.();
+    unsubscribeOwner = null;
+    unsubscribeSignOut = null;
+    connection.destroy();
+  };
+  const revokeIfNeeded = () => {
+    if (!isAuthCurrent()) {
+      destroyConnection();
+    }
+  };
+  const manager = (() => {
+    try {
+      return createMobileAgentSessionManager({
+        store: options.store,
+        userWebConnection: connection,
+        organizationId: options.organizationId,
+        userId: options.userId,
+      });
+    } catch (error) {
+      destroyConnection();
+      throw error;
+    }
+  })();
+  unsubscribeOwner = subscribeAuthenticatedOwner(revokeIfNeeded);
+  unsubscribeSignOut = subscribeSignOutActive(revokeIfNeeded);
+  revokeIfNeeded();
+  return {
+    ...manager,
+    destroy: () => {
+      destroyConnection();
+      manager.destroy();
+    },
+  };
 }

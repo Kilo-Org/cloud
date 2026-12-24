@@ -7,6 +7,9 @@ import {
   type AgentStatus,
   type SessionActivity,
 } from '@kilocode/cloud-agent-sdk';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { beginAuthenticatedOwner } from '@/lib/context-scope';
 import {
   type NeedsInputSessionManager,
   runNeedsInputInteraction,
@@ -194,6 +197,9 @@ function fakeManagerDeps(
 
 describe('runNeedsInputInteraction', () => {
   beforeEach(() => {
+    setSignOutActive(false);
+    bumpAuthEpoch();
+    beginAuthenticatedOwner();
     getSessionQuery.mockReset();
     createWebTicketMutate.mockReset();
     readStoredValueMock.mockReset();
@@ -333,6 +339,8 @@ describe('runNeedsInputInteraction', () => {
     it('builds the app mobile manager over the native user-web connection and mints its ticket', async () => {
       const store = createStore();
       const captured: { connection: UserWebConnectionOptions | null } = { connection: null };
+      const connectionDestroy = vi.fn();
+      const connection = { destroy: connectionDestroy };
       const fake = createFakeManager({
         store,
         onSwitch: seeds => {
@@ -341,7 +349,7 @@ describe('runNeedsInputInteraction', () => {
       });
       createUserWebConnectionMock.mockImplementation(options => {
         captured.connection = options;
-        return {};
+        return connection;
       });
       createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
       createWebTicketMutate.mockResolvedValue({ token: 'ticket-9' });
@@ -365,12 +373,13 @@ describe('runNeedsInputInteraction', () => {
       );
       expect(createMobileAgentSessionManagerMock).toHaveBeenCalledWith({
         store,
-        userWebConnection: {},
+        userWebConnection: connection,
         organizationId: 'org-1',
         userId: 'user-1',
       });
       await expect(captured.connection?.getAuthToken()).resolves.toBe('ticket-9');
       expect(createWebTicketMutate).toHaveBeenCalledTimes(1);
+      expect(connectionDestroy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1246,5 +1255,323 @@ describe('runNeedsInputInteraction', () => {
       expect(fake.respondToPermission).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
     });
+  });
+
+  describe('auth fence', () => {
+    it('returns retryable and never builds a manager or acks when sign-out starts during the session read', async () => {
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const createManager = vi.fn();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          getSession: async () => {
+            setSignOutActive(true);
+            return { organization_id: 'org-1' };
+          },
+          ack,
+          createManager,
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(ack).not.toHaveBeenCalled();
+      expect(createManager).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting and sends no answer or ack when the auth epoch changes during the raise wait', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+        },
+      });
+      const clock = createFakeClock();
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      let sleepCalls = 0;
+      const sleep = vi.fn(async (ms: number) => {
+        sleepCalls += 1;
+        clock.advance(ms);
+        if (sleepCalls === 1) {
+          bumpAuthEpoch();
+        }
+      });
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          ack,
+          now: clock.now,
+          sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          missingRaiseSettleMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      // The wait stops at the first poll after the epoch bump instead of
+      // sleeping through the remaining budget; the caller's own check would
+      // otherwise mask a missing in-loop guard.
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(clock.now()).toBe(POLL_INTERVAL_MS);
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(fake.answerQuestion).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not send the answer when auth changes during the pre-send raise read', async () => {
+      const presentedRaise = '2026-09-18T21:00:00.000Z';
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      let reads = 0;
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: presentedRaise,
+        deps: {
+          ...fakeManagerDeps(fake, { ack }),
+          getSession: async () => {
+            reads += 1;
+            if (reads === 1) {
+              return {
+                organization_id: 'org-1',
+                status: 'permission',
+                status_updated_at: presentedRaise,
+              };
+            }
+            bumpAuthEpoch();
+            return {
+              organization_id: 'org-1',
+              status: 'permission',
+              status_updated_at: presentedRaise,
+            };
+          },
+        },
+      });
+
+      expect(reads).toBe(2);
+      expect(outcome).toBe('retryable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(fake.answerQuestion).not.toHaveBeenCalled();
+      expect(ack).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns retryable and does not ack when the authenticated owner changes during the answer', async () => {
+      const fake = createFakeManager({
+        respondToPermission: async () => {
+          beginAuthenticatedOwner();
+        },
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: fakeManagerDeps(fake, { ack }),
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(fake.respondToPermission).toHaveBeenCalledWith('perm-1', 'once');
+      expect(ack).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not ack attention when auth changes during the settle status read', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+        },
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      let reads = 0;
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          ...fakeManagerDeps(fake, { ack }),
+          getSession: async () => {
+            reads += 1;
+            if (reads === 1) {
+              return { organization_id: 'org-1', status: 'permission' };
+            }
+            setSignOutActive(true);
+            return { organization_id: 'org-1', status: 'permission' };
+          },
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(ack).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses to mint a WebSocket ticket after sign-out', async () => {
+      const store = createStore();
+      const connectionDestroy = vi.fn();
+      const captured: { connection: UserWebConnectionOptions | null } = { connection: null };
+      const fake = createFakeManager({
+        store,
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      createUserWebConnectionMock.mockImplementation(options => {
+        captured.connection = options;
+        return { destroy: connectionDestroy };
+      });
+      createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
+      createWebTicketMutate.mockResolvedValue({ token: 'ticket-10' });
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+      expect(outcome).toBe('ok');
+
+      setSignOutActive(true);
+      await expect(captured.connection?.getAuthToken()).rejects.toThrow(
+        'Authenticated owner changed'
+      );
+      expect(createWebTicketMutate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a minted ticket when the authenticated owner changes while minting', async () => {
+      const store = createStore();
+      const connectionDestroy = vi.fn();
+      const captured: { connection: UserWebConnectionOptions | null } = { connection: null };
+      const fake = createFakeManager({
+        store,
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      createUserWebConnectionMock.mockImplementation(options => {
+        captured.connection = options;
+        return { destroy: connectionDestroy };
+      });
+      createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
+      createWebTicketMutate.mockImplementation(async () => {
+        beginAuthenticatedOwner();
+        return { token: 'ticket-11' };
+      });
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+      expect(outcome).toBe('ok');
+
+      await expect(captured.connection?.getAuthToken()).rejects.toThrow(
+        'Authenticated owner changed'
+      );
+      expect(createWebTicketMutate).toHaveBeenCalledTimes(1);
+    });
+
+    const authChanges: [string, () => void][] = [
+      [
+        'the authenticated owner changes',
+        () => {
+          beginAuthenticatedOwner();
+        },
+      ],
+      [
+        'sign-out starts',
+        () => {
+          setSignOutActive(true);
+        },
+      ],
+    ];
+
+    it.each(authChanges)(
+      'destroys the live WebSocket connection during the switch when %s',
+      async (_label, triggerAuthChange) => {
+        const store = createStore();
+        const connectionDestroy = vi.fn();
+        const fake = createFakeManager({ store });
+        let releaseSwitch: () => void = () => undefined;
+        const switchPending = new Promise<void>(resolve => {
+          releaseSwitch = resolve;
+        });
+        let markSwitchStarted: () => void = () => undefined;
+        const switchStarted = new Promise<void>(resolve => {
+          markSwitchStarted = resolve;
+        });
+        const switchSession = vi.fn(async () => {
+          markSwitchStarted();
+          await switchPending;
+        });
+        fake.manager.switchSession = switchSession;
+        createUserWebConnectionMock.mockImplementation(() => ({
+          destroy: connectionDestroy,
+        }));
+        createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
+        const clock = createFakeClock();
+
+        const run = runNeedsInputInteraction({
+          kiloSessionId: SESSION_ID,
+          action: 'approve',
+          deps: {
+            store,
+            now: clock.now,
+            sleep: clock.sleep,
+            waitBudgetMs: WAIT_BUDGET_MS,
+            pollIntervalMs: POLL_INTERVAL_MS,
+          },
+        });
+
+        await switchStarted;
+        expect(switchSession).toHaveBeenCalledTimes(1);
+        expect(connectionDestroy).not.toHaveBeenCalled();
+        expect(fake.destroy).not.toHaveBeenCalled();
+
+        triggerAuthChange();
+
+        // The auth subscription tears the live connection down immediately,
+        // while switchSession is still pending and before manager.destroy().
+        expect(connectionDestroy).toHaveBeenCalledTimes(1);
+        expect(fake.destroy).not.toHaveBeenCalled();
+
+        releaseSwitch();
+        await expect(run).resolves.toBe('retryable');
+        expect(connectionDestroy).toHaveBeenCalledTimes(1);
+        expect(fake.destroy).toHaveBeenCalledTimes(1);
+      }
+    );
   });
 });

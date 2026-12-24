@@ -41,7 +41,10 @@ import * as Sentry from '@sentry/react-native';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { getLanguageSnapshot, i18n } from '@/i18n';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { hasVisibleComposerText } from '@/lib/composer-text';
+import { getAuthenticatedOwner, isCurrentOwner } from '@/lib/context-scope';
 import { rememberNeedsInputReplyDraft } from '@/lib/needs-input-reply-draft';
 
 import { type PendingDeepLinkOptions, setPendingDeepLink } from './deep-link-launch';
@@ -162,6 +165,12 @@ type InteractionModule = {
   runNeedsInputInteraction: NeedsInputInteractionRunner;
 };
 
+function captureAuthFence(): () => boolean {
+  const authEpoch = currentAuthEpoch();
+  const capturedOwner = getAuthenticatedOwner();
+  return () => !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(capturedOwner);
+}
+
 // Lazy dynamic import: `notification-action-interaction` builds the real mobile
 // session manager, so every RN / Expo / tRPC side-effect import it reaches must
 // stay out of import-time graphs of modules that never answer a raise (e.g.
@@ -169,8 +178,23 @@ type InteractionModule = {
 async function defaultRunInteraction(
   input: Parameters<NeedsInputInteractionRunner>[0]
 ): Promise<NeedsInputActionOutcome> {
+  const isAuthCurrent = captureAuthFence();
+  if (!isAuthCurrent()) {
+    return 'retryable';
+  }
   const interaction = (await import('./notification-action-interaction')) as InteractionModule;
-  return interaction.runNeedsInputInteraction(input);
+  if (!isAuthCurrent()) {
+    return 'retryable';
+  }
+  try {
+    const outcome = await interaction.runNeedsInputInteraction(input);
+    return isAuthCurrent() ? outcome : 'retryable';
+  } catch (error) {
+    if (!isAuthCurrent()) {
+      return 'retryable';
+    }
+    throw error;
+  }
 }
 
 // Lazy for the same reason: the glanceable republish reaches the mobile session
@@ -580,6 +604,10 @@ async function runAnswerAction(args: {
   deps: NeedsInputActionDeps;
 }): Promise<void> {
   const { response, data, deps } = args;
+  const isAuthCurrent = captureAuthFence();
+  if (!isAuthCurrent()) {
+    return;
+  }
   const action: NeedsInputAction =
     response.actionIdentifier === NEEDS_INPUT_ACTION_IDS.approve ? 'approve' : 'reply';
   let outcome: NeedsInputActionOutcome = 'retryable';
@@ -594,8 +622,14 @@ async function runAnswerAction(args: {
       ...(action === 'reply' ? { text: response.userText } : {}),
     });
   } catch (error) {
+    if (!isAuthCurrent()) {
+      return;
+    }
     reportActionFailure('run_interaction', error);
     outcome = 'retryable';
+  }
+  if (!isAuthCurrent()) {
+    return;
   }
 
   const presentation = resultPresentationFor(
@@ -603,12 +637,6 @@ async function runAnswerAction(args: {
     action,
     response.notification.request.content.categoryIdentifier
   );
-  if (presentation.raiseCleared) {
-    // The raise is answered headless and stays answered: drop the posted marker
-    // so the foreground handler no longer suppresses a newer attention push.
-    clearPostedNeedsInputNotification(data.cliSessionId);
-  }
-
   const identities = resultIdentities(response, data);
   const posted = await replaceNotification({
     ...identities,
@@ -622,6 +650,19 @@ async function runAnswerAction(args: {
     categoryIdentifier: presentation.categoryIdentifier,
     interruptionLevel: presentation.interruptionLevel,
   });
+  if (!isAuthCurrent()) {
+    if (posted) {
+      // A result that landed while auth changed must not remain on screen
+      // carrying the prior account's title or reply draft.
+      await dismissNotificationContaining(identities.resultIdentifier);
+    }
+    return;
+  }
+  if (presentation.raiseCleared) {
+    // The raise is answered headless and stays answered: drop the posted marker
+    // so the foreground handler no longer suppresses a newer attention push.
+    clearPostedNeedsInputNotification(data.cliSessionId);
+  }
   if (
     posted &&
     identities.resultIdentifier !== notificationIdentifierForSession(data.cliSessionId)

@@ -7,6 +7,10 @@ import {
   needsInputCategoryDescriptors,
 } from '@kilocode/notifications/schemas';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { beginAuthenticatedOwner } from '@/lib/context-scope';
+
 import {
   _resetDeepLinkLaunchForTests,
   _setSecureStoreForTests,
@@ -22,7 +26,10 @@ import {
   registerNeedsInputCategories,
 } from './notification-actions';
 import {
+  clearNeedsInputPresentationState,
+  markNeedsInputPosted,
   notificationIdentifierForSession,
+  readNeedsInputPresentation,
   retireNeedsInputReplyResult,
 } from './needs-input-presentation';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
@@ -134,6 +141,10 @@ function raiseResponse(input: ResponseInput = {}): Notifications.NotificationRes
 }
 
 beforeEach(() => {
+  setSignOutActive(false);
+  bumpAuthEpoch();
+  beginAuthenticatedOwner();
+  clearNeedsInputPresentationState();
   _resetDeepLinkLaunchForTests();
   _setSecureStoreForTests({
     setItemAsync: vi.fn().mockResolvedValue(undefined),
@@ -1472,5 +1483,104 @@ describe('handleNeedsInputNotificationResponse — finished report', () => {
     expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(
       'needs-input:ses_1:expo.modules.notifications.actions.DEFAULT'
     );
+  });
+});
+
+describe('handleNeedsInputNotificationResponse — auth transitions', () => {
+  const approveKey = `needs-input:ses_1:${NEEDS_INPUT_ACTION_IDS.approve}`;
+  const replyKey = `needs-input:ses_1:${NEEDS_INPUT_ACTION_IDS.reply}`;
+
+  it('does not run the interaction when sign-out is already active, but still reports completion', async () => {
+    setSignOutActive(true);
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+    const handled = await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      finishHandlingResponse,
+    });
+
+    expect(handled).toBe(true);
+    expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(approveKey);
+  });
+
+  it('skips the result notification, markers, and refresh when sign-out starts during the interaction', async () => {
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+    markNeedsInputPosted('ses_1');
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: notificationIdentifierForSession('ses_1') } },
+    ]);
+    mocks.runNeedsInputInteraction.mockImplementation(() => {
+      setSignOutActive(true);
+      return Promise.resolve('ok');
+    });
+
+    const handled = await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      {
+        runInteraction: mocks.runNeedsInputInteraction,
+        refreshGlanceableSurfaces,
+        finishHandlingResponse,
+      }
+    );
+
+    expect(handled).toBe(true);
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(replyKey);
+  });
+
+  it('does not post the result when the authenticated owner changes during the interaction', async () => {
+    mocks.runNeedsInputInteraction.mockImplementation(() => {
+      beginAuthenticatedOwner();
+      return Promise.resolve('ok');
+    });
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it('dismisses a result posted while the auth epoch changed and skips markers and refresh', async () => {
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+    markNeedsInputPosted('ses_1');
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: notificationIdentifierForSession('ses_1') } },
+    ]);
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    mocks.scheduleNotificationAsync.mockImplementation(() => {
+      bumpAuthEpoch();
+      return Promise.resolve();
+    });
+
+    const handled = await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      {
+        runInteraction: mocks.runNeedsInputInteraction,
+        refreshGlanceableSurfaces,
+        finishHandlingResponse,
+      }
+    );
+
+    expect(handled).toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(replyKey);
   });
 });

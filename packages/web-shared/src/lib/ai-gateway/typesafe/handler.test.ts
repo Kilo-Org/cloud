@@ -1208,11 +1208,11 @@ describe('handleSystemOneRequest', () => {
   });
 
   it.each([
-    { model: OTHER_SYSTEM_ONE_MODEL, policyModel: OTHER_SYSTEM_ONE_MODEL, isFree: true },
-    { model: SYSTEM_ONE_ALIAS, policyModel: TYPESAFE_MODEL, isFree: false },
+    { model: OTHER_SYSTEM_ONE_MODEL, upstreamModel: OTHER_SYSTEM_ONE_MODEL, isFree: true },
+    { model: SYSTEM_ONE_ALIAS, upstreamModel: TYPESAFE_MODEL, isFree: false },
   ])(
     'forwards OpenRouter System One model $model as the model it resolves to',
-    async ({ model, policyModel, isFree }) => {
+    async ({ model, upstreamModel, isFree }) => {
       setAuth('org-123');
 
       const response = await handleSystemOneRequest(makeRequest({ ...requestBody, model }));
@@ -1223,9 +1223,9 @@ describe('handleSystemOneRequest', () => {
         model: model === SYSTEM_ONE_ALIAS ? TYPESAFE_MODEL : model,
         usage: { cost: isFree ? 0 : 0.000124 },
       });
-      expect(upstreamRequest().body.model).toBe(policyModel);
+      expect(upstreamRequest().body.model).toBe(upstreamModel);
       expect(resolveOrganizationMemberModelDecision).toHaveBeenCalledWith(
-        expect.objectContaining({ modelId: policyModel })
+        expect.objectContaining({ modelId: model })
       );
       await runAfter();
       expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
@@ -1371,6 +1371,29 @@ describe('handleSystemOneRequest', () => {
       expect(getOrganizationProviderPrivacy).not.toHaveBeenCalled();
       expect(mockedFetch).not.toHaveBeenCalled();
       expect(deferredUsageCallbacks()).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    { allowedModel: TYPESAFE_MODEL, status: 404 },
+    { allowedModel: SYSTEM_ONE_ALIAS, status: 200 },
+  ])(
+    'answers an alias request with $status when only $allowedModel is allowed',
+    async ({ allowedModel, status }) => {
+      setAuth('org-123');
+      jest
+        .mocked(resolveOrganizationMemberModelDecision)
+        .mockImplementation(async ({ modelId }) => ({
+          ...memberDecision,
+          decision: { allowed: modelId === allowedModel },
+        }));
+
+      const response = await handleSystemOneRequest(
+        makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS })
+      );
+
+      expect(response.status).toBe(status);
+      expect(mockedFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
     }
   );
 

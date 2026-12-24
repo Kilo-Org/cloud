@@ -138,8 +138,8 @@ describe('OrgCloudAgentLayout', () => {
     expect(sidebarLayout.props.children).toBe(child);
     const sidebarBoundary = suspenseContaining(elements, sidebar);
     const layoutBoundary = suspenseContaining(elements, sidebarLayout);
-    expect(sidebarBoundary).toBeDefined();
-    expect(layoutBoundary).toBeDefined();
+    if (!sidebarBoundary || !layoutBoundary) throw new Error('missing Suspense boundaries');
     expect(sidebarBoundary).not.toBe(layoutBoundary);
+    expect(elements.indexOf(layoutBoundary)).toBeLessThan(elements.indexOf(sidebarBoundary));
   });
 });

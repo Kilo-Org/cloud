@@ -24,15 +24,6 @@ export default async function OrgCloudAgentLayout({
       userId={user.id}
       organizationId={organizationId}
     >
-      <Suspense fallback={null}>
-        <PrefetchedCloudSidebar
-          userId={user.id}
-          organizationId={organizationId}
-          updatedSince={updatedSince}
-          preferences={preferences}
-          resolvedAuth={auth}
-        />
-      </Suspense>
       {/* Empty, not a loading message: the page streams in complete. */}
       <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
         <CloudSidebarLayout
@@ -43,6 +34,17 @@ export default async function OrgCloudAgentLayout({
         >
           {children}
         </CloudSidebarLayout>
+      </Suspense>
+      {/* After the shell: hydrating first would fill the cache before the shell
+          hydrates, mismatching its empty SSR markup. */}
+      <Suspense fallback={null}>
+        <PrefetchedCloudSidebar
+          userId={user.id}
+          organizationId={organizationId}
+          updatedSince={updatedSince}
+          preferences={preferences}
+          resolvedAuth={auth}
+        />
       </Suspense>
     </CloudAgentProvider>
   );

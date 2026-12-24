@@ -30206,6 +30206,31 @@
     ],
     "searchBlob": "organizations.getCreditBlocks Get the organization's credits broken into blocks with amounts and expiration dates. organizations getcreditblocks organizationid organizationId"
   },
+  "organizations.getExpiringCredits": {
+    "path": "organizations.getExpiringCredits",
+    "kind": "query",
+    "summary": "Get the credits in an organization that have expiration dates, grouped by expiry date with the remaining balance for each date.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "getexpiringcredits",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.getExpiringCredits Get the credits in an organization that have expiration dates, grouped by expiry date with the remaining balance for each date. organizations getexpiringcredits organizationid organizationId"
+  },
   "organizations.getOnboardingChecklist": {
     "path": "organizations.getOnboardingChecklist",
     "kind": "query",
@@ -50586,6 +50611,21 @@
       "organizationid"
     ],
     "searchBlob": "user.getCreditPurchaseReceipt Get the receipt URL for a Stripe credit purchase. user getcreditpurchasereceipt transactionid organizationid transactionId organizationId"
+  },
+  "user.getCreditSummary": {
+    "path": "user.getCreditSummary",
+    "kind": "query",
+    "summary": "Get the current user's total credit balance and the personal credits that expire, grouped by expiry date with the remaining balance for each date.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {}
+    },
+    "tags": [
+      "user",
+      "getcreditsummary"
+    ],
+    "searchBlob": "user.getCreditSummary Get the current user's total credit balance and the personal credits that expire, grouped by expiry date with the remaining balance for each date. user getcreditsummary"
   },
   "user.getDiscordGuildStatus": {
     "path": "user.getDiscordGuildStatus",

@@ -51,6 +51,10 @@ type LiveSyncReason = 'enrichment' | 'cli-connected' | 'cli-disconnected' | 'rec
  */
 type RefreshReason = LiveSyncReason | 'reconcile' | 'foreground';
 type WriteUpdater = (current: CachedActiveSession[]) => CachedActiveSession[];
+type QueuedWrite = {
+  attachmentEpoch: number;
+  updater: WriteUpdater;
+};
 export type LiveSyncConnection = Pick<
   UserWebConnection,
   'retain' | 'isConnected' | 'onConnectionChange' | 'onSystemEvent'
@@ -68,6 +72,8 @@ export class ActiveSessionsLiveSync {
   private readonly now: () => number;
   private readonly queryHash: string;
   private writeQueue: Promise<void> = Promise.resolve();
+  private queuedWrites: QueuedWrite[] = [];
+  private writeDrainScheduled = false;
   private fetchQueue: Promise<void> = Promise.resolve();
   private fetchStartCount = 0;
   private readonly fetchStartWaiters: (() => void)[] = [];
@@ -161,6 +167,7 @@ export class ActiveSessionsLiveSync {
     this.pendingReasons.clear();
     this.triggerCounts.clear();
     this.flightTriggeredReasons.clear();
+    this.queuedWrites = [];
     this.replacementDue = false;
     this.writeCanceledReplacementDue = false;
     this.writeCanceledReplacementInFlight = false;
@@ -203,6 +210,7 @@ export class ActiveSessionsLiveSync {
     if (action.type === 'error') {
       if (isPermissionDeniedError(action.error)) {
         this.permissionDenied = true;
+        this.queuedWrites = [];
       }
       return;
     }
@@ -297,53 +305,96 @@ export class ActiveSessionsLiveSync {
     if (!this.isCurrentAttachment(this.attachmentEpoch)) {
       return;
     }
-    const attachmentEpoch = this.attachmentEpoch;
-    const { queryClient, queryKey } = this.options;
-    // Serialized cancel+setQueryData; never awaits network unless this write
+    this.queuedWrites.push({ attachmentEpoch: this.attachmentEpoch, updater });
+    if (this.writeDrainScheduled) {
+      return;
+    }
+    this.writeDrainScheduled = true;
+    const previous = this.writeQueue;
+    // Serialized cancel+setQueryData; never awaits network unless the batch
     // yields to an attempt it may no longer cancel (see the budget below).
     this.writeQueue = (async () => {
-      await this.writeQueue;
-      if (!this.isCurrentAttachment(attachmentEpoch)) {
-        return;
-      }
-      if (this.isPermissionDenied()) {
-        return;
-      }
-      const settled = hasActiveSessionsServerOutcome(queryClient, queryKey);
-      // The scope never reached a server outcome and this write already spent
-      // its share of cancels, or this read is the one replacement a storm
-      // already collapsed into: let the in-flight attempt land, then apply this
-      // write on top of what the server published. A write after the first one
-      // of a storm must not restart the replacement, or the storm costs one
-      // read per write again.
-      const yieldToFetch =
-        this.isFetchInFlight &&
-        (settled
-          ? this.writeCanceledReplacementInFlight
-          : this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS);
-      if (yieldToFetch) {
-        await this.getFetchCompletion();
-      } else {
-        if (this.isFetchInFlight) {
-          this.inFlightFetchCanceled = true;
-          this.unacceptedCancelCount += settled ? 0 : 1;
-        }
-        await queryClient.cancelQueries({ queryKey, exact: true });
-      }
-      if (!this.isCurrentAttachment(attachmentEpoch)) {
-        return;
-      }
-      // A denial that arrived while this write waited still wins: the socket
-      // cannot put back rows the server refused. A later accepted read clears
-      // the flag.
-      if (this.isPermissionDenied()) {
-        return;
-      }
-      queryClient.setQueryData<CachedActiveSessionsData>(queryKey, current => ({
-        sessions: updater(current?.sessions ?? []),
-      }));
-      this.maybeScheduleFollowUpRefresh();
+      await previous;
+      await this.drainQueuedWrites();
     })();
+  }
+
+  /**
+   * One drain applies every write buffered during the same tick, cancellation
+   * wait, or yield to an in-flight replacement fetch in a single cache update
+   * and follow-up pass, preserving arrival order.
+   */
+  private async drainQueuedWrites(): Promise<void> {
+    const { queryClient, queryKey } = this.options;
+    try {
+      /* eslint-disable no-await-in-loop -- each batch awaits its cancellation or in-flight read before applying */
+      while (this.queuedWrites.length > 0) {
+        const epoch = this.attachmentEpoch;
+        if (!this.isCurrentAttachment(epoch)) {
+          this.queuedWrites = [];
+          return;
+        }
+        // A re-attachment makes earlier buffered writes stale; drop them
+        // without disturbing writes queued by the current attachment.
+        this.queuedWrites = this.queuedWrites.filter(write => write.attachmentEpoch === epoch);
+        if (this.queuedWrites.length === 0) {
+          return;
+        }
+        if (this.isPermissionDenied()) {
+          this.queuedWrites = [];
+          return;
+        }
+        const settled = hasActiveSessionsServerOutcome(queryClient, queryKey);
+        // The scope never reached a server outcome and this batch already spent
+        // its share of cancels, or this read is the one replacement a storm
+        // already collapsed into: let the in-flight attempt land, then apply
+        // these writes on top of what the server published. A write after the
+        // first one of a storm must not restart the replacement, or the storm
+        // costs one read per write again.
+        const yieldToFetch =
+          this.isFetchInFlight &&
+          (settled
+            ? this.writeCanceledReplacementInFlight
+            : this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS);
+        if (yieldToFetch) {
+          await this.getFetchCompletion();
+        } else {
+          if (this.isFetchInFlight) {
+            this.inFlightFetchCanceled = true;
+            this.unacceptedCancelCount += settled ? 0 : 1;
+          }
+          await queryClient.cancelQueries({ queryKey, exact: true });
+        }
+        // A re-attachment while this batch waited makes its epoch stale; the
+        // next loop iteration will pick up writes for the current attachment.
+        if (this.attachmentEpoch === epoch) {
+          if (!this.isCurrentAttachment(epoch)) {
+            this.queuedWrites = [];
+            return;
+          }
+          // A denial that arrived while this batch waited still wins: the socket
+          // cannot put back rows the server refused. A later accepted read clears
+          // the flag.
+          if (this.isPermissionDenied()) {
+            this.queuedWrites = [];
+            return;
+          }
+          const batch = this.queuedWrites.filter(write => write.attachmentEpoch === epoch);
+          this.queuedWrites = [];
+          queryClient.setQueryData<CachedActiveSessionsData>(queryKey, current => {
+            let sessions: CachedActiveSession[] = current?.sessions ?? [];
+            for (const write of batch) {
+              sessions = write.updater(sessions);
+            }
+            return { sessions };
+          });
+          this.maybeScheduleFollowUpRefresh();
+        }
+      }
+      /* eslint-enable no-await-in-loop */
+    } finally {
+      this.writeDrainScheduled = false;
+    }
   }
 
   /**

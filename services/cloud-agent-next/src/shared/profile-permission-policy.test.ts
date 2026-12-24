@@ -1565,6 +1565,18 @@ describe('glob coverage edge cases', () => {
   });
 });
 
+describe('glob overlap bounds', () => {
+  it('treats patterns over the token cap as overlapping so session refusals are preserved', () => {
+    const longAsk = `a${'x'.repeat(298)}a`;
+    const longDeny = `a${'y'.repeat(298)}a`;
+    const session: PermissionMap = { bash: { [longDeny]: 'deny' } };
+
+    expect(narrowProfilePermission(session, { bash: { [longAsk]: 'ask' } })).toEqual({
+      bash: { [longAsk]: 'ask', [longDeny]: 'deny' },
+    });
+  });
+});
+
 describe('built-in agent overrides', () => {
   it('cannot carry a permission map, so the session policy governs a built-in agent', () => {
     const parsed = RuntimeBuiltinAgentsSchema.safeParse({

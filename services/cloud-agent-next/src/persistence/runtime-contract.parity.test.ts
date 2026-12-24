@@ -106,6 +106,104 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { permission: { edit: 'deny', bash: { 'git *': 'allow' } } } }),
       agent({ config: { permission: { edit: null } } }),
       agent({ config: { options: { foo: 'bar' } } }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 64 }, (_, index) => [`tool_${index}`, 'allow'])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 65 }, (_, index) => [`tool_${index}`, 'allow'])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            read: Object.fromEntries(
+              Array.from({ length: 128 }, (_, index) => [`path/${index}`, 'allow'])
+            ),
+          },
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            read: Object.fromEntries(
+              Array.from({ length: 129 }, (_, index) => [`path/${index}`, 'allow'])
+            ),
+          },
+        },
+      }),
+      agent({ config: { permission: { ['k'.repeat(256)]: 'allow' } } }),
+      agent({ config: { permission: { ['k'.repeat(257)]: 'allow' } } }),
+      agent({ config: { permission: { read: { ['k'.repeat(257)]: 'allow' } } } }),
+      agent({ config: { permission: { bash: 'maybe' } } }),
+      agent({ config: { permission: { bash: { '*': 'maybe' } } } }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 7 }, (_, index) => [
+              `tool_${index}`,
+              Object.fromEntries(
+                Array.from({ length: 40 }, (_, patternIndex) => [
+                  `path/${'x'.repeat(240)}/${patternIndex}`,
+                  'allow',
+                ])
+              ),
+            ])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from({ length: 64 }, (_, index) => [`key_${index}`, index])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from({ length: 65 }, (_, index) => [`key_${index}`, index])
+          ),
+        },
+      }),
+      agent({ config: { options: { ['k'.repeat(256)]: 'value' } } }),
+      agent({ config: { options: { ['k'.repeat(257)]: 'value' } } }),
+      agent({
+        config: {
+          options: {
+            deep: (() => {
+              let value: unknown = 'leaf';
+              for (let index = 0; index < 34; index += 1) value = { nested: value };
+              return value;
+            })(),
+          },
+        },
+      }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from({ length: 64 }, (_, index) => [
+              `key_${index}`,
+              Array.from({ length: 32 }, () => 1),
+            ])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          options: Object.fromEntries(
+            Array.from({ length: 8 }, (_, index) => [`key_${index}`, 'x'.repeat(10_000)])
+          ),
+        },
+      }),
+      agent({ config: { options: { bad: Number.NaN } } }),
+      agent({ config: { options: { wideArray: Array.from({ length: 2049 }, () => null) } } }),
       agent({ config: { extra: 'field' } }),
       agent({ config: { timeout: undefined } }),
       { ...agent(), extra: 'field' },

@@ -1253,6 +1253,155 @@ describe('createMobileAgentSessionManager cold open', () => {
     expect(getSessionQuery).toHaveBeenCalledTimes(2);
     expect(activeSessionsListQuery).not.toHaveBeenCalled();
   });
+
+  it('re-reads the catalog when the fetched metadata memo expires', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+      getSessionQuery.mockResolvedValue(catalogRow());
+      const { config } = setup();
+
+      await config.fetchSession(SESSION_ID);
+      vi.advanceTimersByTime(10 * 60 * 1000);
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        cloudAgentSessionId: 'agent_1',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('consumes fetched metadata on the first resolve so a repeat resolve reads catalog', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    getSessionQuery.mockResolvedValue(catalogRow());
+    const { config } = setup();
+
+    await config.fetchSession(SESSION_ID);
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the runtime retry path when the shared catalog lookup rejects', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    getSessionQuery.mockReturnValue(pending.promise);
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup();
+
+    const resolved = config.resolveSession(SESSION_ID);
+    const fetched = config.fetchSession(SESSION_ID);
+    pending.reject(new Error('catalog unavailable'));
+
+    await expect(resolved).rejects.toThrow('catalog unavailable');
+    await expect(fetched).resolves.toMatchObject({
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_1',
+      title: 'Runtime title',
+    });
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses catalog metadata across repeated resolveSession calls before fetch', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses read-only metadata across watcher re-resolves without re-reading the catalog', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+    const { config } = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+    const fetched = await config.fetchSession(SESSION_ID);
+    expect(fetched).toMatchObject({ cloudAgentSessionId: null, title: 'Catalog title' });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(activeSessionsListQuery).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not surface a transient catalog failure on a repeat read-only resolve', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    getSessionQuery.mockRejectedValue(new Error('catalog unavailable'));
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the next fetch on the catalog fast path after a cached read-only resolve', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+    activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+    const { config } = setup();
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+  });
+
+  it('expires cached read-only metadata after the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup();
+
+      await config.resolveSession(SESSION_ID);
+      vi.advanceTimersByTime(10 * 60 * 1000);
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves the transcript empty while the live page has not landed', async () => {
     const store = createStore();
     // The live metadata read never settles: the open is still in flight, so the

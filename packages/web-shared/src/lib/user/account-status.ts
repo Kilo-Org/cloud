@@ -1,6 +1,6 @@
+import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 import type { User } from '@kilocode/db/schema';
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
-import { isBlockedAccount, type AccountBlockFields } from '@kilocode/worker-utils/account-access';
 
 export { isBlockedAccount };
 export type { AccountBlockFields };

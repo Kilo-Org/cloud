@@ -55,5 +55,6 @@ export function createSshTestDatabase(): SshDatabase {
         throw error;
       }
     },
+    isInTransactionSync: () => database.isTransaction,
   };
 }

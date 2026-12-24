@@ -9,6 +9,8 @@ export type SshDatabase = {
   readonly runSync: (source: string, params: SqlValue[]) => void;
   /** Runs `task` as one transaction: a throw rolls every write in it back. */
   readonly withTransactionSync: (task: () => void) => void;
+  /** Whether a transaction is already open on the shared connection. */
+  readonly isInTransactionSync?: () => boolean;
 };
 
 type ReadOptions<S extends z.ZodType> = {
@@ -60,4 +62,24 @@ export const portSchema = z.number().int().min(1).max(65535);
 
 export function booleanValue(value: boolean | undefined): SqlValue | undefined {
   return value === undefined ? undefined : Number(value);
+}
+
+const SSH_TABLES = [
+  'ssh_forwards',
+  'ssh_snippets',
+  'ssh_hosts',
+  'ssh_keys',
+  'ssh_known_hosts',
+] as const;
+
+/**
+ * Deletes every persisted SSH row in one transaction, children before parents.
+ * Idempotent, so a repeated clear on an empty database is a no-op.
+ */
+export function wipeSshDatabase(db: SshDatabase): void {
+  db.withTransactionSync(() => {
+    for (const table of SSH_TABLES) {
+      db.runSync(`delete from ${table}`, []);
+    }
+  });
 }

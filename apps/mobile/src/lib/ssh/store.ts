@@ -22,6 +22,7 @@ export async function sshDatabase(): Promise<SshDatabase> {
     withTransactionSync: (task: () => void) => {
       client.withTransactionSync(task);
     },
+    isInTransactionSync: () => client.isInTransactionSync(),
   };
 }
 

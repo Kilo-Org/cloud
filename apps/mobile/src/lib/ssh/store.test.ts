@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type SshDatabase } from './database';
+import { readSshBackup } from './backup-payload';
+import { type SshDatabase, wipeSshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, getForward, listForwards, type SshForwardInput } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
@@ -58,6 +59,83 @@ describe('the connection', () => {
     expect(db.getAllSync<{ foreign_keys: number }>('PRAGMA foreign_keys', [])).toEqual([
       { foreign_keys: 1 },
     ]);
+  });
+});
+
+describe('wipeSshDatabase', () => {
+  const emptyBackup = {
+    format: 'kilo-ssh',
+    version: 1,
+    hosts: [],
+    keys: [],
+    knownHosts: [],
+    snippets: [],
+    forwards: [],
+  };
+
+  const populate = (database: SshDatabase) => {
+    const createdKey = createKey(database, keyInput('laptop', { passphrase: 'key-passphrase' }));
+    const createdHost = createHost(
+      database,
+      hostInput('secure', {
+        authMethod: 'key',
+        keyId: createdKey.id,
+        password: 'host-password',
+      })
+    );
+    trustHostKey(database, {
+      hostPattern: 'secure.example.com',
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:secure',
+    });
+    createSnippet(database, { label: 'snippet', command: 'ls', hostId: createdHost.id });
+    createForward(database, {
+      hostId: createdHost.id,
+      direction: 'local',
+      bindPort: 8080,
+      destinationHost: 'db.example.com',
+      destinationPort: 5432,
+    });
+  };
+
+  it('deletes every SSH collection in one transaction and is idempotent', () => {
+    populate(db);
+    const before = readSshBackup(db);
+    expect(before.hosts).toHaveLength(1);
+    expect(before.keys).toHaveLength(1);
+    expect(before.knownHosts).toHaveLength(1);
+    expect(before.snippets).toHaveLength(1);
+    expect(before.forwards).toHaveLength(1);
+
+    wipeSshDatabase(db);
+
+    expect(readSshBackup(db)).toEqual(emptyBackup);
+    expect(() => {
+      wipeSshDatabase(db);
+    }).not.toThrow();
+    expect(readSshBackup(db)).toEqual(emptyBackup);
+  });
+
+  it('rolls every collection back when a delete in the unit fails', () => {
+    populate(db);
+    const before = readSshBackup(db);
+    const failingDb: SshDatabase = {
+      getAllSync: db.getAllSync,
+      withTransactionSync: db.withTransactionSync,
+      isInTransactionSync: db.isInTransactionSync,
+      runSync: (source, params) => {
+        if (source === 'delete from ssh_hosts') {
+          throw new Error('delete refused');
+        }
+        db.runSync(source, params);
+      },
+    };
+
+    expect(() => {
+      wipeSshDatabase(failingDb);
+    }).toThrow('delete refused');
+    expect(readSshBackup(db)).toEqual(before);
   });
 });
 
@@ -139,7 +217,7 @@ describe('hosts', () => {
       hostId: doomed.id,
       direction: 'local',
       bindPort: 8080,
-      destinationHost: 'db.internal',
+      destinationHost: 'db.example.com',
       destinationPort: 5432,
     });
     createForward(db, {
@@ -250,7 +328,7 @@ describe('forwards', () => {
       hostId: owner.id,
       direction: 'local',
       bindPort: 8080,
-      destinationHost: 'db.internal',
+      destinationHost: 'db.example.com',
       destinationPort: 5432,
     });
 
@@ -261,7 +339,7 @@ describe('forwards', () => {
         hostId: owner.id,
         direction: 'local',
         bindPort: 0,
-        destinationHost: 'db.internal',
+        destinationHost: 'db.example.com',
         destinationPort: 5432,
       })
     ).toThrow();
@@ -270,7 +348,7 @@ describe('forwards', () => {
         hostId: owner.id,
         direction: 'dynamic',
         bindPort: 1080,
-        destinationHost: 'db.internal',
+        destinationHost: 'db.example.com',
         destinationPort: 5432,
       } as unknown as SshForwardInput)
     ).toThrow();

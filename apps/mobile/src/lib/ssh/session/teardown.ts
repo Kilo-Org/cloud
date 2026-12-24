@@ -1,10 +1,14 @@
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
+
 import { clearCreatedKeyId } from '../created-key';
+import { type SshDatabase, wipeSshDatabase } from '../database';
 import { clearSshFileCaches } from '../files/cache-cleanup';
 import { clearAllTransfers } from '../files/transfers-state';
 import { clearAllSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
+import { sshDatabase } from '../store';
 import { resetKeyAccess } from './biometric-state';
 import { clearIdleNotify } from './idle-notify';
 import { clearTimer, live, openingNativeSessionIds } from './live';
@@ -82,6 +86,7 @@ export function clearSshSessions(): Promise<void> {
       ownerTeardown,
       disconnectTrackedAndRegistry(tracked, openingIds),
     ]);
+    await clearSshDatabaseBestEffort();
   });
 }
 
@@ -92,6 +97,44 @@ export function clearSshSessions(): Promise<void> {
  */
 export function clearSshSessionsBestEffort(): void {
   void clearSshSessions();
+}
+
+const DATABASE_UNIT_WAIT_MS = 5_000;
+
+const nextTurn = (): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  setTimeout(resolve, 0);
+  return promise;
+};
+
+/** Waits boundedly for another write unit on the shared connection to finish. */
+async function waitForDatabaseOwnUnit(db: SshDatabase): Promise<void> {
+  const until = Date.now() + DATABASE_UNIT_WAIT_MS;
+  while (db.isInTransactionSync?.() === true && Date.now() < until) {
+    // eslint-disable-next-line no-await-in-loop -- each turn lets the open write reach its end
+    await nextTurn();
+  }
+  if (db.isInTransactionSync?.() === true) {
+    throw new Error('the encrypted store did not finish its write, so SSH data was not wiped');
+  }
+}
+
+/**
+ * Wipes the persisted SSH rows best-effort after live sessions are gone. A
+ * locked or unavailable database is reported and retried on the next launch.
+ */
+async function clearSshDatabaseBestEffort(): Promise<void> {
+  try {
+    const db = await sshDatabase();
+    await waitForDatabaseOwnUnit(db);
+    wipeSshDatabase(db);
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'wipe-database' },
+    });
+  }
 }
 
 async function loadSshPackage(): Promise<typeof SshPackage | null> {

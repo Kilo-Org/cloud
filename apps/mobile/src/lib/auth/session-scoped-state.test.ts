@@ -36,6 +36,22 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const sshStoreMock = vi.hoisted(() => ({
+  sshDatabase: vi.fn<() => Promise<unknown>>(),
+}));
+
+const ids = vi.hoisted(() => {
+  let next = 0;
+  return {
+    nextId: () => {
+      next += 1;
+      return `00000000-0000-4000-8000-${String(next).padStart(12, '0')}`;
+    },
+  };
+});
+
+vi.mock('expo-crypto', () => ({ randomUUID: ids.nextId }));
+
 const sshNativeMock = vi.hoisted(() => ({
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
@@ -86,6 +102,8 @@ vi.mock('@/lib/ssh/native', () => ({
   nativeErrorCode: () => null,
 }));
 
+vi.mock('@/lib/ssh/store', () => ({ sshDatabase: sshStoreMock.sshDatabase }));
+
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
 
 // The staged share deliveries are the account-bound store this clear owns; its
@@ -134,7 +152,14 @@ import {
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { readSshBackup } from '@/lib/ssh/backup-payload';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
+import { createSshTestDatabase } from '@/lib/ssh/database.test-helpers';
+import { createForward } from '@/lib/ssh/forwards';
+import { createHost } from '@/lib/ssh/hosts';
+import { createKey } from '@/lib/ssh/keys';
+import { trustHostKey } from '@/lib/ssh/known-hosts';
+import { createSnippet } from '@/lib/ssh/snippets';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
   clearAllTransfers,
@@ -395,6 +420,56 @@ async function flushMicrotasks(turns: number): Promise<void> {
   await flushMicrotasks(turns - 1);
 }
 
+let sshDatabase = createSshTestDatabase();
+
+function populatePersistedSshData(database: ReturnType<typeof createSshTestDatabase>): void {
+  const persistedKey = createKey(database, {
+    label: 'laptop',
+    algorithm: 'ed25519',
+    source: 'imported',
+    privateKeyOpenssh: 'test-only-private-key',
+    publicKeyOpenssh: 'ssh-ed25519 fixture',
+    fingerprintSha256: 'SHA256:fixture',
+    passphrase: 'key-passphrase',
+  });
+  const persistedHost = createHost(database, {
+    label: 'prod',
+    hostname: 'prod.example.com',
+    username: 'test-user',
+    authMethod: 'key',
+    keyId: persistedKey.id,
+    password: 'host-password',
+  });
+  trustHostKey(database, {
+    hostPattern: 'prod.example.com',
+    keyAlgorithm: 'ssh-ed25519',
+    publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+    fingerprintSha256: 'SHA256:prod',
+  });
+  createSnippet(database, {
+    label: 'snippet',
+    command: 'uptime',
+    hostId: persistedHost.id,
+  });
+  createForward(database, {
+    hostId: persistedHost.id,
+    direction: 'local',
+    bindPort: 8080,
+    destinationHost: 'db.example.com',
+    destinationPort: 5432,
+  });
+}
+
+const emptySshBackup = {
+  format: 'kilo-ssh',
+  version: 1,
+  hosts: [],
+  keys: [],
+  knownHosts: [],
+  snippets: [],
+  forwards: [],
+};
+
 beforeEach(async () => {
   vi.clearAllMocks();
   clearHighlightCacheForTests();
@@ -440,6 +515,8 @@ beforeEach(async () => {
   takeCreatedKeyId();
   await clearSshSessionOwner();
   await waitForSshClear();
+  sshDatabase = createSshTestDatabase();
+  sshStoreMock.sshDatabase.mockResolvedValue(sshDatabase);
   vi.clearAllMocks();
 });
 
@@ -892,6 +969,16 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
     expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
   });
+
+  it('wipes persisted SSH rows left by an interrupted clear on a signed-out launch', async () => {
+    populatePersistedSshData(sshDatabase);
+    expect(readSshBackup(sshDatabase).keys).toHaveLength(1);
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+    await waitForSshClear();
+
+    expect(readSshBackup(sshDatabase)).toEqual(emptySshBackup);
+  });
 });
 
 // The mirror and goal-disclosure stores stay real, so the wiring is under test.
@@ -1007,6 +1094,53 @@ describe('clearSessionScopedState', () => {
     clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('wipes persisted SSH rows when the account boundary clears', async () => {
+    populatePersistedSshData(sshDatabase);
+    expect(readSshBackup(sshDatabase).keys[0]?.passphrase).toBe('key-passphrase');
+
+    clearSessionScopedState();
+    await waitForSessionScopedStateClears();
+
+    expect(readSshBackup(sshDatabase)).toEqual(emptySshBackup);
+  });
+
+  it('waits for an open database transaction before wiping persisted SSH rows', async () => {
+    populatePersistedSshData(sshDatabase);
+    let turns = 2;
+    const wrapped: typeof sshDatabase = {
+      ...sshDatabase,
+      isInTransactionSync: () => {
+        if (turns > 0) {
+          turns -= 1;
+          return true;
+        }
+        return false;
+      },
+    };
+    sshStoreMock.sshDatabase.mockResolvedValueOnce(wrapped);
+
+    clearSessionScopedState();
+    await waitForSessionScopedStateClears();
+
+    expect(turns).toBe(0);
+    expect(readSshBackup(sshDatabase)).toEqual(emptySshBackup);
+  });
+
+  it('reports a locked SSH database failure without skipping native teardown', async () => {
+    const failure = new Error('keychain locked');
+    sshStoreMock.sshDatabase.mockRejectedValueOnce(failure);
+
+    clearSessionScopedState();
+    await waitForSessionScopedStateClears();
+
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'ssh', 'error.operation': 'wipe-database' },
+    });
+    expect(sshNativeMock.listSessions).toHaveBeenCalled();
   });
 
   it('disconnects active native SSH sessions and clears all JS SSH session state', async () => {

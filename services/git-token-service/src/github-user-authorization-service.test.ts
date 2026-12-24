@@ -690,6 +690,8 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leaseClaims = 0;
+    database.leaseReleases = 0;
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -915,7 +917,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     ).rejects.toThrow('GitHub authorization revocation failed');
     expect(database.updates).toHaveLength(1);
     expect(database.rows[0]?.credential_version).toBe(2);
-    expect(database.lockExecutions).toBe(2);
+    expect(database.lockExecutions).toBe(1);
     expect(database.deleted).toBe(false);
   });
 
@@ -1158,6 +1160,210 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     ).rejects.toThrow('github_identity_conflict');
     expect(database.deleted).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('revokes a current grant outside any database transaction', async () => {
+    const depths: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        depths.push(database.depth);
+        return new Response(null, { status: 204 });
+      })
+    );
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(depths).toEqual([0]);
+    expect(database.leaseClaims).toBe(0);
+    expect(database.leaseReleases).toBe(0);
+    expect(database.deleted).toBe(true);
+  });
+
+  it('refreshes and revokes a rotated grant outside any database transaction', async () => {
+    const states: Array<{ depth: number; leaseClaims: number; leaseReleases: number }> = [];
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    database.updatedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        states.push({
+          depth: database.depth,
+          leaseClaims: database.leaseClaims,
+          leaseReleases: database.leaseReleases,
+        });
+        if (String(input) === 'https://github.com/login/oauth/access_token') {
+          return Response.json({
+            access_token: 'refreshed-access',
+            expires_in: 3600,
+            refresh_token: 'refreshed-refresh',
+            refresh_token_expires_in: 7200,
+          });
+        }
+        return new Response(null, { status: 204 });
+      })
+    );
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(states).toEqual([
+      { depth: 0, leaseClaims: 1, leaseReleases: 0 },
+      { depth: 0, leaseClaims: 1, leaseReleases: 1 },
+    ]);
+    expect(database.deleted).toBe(true);
+  });
+
+  it('treats a row deleted during a disconnect refresh as already disconnected', async () => {
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    database.updateLosesRace = true;
+    const request = vi.fn().mockResolvedValue(
+      Response.json({
+        access_token: 'refreshed-access',
+        expires_in: 3600,
+        refresh_token: 'refreshed-refresh',
+        refresh_token_expires_in: 7200,
+      })
+    );
+    vi.stubGlobal('fetch', request);
+
+    await expect(
+      makeService().disconnectUserAuthorization('user_1', {
+        authorizationId: 'authorization_1',
+        credentialVersion: 1,
+      })
+    ).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(database.leaseClaims).toBe(1);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.updates).toHaveLength(1);
+    expect(database.deleted).toBe(false);
+  });
+
+  it('releases the refresh lease when a concurrent write invalidates the disconnect precondition', async () => {
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    const request = vi.fn(async (input: unknown) => {
+      if (String(input) === 'https://github.com/login/oauth/access_token') {
+        database.rows = [{ ...makeRow(), credential_version: 2 }];
+        return Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', request);
+
+    await expect(
+      makeService().disconnectUserAuthorization('user_1', {
+        authorizationId: 'authorization_1',
+        credentialVersion: 1,
+      })
+    ).rejects.toThrow('github_identity_conflict');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(database.leaseClaims).toBe(1);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.updates).toEqual([]);
+    expect(database.deleted).toBe(false);
+  });
+
+  it('releases the refresh lease when the provider refresh request throws', async () => {
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    vi.stubGlobal('fetch', vi.fn());
+    const service = makeService();
+    vi.spyOn(
+      service as unknown as { requestAuthorizationRefresh: () => Promise<never> },
+      'requestAuthorizationRefresh'
+    ).mockRejectedValue(new Error('provider transport failed'));
+
+    await expect(
+      service.disconnectUserAuthorization('user_1', {
+        authorizationId: 'authorization_1',
+        credentialVersion: 1,
+      })
+    ).rejects.toThrow('provider transport failed');
+    expect(database.leaseClaims).toBe(1);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.updates).toEqual([]);
+    expect(database.deleted).toBe(false);
+  });
+
+  it('revokes a concurrently unexpired generation when a refresh token is rejected', async () => {
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    const request = vi.fn(async (input: unknown, _init?: RequestInit) => {
+      if (String(input) === 'https://github.com/login/oauth/access_token') {
+        database.rows = [makeRow()];
+        return Response.json({ error: 'bad_refresh_token' });
+      }
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', request);
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ body: JSON.stringify({ access_token: 'access-token' }) })
+    );
+    expect(database.leaseClaims).toBe(1);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.deleted).toBe(true);
+  });
+
+  it('deletes a credential that changed to a provided token during refresh rejection', async () => {
+    const request = vi.fn(async (input: unknown) => {
+      if (String(input) === 'https://github.com/login/oauth/access_token') {
+        database.rows = [
+          {
+            ...makeRow(),
+            credential_source: 'provided_token',
+            refresh_token_encrypted: null,
+            refresh_token_expires_at: null,
+          },
+        ];
+        return Response.json({ error: 'bad_refresh_token' });
+      }
+      return new Response(null, { status: 422 });
+    });
+    vi.stubGlobal('fetch', request);
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(database.leaseClaims).toBe(1);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.deleted).toBe(true);
   });
 });
 

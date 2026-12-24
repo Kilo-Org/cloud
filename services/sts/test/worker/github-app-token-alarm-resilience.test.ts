@@ -237,14 +237,41 @@ async function coldStartAlarm(): Promise<number | null> {
   return await runInDurableObject(stub(), (_instance, state) => state.storage.getAlarm());
 }
 
+function sealedCount(state: DurableObjectState): number {
+  const sql = state.storage.sql
+    .exec<{ count: number }>(
+      'SELECT count(*) AS count FROM github_app_token WHERE sealed_token IS NOT NULL'
+    )
+    .one().count;
+  const legacy = [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length;
+  return sql + legacy;
+}
+
 async function replicateSealedRevocation(count: number): Promise<void> {
   await runInDurableObject(stub(), (_instance, state) => {
-    const [entry] = [...state.storage.kv.list<unknown>({ prefix: 'github-token-revoke:' })];
-    if (entry === undefined) throw new Error('no sealed revocation entry');
-    const [key, sealed] = entry;
-    state.storage.kv.delete(key);
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed revocation entry');
+    state.storage.sql.exec('DELETE FROM github_app_token');
     for (let index = 0; index < count; index += 1) {
-      state.storage.kv.put(`github-token-revoke:0-${String(index).padStart(4, '0')}`, sealed);
+      state.storage.sql.exec(
+        `INSERT INTO github_app_token (slot, workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        index + 1,
+        row.workload ?? null,
+        row.run_id ?? null,
+        row.run_attempt ?? null,
+        row.installation ?? null,
+        row.repositories ?? null,
+        row.permissions ?? null,
+        row.state ?? null,
+        row.created_at ?? null,
+        row.expires_at ?? null,
+        row.policy_identity_digest ?? null,
+        row.sealed_token ?? null
+      );
     }
   });
 }
@@ -300,13 +327,13 @@ it.each(['audit', 'sealed', 'token-row'] as const)(
     await mintToken();
     await runInDurableObject(stub(), async (_instance, state) => {
       if (kind !== 'sealed') {
-        for (const [key] of state.storage.kv.list({ prefix: 'github-token-revoke:' })) {
-          state.storage.kv.delete(key);
-        }
+        state.storage.sql.exec(
+          'UPDATE github_app_token SET sealed_token = NULL WHERE sealed_token IS NOT NULL'
+        );
       }
       if (kind !== 'audit') clearAuditRows(state);
       if (kind !== 'token-row') {
-        state.storage.sql.exec('DELETE FROM github_app_token');
+        state.storage.sql.exec('DELETE FROM github_app_token WHERE sealed_token IS NULL');
       }
       await state.storage.deleteAlarm();
     });
@@ -347,7 +374,6 @@ it('cold-start seeding respects persisted backoff, then cursor, then periodic ch
   await mintToken();
   await runInDurableObject(stub(), async (_instance, state) => {
     clearAuditRows(state);
-    state.storage.sql.exec('DELETE FROM github_app_token');
   });
   await runInDurableObject(stub(), async (_instance, state) => {
     state.storage.kv.put('github-token-revoke-backoff', {
@@ -368,6 +394,35 @@ it('cold-start seeding respects persisted backoff, then cursor, then periodic ch
   await runInDurableObject(stub(), async (_instance, state) => {
     state.storage.kv.delete('github-token-revoke-cursor');
     await state.storage.deleteAlarm();
+  });
+  expect(await coldStartAlarm()).toBe(start + 60_000);
+});
+
+it('cold-starts with a legacy KV sealed sidecar and seeds the revocation check', async () => {
+  const start = 1_800_045_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  installFakes(keyPem);
+  await mintToken();
+  await runInDurableObject(stub(), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed row');
+    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    clearAuditRows(state);
+    state.storage.kv.put('github-token-revoke:legacy', {
+      sealed: JSON.parse(String(row.sealed_token)),
+      workload: row.workload,
+      policyIdentityDigest: row.policy_identity_digest,
+      installation: row.installation,
+      repositories: JSON.parse(String(row.repositories)),
+      permissions: JSON.parse(String(row.permissions)),
+      expiresAt: row.expires_at,
+    });
+    return state.storage.deleteAlarm();
   });
   expect(await coldStartAlarm()).toBe(start + 60_000);
 });
@@ -543,7 +598,7 @@ it('preserves a 502-triggered revocation backoff across a cold restart and retri
 
   const afterFault = await runInDurableObject(stub(), async (_instance, state) => ({
     backoff: state.storage.kv.get('github-token-revoke-backoff'),
-    sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+    sealed: sealedCount(state),
   }));
   expect(afterFault.backoff).toEqual({ until: start + 60_000, consecutiveFailures: 1 });
   expect(afterFault.sealed).toBe(3);
@@ -553,7 +608,7 @@ it('preserves a 502-triggered revocation backoff across a cold restart and retri
   await runDurableObjectAlarm(stub());
   const afterSecondFault = await runInDurableObject(stub(), async (_instance, state) => ({
     backoff: state.storage.kv.get('github-token-revoke-backoff'),
-    sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+    sealed: sealedCount(state),
   }));
   expect(afterSecondFault).toEqual({
     backoff: { until: start + 180_001, consecutiveFailures: 2 },
@@ -569,7 +624,7 @@ it('preserves a 502-triggered revocation backoff across a cold restart and retri
   await runDurableObjectAlarm(stub());
   const recovered = await runInDurableObject(stub(), async (_instance, state) => ({
     backoff: state.storage.kv.get('github-token-revoke-backoff'),
-    sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+    sealed: sealedCount(state),
   }));
   expect(recovered).toEqual({ backoff: undefined, sealed: 0 });
   expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(9);
@@ -598,7 +653,7 @@ it('persists exponential backoff for relay-refused 401 revocations and recovers 
   const snapshot = async () =>
     await runInDurableObject(stub(), async (_instance, state) => ({
       backoff: state.storage.kv.get('github-token-revoke-backoff'),
-      sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+      sealed: sealedCount(state),
     }));
 
   fakes.deleteAnswers.push(relayRefused(), relayRefused(), relayRefused());
@@ -644,7 +699,7 @@ it('caps exponential revocation backoff at 15 minutes across consecutive transie
   const snapshot = async () =>
     await runInDurableObject(stub(), async (_instance, state) => ({
       backoff: state.storage.kv.get('github-token-revoke-backoff'),
-      sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+      sealed: sealedCount(state),
       alarm: await state.storage.getAlarm(),
     }));
   const deleteCount = (): number => fakes.calls.filter(call => call.method === 'DELETE').length;

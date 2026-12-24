@@ -477,11 +477,26 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
  * `undefined` from a batch means the body carries no error item, which is not a
  * failure: the caller records nothing for it.
  */
+function cloneResponse(response: Response): Response | undefined {
+  try {
+    return response.clone();
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readTrpcResponseError(
   response: Response
 ): Promise<TrpcResponseError | undefined> {
+  // Clone synchronously so the caller can consume (or cancel) `response`
+  // immediately; decoding the clone happens after a microtask yield.
+  const clone = cloneResponse(response);
+  if (clone === undefined) {
+    return undefined;
+  }
+  await Promise.resolve();
   try {
-    const body: unknown = await response.clone().json();
+    const body: unknown = await clone.json();
     if (Array.isArray(body)) {
       const errors = body
         .map(item => errorPropertyOf(item))
@@ -745,13 +760,81 @@ const expectedAnswerBreadcrumbs = new Map<string, true>();
  */
 const MAX_REPORTED_NETWORK_ERRORS = 200;
 
+/** Invalidates in-flight response observations when the process state resets. */
+let reportGeneration = 0;
+
+/** Detached response observations still settling, awaited by tests. */
+const pendingNetworkErrorObservations = new Set<Promise<void>>();
+
 /**
  * Test seam: forget the process's network-error reports and its
- * expected-answer breadcrumbs.
+ * expected-answer breadcrumbs, and invalidate any in-flight response
+ * observations so stale detached work cannot record into the next test.
  */
 export function resetNetworkErrorReports(): void {
+  reportGeneration += 1;
   reportedNetworkErrors.clear();
   expectedAnswerBreadcrumbs.clear();
+}
+
+/**
+ * Test seam: wait for every in-flight detached response observation to settle
+ * so tests can assert on the telemetry it recorded.
+ */
+export async function flushPendingNetworkErrorReports(): Promise<void> {
+  if (pendingNetworkErrorObservations.size === 0) {
+    return;
+  }
+  await Promise.allSettled(pendingNetworkErrorObservations);
+  if (pendingNetworkErrorObservations.size > 0) {
+    await flushPendingNetworkErrorReports();
+  }
+}
+
+/**
+ * Finish observing a failed response with an asynchronously parsed body. Runs
+ * detached from the response handoff: errors are swallowed, stale generations
+ * record nothing, and the promise is tracked for {@link flushPendingNetworkErrorReports}.
+ */
+function observeFailedResponse(params: {
+  readResult: Promise<TrpcResponseError | undefined>;
+  context: NetworkErrorContext;
+  isExpectedAnswer: ((context: NetworkErrorContext) => boolean) | undefined;
+  generation: number;
+}): void {
+  const { readResult, context, isExpectedAnswer, generation } = params;
+  const observation = (async () => {
+    try {
+      let error: TrpcResponseError | undefined = undefined;
+      try {
+        error = await readResult;
+      } catch {
+        error = undefined;
+      }
+      if (generation !== reportGeneration) {
+        return;
+      }
+      const observedContext: NetworkErrorContext =
+        error === undefined ? context : { ...context, error };
+      if (isBatchEnvelopeWithoutError(observedContext)) {
+        return;
+      }
+      recordFailedResponse(observedContext, isExpectedAnswer);
+    } catch {
+      // Telemetry must never change what the caller receives or reject.
+    }
+  })();
+  pendingNetworkErrorObservations.add(observation);
+  void settleNetworkErrorObservation(observation);
+}
+
+/** Track a detached observation's settlement for {@link flushPendingNetworkErrorReports}. */
+async function settleNetworkErrorObservation(observation: Promise<void>): Promise<void> {
+  try {
+    await observation;
+  } finally {
+    pendingNetworkErrorObservations.delete(observation);
+  }
 }
 
 /** What the process may record for a fingerprint: its event, one repeat, or nothing. */
@@ -1066,6 +1149,18 @@ function safeShouldReport(url: string, shouldReport: (url: string) => boolean): 
  * already holds the response, and its outer `catch` would turn a throw here into
  * a rejected fetch.
  */
+function recordObservedResponseError(
+  error: TrpcResponseError | undefined,
+  context: NetworkErrorContext,
+  isExpectedAnswer: ((context: NetworkErrorContext) => boolean) | undefined
+): void {
+  const observedContext: NetworkErrorContext =
+    error === undefined ? context : { ...context, error };
+  if (!isBatchEnvelopeWithoutError(observedContext)) {
+    recordFailedResponse(observedContext, isExpectedAnswer);
+  }
+}
+
 function recordFailedResponse(
   context: NetworkErrorContext,
   isExpectedAnswer: ((context: NetworkErrorContext) => boolean) | undefined
@@ -1115,29 +1210,42 @@ export function createNetworkErrorFetch(
     const startedAt = Date.now();
     try {
       const response = await baseFetch(input, init);
+      // Network time ends when the response arrives, not when deferred
+      // telemetry finishes parsing its body.
+      const durationMs = Date.now() - startedAt;
       if (isResponseError(response.status) && safeShouldReport(url, shouldReport)) {
-        let error: TrpcResponseError | undefined = undefined;
-        if (options?.readResponseError) {
-          try {
-            error = await options.readResponseError(response);
-          } catch {
-            error = undefined;
-          }
-        }
         const context: NetworkErrorContext = {
           source,
           url,
           method,
           status: response.status,
           statusText: response.statusText,
-          durationMs: Date.now() - startedAt,
-          ...(error === undefined ? {} : { error }),
+          durationMs,
           ...(init === undefined ? {} : { init }),
         };
-        if (isBatchEnvelopeWithoutError(context)) {
-          return response;
+        if (options?.readResponseError) {
+          let readResult: Promise<TrpcResponseError | undefined> | TrpcResponseError | undefined =
+            undefined;
+          try {
+            // Call synchronously so a response-cloning reader takes its clone
+            // before the caller can consume the original.
+            readResult = options.readResponseError(response);
+          } catch {
+            readResult = undefined;
+          }
+          if (readResult instanceof Promise) {
+            observeFailedResponse({
+              readResult,
+              context,
+              isExpectedAnswer: options.isExpectedAnswer,
+              generation: reportGeneration,
+            });
+          } else {
+            recordObservedResponseError(readResult, context, options.isExpectedAnswer);
+          }
+        } else if (!isBatchEnvelopeWithoutError(context)) {
+          recordFailedResponse(context, options?.isExpectedAnswer);
         }
-        recordFailedResponse(context, options?.isExpectedAnswer);
       }
       return response;
     } catch (error) {

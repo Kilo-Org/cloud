@@ -125,9 +125,7 @@ describe('artifacts File Provider extension contract', () => {
     );
     expect(lockStateBody).toContain('guard defaults.bool(forKey: lockEnabledKey) else {');
     expect(lockStateBody).toContain('guard defaults.bool(forKey: visibleKey) else {');
-    expect(lockStateBody).toContain(
-      'guard defaults.object(forKey: backgroundedAtMsKey) != nil else {'
-    );
+    expect(lockStateBody).toContain('if defaults.object(forKey: backgroundedAtMsKey) != nil {');
     expect(lockStateBody).toContain('return elapsed < 0 || elapsed >= intervalMs');
 
     // The app module and the extension agree on the shared suite and keys.
@@ -142,6 +140,103 @@ describe('artifacts File Provider extension contract', () => {
       expect(extensionSource).toContain(`"${key}"`);
       expect(providerModuleSource).toContain(`"${key}"`);
     }
+  });
+
+  it('requires a foreground app process for persisted visibility', () => {
+    // Foreground visibility is published with an exclusive lock on a shared
+    // file; the system releases the lock when the app process ends, so the
+    // extension can detect a stale visible flag after a crash or force quit.
+    // The lock is released on backgrounding so suspension never holds it, and
+    // the extension probes with a shared lock so concurrent probes do not
+    // exclude each other.
+    expect(extensionSource).toContain('import Darwin');
+    expect(extensionSource).toContain(
+      'static let visibleLockFileName = "artifacts-provider-visible.lock"'
+    );
+
+    const lockStateBody = swiftFunctionBody('static func isWithheld(now: Date = Date()) -> Bool {');
+    const holderCall = lockStateBody.indexOf('return !isVisibleLockHeld()');
+    expect(holderCall).toBeGreaterThan(-1);
+    expect(holderCall).toBeGreaterThan(
+      lockStateBody.indexOf('if defaults.object(forKey: backgroundedAtMsKey) != nil {')
+    );
+
+    const holderBody = swiftFunctionBody('private static func isVisibleLockHeld() -> Bool {');
+    expect(holderBody).toContain(
+      'forSecurityApplicationGroupIdentifier: ArtifactMirror.appGroupIdentifier'
+    );
+    expect(holderBody).toContain('appendingPathComponent(visibleLockFileName, isDirectory: false)');
+    expect(holderBody).toContain('open(url.path, O_RDONLY)');
+    expect(holderBody).toMatch(/guard descriptor >= 0 else \{[\s\S]*?return false/u);
+    // Shared probe: concurrent probes succeed together, so only the app's
+    // exclusive hold reports the lock as held.
+    expect(holderBody).toContain('flock(descriptor, LOCK_SH | LOCK_NB) == 0');
+    expect(holderBody).toMatch(
+      /flock\(descriptor, LOCK_SH \| LOCK_NB\) == 0 \{[\s\S]*?return false/u
+    );
+    expect(holderBody).toContain('errno == EWOULDBLOCK');
+
+    // The app module acquires the same shared lock before publishing foreground
+    // visibility and releases it when backgrounding, visibility ends, or the
+    // module is torn down.
+    expect(providerModuleSource).toContain('import Darwin');
+    expect(providerModuleSource).toContain(
+      'private static let visibleLockFileName = "artifacts-provider-visible.lock"'
+    );
+    expect(providerModuleSource).toContain('private var visibleLockDescriptor: Int32 = -1');
+    expect(providerModuleSource).toContain(
+      'forSecurityApplicationGroupIdentifier: appGroupIdentifier'
+    );
+
+    const holdBody = providerModuleBody('private func holdVisibleLockLocked() {');
+    expect(holdBody).toContain('open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)');
+    expect(holdBody).toContain('flock(descriptor, LOCK_EX | LOCK_NB) == 0');
+    // Retry briefly against an in-flight shared probe.
+    expect(holdBody).toContain('usleep(2_000)');
+    expect(holdBody).toContain('visibleLockDescriptor = descriptor');
+    expect(holdBody).toMatch(/close\(descriptor\)\s*$/u);
+
+    const releaseBody = providerModuleBody('private func releaseVisibleLockLocked() {');
+    expect(releaseBody).toContain('flock(visibleLockDescriptor, LOCK_UN)');
+    expect(releaseBody).toContain('close(visibleLockDescriptor)');
+    expect(releaseBody).toContain('visibleLockDescriptor = -1');
+
+    const visibleBody = providerModuleBody('private func setVisible(_ visible: Bool) {');
+    expect(visibleBody).toMatch(/if visible && foreground \{[\s\S]*?holdVisibleLockLocked\(\)/u);
+    expect(visibleBody.indexOf('holdVisibleLockLocked()')).toBeGreaterThan(-1);
+    expect(visibleBody.indexOf('holdVisibleLockLocked()')).toBeLessThan(
+      visibleBody.indexOf('defaults.set(visible, forKey: Self.visibleKey)')
+    );
+    expect(visibleBody.indexOf('defaults.set(visible, forKey: Self.visibleKey)')).toBeLessThan(
+      visibleBody.indexOf('releaseVisibleLockLocked()')
+    );
+
+    const terminateBody = providerModuleBody('private func resetVisible() {');
+    expect(terminateBody).toContain('writeVisibleLocked(false)');
+    expect(terminateBody).toContain('releaseVisibleLockLocked()');
+
+    const destroyBody = providerModuleBody('OnDestroy {');
+    expect(destroyBody).toContain('self.resetVisible()');
+
+    // Backgrounding records the grace window before releasing the lock, so
+    // suspension does not keep a shared-container lock held.
+    const backgroundBody = providerModuleBody('private func recordBackgrounded() {');
+    expect(
+      backgroundBody.indexOf('defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)')
+    ).toBeGreaterThan(-1);
+    expect(backgroundBody.indexOf('releaseVisibleLockLocked()')).toBeGreaterThan(
+      backgroundBody.indexOf('defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)')
+    );
+
+    // Foreground return takes the lock before clearing the window.
+    const foregroundBody = providerModuleBody('private func onForeground() {');
+    expect(foregroundBody.indexOf('holdVisibleLockLocked()')).toBeGreaterThan(-1);
+    expect(foregroundBody.indexOf('holdVisibleLockLocked()')).toBeLessThan(
+      foregroundBody.indexOf('defaults.removeObject(forKey: Self.backgroundedAtMsKey)')
+    );
+    expect(foregroundBody).toMatch(
+      /else \{[\s\S]*?defaults\.set\(false, forKey: Self\.visibleKey\)[\s\S]*?releaseVisibleLockLocked\(\)/u
+    );
   });
 
   it('reads the mirror layout and manifest file the JS mirror writes', () => {

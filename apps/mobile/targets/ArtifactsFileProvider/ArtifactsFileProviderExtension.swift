@@ -1,3 +1,4 @@
+import Darwin
 import FileProvider
 import UniformTypeIdentifiers
 
@@ -478,6 +479,7 @@ enum ArtifactLockState {
   static let lockIntervalMsKey = "artifactsLockIntervalMs"
   static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
   static let visibleKey = "artifactsVisible"
+  static let visibleLockFileName = "artifacts-provider-visible.lock"
 
   static func isWithheld(now: Date = Date()) -> Bool {
     guard let defaults = UserDefaults(suiteName: ArtifactMirror.appGroupIdentifier) else {
@@ -494,13 +496,52 @@ enum ArtifactLockState {
     guard defaults.bool(forKey: visibleKey) else {
       return true
     }
-    guard defaults.object(forKey: backgroundedAtMsKey) != nil else {
+    // A background window is bounded by the lock interval, which is the
+    // configured grace period after the app leaves the foreground.
+    if defaults.object(forKey: backgroundedAtMsKey) != nil {
+      let backgroundedAt = defaults.double(forKey: backgroundedAtMsKey)
+      let intervalMs = max(0, defaults.double(forKey: lockIntervalMsKey))
+      let elapsed = now.timeIntervalSince1970 * 1000 - backgroundedAt
+      return elapsed < 0 || elapsed >= intervalMs
+    }
+    // Without a background window, visibility only holds while the app process
+    // is in the foreground. The flag can be left behind when that process ends
+    // without a termination callback (a crash, force quit, or the system
+    // reaping it while the Files app still browses). The app holds an exclusive
+    // lock on this file only while foreground-visible, and the system releases
+    // that lock when the app process ends, so a probe here detects a live
+    // holder without relying on a termination hook having run.
+    return !isVisibleLockHeld()
+  }
+
+  /**
+   Whether the app process currently holds the foreground visibility lock.
+
+   The extension probes with a shared lock so concurrent probes never exclude
+   each other; only the app's exclusive hold makes the probe fail. The
+   extension never creates the lock file: a missing container, missing file,
+   or unreadable descriptor means no app process holds the lock, so the caller
+   withholds the mirror.
+   */
+  private static func isVisibleLockHeld() -> Bool {
+    guard
+      let container = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: ArtifactMirror.appGroupIdentifier
+      )
+    else {
       return false
     }
-    let backgroundedAt = defaults.double(forKey: backgroundedAtMsKey)
-    let intervalMs = max(0, defaults.double(forKey: lockIntervalMsKey))
-    let elapsed = now.timeIntervalSince1970 * 1000 - backgroundedAt
-    return elapsed < 0 || elapsed >= intervalMs
+    let url = container.appendingPathComponent(visibleLockFileName, isDirectory: false)
+    let descriptor = open(url.path, O_RDONLY)
+    guard descriptor >= 0 else {
+      return false
+    }
+    defer { close(descriptor) }
+    if flock(descriptor, LOCK_SH | LOCK_NB) == 0 {
+      _ = flock(descriptor, LOCK_UN)
+      return false
+    }
+    return errno == EWOULDBLOCK
   }
 }
 

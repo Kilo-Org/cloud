@@ -1,3 +1,4 @@
+import Darwin
 import ExpoModulesCore
 import FileProvider
 import UIKit
@@ -12,11 +13,14 @@ import UIKit
  (`apps/mobile/targets/ArtifactsFileProvider/`) only reads the app-group mirror
  and the Biometric App Lock terms persisted here.
 
- The lock keys mirror `ArtifactLockState` in
- `targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift`: move the
- two together. Visibility is shared through the app-group defaults because the
- extension runs in its own process; it starts hidden on every launch and is
- cleared on termination.
+  The lock keys mirror `ArtifactLockState` in
+  `targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift`: move the
+  two together. Visibility is shared through the app-group defaults because the
+  extension runs in its own process; it starts hidden on every launch and is
+  cleared on termination. While the app is in the foreground and visible it
+  also holds an exclusive file lock in the shared app-group container, released
+  as soon as the app backgrounds so suspension never keeps it, so a foreground
+  process that ends without a termination callback still reads as hidden.
  */
 public final class ArtifactsProviderModule: Module {
   /**
@@ -36,13 +40,58 @@ public final class ArtifactsProviderModule: Module {
   private static let lockIntervalMsKey = "artifactsLockIntervalMs"
   private static let backgroundedAtMsKey = "artifactsBackgroundedAtMs"
   private static let visibleKey = "artifactsVisible"
+  private static let visibleLockFileName = "artifacts-provider-visible.lock"
 
   private let stateLock = NSLock()
   private var foreground = true
   private var observers: [NSObjectProtocol] = []
+  /** Open descriptor holding the shared visibility lock, or -1 when none. */
+  private var visibleLockDescriptor: Int32 = -1
 
   private static var sharedDefaults: UserDefaults? {
     UserDefaults(suiteName: appGroupIdentifier)
+  }
+
+  private static var visibleLockURL: URL? {
+    FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier: appGroupIdentifier
+    )?.appendingPathComponent(visibleLockFileName, isDirectory: false)
+  }
+
+  /**
+   Takes the exclusive descriptor the extension probes while the app is in the
+   foreground and showing unlocked content.
+   */
+  private func holdVisibleLockLocked() {
+    guard visibleLockDescriptor < 0, let url = Self.visibleLockURL else {
+      return
+    }
+    let descriptor = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else {
+      return
+    }
+    // The extension probes with a short shared lock; retry briefly so a
+    // concurrent probe cannot leave the foreground state unpublishable.
+    for _ in 0..<5 {
+      if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+        visibleLockDescriptor = descriptor
+        return
+      }
+      if errno != EWOULDBLOCK {
+        break
+      }
+      usleep(2_000)
+    }
+    close(descriptor)
+  }
+
+  private func releaseVisibleLockLocked() {
+    guard visibleLockDescriptor >= 0 else {
+      return
+    }
+    _ = flock(visibleLockDescriptor, LOCK_UN)
+    close(visibleLockDescriptor)
+    visibleLockDescriptor = -1
   }
 
   public func definition() -> ModuleDefinition {
@@ -71,6 +120,7 @@ public final class ArtifactsProviderModule: Module {
       self.stateLock.lock()
       self.foreground = true
       self.writeVisibleLocked(false)
+      self.releaseVisibleLockLocked()
       self.stateLock.unlock()
       let center = NotificationCenter.default
       self.observers = [
@@ -95,6 +145,7 @@ public final class ArtifactsProviderModule: Module {
     OnDestroy {
       self.observers.forEach { NotificationCenter.default.removeObserver($0) }
       self.observers.removeAll()
+      self.resetVisible()
     }
   }
 
@@ -135,11 +186,19 @@ public final class ArtifactsProviderModule: Module {
    */
   private func setVisible(_ visible: Bool) {
     stateLock.lock()
+    // Only a foreground process holds the lock: a backgrounded app must not
+    // keep a shared-container lock across suspension.
+    if visible && foreground {
+      holdVisibleLockLocked()
+    }
     if let defaults = Self.sharedDefaults {
       defaults.set(visible, forKey: Self.visibleKey)
       if visible && foreground && defaults.object(forKey: Self.backgroundedAtMsKey) != nil {
         defaults.removeObject(forKey: Self.backgroundedAtMsKey)
       }
+    }
+    if !visible {
+      releaseVisibleLockLocked()
     }
     stateLock.unlock()
     notifyArtifactsChanged()
@@ -153,6 +212,7 @@ public final class ArtifactsProviderModule: Module {
   private func resetVisible() {
     stateLock.lock()
     writeVisibleLocked(false)
+    releaseVisibleLockLocked()
     stateLock.unlock()
   }
 
@@ -164,6 +224,9 @@ public final class ArtifactsProviderModule: Module {
     {
       defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)
     }
+    // The background window now governs the mirror; release the foreground
+    // lock before the system suspends the process.
+    releaseVisibleLockLocked()
     stateLock.unlock()
   }
 
@@ -184,12 +247,23 @@ public final class ArtifactsProviderModule: Module {
       let intervalMs = max(0, defaults.double(forKey: Self.lockIntervalMsKey))
       let elapsed = Self.nowMs() - number.doubleValue
       if !enabled || (elapsed >= 0 && elapsed < intervalMs) {
+        // The foreground lock was released when the app backgrounded; take it
+        // again before clearing the window so foreground visibility stays
+        // observable.
+        if defaults.bool(forKey: Self.visibleKey) {
+          holdVisibleLockLocked()
+        }
         defaults.removeObject(forKey: Self.backgroundedAtMsKey)
       } else {
         // Keep the expired window and close visibility so returning to the
         // foreground cannot reopen the mirror without an unlock.
         defaults.set(false, forKey: Self.visibleKey)
+        releaseVisibleLockLocked()
       }
+    } else if let defaults = Self.sharedDefaults,
+      defaults.bool(forKey: Self.visibleKey)
+    {
+      holdVisibleLockLocked()
     }
     stateLock.unlock()
   }

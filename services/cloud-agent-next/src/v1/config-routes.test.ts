@@ -1913,6 +1913,90 @@ describe('idempotent create takeover races', () => {
     expect(await retry.json()).toEqual({ id: originalId });
   });
 
+  it('returns retryable in-progress for a stale profile attempt after takeover fills the owner cap', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace({ remainingSlots: 1 });
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('propagates a database error from post-unique-violation profile recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(uniqueKeyError());
+
+    await expect(profileHandlers['POST /v1/profiles'](raceContext('profiles'))).rejects.toThrow(
+      'database unavailable'
+    );
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(2);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a database error from post-precondition-failed profile recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' })
+    );
+
+    await expect(profileHandlers['POST /v1/profiles'](raceContext('profiles'))).rejects.toThrow(
+      'database unavailable'
+    );
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(2);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a genuine profile duplicate conflict and fails the claim', async () => {
     const complete = vi.fn().mockResolvedValue(undefined);
     const fail = vi.fn().mockResolvedValue(undefined);

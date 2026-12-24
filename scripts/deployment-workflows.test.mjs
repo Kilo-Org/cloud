@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\) \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\)\))?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:matrix\.workspace\.suite != 'python' && )?startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\) \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -4355,6 +4355,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // user lookup.
 test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
   const install = workflow('install-vercel-cli').jobs.install;
+  assert.deepEqual(install.permissions, {}, 'the CLI install job must hold no permissions');
   const version = install.env.VERCEL_VERSION;
   assert.match(version, /^\d+\.\d+\.\d+$/);
   const [major, minor] = version.split('.').map(Number);
@@ -4362,33 +4363,63 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     major > 68 || (major === 68 && minor >= 7),
     `vercel@${version} predates app-principal scope resolution`
   );
+  // Committed cryptographic integrity pins for both Linux architectures must be
+  // present and distinct so the install job verifies downloaded bytes before
+  // unpacking or executing anything.
+  for (const key of ['VERCEL_TARBALL_INTEGRITY_X64', 'VERCEL_TARBALL_INTEGRITY_ARM64']) {
+    assert.match(
+      install.env[key],
+      /^sha512-[A-Za-z0-9+/]{86}==$/,
+      `${key} must be a pinned SHA-512 SRI integrity digest`
+    );
+  }
+  assert.notEqual(
+    install.env.VERCEL_TARBALL_INTEGRITY_X64,
+    install.env.VERCEL_TARBALL_INTEGRITY_ARM64
+  );
+  for (const key of ['VERCEL_BINARY_SHA256_X64', 'VERCEL_BINARY_SHA256_ARM64']) {
+    assert.match(install.env[key], /^[0-9a-f]{64}$/, `${key} must be a pinned SHA-256 hex digest`);
+  }
+  assert.notEqual(install.env.VERCEL_BINARY_SHA256_X64, install.env.VERCEL_BINARY_SHA256_ARM64);
+
   const installStep = install.steps.find(step => step.name === 'Install Vercel CLI');
-  assert.match(
+  assert.doesNotMatch(
     installStep.run,
-    /npm install --global --prefix "\$VERCEL_CLI_PREFIX" "vercel@\$VERCEL_VERSION"/
+    /\b(?:npm|pnpm)\s+install\b|\bnpx\b/,
+    'install-vercel-cli must not invoke unpinned package-manager installs or lifecycle scripts'
   );
   assert.match(
     installStep.run,
-    /Resolved vercel@\$installed but the pinned version is \$VERCEL_VERSION/
+    /https:\/\/registry\.npmjs\.org\/@vercel\/vc-native-linux-\$\{arch\}\/-\/vc-native-linux-\$\{arch\}-\$\{VERCEL_VERSION\}\.tgz/
   );
+  assert.match(installStep.run, /--proto '=https'/);
+  assert.match(installStep.run, /openssl dgst -sha512 -binary "\$tarball"/);
   // The handoff is the platform package's ELF executable. dist/vc.js downloads a
   // native binary at runtime when that package is missing, so a credential-bearing
   // job must never run the launcher.
-  assert.match(installStep.run, /x86_64\) arch=x64 ;;/);
-  assert.match(installStep.run, /aarch64\|arm64\) arch=arm64 ;;/);
+  assert.match(installStep.run, /x86_64\)/);
+  assert.match(installStep.run, /aarch64\|arm64\)/);
   assert.match(
     installStep.run,
-    /native="\$VERCEL_CLI_PREFIX\/lib\/node_modules\/vercel\/node_modules\/@vercel\/vc-native-linux-\$\{arch\}\/bin\/vercel"/
+    /tar -xzf "\$tarball" -C "\$stage" --no-same-owner --no-same-permissions package\/package\.json package\/bin\/vercel/
   );
-  assert.match(installStep.run, /\[ ! -x "\$native" \]/);
   assert.match(installStep.run, /7f454c46/);
+  assert.match(installStep.run, /sha256sum --check --strict --quiet/);
   assert.match(installStep.run, /"\$native" --version/);
   assert.match(installStep.run, /rm -rf "\$VERCEL_CLI_PREFIX"/);
-  assert.match(
-    installStep.run,
-    /cp "\$RUNNER_TEMP\/vercel-cli-native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/
-  );
+  assert.match(installStep.run, /cp "\$native" "\$VERCEL_CLI_PREFIX\/bin\/vercel"/);
   assert.doesNotMatch(installStep.run, /dist\/vc\.js/);
+  // Integrity verification must happen before extraction, and binary SHA-256
+  // verification must happen before executing --version.
+  assert.ok(
+    installStep.run.indexOf('actual_integrity') < installStep.run.indexOf('tar -xzf'),
+    'tarball integrity must be checked before tar extracts anything'
+  );
+  assert.ok(
+    installStep.run.indexOf('sha256sum --check --strict --quiet') <
+      installStep.run.indexOf('"$native" --version'),
+    'native binary SHA-256 must be checked before executing --version'
+  );
   // The packed tree is the executable alone, so the unpacked `bin/vercel` the
   // stage and promote jobs run is the ELF binary rather than the launcher.
   const packStep = install.steps.find(step => step.id === 'pack');
@@ -4401,6 +4432,136 @@ test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
     undefined,
     'a second pin would let the deployed CLI drift from the installer'
   );
+
+  // Execute the real install step against local synthetic tarballs to prove
+  // tampered tarballs are refused before extraction, mismatched binaries are
+  // refused before execution, and valid verified archives pack cleanly.
+  const root = mkdtempSync(join(tmpdir(), 'vercel-cli-install-test-'));
+  try {
+    const fakeBin = join(root, 'bin');
+    const runnerTemp = join(root, 'runner-temp');
+    const fixtureDir = join(root, 'fixture');
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    mkdirSync(fixtureDir, { recursive: true });
+
+    const tarMarker = join(root, 'tar-invoked');
+    const realTar = execFileSync('bash', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
+    const realUname = execFileSync('bash', ['-c', 'command -v uname'], { encoding: 'utf8' }).trim();
+    writeFileSync(
+      join(fakeBin, 'uname'),
+      `#!/usr/bin/env bash\nif [ "\${1:-}" = "-m" ]; then echo x86_64; else exec "${realUname}" "$@"; fi\n`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(fakeBin, 'curl'),
+      '#!/usr/bin/env bash\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\ncp "$FAKE_TARBALL" "$out"\n',
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(fakeBin, 'tar'),
+      `#!/usr/bin/env bash\ntouch "${tarMarker}"\nexec "${realTar}" "$@"\n`,
+      { mode: 0o755 }
+    );
+
+    const buildFixtureTarball = (name, pkgVersion, binaryBytes) => {
+      const src = join(fixtureDir, name);
+      mkdirSync(join(src, 'package', 'bin'), { recursive: true });
+      writeFileSync(
+        join(src, 'package', 'package.json'),
+        JSON.stringify({ name: '@vercel/vc-native-linux-x64', version: pkgVersion })
+      );
+      writeFileSync(join(src, 'package', 'bin', 'vercel'), binaryBytes, { mode: 0o755 });
+      const tgzPath = join(fixtureDir, `${name}.tgz`);
+      execFileSync(realTar, ['-czf', tgzPath, '-C', src, 'package']);
+      const tgzBytes = readFileSync(tgzPath);
+      const sri = `sha512-${createHash('sha512').update(tgzBytes).digest('base64')}`;
+      const binSha256 = createHash('sha256').update(binaryBytes).digest('hex');
+      return { tgzPath, sri, binSha256 };
+    };
+
+    const runInstall = envOverrides =>
+      spawnSync('bash', ['-e', '-c', installStep.run], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+          RUNNER_TEMP: runnerTemp,
+          VERCEL_CLI_PREFIX: join(runnerTemp, 'vercel-cli'),
+          VERCEL_VERSION: version,
+          VERCEL_TARBALL_INTEGRITY_ARM64: install.env.VERCEL_TARBALL_INTEGRITY_ARM64,
+          VERCEL_BINARY_SHA256_ARM64: install.env.VERCEL_BINARY_SHA256_ARM64,
+          ...envOverrides,
+        },
+      });
+
+    // 1. A tampered tarball is rejected before tar is ever invoked.
+    const elfStub = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('stub')]);
+    const tampered = buildFixtureTarball('tampered', version, elfStub);
+    const badSri = `sha512-${createHash('sha512').update('different').digest('base64')}`;
+    const refusedTarball = runInstall({
+      FAKE_TARBALL: tampered.tgzPath,
+      VERCEL_TARBALL_INTEGRITY_X64: badSri,
+      VERCEL_BINARY_SHA256_X64: tampered.binSha256,
+    });
+    assert.notEqual(refusedTarball.status, 0, 'tampered tarball must be rejected');
+    assert.match(refusedTarball.stdout + refusedTarball.stderr, /tarball integrity mismatch/);
+    assert.equal(existsSync(tarMarker), false, 'tar must never run on an unverified tarball');
+
+    if (process.platform === 'linux') {
+      // 2. A tarball whose binary SHA-256 differs from the committed pin is rejected
+      // before --version is executed.
+      const refusedBinary = runInstall({
+        FAKE_TARBALL: tampered.tgzPath,
+        VERCEL_TARBALL_INTEGRITY_X64: tampered.sri,
+        VERCEL_BINARY_SHA256_X64: '0'.repeat(64),
+      });
+      assert.notEqual(refusedBinary.status, 0, 'mismatched binary SHA-256 must be rejected');
+      assert.match(refusedBinary.stdout + refusedBinary.stderr, /native binary SHA-256 mismatch/);
+
+      // 3. A valid ELF binary matching both committed digests installs and packs
+      // into the expected vercel-cli.tgz handoff artifact.
+      const envBin = execFileSync('bash', ['-c', 'command -v env'], { encoding: 'utf8' }).trim();
+      const envVersionLine = execFileSync(envBin, ['--version'], { encoding: 'utf8' }).split(
+        '\n'
+      )[0];
+      const fixtureVersion = envVersionLine.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
+      assert.ok(fixtureVersion, `unexpected env --version output: ${envVersionLine}`);
+      const valid = buildFixtureTarball('valid', fixtureVersion, readFileSync(envBin));
+      const ok = runInstall({
+        FAKE_TARBALL: valid.tgzPath,
+        VERCEL_VERSION: fixtureVersion,
+        VERCEL_TARBALL_INTEGRITY_X64: valid.sri,
+        VERCEL_BINARY_SHA256_X64: valid.binSha256,
+      });
+      assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+      const installedBin = join(runnerTemp, 'vercel-cli', 'bin', 'vercel');
+      assert.equal(
+        createHash('sha256').update(readFileSync(installedBin)).digest('hex'),
+        valid.binSha256
+      );
+
+      const githubOutput = join(root, 'github-output');
+      writeFileSync(githubOutput, '');
+      const packed = spawnSync('bash', ['-e', '-c', packStep.run], {
+        encoding: 'utf8',
+        env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: githubOutput },
+      });
+      assert.equal(packed.status, 0, packed.stdout + packed.stderr);
+      const tgzPath = join(runnerTemp, 'vercel-cli.tgz');
+      const expectedTgzSha = createHash('sha256').update(readFileSync(tgzPath)).digest('hex');
+      assert.equal(readFileSync(githubOutput, 'utf8').trim(), `sha256=${expectedTgzSha}`);
+      const entries = execFileSync(realTar, ['-tzf', tgzPath], { encoding: 'utf8' })
+        .split('\n')
+        .filter(Boolean);
+      assert.ok(
+        entries.includes('./bin/vercel'),
+        `unexpected packed entries: ${entries.join(', ')}`
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // Every Worker deploy mints its own STS deploy token (services/sts/README.md, "Cloudflare deploy

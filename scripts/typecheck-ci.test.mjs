@@ -161,9 +161,189 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   );
   const mount = action.runs.steps.find(step => step.uses?.startsWith('useblacksmith/stickydisk@'));
   assert.equal(mount.with.path, './node_modules');
-  assert.equal(
-    mount.with.key,
-    '${{ github.repository }}-node-modules-${{ runner.os }}-${{ runner.arch }}'
+
+  // Evaluate GitHub Actions ${{ ... }} expressions with exact GHA precedence
+  // (`()` > `==`/`!=` > `&&` > `||`) to prove PR/untrusted jobs cannot share
+  // or commit to the canonical default-branch sticky disk.
+  const evaluateGhaExpr = (expr, context) => {
+    const tokens = [];
+    let i = 0;
+    while (i < expr.length) {
+      if (/\s/.test(expr[i])) {
+        i++;
+        continue;
+      }
+      const two = expr.slice(i, i + 2);
+      if (two === '&&' || two === '||' || two === '==' || two === '!=') {
+        tokens.push({ type: two });
+        i += 2;
+        continue;
+      }
+      if (expr[i] === '(' || expr[i] === ')') {
+        tokens.push({ type: expr[i] });
+        i++;
+        continue;
+      }
+      if (expr[i] === "'") {
+        let end = i + 1;
+        while (end < expr.length && expr[end] !== "'") end++;
+        assert.ok(end < expr.length, `unterminated string in expression: ${expr}`);
+        tokens.push({ type: 'str', value: expr.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+      const pathMatch = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(expr.slice(i));
+      assert.ok(pathMatch, `unexpected token at ${i} in expression: ${expr}`);
+      tokens.push({ type: 'path', value: pathMatch[0] });
+      i += pathMatch[0].length;
+    }
+    let pos = 0;
+    const parsePrimary = () => {
+      const tok = tokens[pos++];
+      assert.ok(tok, `unexpected end of expression: ${expr}`);
+      if (tok.type === '(') {
+        const value = parseOr();
+        assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
+        return value;
+      }
+      if (tok.type === 'str') return tok.value;
+      assert.equal(tok.type, 'path', `unexpected token ${tok.type} in: ${expr}`);
+      return tok.value
+        .split('.')
+        .reduce((acc, part) => (acc == null ? undefined : acc[part]), context);
+    };
+    const parseEq = () => {
+      let left = parsePrimary();
+      while (tokens[pos]?.type === '==' || tokens[pos]?.type === '!=') {
+        const op = tokens[pos++].type;
+        const right = parsePrimary();
+        left = op === '==' ? left === right : left !== right;
+      }
+      return left;
+    };
+    const parseAnd = () => {
+      let left = parseEq();
+      while (tokens[pos]?.type === '&&') {
+        pos++;
+        const right = parseEq();
+        left = left ? right : left;
+      }
+      return left;
+    };
+    const parseOr = () => {
+      let left = parseAnd();
+      while (tokens[pos]?.type === '||') {
+        pos++;
+        const right = parseAnd();
+        left = left ? left : right;
+      }
+      return left;
+    };
+    const value = parseOr();
+    assert.equal(pos, tokens.length, `unparsed trailing tokens in: ${expr}`);
+    return value;
+  };
+  const renderGha = (template, context) =>
+    String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) =>
+      String(evaluateGhaExpr(expr, context) ?? '')
+    );
+
+  const runner = { os: 'Linux', arch: 'X64' };
+  const cases = [
+    {
+      label: 'canonical main push',
+      github: { repository: 'Kilo-Org/cloud', event_name: 'push', ref: 'refs/heads/main' },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical main schedule',
+      github: { repository: 'Kilo-Org/cloud', event_name: 'schedule', ref: 'refs/heads/main' },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical main workflow_dispatch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'workflow_dispatch',
+        ref: 'refs/heads/main',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical merge_group targeting main (read-only main disk)',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/main/pr-1',
+        event: { merge_group: { base_ref: 'refs/heads/main' } },
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'merge_group targeting non-main branch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/release/pr-2',
+        event: { merge_group: { base_ref: 'refs/heads/release' } },
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'pull_request on canonical repo',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'pull_request',
+        ref: 'refs/pull/42/merge',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'pull_request_target even with main ref',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'pull_request_target',
+        ref: 'refs/heads/main',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'workflow_dispatch on non-main branch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'workflow_dispatch',
+        ref: 'refs/heads/feature-branch',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'fork main push',
+      github: { repository: 'attacker/cloud', event_name: 'push', ref: 'refs/heads/main' },
+      expectedKey: 'attacker/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+  ];
+  assert.ok(mount.with.commit, 'mount step must declare explicit commit trust boundary');
+  for (const { label, github, expectedKey, expectedCommit } of cases) {
+    assert.equal(renderGha(mount.with.key, { github, runner }), expectedKey, `${label}: key`);
+    assert.equal(
+      renderGha(mount.with.commit, { github, runner }),
+      expectedCommit,
+      `${label}: commit`
+    );
+  }
+  assert.notEqual(
+    renderGha(mount.with.key, { github: cases[0].github, runner }),
+    renderGha(mount.with.key, { github: cases[5].github, runner }),
+    'PR runs must never mount the canonical main sticky-disk key'
   );
 
   const mountIndex = action.runs.steps.indexOf(mount);

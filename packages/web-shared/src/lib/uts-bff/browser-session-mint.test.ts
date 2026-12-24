@@ -384,7 +384,7 @@ describe('mintFromRequestSession', () => {
     });
   });
 
-  test('validates recovery_clear decision_binding when present while dual-accepting unbound tokens', async () => {
+  test('requires recovery_clear decision_binding to be present and match the requested target', async () => {
     const recoveryClear = {
       subject: 'oauth/quarantined-1',
       operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
@@ -411,7 +411,11 @@ describe('mintFromRequestSession', () => {
       target,
       setup: issuedSetup({ scope: UTS_RECOVERY_CLEAR_SCOPE }),
     });
-    expect(unbound.kind).toBe('issued');
+    expect(unbound).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'unreadable',
+    });
 
     const unexpectedBindingWithoutTarget = await mintFromRequestSession({
       session,

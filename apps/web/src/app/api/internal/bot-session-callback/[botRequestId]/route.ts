@@ -155,11 +155,26 @@ async function postBotThreadMessage(params: {
   });
 }
 
-class BotCallbackAccessRevokedError extends Error {
-  constructor() {
-    super('Bot callback requester no longer has access');
-    this.name = 'BotCallbackAccessRevokedError';
+const REVOKED_ACCESS_MESSAGE =
+  'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.';
+
+type AuthorizedCallbackUser = NonNullable<Awaited<ReturnType<typeof findUserById>>>;
+
+async function resolveAuthorizedCallbackUser(
+  requestRow: NonNullable<Awaited<ReturnType<typeof getBotRequest>>>,
+  platformIntegration: PlatformIntegration
+): Promise<AuthorizedCallbackUser | null> {
+  const user = await findUserById(requestRow.created_by);
+  if (!user) {
+    return null;
   }
+  if (
+    !isBotUserAccountAvailable(user) ||
+    !(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id, user))
+  ) {
+    return null;
+  }
+  return user;
 }
 
 async function continueBotAgentAfterCallback(params: {
@@ -169,20 +184,8 @@ async function continueBotAgentAfterCallback(params: {
   thread: Thread;
   continuationPrompt: string;
   completedStepCount: number;
+  user: AuthorizedCallbackUser;
 }) {
-  const user = await findUserById(params.requestRow.created_by);
-
-  if (!user) {
-    throw new Error(`Bot callback could not find user ${params.requestRow.created_by}`);
-  }
-
-  if (
-    !isBotUserAccountAvailable(user) ||
-    !(await canKiloUserAccessPlatformIntegration(params.platformIntegration, user.id, user))
-  ) {
-    throw new BotCallbackAccessRevokedError();
-  }
-
   const platform = await getBotPlatform(params.thread.adapter);
   return await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
@@ -218,7 +221,7 @@ async function continueBotAgentAfterCallback(params: {
         message: callbackMessage,
         callbackSourceMessage: originalMessage ?? undefined,
         platformIntegration: params.platformIntegration,
-        user,
+        user: params.user,
         botRequestId: params.botRequestId,
         prompt: params.continuationPrompt,
         completedStepCount: params.completedStepCount,
@@ -347,7 +350,8 @@ async function handleCompletedCallback(
   platformIntegration: PlatformIntegration,
   thread: Thread,
   completedStepCount: number,
-  trackedGroupSessions: BotRequestCloudAgentSession[]
+  trackedGroupSessions: BotRequestCloudAgentSession[],
+  user: AuthorizedCallbackUser
 ): Promise<boolean> {
   logCallback('Handling completed callback', {
     botRequestId,
@@ -473,36 +477,15 @@ ${cloudAgentResultsForPrompt}`;
     botRequestId,
   });
 
-  let continuation: Awaited<ReturnType<typeof continueBotAgentAfterCallback>>;
-  try {
-    continuation = await continueBotAgentAfterCallback({
-      botRequestId,
-      requestRow,
-      platformIntegration,
-      thread,
-      continuationPrompt,
-      completedStepCount,
-    });
-  } catch (error) {
-    if (!(error instanceof BotCallbackAccessRevokedError)) {
-      throw error;
-    }
-    const errorMessage =
-      'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.';
-    const updated = await failBotRequest({
-      botRequestId,
-      errorMessage,
-      responseTimeMs: Date.now() - startedAt,
-    });
-    logCallback('Failed bot request because requester access was revoked', {
-      botRequestId,
-      updated: Boolean(updated),
-    });
-    if (updated) {
-      await postBotThreadMessage({ thread, markdown: errorMessage, platformIntegration });
-    }
-    return Boolean(updated);
-  }
+  const continuation = await continueBotAgentAfterCallback({
+    botRequestId,
+    requestRow,
+    platformIntegration,
+    thread,
+    continuationPrompt,
+    completedStepCount,
+    user,
+  });
 
   logCallback('Completed callback continued ToolLoopAgent', {
     botRequestId,
@@ -778,6 +761,22 @@ export async function POST(
                 }
               }
               if (platformIntegration && thread) {
+                const user = await resolveAuthorizedCallbackUser(
+                  requestRow,
+                  platformIntegration
+                ).catch(() => null);
+                if (!user) {
+                  const updated = await failBotRequest({
+                    botRequestId,
+                    errorMessage: REVOKED_ACCESS_MESSAGE,
+                    responseTimeMs: Date.now() - startedAt,
+                  });
+                  logCallback('Failed bot request because requester access was revoked', {
+                    botRequestId,
+                    updated: Boolean(updated),
+                  });
+                  return;
+                }
                 await failBotRequestForCallbackProcessingError({
                   botRequestId,
                   platformIntegration,
@@ -895,6 +894,27 @@ export async function POST(
         await bot.initialize();
         const thread = bot.thread(requestRow.platform_thread_id);
 
+        const authorizedUser = await resolveAuthorizedCallbackUser(requestRow, platformIntegration);
+        if (!authorizedUser) {
+          const updated = await failBotRequest({
+            botRequestId,
+            errorMessage: REVOKED_ACCESS_MESSAGE,
+            responseTimeMs: Date.now() - startedAt,
+          });
+          logCallback('Failed bot request because requester access was revoked', {
+            botRequestId,
+            updated: Boolean(updated),
+          });
+          if (updated) {
+            await postBotThreadMessage({
+              thread,
+              markdown: REVOKED_ACCESS_MESSAGE,
+              platformIntegration,
+            });
+          }
+          return;
+        }
+
         const botPlatform = await getBotPlatform(thread.adapter);
         const stopIndicator = await botPlatform.withAuthContext({
           platformIntegration,
@@ -918,7 +938,8 @@ export async function POST(
               platformIntegration,
               thread,
               completedStepCount,
-              trackedGroupSessions
+              trackedGroupSessions,
+              authorizedUser
             );
             return;
           }

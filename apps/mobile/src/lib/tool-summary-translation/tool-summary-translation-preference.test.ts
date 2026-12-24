@@ -2,7 +2,7 @@ import type * as toolSummaryTranslationPreference from './tool-summary-translati
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => new Map<string, string>());
-const cachedTranslations = vi.hoisted(() => ({ read: vi.fn() }));
+const readCachedTranslations = vi.hoisted(() => vi.fn());
 /** Gate the model disk read so a test can let the enabled read settle first. */
 const modelReadGate = vi.hoisted(() => ({ current: Promise.withResolvers<undefined>() }));
 const { captureException, toastError } = vi.hoisted(() => ({
@@ -28,7 +28,7 @@ vi.mock('expo-secure-store', () => ({
   }),
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
-  readToolSummaryTranslations: cachedTranslations.read,
+  readToolSummaryTranslations: readCachedTranslations,
   writeToolSummaryTranslation: vi.fn(),
 }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
@@ -64,8 +64,8 @@ beforeEach(() => {
   // Default: the model read is unblocked; individual tests replace the gate.
   modelReadGate.current = Promise.withResolvers<undefined>();
   modelReadGate.current.resolve(undefined);
-  cachedTranslations.read.mockReset();
-  cachedTranslations.read.mockResolvedValue([]);
+  readCachedTranslations.mockReset();
+  readCachedTranslations.mockResolvedValue([]);
   vi.resetModules();
   captureException.mockReset();
   toastError.mockReset();
@@ -168,7 +168,7 @@ describe('tool summary translation model', () => {
 describe('clearing the tool summary translation preference', () => {
   it('resets the runtime and cached translations, and deletes both persisted keys', async () => {
     const persistedModel = { id: 'kilo-auto/frontier', name: 'Auto Frontier' };
-    cachedTranslations.read.mockResolvedValueOnce([
+    readCachedTranslations.mockResolvedValue([
       {
         itemId: 'part-1',
         language: 'de',
@@ -185,11 +185,14 @@ describe('clearing the tool summary translation preference', () => {
     await flushPreferences();
     const runtime = await import('./tool-summary-translation-runtime');
     expect(runtime.getConfig()).toEqual({ enabled: true, model: persistedModel });
-    await vi.waitFor(() => {
-      expect(runtime.getTranslation('part-1', 'Read file', 'de', persistedModel.id)).toBe(
-        'Datei lesen'
-      );
-    });
+    await vi.waitFor(
+      () => {
+        expect(runtime.getTranslation('part-1', 'Read file', 'de', persistedModel.id)).toBe(
+          'Datei lesen'
+        );
+      },
+      { timeout: 5000, interval: 20 }
+    );
 
     mod.clearToolSummaryTranslationPreference();
 

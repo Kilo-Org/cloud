@@ -6,10 +6,14 @@ jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
 }));
 jest.mock('archiver', () => {
   const actual = jest.requireActual('archiver');
-  const hooks: { createArchive?: () => unknown } = {};
+  const hooks: {
+    createArchive?: () => unknown;
+    onArchive?: (archive: unknown) => void;
+  } = {};
   const createArchive = (...args: unknown[]) => {
-    if (hooks.createArchive) return hooks.createArchive();
-    return actual(...args);
+    const archive = hooks.createArchive ? hooks.createArchive() : actual(...args);
+    hooks.onArchive?.(archive);
+    return archive;
   };
   return { __esModule: true, default: Object.assign(createArchive, { hooks }) };
 });
@@ -176,34 +180,55 @@ describe('streamBatchedZipExport', () => {
     const started = new Promise<void>(resolve => {
       writeRowsStarted = resolve;
     });
+    let entryProcessedNotify: () => void = () => {};
+    const entryProcessed = new Promise<void>(resolve => {
+      entryProcessedNotify = resolve;
+    });
+    const hooks = (archiver as unknown as { hooks: { onArchive?: (archive: unknown) => void } })
+      .hooks;
+    hooks.onArchive = archive => {
+      (archive as { once: (event: string, listener: () => void) => unknown }).once(
+        'entry',
+        entryProcessedNotify
+      );
+    };
     // Large enough that archiver's output queue fills and entry processing waits for a consumer.
     const large = randomBytes(512 * 1024).toString('base64');
 
-    const stream = streamBatchedZipExport<Row>({
-      startedAt: Date.now(),
-      maxDurationSeconds: 1800,
-      order: 'creation time',
-      firstBatch: [row('1'), row('2')],
-      fetchBatch: async () => [],
-      remainingRows: async () => 0,
-      writeRows: async (_rows, append, flush) => {
-        append(large, 'first.txt');
-        writeRowsStarted();
-        await flush();
-        events.push('flushed-first');
-        append('second', 'second.txt');
-        await flush();
-        events.push('flushed-second');
-      },
-    });
+    try {
+      const stream = streamBatchedZipExport<Row>({
+        startedAt: Date.now(),
+        maxDurationSeconds: 1800,
+        order: 'creation time',
+        firstBatch: [row('1'), row('2')],
+        fetchBatch: async () => [],
+        remainingRows: async () => 0,
+        writeRows: async (_rows, append, flush) => {
+          append(large, 'first.txt');
+          writeRowsStarted();
+          await flush();
+          events.push('flushed-first');
+          append('second', 'second.txt');
+          await flush();
+          events.push('flushed-second');
+        },
+      });
 
-    await started;
-    await new Promise(resolve => setTimeout(resolve, 50));
-    expect(events).toEqual([]);
+      await started;
+      // Wait for archiver to finish the entry while the consumer is still paused,
+      // so a regression that resolves flush() on the entry event alone cannot slip
+      // past the assertion before the entry is processed.
+      await entryProcessed;
+      // Let any promise continuations queued by the entry event run.
+      await new Promise(resolve => setImmediate(resolve));
+      expect(events).toEqual([]);
 
-    await drain(stream);
+      await drain(stream);
 
-    expect(events).toEqual(['flushed-first', 'flushed-second']);
+      expect(events).toEqual(['flushed-first', 'flushed-second']);
+    } finally {
+      delete hooks.onArchive;
+    }
   });
 
   it('executes a lazy thenable fetchBatch once per batch', async () => {

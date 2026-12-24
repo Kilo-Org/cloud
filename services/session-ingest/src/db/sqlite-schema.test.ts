@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { URL } from 'node:url';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNull, lt, sql, type SQL } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { ingestItems } from './sqlite-schema';
 import { createPreviousPartLayoutChecker } from '../dos/kilo-sdk-materialization';
@@ -272,6 +272,117 @@ describe('session export message seek', () => {
         expect(probe.plan).toContain('USING INDEX ingest_items_ingested_at_id_idx');
         expect(probe.plan).not.toMatch(/TEMP B-TREE/);
         expect(probe.plan).not.toContain('ingest_items_item_type_item_id_idx');
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('message history paging and recent reads', () => {
+  it('seeks messages in id order without a temp B-tree sort across page boundaries', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const insert = sqlite.prepare(
+        'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)'
+      );
+      for (let i = 1; i <= 25; i++) {
+        insert.run(`message/msg_${i}`, 'message', '{}', i * 10);
+        insert.run(`part/msg_${i}/prt_1`, 'part', '{}', i * 10 + 1);
+      }
+
+      const probes: Probe[] = [];
+      const db = sqliteDrizzle(sqlite, probes);
+      const bounded = db
+        .select({
+          id: ingestItems.id,
+          item_id: ingestItems.item_id,
+          item_data_r2_key: ingestItems.item_data_r2_key,
+        })
+        .from(ingestItems)
+        .where(
+          and(
+            eq(ingestItems.item_type, 'message'),
+            gte(ingestItems.item_id, 'message/'),
+            lt(ingestItems.item_id, 'message0'),
+            lt(ingestItems.id, 20)
+          )
+        )
+        .orderBy(desc(ingestItems.id))
+        .limit(64)
+        .all();
+      const unbounded = db
+        .select({
+          id: ingestItems.id,
+          item_id: ingestItems.item_id,
+          item_data_r2_key: ingestItems.item_data_r2_key,
+        })
+        .from(ingestItems)
+        .where(and(eq(ingestItems.item_type, 'message'), gt(ingestItems.id, 10)))
+        .orderBy(ingestItems.id)
+        .limit(64)
+        .all();
+
+      expect(bounded.map(row => row.item_id)).toEqual(
+        Array.from({ length: 10 }, (_, index) => `message/msg_${10 - index}`)
+      );
+      expect(unbounded).toHaveLength(20);
+      expect(unbounded[0]?.item_id).toBe('message/msg_6');
+      expect(unbounded.at(-1)?.item_id).toBe('message/msg_25');
+      expect(probes).toHaveLength(2);
+      for (const probe of probes) {
+        expect(probe.plan).toContain('USING INDEX ingest_items_item_type_id_item_id_idx');
+        expect(probe.plan).not.toMatch(/TEMP B-TREE/);
+        expect(probe.plan).not.toMatch(/\bSCAN\b/);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('seeks recent messages in descending ingest order without scanning intervening rows', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const insert = sqlite.prepare(
+        'INSERT INTO ingest_items (item_id, item_type, item_data, item_data_r2_key, ingested_at) VALUES (?, ?, ?, ?, ?)'
+      );
+      for (let i = 1; i <= 25; i++) {
+        insert.run(`message/msg_${i}`, 'message', '{}', i % 5 === 0 ? `r2/${i}` : null, i * 10);
+        insert.run(`part/msg_${i}/prt_1`, 'part', '{}', null, i * 10 + 1);
+        insert.run(`session/${i}`, 'session', '{}', null, i * 10 + 2);
+      }
+
+      const probes: Probe[] = [];
+      const db = sqliteDrizzle(sqlite, probes);
+      const latestAssistant = db
+        .select({
+          itemId: ingestItems.item_id,
+          role: sql<string | null>`json_extract(${ingestItems.item_data}, '$.role')`,
+          r2Key: ingestItems.item_data_r2_key,
+        })
+        .from(ingestItems)
+        .where(eq(ingestItems.item_type, 'message'))
+        .orderBy(desc(ingestItems.ingested_at), desc(ingestItems.id))
+        .limit(33)
+        .all();
+      const completed = db
+        .select({ itemData: ingestItems.item_data })
+        .from(ingestItems)
+        .where(and(eq(ingestItems.item_type, 'message'), isNull(ingestItems.item_data_r2_key)))
+        .orderBy(desc(ingestItems.ingested_at), desc(ingestItems.id))
+        .limit(32)
+        .all();
+
+      expect(latestAssistant[0]?.itemId).toBe('message/msg_25');
+      expect(completed[0]?.itemData).toBe('{}');
+      expect(probes).toHaveLength(2);
+      for (const probe of probes) {
+        expect(probe.plan).toContain('USING INDEX ingest_items_item_type_ingested_at_id_idx');
+        expect(probe.plan).not.toContain('ingest_items_ingested_at_id_idx');
+        expect(probe.plan).not.toMatch(/TEMP B-TREE/);
+        expect(probe.plan).not.toMatch(/\bSCAN\b/);
       }
     } finally {
       sqlite.close();

@@ -19,6 +19,7 @@ import type {
 } from '@/src/shared/tab-debugger';
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
+import { ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
@@ -130,6 +131,7 @@ const harness = vi.hoisted(() => {
   };
 });
 
+// eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory -- the harness mirrors the extension storage surface
 vi.mock('#imports', () => ({ storage: harness.storage }));
 
 // eslint-disable-next-line import/first
@@ -140,6 +142,34 @@ import {
 } from '../../entrypoints/background';
 // eslint-disable-next-line import/first
 import type { BackgroundExtensionApis } from '../../entrypoints/background';
+
+interface MutableGetItemStorage {
+  getItem(key: string): unknown;
+}
+
+const observeOwnerReads = (
+  storageArea: MutableGetItemStorage,
+  onFirstRead: () => void,
+  onSecondRead: () => void
+): (() => void) => {
+  const getItem = storageArea.getItem.bind(storageArea);
+  let ownerReads = 0;
+  storageArea.getItem = (key: string) => {
+    if (key === 'local:kiloAccountOwner') {
+      ownerReads += 1;
+      if (ownerReads === 1) {
+        onFirstRead();
+      }
+      if (ownerReads === 2) {
+        onSecondRead();
+      }
+    }
+    return getItem(key);
+  };
+  return () => {
+    storageArea.getItem = getItem;
+  };
+};
 
 interface FakeDebuggerState {
   attachCalls: number;
@@ -915,6 +945,66 @@ describe('background extension global resolution', () => {
     await new Promise<void>(resolve => {
       setTimeout(resolve, 0);
     });
+    expect(harness.storageMap.has('local:kiloPendingAgentMemoryDraft:user-1')).toBe(false);
+  });
+
+  it('drops a queued add-to-memory draft when the signed-in owner changes before the lock', async () => {
+    const listener = harness.menuClickListeners.at(-1);
+    const ownerA = {
+      grantId: '00000000-0000-4000-8000-000000000001',
+      subject: 'user-1',
+    };
+    const ownerB = {
+      grantId: '00000000-0000-4000-8000-000000000002',
+      subject: 'user-2',
+    };
+    harness.storageMap.clear();
+    harness.storageMap.set('local:kiloAccountOwner', JSON.stringify(ownerA));
+
+    const releaseLock = Promise.withResolvers<void>();
+    const lockTaken = Promise.withResolvers<void>();
+    const holding = navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+      lockTaken.resolve();
+      await releaseLock.promise;
+    });
+    await lockTaken.promise;
+
+    const snapshotRead = Promise.withResolvers<void>();
+    const refreshedRead = Promise.withResolvers<void>();
+    const restoreGetItem = observeOwnerReads(
+      harness.storage,
+      () => {
+        snapshotRead.resolve();
+      },
+      () => {
+        refreshedRead.resolve();
+      }
+    );
+
+    try {
+      listener?.(
+        {
+          menuItemId: ADD_TO_MEMORY_MENU_ID,
+          pageUrl: 'https://example.com/',
+          selectionText: 'queued text',
+        },
+        { windowId: 11 }
+      );
+      await snapshotRead.promise;
+      harness.storageMap.set('local:kiloAccountOwner', JSON.stringify(ownerB));
+      releaseLock.resolve();
+      await holding;
+      await refreshedRead.promise;
+      // eslint-disable-next-line promise/avoid-new -- let the queued save attempt settle
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    } finally {
+      restoreGetItem();
+      releaseLock.resolve();
+    }
+
+    expect(harness.storageMap.has('local:kiloPendingAgentMemoryDraft:user-2')).toBe(false);
     expect(harness.storageMap.has('local:kiloPendingAgentMemoryDraft:user-1')).toBe(false);
   });
 });

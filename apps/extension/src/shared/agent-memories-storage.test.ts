@@ -1,3 +1,4 @@
+/* eslint-disable max-lines, vitest/max-expects, vitest/no-hooks, vitest/require-top-level-describe -- Account isolation, superseded reads, and stale-write outcomes share one storage fixture with a scope reset after each case. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { setAccountScope } from './account-scope';
 import {
@@ -10,6 +11,7 @@ import {
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
   AGENT_MEMORIES_STORAGE_KEY,
+  AgentMemoryScopeChangedError,
   AgentMemoryStoreFullError,
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
   addAgentMemory,
@@ -275,10 +277,18 @@ describe('agent memories storage', () => {
     storage.values.set(`${AGENT_MEMORIES_STORAGE_KEY}:account-b`, [memoryB]);
     storage.values.set(`${PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY}:account-b`, draftB);
 
-    await saveAgentMemories(storage, [legacyMemory], scope);
-    await addAgentMemory(storage, baseInput, scope);
-    await savePendingAgentMemoryDraft(storage, draftB, scope);
-    await clearPendingAgentMemoryDraft(storage, scope);
+    await expect(saveAgentMemories(storage, [legacyMemory], scope)).rejects.toBeInstanceOf(
+      AgentMemoryScopeChangedError
+    );
+    await expect(addAgentMemory(storage, baseInput, scope)).rejects.toBeInstanceOf(
+      AgentMemoryScopeChangedError
+    );
+    await expect(savePendingAgentMemoryDraft(storage, draftB, scope)).rejects.toBeInstanceOf(
+      AgentMemoryScopeChangedError
+    );
+    await expect(clearPendingAgentMemoryDraft(storage, scope)).rejects.toBeInstanceOf(
+      AgentMemoryScopeChangedError
+    );
     await deleteAgentMemory(storage, memoryB.id, scope);
 
     expect(storage.values.get(`${AGENT_MEMORIES_STORAGE_KEY}:account-b`)).toStrictEqual([memoryB]);

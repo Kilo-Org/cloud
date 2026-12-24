@@ -1,3 +1,4 @@
+/* eslint-disable vitest/no-hooks, vitest/require-top-level-describe -- The account-scope reset runs after each case in one storage fixture. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setAccountScope } from './account-scope';
 import {

@@ -512,10 +512,22 @@ const handleAddToMemoryClick = (
   }
 
   const persistDraft = async (): Promise<void> => {
+    const [clickOwner, clickPendingCleanup] = await Promise.all([
+      readOwner(storage),
+      readPendingCleanup(storage),
+    ]);
+    if (clickOwner === null || clickPendingCleanup !== null) {
+      return;
+    }
     await navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
       const owner = await readOwner(storage);
       const pendingCleanup = await readPendingCleanup(storage);
-      if (owner === null || pendingCleanup !== null) {
+      if (
+        owner === null ||
+        pendingCleanup !== null ||
+        owner.grantId !== clickOwner.grantId ||
+        owner.subject !== clickOwner.subject
+      ) {
         return;
       }
       await savePendingAgentMemoryDraftForAccount(storage, draft, owner.subject);

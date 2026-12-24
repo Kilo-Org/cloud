@@ -1,3 +1,4 @@
+/* eslint-disable max-classes-per-file -- Store-full and stale-write failures are distinct classes caught by name. */
 import type { z } from 'zod';
 import {
   ACCOUNT_STORE_KEYS,
@@ -49,6 +50,19 @@ export class AgentMemoryStoreFullError extends Error {
   }
 }
 
+export class AgentMemoryScopeChangedError extends Error {
+  constructor(message = 'The account scope changed before the memory write completed.') {
+    super(message);
+    this.name = 'AgentMemoryScopeChangedError';
+  }
+}
+
+const assertScopeCurrent = (scope: MemoryWriteScope): void => {
+  if (!isScopeCurrent(scope)) {
+    throw new AgentMemoryScopeChangedError();
+  }
+};
+
 const toAgentMemory = (value: z.infer<typeof agentMemorySchema>): AgentMemory => ({
   createdAt: value.createdAt,
   id: value.id,
@@ -96,9 +110,8 @@ const loadMemoriesWithScope = async (
   return normalizeAgentMemories(raw);
 };
 
-export const loadAgentMemories = async (
-  storageArea: AgentMemoriesStorageArea
-): Promise<AgentMemory[]> => loadMemoriesWithScope(storageArea, captureMemoryWriteScope());
+export const loadAgentMemories = (storageArea: AgentMemoriesStorageArea): Promise<AgentMemory[]> =>
+  loadMemoriesWithScope(storageArea, captureMemoryWriteScope());
 
 export const saveAgentMemories = async (
   storageArea: AgentMemoriesStorageArea,
@@ -106,10 +119,9 @@ export const saveAgentMemories = async (
   scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
   const normalized = normalizeAgentMemories(memories);
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
+  assertScopeCurrent(scope);
   await storageArea.setItem(scope.memoriesKey, normalized);
+  assertScopeCurrent(scope);
 };
 
 export const addAgentMemory = async (
@@ -117,8 +129,10 @@ export const addAgentMemory = async (
   input: AgentMemoryInput,
   scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<AgentMemory> => {
+  assertScopeCurrent(scope);
   const parsedInput = agentMemoryInputSchema.parse(input);
   const memories = await loadMemoriesWithScope(storageArea, scope);
+  assertScopeCurrent(scope);
 
   if (memories.length >= MAX_MEMORY_COUNT) {
     throw new AgentMemoryStoreFullError();
@@ -137,6 +151,7 @@ export const addAgentMemory = async (
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
   await saveAgentMemories(storageArea, [...memories, memory], scope);
+  assertScopeCurrent(scope);
   return memory;
 };
 
@@ -146,11 +161,20 @@ export const deleteAgentMemory = async (
   scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
   const memories = await loadMemoriesWithScope(storageArea, scope);
-  await saveAgentMemories(
-    storageArea,
-    memories.filter(memory => memory.id !== id),
-    scope
-  );
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+  try {
+    await saveAgentMemories(
+      storageArea,
+      memories.filter(memory => memory.id !== id),
+      scope
+    );
+  } catch (error) {
+    if (!(error instanceof AgentMemoryScopeChangedError)) {
+      throw error;
+    }
+  }
 };
 
 export const savePendingAgentMemoryDraft = async (
@@ -159,10 +183,9 @@ export const savePendingAgentMemoryDraft = async (
   scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
   const parsed = toPendingDraft(pendingAgentMemoryDraftSchema.parse(draft));
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
+  assertScopeCurrent(scope);
   await storageArea.setItem(scope.pendingDraftKey, parsed);
+  assertScopeCurrent(scope);
 };
 
 /** Background workers have no mounted panel scope; the caller resolves the account under the stores lock. */
@@ -206,8 +229,7 @@ export const clearPendingAgentMemoryDraft = async (
   storageArea: AgentMemoriesStorageArea,
   scope: MemoryWriteScope = captureMemoryWriteScope()
 ): Promise<void> => {
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
+  assertScopeCurrent(scope);
   await storageArea.removeItem(scope.pendingDraftKey);
+  assertScopeCurrent(scope);
 };

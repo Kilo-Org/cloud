@@ -43,6 +43,9 @@ export const isStoreFullError = (error: unknown): boolean =>
   error instanceof Error &&
   (error.name === 'AgentMemoryStoreFullError' || error.name === 'AgentWorkflowStoreFullError');
 
+const isMemoryScopeChangedError = (error: unknown): boolean =>
+  error instanceof Error && error.name === 'AgentMemoryScopeChangedError';
+
 export const isStoreFullApprovalOutcome = (
   outcome: ApprovalOutcome
 ): outcome is Extract<ApprovalOutcome, { status: 'failed' }> =>
@@ -56,12 +59,14 @@ export type PendingApprovalEntry =
   | {
       draft: PendingAgentMemoryDraft;
       kind: 'memory';
+      memoryScope?: MemoryWriteScope;
       settle: (outcome: ApprovalOutcome) => void;
     }
   | {
       draft: PendingAgentWorkflowDraft;
       kind: 'workflow';
       settle: (outcome: ApprovalOutcome) => void;
+      workflowScope?: WorkflowWriteScope;
     };
 
 export type PendingLifecycle =
@@ -353,6 +358,9 @@ export const applyApprovalDecision = async (
       if (isStoreFullError(error)) {
         return { code: 'store_full', reason: 'Memory store is full.', status: 'failed' };
       }
+      if (isMemoryScopeChangedError(error)) {
+        return { status: 'aborted' };
+      }
       return {
         reason: error instanceof Error ? error.message : 'Failed to save memory.',
         status: 'failed',
@@ -433,9 +441,19 @@ export const decidePendingApproval = async (
   approved: boolean,
   options?: PendingDecisionOptions
 ): Promise<ApprovalOutcome> => {
-  const applyDecision = async (): Promise<ApprovalOutcome> => {
+  const applyDecision = async (
+    workflowScope?: WorkflowWriteScope,
+    memoryScope?: MemoryWriteScope
+  ): Promise<ApprovalOutcome> => {
     try {
-      return await applyApprovalDecision(storage, kind, draft, approved);
+      return await applyApprovalDecision(
+        storage,
+        kind,
+        draft,
+        approved,
+        workflowScope,
+        memoryScope
+      );
     } catch (error) {
       return {
         reason: error instanceof Error ? error.message : `Failed to save ${kind}.`,
@@ -476,7 +494,10 @@ export const decidePendingApproval = async (
   const { entry } = lifecycle;
   store.set(pendingLifecycleAtom, { entry, phase: 'settling' });
   const settlement = (async (): Promise<ApprovalOutcome> => {
-    const outcome = await applyDecision();
+    const outcome = await applyDecision(
+      entry.kind === 'workflow' ? entry.workflowScope : undefined,
+      entry.kind === 'memory' ? entry.memoryScope : undefined
+    );
     try {
       options?.onOutcome?.(outcome);
     } finally {
@@ -602,7 +623,7 @@ export const requestApproval = async (
     try {
       await persistDraft(storage, kind, draft, workflowScope, memoryScope);
     } catch (error) {
-      if (!stillOwnsLock()) {
+      if (!stillOwnsLock() || isMemoryScopeChangedError(error)) {
         return { status: 'aborted' };
       }
       return {
@@ -674,10 +695,20 @@ export const requestApproval = async (
       // Branch on kind so TypeScript can narrow the discriminated union.
       if (kind === 'memory' && isMemoryDraft(draft)) {
         const memoryDraft = draft;
-        entry = { draft: memoryDraft, kind: 'memory', settle: entrySettle };
+        entry = {
+          draft: memoryDraft,
+          kind: 'memory',
+          ...(memoryScope === undefined ? {} : { memoryScope }),
+          settle: entrySettle,
+        };
       } else if (kind === 'workflow' && isWorkflowDraft(draft)) {
         const workflowDraft = draft;
-        entry = { draft: workflowDraft, kind: 'workflow', settle: entrySettle };
+        entry = {
+          draft: workflowDraft,
+          kind: 'workflow',
+          settle: entrySettle,
+          ...(workflowScope === undefined ? {} : { workflowScope }),
+        };
       } else {
         releaseLock();
         resolve({ reason: 'Approval draft does not match its kind.', status: 'failed' });

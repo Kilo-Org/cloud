@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { digestStringAsync } from 'expo-crypto';
 
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 import {
   __hydrateSessionAttentionForTests,
@@ -24,7 +26,7 @@ import {
   registerGlanceableSink,
   unregisterGlanceableSink,
 } from './sink-registry';
-import { setSurfaceExtras } from './surface-extras';
+import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 import { resolveWaitingSession, runWidgetApprove, type WaitingSessionRow } from './widget-actions';
 
 const ORGANIZATION_KEY = 'selected-organization';
@@ -42,8 +44,38 @@ const mocks = vi.hoisted(() => {
     // and the lost-org latch, driven per case.
     blankEpoch: 0,
     orgLost: false,
+    // The auth transition gates, driven per case alongside the publication gate.
+    authEpoch: 0,
+    signingOut: false,
   };
 });
+
+const FENCE_TRIPS: [string, () => void][] = [
+  [
+    'sign-out',
+    () => {
+      mocks.signingOut = true;
+    },
+  ],
+  [
+    'an auth-epoch change',
+    () => {
+      mocks.authEpoch += 1;
+    },
+  ],
+  [
+    'confirmed org loss',
+    () => {
+      mocks.orgLost = true;
+    },
+  ],
+  [
+    'a terminal blank',
+    () => {
+      mocks.blankEpoch += 1;
+    },
+  ],
+];
 
 vi.mock('@/lib/needs-input-notification', () => ({
   dismissNeedsInputNotification: mocks.dismissNeedsInputNotification,
@@ -52,6 +84,21 @@ vi.mock('@/lib/needs-input-notification', () => ({
 vi.mock('./cleanup', () => ({
   getTerminalBlankEpoch: () => mocks.blankEpoch,
   isGlanceableOrgLost: () => mocks.orgLost,
+}));
+
+vi.mock('@/lib/auth/auth-epoch', () => ({
+  currentAuthEpoch: () => mocks.authEpoch,
+  isCurrentAuthEpoch: (epoch: number) => epoch === mocks.authEpoch,
+  bumpAuthEpoch: () => {
+    mocks.authEpoch += 1;
+  },
+}));
+
+vi.mock('@/lib/auth/sign-out-state', () => ({
+  isSignOutActive: () => mocks.signingOut,
+  setSignOutActive: (active: boolean) => {
+    mocks.signingOut = active;
+  },
 }));
 
 vi.mock('@/lib/auth/secure-store-value', () => ({
@@ -221,6 +268,8 @@ describe('runWidgetApprove', () => {
     mocks.dismissNeedsInputNotification.mockReset();
     mocks.blankEpoch = 0;
     mocks.orgLost = false;
+    mocks.authEpoch = 0;
+    mocks.signingOut = false;
     // An approve records the same session-attention ack the other answer paths
     // do, and the store is module-level: drop it so one case's answer cannot
     // resolve another case's raise. Then settle it, so the republish's bounded
@@ -233,6 +282,8 @@ describe('runWidgetApprove', () => {
 
   afterEach(() => {
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
+    mocks.authEpoch = 0;
+    mocks.signingOut = false;
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
     resetSessionAttentionKvFake();
@@ -328,42 +379,308 @@ describe('runWidgetApprove', () => {
     expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
   });
 
-  it('does not republish when a terminal blank lands while the action runs', async () => {
+  it('refuses before any tRPC call while sign-out is active', async () => {
+    mocks.signingOut = true;
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({ kind: 'stale' });
+
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.organizationAnswerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('refuses before any tRPC call when the auth epoch changes while App Lock is read', async () => {
+    mocks.secure.set(APP_UNLOCK_ENABLED_KEY, 'enabled');
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    vi.mocked(readStoredValue).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.authEpoch += 1;
+      return mocks.secure.get(APP_UNLOCK_ENABLED_KEY) ?? null;
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({ kind: 'stale' });
+
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('stops before reading sessions when a transition lands during the tray read', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.activeSessions.list.query.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.signingOut = true;
+      return { sessions: [{ id: 'waiting', status: 'permission' }] };
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({ kind: 'stale' });
+
+    expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('stops before reading pending interactions when a transition lands while the session is read', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.cliSessionsV2.get.query.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.authEpoch += 1;
+      return { cloud_agent_session_id: 'workspace_agent_1' };
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({ kind: 'stale' });
+
+    expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('stops before matching the permission when a transition lands during the pending read', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.getPendingInteractions.query.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.orgLost = true;
+      return { questions: [], permissions: [{ id: 'perm-1' }] };
+    });
+    vi.mocked(digestStringAsync).mockClear();
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({ kind: 'stale' });
+
+    expect(digestStringAsync).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('stops before answering when a transition lands while the permission is matched', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    vi.mocked(digestStringAsync).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.authEpoch += 1;
+      return keyFor('waiting', 'perm-1');
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({ kind: 'stale' });
+
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it.each(FENCE_TRIPS)(
+    'stops scanning candidates when %s lands while a non-matching permission is hashed',
+    async (_label, trip) => {
+      const rpc = wireTrpc({
+        sessions: [
+          { id: 'first', status: 'permission' },
+          { id: 'second', status: 'permission' },
+        ],
+        cloudAgentSessionId: 'workspace_agent_1',
+        permissions: [{ id: 'perm-1' }],
+      });
+      vi.mocked(digestStringAsync).mockImplementationOnce(async () => {
+        await Promise.resolve();
+        trip();
+        return keyFor('first', 'perm-1');
+      });
+      const { snapshots, release } = collectSink();
+
+      await expect(runWidgetApprove(keyFor('second', 'perm-1'))).resolves.toEqual({
+        kind: 'stale',
+      });
+
+      expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+      expect(rpc.cliSessionsV2.get.query).toHaveBeenCalledTimes(1);
+      expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+      expect(isAttentionAcked('second', { raiseId: 'permission' })).toBe(false);
+      expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+      expect(snapshots).toEqual([]);
+      release();
+    }
+  );
+
+  it.each([null, ''] as const)(
+    'refuses before any tRPC call when the stored active user is %j',
+    async storedUserId => {
+      if (storedUserId === null) {
+        mocks.secure.delete(USER_KEY);
+      } else {
+        mocks.secure.set(USER_KEY, storedUserId);
+      }
+      const rpc = wireTrpc({
+        sessions: [{ id: 'waiting', status: 'permission' }],
+        cloudAgentSessionId: 'workspace_agent_1',
+        permissions: [{ id: 'perm-1' }],
+      });
+      const { snapshots, release } = collectSink();
+
+      await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+        kind: 'stale',
+      });
+
+      expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+      expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+      expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+      expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+      expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+      expect(snapshots).toEqual([]);
+      release();
+    }
+  );
+
+  it.each(FENCE_TRIPS)(
+    'stops an in-flight approval when %s lands before the answer returns',
+    async (_label, trip) => {
+      const rpc = wireTrpc({
+        sessions: [{ id: 'waiting', status: 'permission', title: 'should-not-land' }],
+        cloudAgentSessionId: 'workspace_agent_1',
+        permissions: [{ id: 'perm-1' }],
+      });
+      rpc.answerPermission.mutate.mockImplementation(async () => {
+        await Promise.resolve();
+        trip();
+        return { success: true };
+      });
+      setSurfaceExtras({ newestSessionTitle: 'kept', actionFeedback: null });
+      const { snapshots, started, release } = collectSink();
+
+      await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+        kind: 'stale',
+      });
+
+      expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+      expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+      expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+      expect(getSurfaceExtras()).toEqual({ newestSessionTitle: 'kept', actionFeedback: null });
+      expect(snapshots).toEqual([]);
+      expect(started).toEqual([]);
+      release();
+    }
+  );
+
+  it.each(FENCE_TRIPS)(
+    'does not write stores when %s lands during the republish read',
+    async (_label, trip) => {
+      const rpc = wireTrpc({
+        sessions: [{ id: 'waiting', status: 'permission' }],
+        cloudAgentSessionId: 'workspace_agent_1',
+        permissions: [{ id: 'perm-1' }],
+      });
+      rpc.activeSessions.list.query
+        .mockResolvedValueOnce({ sessions: [{ id: 'waiting', status: 'permission' }] })
+        .mockImplementationOnce(async () => {
+          await Promise.resolve();
+          trip();
+          return {
+            sessions: [{ id: 'newer', status: 'busy', title: 'should-not-land' }],
+          };
+        });
+      setSurfaceExtras({ newestSessionTitle: 'kept', actionFeedback: null });
+      const { snapshots, started, release } = collectSink();
+
+      await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+        kind: 'approved',
+      });
+
+      expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(2);
+      expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(true);
+      expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+      expect(getSurfaceExtras()).toEqual({ newestSessionTitle: 'kept', actionFeedback: null });
+      expect(snapshots).toEqual([]);
+      expect(started).toEqual([]);
+      release();
+    }
+  );
+
+  it('reports stale, not failed, when a call rejects after an account switch made the action stale', async () => {
     const rpc = wireTrpc({
       sessions: [{ id: 'waiting', status: 'permission' }],
       cloudAgentSessionId: 'workspace_agent_1',
       permissions: [{ id: 'perm-1' }],
     });
     rpc.answerPermission.mutate.mockImplementation(async () => {
-      // The user signs out (or the org list drops the selection) while the
-      // answer is in flight: the blank owns the surface from here on, exactly
-      // as it owns the publisher.
       await Promise.resolve();
-      mocks.blankEpoch += 1;
-      return { success: true };
+      mocks.authEpoch += 1;
+      throw new MobileUtsError('superseded');
     });
     const { snapshots, release } = collectSink();
 
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
-      kind: 'approved',
+      kind: 'stale',
     });
+
+    expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
     expect(snapshots).toEqual([]);
     release();
   });
 
-  it('does not republish while a confirmed lost org blocks publication', async () => {
-    wireTrpc({
+  it('refuses before any tRPC call while a confirmed lost org blocks publication', async () => {
+    const rpc = wireTrpc({
       sessions: [{ id: 'waiting', status: 'permission' }],
       cloudAgentSessionId: 'workspace_agent_1',
       permissions: [{ id: 'perm-1' }],
     });
     mocks.orgLost = true;
-    const { snapshots, release } = collectSink();
+    const { snapshots, started, release } = collectSink();
 
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
-      kind: 'approved',
+      kind: 'stale',
     });
+
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
     expect(snapshots).toEqual([]);
+    expect(started).toEqual([]);
     release();
   });
 

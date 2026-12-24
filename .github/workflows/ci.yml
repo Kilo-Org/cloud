@@ -578,6 +578,7 @@ jobs:
           scripts/ci/cancel-destroyed-merge-group.test.mjs
           scripts/ci/run-with-flake-telemetry.test.mjs
           scripts/ci/ci-quarantine.test.mjs
+          scripts/ci/oxfmt-cache.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -1342,15 +1343,12 @@ jobs:
           fi
 
   # Required check: the repo-wide formatter gate runs on every pull request,
-  # merge-queue entry and main push, unless the main push's exact tree already
-  # passed the merge queue (extension-ci.yml and kilo-app-ci.yml add no
-  # formatter job of their own). It depends only on `main_reused`, so it still
-  # starts with the run on every PR and merge-queue entry.
+  # merge-queue entry and main push (extension-ci.yml and kilo-app-ci.yml add
+  # no formatter job of their own). It reads no selection, so it has no `needs`
+  # and starts with the run at the same time as `changes`. On kwf-spot warm VMs
+  # a host-cached oxfmt binary, keyed by the exact root oxfmt version and
+  # OS/arch, runs the check without mounting the pnpm store or installing.
   format-check:
-    needs: changes
-    if: >-
-      needs.changes.outputs.main_reused != 'true' &&
-      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -1415,27 +1413,58 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      # Restrict executable host cache reads/writes to trusted canonical refs (merge_group and main)
+      # so untrusted PR code can never poison or consume an executable cache across jobs.
+      - name: Probe warm oxfmt cache
+        id: oxfmt_cache
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        run: node scripts/ci/oxfmt-cache.mjs probe --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
+        uses: ./.github/actions/pnpm-store
+
       # oxfmt is a root dev dependency; the workspace packages are not needed.
       - name: Install dependencies
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      - name: Save warm oxfmt cache
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.oxfmt_cache.outputs.key != '' && steps.oxfmt_cache.outputs.hit != 'true' }}
+        continue-on-error: true
+        env:
+          OXFMT_CACHE_KEY: ${{ steps.oxfmt_cache.outputs.key }}
+        run: node scripts/ci/oxfmt-cache.mjs save --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . --key "$OXFMT_CACHE_KEY"
+
       - name: Format check
+        env:
+          OXFMT_CACHE_HIT: ${{ steps.oxfmt_cache.outputs.hit }}
+          OXFMT_BIN: ${{ steps.oxfmt_cache.outputs.bin }}
         run: |
-          pnpm run format:check || {
-            echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
-            exit 1
-          }
+          if [ "$OXFMT_CACHE_HIT" = 'true' ] && [ -n "$OXFMT_BIN" ]; then
+            if [ ! -f "$OXFMT_BIN" ]; then
+              echo "::error::Cached oxfmt binary vanished after probe: $OXFMT_BIN"
+              exit 1
+            fi
+            node "$OXFMT_BIN" --list-different . || {
+              echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
+              exit 1
+            }
+          else
+            pnpm run format:check || {
+              echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
+              exit 1
+            }
+          fi
 
   drizzle-check:
     needs: changes

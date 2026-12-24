@@ -225,6 +225,7 @@ it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])
           ...pricing,
           ...policy,
           modelId: `vendor/model-${index}`,
+          variantId: `vendor/model-${index}`,
           modelName: `Model ${index}`,
           openRouterRequired: index === 1,
           inferenceRegions: index === 0 ? ['us', 'eu'] : [],
@@ -255,6 +256,38 @@ it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])
     }
   }
 );
+
+it('lists each variant under its exact ID in provider details', () => {
+  const modelId = '~vendor/model-latest';
+  const document = renderDialog(
+    createElement(ProviderDetailsDialog, {
+      ...dialogProps,
+      showGatewayAvailability: false,
+      infoProvider: {
+        providerSlug: 'provider-0',
+        providerDisplayName: 'Provider 0',
+        modelCount: 2,
+        zdr: true,
+        noTraining: true,
+      },
+      infoProviderModels: [modelId, `${modelId}:tee`].map<ProviderModelRow>(variantId => ({
+        ...pricing,
+        ...policies[0],
+        modelId,
+        variantId,
+        modelName: 'Model Latest',
+        openRouterRequired: false,
+        inferenceRegions: [],
+        kiloByokOnly: false,
+        preferredIndex: undefined,
+      })),
+      onSetModelsAllowed: jest.fn(),
+    })
+  );
+
+  const ids = [...document.querySelectorAll('tbody tr td:nth-child(2) > div:last-child')];
+  expect(ids.map(id => id.textContent)).toEqual([modelId, `${modelId}:tee`]);
+});
 
 const footerCases = [
   {

@@ -88,7 +88,7 @@ describe('createCallbackQueueConsumer', () => {
   it('delivers signed and unsigned jobs, and dead-letters a job changed after signing', async () => {
     const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as Env;
     const job = makeJob('signed');
-    const provenance = await signQueueMessage(keyed, CALLBACK_PROVENANCE_QUEUE, job);
+    const provenance = signQueueMessage(keyed, CALLBACK_PROVENANCE_QUEUE, job);
     expect(provenance).toBeDefined();
     const signed = { ...makeMessage('signed'), body: { ...job, provenance } };
     const unsigned = makeMessage('unsigned');

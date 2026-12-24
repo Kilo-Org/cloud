@@ -23,85 +23,79 @@ afterEach(() => {
 });
 
 describe('Durable Object capabilities', () => {
-  it('verifies only for the class, method and object it was signed for', async () => {
-    const [capability] = await doCapabilityArgs(env, 'SandboxControl', 'answer', 'sandbox-1');
+  it('verifies only for the class, method and object it was signed for', () => {
+    const [capability] = doCapabilityArgs(env, 'SandboxControl', 'answer', 'sandbox-1');
     expect(capability).toBeDefined();
 
-    await expect(
+    expect(() =>
       assertDoCapability(env, 'SandboxControl', 'answer', 'sandbox-1', capability)
-    ).resolves.toBeUndefined();
-    await expect(
+    ).not.toThrow();
+    expect(() =>
       assertDoCapability(env, 'SandboxControl', 'answer', 'sandbox-2', capability)
-    ).rejects.toThrow(REFUSED);
-    await expect(
+    ).toThrow(REFUSED);
+    expect(() =>
       assertDoCapability(env, 'SandboxControl', 'release', 'sandbox-1', capability)
-    ).rejects.toThrow(REFUSED);
-    await expect(
+    ).toThrow(REFUSED);
+    expect(() =>
       assertDoCapability(env, 'AwsStackProxy', 'answer', 'sandbox-1', capability)
-    ).rejects.toThrow(REFUSED);
+    ).toThrow(REFUSED);
   });
 
-  it('refuses an old, foreign or malformed capability', async () => {
-    const [capability] = await doCapabilityArgs(env, 'AwsStackProxy', 'grant', 'stack');
-    const [foreign] = await doCapabilityArgs(
+  it('refuses an old, foreign or malformed capability', () => {
+    const [capability] = doCapabilityArgs(env, 'AwsStackProxy', 'grant', 'stack');
+    const [foreign] = doCapabilityArgs(
       { CLOUD_AGENT_DO_CAPABILITY_KEY: 'c'.repeat(32) },
       'AwsStackProxy',
       'grant',
       'stack'
     );
     for (const presented of [foreign, '', 'v1.short', 7, null]) {
-      await expect(
-        assertDoCapability(env, 'AwsStackProxy', 'grant', 'stack', presented)
-      ).rejects.toThrow(REFUSED);
+      expect(() => assertDoCapability(env, 'AwsStackProxy', 'grant', 'stack', presented)).toThrow(
+        REFUSED
+      );
     }
 
     vi.advanceTimersByTime(60_000);
-    await expect(
-      assertDoCapability(env, 'AwsStackProxy', 'grant', 'stack', capability)
-    ).rejects.toThrow(REFUSED);
+    expect(() => assertDoCapability(env, 'AwsStackProxy', 'grant', 'stack', capability)).toThrow(
+      REFUSED
+    );
   });
 
-  it('keeps a call signed under the previous key working during a rotation', async () => {
+  it('keeps a call signed under the previous key working during a rotation', () => {
     const args = ['AwsStackProxy', 'revoke', 'stack'] as const;
-    const [before] = await doCapabilityArgs(env, ...args);
-    const [after] = await doCapabilityArgs(rotated, ...args);
+    const [before] = doCapabilityArgs(env, ...args);
+    const [after] = doCapabilityArgs(rotated, ...args);
 
-    await expect(assertDoCapability(rotated, ...args, before)).resolves.toBeUndefined();
-    await expect(assertDoCapability(rotated, ...args, after)).resolves.toBeUndefined();
-    await expect(assertDoCapability(env, ...args, after)).rejects.toThrow(REFUSED);
+    expect(() => assertDoCapability(rotated, ...args, before)).not.toThrow();
+    expect(() => assertDoCapability(rotated, ...args, after)).not.toThrow();
+    expect(() => assertDoCapability(env, ...args, after)).toThrow(REFUSED);
   });
 
-  it('accepts callers without a capability, and signs nothing without a usable key', async () => {
-    await expect(
+  it('accepts callers without a capability, and signs nothing without a usable key', () => {
+    expect(() =>
       assertDoCapability(env, 'SandboxControl', 'answer', 'sandbox-1', undefined)
-    ).resolves.toBeUndefined();
+    ).not.toThrow();
     for (const unkeyed of [{}, { CLOUD_AGENT_DO_CAPABILITY_KEY: 'too-short' }]) {
-      await expect(
-        doCapabilityArgs(unkeyed, 'SandboxControl', 'answer', 'sandbox-1')
-      ).resolves.toEqual([]);
+      expect(doCapabilityArgs(unkeyed, 'SandboxControl', 'answer', 'sandbox-1')).toEqual([]);
     }
   });
 });
 
 describe('queue message provenance', () => {
-  it('survives queue serialization and refuses changed content or another queue', async () => {
+  it('survives queue serialization and refuses changed content or another queue', () => {
     const message = {
       target: { url: 'https://callback.test/' },
       note: undefined,
       attempts: [1, 2],
     };
-    const provenance = await signQueueMessage(env, 'callback', message);
+    const provenance = signQueueMessage(env, 'callback', message);
     const received: unknown = JSON.parse(JSON.stringify(message));
 
-    await expect(verifyQueueMessage(env, 'callback', received, provenance)).resolves.toBe(
-      'verified'
+    expect(verifyQueueMessage(env, 'callback', received, provenance)).toBe('verified');
+    expect(verifyQueueMessage(env, 'callback', { ...message, attempts: [1] }, provenance)).toBe(
+      'refused'
     );
-    await expect(
-      verifyQueueMessage(env, 'callback', { ...message, attempts: [1] }, provenance)
-    ).resolves.toBe('refused');
-    await expect(verifyQueueMessage(env, 'report', received, provenance)).resolves.toBe('refused');
-    await expect(verifyQueueMessage(env, 'callback', received, undefined)).resolves.toBe(
-      'unproven'
-    );
+    expect(verifyQueueMessage(env, 'report', received, provenance)).toBe('refused');
+    expect(verifyQueueMessage(env, 'callback', received, undefined)).toBe('unproven');
   });
 });

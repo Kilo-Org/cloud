@@ -90,7 +90,7 @@ export type MessageCallbacksDependencies = {
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
   /** The provenance the queue consumer verifies; undefined while no key is deployed. */
-  signJob?: (job: CallbackQueueJob) => Promise<string | undefined>;
+  signJob?: (job: CallbackQueueJob) => string | undefined;
   getWebhookCallbackSenderAuth?: () => string | undefined;
   computeAccountLimitCodeEnabled?: () => boolean;
   getTurnAssistantAnswersForUserMessage: (
@@ -571,7 +571,7 @@ export function createMessageCallbacks(
       }
 
       try {
-        const provenance = await dependencies.signJob?.(parsed.job);
+        const provenance = dependencies.signJob?.(parsed.job);
         await queue.send(provenance === undefined ? parsed.job : { ...parsed.job, provenance });
         storage.kv.delete(key);
         cacheDelete(key, generation);

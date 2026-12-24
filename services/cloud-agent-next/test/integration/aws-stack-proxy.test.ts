@@ -130,17 +130,12 @@ describe('AWS stack proxy DO', () => {
       Object.assign(instance, { env: { ...env, ...keyed } });
       const own = (method: string) =>
         doCapabilityArgs(keyed, 'AwsStackProxy', method, installationId);
-      const [foreign] = await doCapabilityArgs(
-        keyed,
-        'AwsStackProxy',
-        'configure',
-        crypto.randomUUID()
-      );
+      const [foreign] = doCapabilityArgs(keyed, 'AwsStackProxy', 'configure', crypto.randomUUID());
       const refused = 'Durable Object capability refused';
       const row = grant();
 
       await expect(instance.configure(stack, foreign)).rejects.toThrow(refused);
-      expect(await instance.configure(stack, ...(await own('configure')))).toBe(true);
+      expect(await instance.configure(stack, ...own('configure'))).toBe(true);
 
       await expect(instance.grant(stack, row, foreign)).rejects.toThrow(refused);
       await expect(instance.revoke(row.address, row.allocationId, foreign)).rejects.toThrow(
@@ -152,7 +147,7 @@ describe('AWS stack proxy DO', () => {
       );
       await expect(instance.disconnect(foreign)).rejects.toThrow(refused);
       // A refused disconnect leaves the stack configured.
-      expect(await instance.configure(stack, ...(await own('configure')))).toBe(true);
+      expect(await instance.configure(stack, ...own('configure'))).toBe(true);
     });
   });
 

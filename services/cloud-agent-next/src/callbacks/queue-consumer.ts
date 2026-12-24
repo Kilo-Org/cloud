@@ -51,15 +51,10 @@ export function createCallbackQueueConsumer(env: Env, ctx: ServiceTokensExecutio
 }
 
 /** The job a message carries, or why this Worker never sent it. */
-async function readJob(
-  env: Env,
-  body: unknown
-): Promise<CallbackQueueJob | 'invalid_provenance' | 'invalid_job'> {
+function readJob(env: Env, body: unknown): CallbackQueueJob | 'invalid_provenance' | 'invalid_job' {
   if (typeof body !== 'object' || body === null) return 'invalid_job';
   const { provenance, ...signed }: { provenance?: unknown } = body;
-  if (
-    (await verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance)) === 'refused'
-  ) {
+  if (verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance) === 'refused') {
     return 'invalid_provenance';
   }
   return (
@@ -74,7 +69,7 @@ async function processMessage(
   env: Env,
   ctx: ServiceTokensExecutionContext
 ): Promise<void> {
-  const job = await readJob(env, message.body);
+  const job = readJob(env, message.body);
   if (typeof job === 'string') {
     // Retrying moves the message to the dead letter queue, where it can be inspected.
     logger

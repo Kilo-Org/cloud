@@ -40,7 +40,7 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
               providerRoutingTargets: [],
             });
       const { installation } = workspace.config;
-      const capability = await doCapabilityArgs(env, 'AwsStackProxy', 'grant', installation);
+      const capability = doCapabilityArgs(env, 'AwsStackProxy', 'grant', installation);
       await env.AWS_STACK_PROXY.getByName(installation).grant(
         { region: workspace.config.region, accountId },
         {
@@ -65,7 +65,7 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
       return env.AWS_STACK_PROXY.getByName(installation).revoke(
         workspace.privateIp,
         workspace.allocation.id,
-        ...(await doCapabilityArgs(env, 'AwsStackProxy', 'revoke', installation))
+        ...doCapabilityArgs(env, 'AwsStackProxy', 'revoke', installation)
       );
     },
   };

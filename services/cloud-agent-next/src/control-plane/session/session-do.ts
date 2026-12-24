@@ -4357,7 +4357,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer !== null) {
       try {
         const pass = this.transportPass();
-        const capability = await this.sandboxCapability('abort');
+        const capability = this.sandboxCapability('abort');
         await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
           (this.sandboxPeer(pass.deadlineAt) ?? peer).abort(
             { sessionId: this.sessionId },
@@ -4777,7 +4777,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               reply,
               factory: { grantId, attemptId, allocationId },
             },
-            ...(await this.sandboxCapability('answer'))
+            ...this.sandboxCapability('answer')
           )) !== 'sent'
         )
           return 'unavailable' as const;
@@ -4904,7 +4904,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     try {
       result = await peer.answer(
         { sessionId: this.sessionId, reply },
-        ...(await this.sandboxCapability('answer'))
+        ...this.sandboxCapability('answer')
       );
     } catch (error) {
       logRefusal('rpc_failed', error);
@@ -5509,7 +5509,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       )
         return true;
       await this.settleMessages([message.messageId], 'failed', 'unattended_interaction');
-      const capability = await this.sandboxCapability('abort');
+      const capability = this.sandboxCapability('abort');
       await this.sandboxPeer()
         ?.abort({ sessionId: this.sessionId }, ...capability)
         .catch(() => undefined);
@@ -6944,10 +6944,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         try {
           // Revoking the route retires the wrapper still holding the expired
           // credential; the next send prepares a fresh route.
-          await peer.release(
-            { sessionId: this.sessionId },
-            ...(await this.sandboxCapability('release'))
-          );
+          await peer.release({ sessionId: this.sessionId }, ...this.sandboxCapability('release'));
         } catch {
           return { status: 'retry' as const };
         }
@@ -7012,7 +7009,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // No route (an unregistered or already released sandbox) makes this a
       // no-op. A failed release stays visible to the caller, which reports the
       // failed revocation close instead of assuming the route is gone.
-      const capability = await this.sandboxCapability('release');
+      const capability = this.sandboxCapability('release');
       await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId }, ...capability);
     }
     return closed;
@@ -7218,7 +7215,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         standalone
           ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
           : { sessionId: this.sessionId },
-        ...(await this.sandboxCapability('release'))
+        ...this.sandboxCapability('release')
       );
     }
     await this.settleWorkspaceAuthorityBeforeDelete();
@@ -8244,7 +8241,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         : { allocationId: routeContainer.allocationId }),
     };
     try {
-      const capability = await this.sandboxCapability('deliver');
+      const capability = this.sandboxCapability('deliver');
       result = await withCallScope({ deadlineAt }, () =>
         (this.sandboxPeer(deadlineAt) ?? peer).deliver(payload, ...capability)
       );
@@ -8666,7 +8663,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private sandboxCapability(
     method: 'deliver' | 'abort' | 'answer' | 'release'
-  ): Promise<[capability?: string]> {
+  ): [capability?: string] {
     const sandboxId = this.registration?.sandboxId ?? '';
     return doCapabilityArgs(this.env, 'SandboxControl', method, sandboxId);
   }

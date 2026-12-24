@@ -929,15 +929,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
-  private authorizeCall(method: string, capability: string | undefined): Promise<void> {
-    return assertDoCapability(this.env, 'SandboxControl', method, this.ctx.id.name, capability);
+  private authorizeCall(method: string, capability: string | undefined): void {
+    assertDoCapability(this.env, 'SandboxControl', method, this.ctx.id.name, capability);
   }
 
   async deliver(
     payload: ControlPlaneDeliverPayload,
     capability?: string
   ): Promise<ControlPlaneDeliverResult> {
-    await this.authorizeCall('deliver', capability);
+    this.authorizeCall('deliver', capability);
     await this.initialized;
     const parsed = controlPlaneDeliverPayloadSchema.parse(payload);
     return this.enqueue(() =>
@@ -992,7 +992,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     payload: ControlPlaneSessionRefPayload,
     capability?: string
   ): Promise<ControlPlaneDispatchResult> {
-    await this.authorizeCall('abort', capability);
+    this.authorizeCall('abort', capability);
     await this.initialized;
     const parsed = controlPlaneSessionRefPayloadSchema.parse(payload);
     return this.enqueue(() => {
@@ -1072,7 +1072,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     payload: ControlPlaneAnswerPayload,
     capability?: string
   ): Promise<ControlPlaneDispatchResult> {
-    await this.authorizeCall('answer', capability);
+    this.authorizeCall('answer', capability);
     await this.initialized;
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
@@ -1107,7 +1107,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async release(payload: ControlPlaneReleasePayload, capability?: string): Promise<void> {
-    await this.authorizeCall('release', capability);
+    this.authorizeCall('release', capability);
     await this.initialized;
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
     await this.enqueue(async () => {
@@ -1703,7 +1703,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const installation = context.ec2?.config.installation;
       if (installation === undefined) return null;
       const status = await this.env.AWS_STACK_PROXY.getByName(installation).status(
-        ...(await doCapabilityArgs(this.env, 'AwsStackProxy', 'status', installation))
+        ...doCapabilityArgs(this.env, 'AwsStackProxy', 'status', installation)
       );
       if (!status.connected) return null;
       if (

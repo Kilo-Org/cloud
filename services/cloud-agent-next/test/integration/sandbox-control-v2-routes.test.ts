@@ -4084,7 +4084,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     const { wrapper } = await connectAndHello(provider);
     await wrapper.next();
     await runInDurableObject(stub, async instance => {
-      const foreign = await doCapabilityArgs(keyed, 'SandboxControl', 'abort', 'another-sandbox');
+      const foreign = doCapabilityArgs(keyed, 'SandboxControl', 'abort', 'another-sandbox');
       const reply = { action: 'reject' as const, questionId: 'q1' };
 
       await expect(instance.abort({ sessionId: SESSION }, ...foreign)).rejects.toThrow(refused);
@@ -4096,7 +4096,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       ).rejects.toThrow(refused);
       await expect(instance.release({ sessionId: SESSION }, ...foreign)).rejects.toThrow(refused);
 
-      const own = await doCapabilityArgs(keyed, 'SandboxControl', 'abort', SANDBOX_ID);
+      const own = doCapabilityArgs(keyed, 'SandboxControl', 'abort', SANDBOX_ID);
       expect(await instance.abort({ sessionId: SESSION }, ...own)).toBe('sent');
     });
     expect(await wrapper.next()).toMatchObject({ type: 'session.abort', sessionId: SESSION });

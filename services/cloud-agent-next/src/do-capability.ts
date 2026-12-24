@@ -1,4 +1,4 @@
-import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { logger } from './logger.js';
 
 /**
@@ -10,6 +10,9 @@ import { logger } from './logger.js';
  * proof is accepted and logged, because callers from an older version send none; a wrong proof is
  * always refused. Refusing a missing proof is safe only once the key is deployed everywhere and
  * the `worker_capability_missing` log is silent.
+ *
+ * Signing and verifying are synchronous: a yield before `deliver` lets a concurrent call, such as
+ * the post-attach worktree capture, reach the wrapper ahead of the prompt.
  */
 export type WorkerCapabilityEnv = {
   CLOUD_AGENT_DO_CAPABILITY_KEY?: string;
@@ -24,56 +27,39 @@ type CapabilityClass = 'AwsStackProxy' | 'SandboxControl';
 const BUCKET_MS = 30_000;
 const MIN_KEY_LENGTH = 32;
 const TOKEN_PATTERN = /^v1\.[A-Za-z0-9_-]{43}$/;
-const ENCODER = new TextEncoder();
 
 function usableKey(value: string | undefined): string[] {
   return value !== undefined && value.length >= MIN_KEY_LENGTH ? [value] : [];
 }
 
-function importKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'raw',
-    ENCODER.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify']
-  );
-}
-
 /** JSON keeps every field delimited, so two different field lists never sign the same bytes. */
-function signedBytes(fields: readonly (string | number)[]): Uint8Array {
-  return ENCODER.encode(JSON.stringify(fields));
+function proof(secret: string, fields: readonly (string | number)[]): string {
+  const mac = createHmac('sha256', secret).update(JSON.stringify(fields)).digest('base64url');
+  return `v1.${mac}`;
 }
 
-async function sign(
-  env: WorkerCapabilityEnv,
-  fields: readonly (string | number)[]
-): Promise<string | undefined> {
+function sign(env: WorkerCapabilityEnv, fields: readonly (string | number)[]): string | undefined {
   const [secret] = usableKey(env.CLOUD_AGENT_DO_CAPABILITY_KEY);
-  if (secret === undefined) return undefined;
-  const mac = await crypto.subtle.sign('HMAC', await importKey(secret), signedBytes(fields));
-  return `v1.${bytesToBase64url(new Uint8Array(mac))}`;
+  return secret === undefined ? undefined : proof(secret, fields);
 }
 
-async function verify(
+function verify(
   env: WorkerCapabilityEnv,
   candidates: readonly (readonly (string | number)[])[],
   presented: unknown
-): Promise<WorkerProofVerdict> {
+): WorkerProofVerdict {
   const secrets = [
     ...usableKey(env.CLOUD_AGENT_DO_CAPABILITY_KEY),
     ...usableKey(env.CLOUD_AGENT_DO_CAPABILITY_KEY_PREVIOUS),
   ];
   if (secrets.length === 0 || presented === undefined) return 'unproven';
   if (typeof presented !== 'string' || !TOKEN_PATTERN.test(presented)) return 'refused';
-  const mac = new Uint8Array(base64urlToBytes(presented.slice('v1.'.length)));
-  for (const secret of secrets) {
-    const key = await importKey(secret);
-    for (const fields of candidates) {
-      if (await crypto.subtle.verify('HMAC', key, mac, signedBytes(fields))) return 'verified';
-    }
-  }
-  return 'refused';
+  // The pattern fixes the length, which `timingSafeEqual` requires to match.
+  const actual = Buffer.from(presented);
+  const verified = secrets.some(secret =>
+    candidates.some(fields => timingSafeEqual(actual, Buffer.from(proof(secret, fields))))
+  );
+  return verified ? 'verified' : 'refused';
 }
 
 function hasKey(env: WorkerCapabilityEnv): boolean {
@@ -85,27 +71,27 @@ function callFields(doClass: CapabilityClass, method: string, objectName: string
 }
 
 /** The trailing capability argument of one Durable Object call; empty while no key is deployed. */
-export async function doCapabilityArgs(
+export function doCapabilityArgs(
   env: WorkerCapabilityEnv,
   doClass: CapabilityClass,
   method: string,
   objectName: string
-): Promise<[capability?: string]> {
+): [capability?: string] {
   const bucket = Math.floor(Date.now() / BUCKET_MS);
-  const token = await sign(env, callFields(doClass, method, objectName, bucket));
+  const token = sign(env, callFields(doClass, method, objectName, bucket));
   return token === undefined ? [] : [token];
 }
 
 /** Throws before any state is touched when a call carries a capability that does not verify. */
-export async function assertDoCapability(
+export function assertDoCapability(
   env: WorkerCapabilityEnv,
   doClass: CapabilityClass,
   method: string,
   objectName: string | undefined,
   presented: unknown
-): Promise<void> {
+): void {
   const bucket = Math.floor(Date.now() / BUCKET_MS);
-  const verdict = await verify(
+  const verdict = verify(
     env,
     [bucket, bucket - 1, bucket + 1].map(at => callFields(doClass, method, objectName ?? '', at)),
     presented
@@ -128,17 +114,17 @@ export function signQueueMessage(
   env: WorkerCapabilityEnv,
   queue: string,
   message: unknown
-): Promise<string | undefined> {
+): string | undefined {
   return sign(env, ['queue', queue, JSON.stringify(message)]);
 }
 
-export async function verifyQueueMessage(
+export function verifyQueueMessage(
   env: WorkerCapabilityEnv,
   queue: string,
   message: unknown,
   presented: unknown
-): Promise<WorkerProofVerdict> {
-  const verdict = await verify(env, [['queue', queue, JSON.stringify(message)]], presented);
+): WorkerProofVerdict {
+  const verdict = verify(env, [['queue', queue, JSON.stringify(message)]], presented);
   if (verdict === 'unproven' && hasKey(env)) {
     logger
       .withFields({ event: 'worker_capability_missing', queue })

@@ -458,7 +458,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   async function readProxyStatus(installation: string): Promise<AwsProxyStatus> {
     try {
       return await env.AWS_STACK_PROXY.getByName(installation).status(
-        ...(await doCapabilityArgs(env, 'AwsStackProxy', 'status', installation))
+        ...doCapabilityArgs(env, 'AwsStackProxy', 'status', installation)
       );
     } catch (error) {
       // A failed status read is not evidence that the proxy disconnected.
@@ -485,13 +485,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   ) {
     const authorized = await env.AWS_STACK_PROXY.getByName(installation).configure(
       { region, accountId },
-      ...(await doCapabilityArgs(env, 'AwsStackProxy', 'configure', installation))
+      ...doCapabilityArgs(env, 'AwsStackProxy', 'configure', installation)
     );
     if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
   }
   async function disconnectProxy(installation: string) {
     await env.AWS_STACK_PROXY.getByName(installation).disconnect(
-      ...(await doCapabilityArgs(env, 'AwsStackProxy', 'disconnect', installation))
+      ...doCapabilityArgs(env, 'AwsStackProxy', 'disconnect', installation)
     );
   }
   async function configureDraftProxy(intent: AwsEc2SetupIntent) {

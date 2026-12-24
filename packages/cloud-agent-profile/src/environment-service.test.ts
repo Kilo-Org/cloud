@@ -13,6 +13,7 @@ import {
   createEnvironment,
   createEnvironmentWithLockedOwner,
   getEnvironment,
+  getEnvironmentNames,
   getEnvironments,
   loadEnvironmentBuildInput,
   loadEnvironmentForSession,
@@ -783,6 +784,57 @@ describe('environment service statement work', () => {
     const responses = await getEnvironments(fake.db, [], USER_OWNER);
 
     expect(responses.size).toBe(0);
+    expect(fake.state.statements).toEqual([]);
+  });
+
+  test('getEnvironmentNames selects only id and name, deduplicates ids, and enforces ownership', async () => {
+    const PRIMARY_ENV_ID = 'env-primary';
+    const OTHER_ENV_ID = 'env-other';
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              { id: PRIMARY_ENV_ID, name: 'Primary' },
+              { id: OTHER_ENV_ID, name: '' },
+            ]
+          : [{ key: 'UNEXPECTED' }],
+    });
+
+    const names = await getEnvironmentNames(
+      fake.db,
+      [PRIMARY_ENV_ID, PRIMARY_ENV_ID, OTHER_ENV_ID],
+      USER_OWNER
+    );
+
+    expect(names.get(PRIMARY_ENV_ID)).toBe('Primary');
+    expect(names.get(OTHER_ENV_ID)).toBe('');
+    expect(fake.state.statements).toHaveLength(1);
+    const [statement] = fake.state.statements;
+    if (!statement || statement.kind !== 'select') throw new Error('Expected environment select');
+    expect(statement.table).toBe(cloud_agent_environments);
+    expect(statement.selection).toEqual({
+      id: cloud_agent_environments.id,
+      name: cloud_agent_environments.name,
+    });
+    expect(
+      fake.state.statements.some(
+        item => item.kind === 'select' && item.table === cloud_agent_environment_vars
+      )
+    ).toBe(false);
+
+    const dialect = new PgDialect();
+    const rendered = dialect.sqlToQuery(statement.where as SQL);
+    expect(rendered.sql).toContain('owned_by_user_id');
+    expect(rendered.params.filter(value => value === PRIMARY_ENV_ID)).toHaveLength(1);
+    expect(rendered.params.filter(value => value === OTHER_ENV_ID)).toHaveLength(1);
+  });
+
+  test('getEnvironmentNames short-circuits empty input without queries', async () => {
+    const fake = createFakeDatabase();
+
+    const names = await getEnvironmentNames(fake.db, [], USER_OWNER);
+
+    expect(names.size).toBe(0);
     expect(fake.state.statements).toEqual([]);
   });
 

@@ -59,6 +59,13 @@ describe('useUsageDashboardState account filter persistence', () => {
       pathname: '/organizations/org-1/usage-details',
       search: '',
     };
+    // Feed the URL written by `router.replace` back into the navigation mock so
+    // subsequent renders read the updated search params, as Next.js would.
+    mockReplace.mockImplementation((url: string) => {
+      const search = new URL(url).search;
+      location.search = search;
+      mockSearchParams = new URLSearchParams(search);
+    });
     Object.defineProperty(window, 'location', { value: location, configurable: true });
     const globals = {
       React,
@@ -151,6 +158,7 @@ describe('useUsageDashboardState account filter persistence', () => {
     expect(current().state.accountFilter).toBe('people');
 
     location.search = '?accounts=bots';
+    mockSearchParams = new URLSearchParams('accounts=bots');
     act(() => {
       window.dispatchEvent(new Event('popstate'));
     });
@@ -158,6 +166,7 @@ describe('useUsageDashboardState account filter persistence', () => {
     expect(mockReplace).not.toHaveBeenCalled();
 
     location.search = '';
+    mockSearchParams = new URLSearchParams();
     act(() => {
       window.dispatchEvent(new Event('popstate'));
     });

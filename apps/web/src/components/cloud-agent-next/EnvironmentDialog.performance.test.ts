@@ -133,6 +133,11 @@ jest.mock('sonner', () => ({
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
   useEnvironmentRepositoryChoices: () => [],
+  useEnvironmentRepositoryChoicesState: () => ({
+    choices: [],
+    isLoading: false,
+    isError: false,
+  }),
 }));
 
 jest.mock('@/components/ui/popover', () => {

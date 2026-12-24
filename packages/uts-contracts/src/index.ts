@@ -16,6 +16,7 @@ export * from './environment';
 export * from './exchange';
 export * from './feed-rpc-auth';
 export * from './discord-stream';
+export * from './display-name';
 export * from './email-address';
 export * from './home-widget';
 export * from './jwks';

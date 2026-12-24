@@ -56,19 +56,63 @@ const ABSOLUTE_PATH_PATTERN = /(?:[A-Za-z]:)?(?:\/[\w.@+-]+){2,}(?::\d+){0,2}\/?
  */
 const HOST_PORT_PATTERN = /(^|[^\w.-])(?:\/[\w.-]+|localhost|(?:\d{1,3}\.){3}\d{1,3}):\d{1,5}\b/gu;
 
-/** A `?query` run: a `?` followed by non-space key/value text. */
-const QUERY_FRAGMENT_PATTERN = /\?[^\s]+/gu;
+/**
+ * A quoted query or fragment value: it is recognized only immediately after
+ * the `=` that introduces the value, and stops at structural delimiters and
+ * whitespace rather than pairing with a later quote.
+ */
+const FRAGMENT_QUOTED_VALUE = String.raw`"(?:\\.|[^"\\\s{}[\](),:<>&;])*"|'(?:\\.|[^'\\\s{}[\](),:<>&;])*'`;
+
+/**
+ * One query or fragment parameter: a `key=`-prefixed quoted value consumed
+ * whole, or a run of unquoted non-delimiter characters. The unquoted run
+ * excludes `&` so each parameter's quoting is evaluated at its own start.
+ */
+const FRAGMENT_PARAMETER = String.raw`(?:[\w.-]+=(?:${FRAGMENT_QUOTED_VALUE})|[^\s"'<>{}()[\],\\&]+)`;
+
+/** A query or fragment body: one or more `&`-separated parameters. */
+const FRAGMENT_BODY = String.raw`(?:${FRAGMENT_PARAMETER}(?:&${FRAGMENT_PARAMETER})*)`;
+
+/**
+ * A `?query` run. The run stops at a structural delimiter so a URL inside a
+ * structured message keeps its closing quote and following fields, while a
+ * quoted value immediately after `=` is consumed whole.
+ */
+const QUERY_FRAGMENT_PATTERN = new RegExp(String.raw`\?${FRAGMENT_BODY}`, 'gu');
 
 /**
  * A `#fragment` attached to a URL or path token: the token before `#` carries
  * a `/`, so `C#`, `user#name`, and `color=#ff0000` are not treated as URL
- * fragments. The fragment consumes its whole non-space value, including any
- * quotes inside it.
+ * fragments. The fragment stops at a structural delimiter so a URL inside a
+ * structured message keeps its closing quote and following fields, while a
+ * quoted value immediately after `=` is consumed whole.
  */
-const URL_FRAGMENT_PATTERN = /([^\s#"<>{}]*\/[^\s#"<>{}]*)#[^\s]+/gu;
+const URL_FRAGMENT_PATTERN = new RegExp(
+  String.raw`([^\s#"<>{}]*\/[^\s#"<>{}]*)#${FRAGMENT_BODY}`,
+  'gu'
+);
 
-/** A `#fragment` that begins a whitespace-delimited token. */
-const STANDALONE_FRAGMENT_PATTERN = /(^|\s)#[^\s]+/gu;
+/**
+ * A `#fragment` that begins the string or follows a quoted, bracketed, or
+ * punctuated separator. `C#`, `user#name`, `foo-bar#baz`, and `color=#ff0000`
+ * are not treated as fragments; `=` is handled by
+ * {@link FRAGMENT_ASSIGNMENT_PATTERN} only when the fragment is `#key=value`.
+ */
+const STANDALONE_FRAGMENT_PATTERN = new RegExp(
+  String.raw`(^|[\s"'()[\]{}<>,:;\x60])#${FRAGMENT_BODY}`,
+  'gu'
+);
+
+/**
+ * A fragment-shaped `#key=value` run anywhere in a token, including a slashless
+ * one or one that follows punctuation such as `=`. A quoted value is accepted
+ * only immediately after the assignment `=`, and an empty value is removed up
+ * to the next structural delimiter.
+ */
+const FRAGMENT_ASSIGNMENT_PATTERN = new RegExp(
+  String.raw`#[\w.-]+=(?:(?:${FRAGMENT_QUOTED_VALUE})|[^\s"'<>{}()[\],\\&]*)(?:&${FRAGMENT_PARAMETER})*`,
+  'gu'
+);
 
 /**
  * Remove URL queries, fragments, and origins from a message. Queries and
@@ -81,6 +125,7 @@ function stripUrlParts(message: string): string {
     .replace(QUERY_FRAGMENT_PATTERN, '')
     .replace(URL_FRAGMENT_PATTERN, '$1')
     .replace(STANDALONE_FRAGMENT_PATTERN, '$1')
+    .replace(FRAGMENT_ASSIGNMENT_PATTERN, '')
     .replace(URL_ORIGIN_PATTERN, '<host>');
 }
 

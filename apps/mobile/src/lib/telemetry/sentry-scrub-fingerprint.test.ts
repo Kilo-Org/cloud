@@ -359,6 +359,92 @@ describe('scrubEvent fingerprint fallback', () => {
     ]);
   });
 
+  it('removes quoted, punctuated, and slashless fragments from fingerprint text', () => {
+    const event: FallbackEvent = {
+      fingerprint: [
+        'redirect failed: "#access_token=shortvalue"',
+        'fragment=#access_token=shortvalue',
+        '{"fragment":"#access_token=shortvalue"}',
+        'error:#id_token=shortvalue',
+        '(#token=shortvalue)',
+        'foo-bar#baz',
+      ],
+      exception: { values: [{ type: 'Error', value: 'boom' }] },
+    };
+
+    expect(scrubEvent(event).fingerprint).toEqual([
+      'redirect failed: ""',
+      'fragment=',
+      '{"fragment":""}',
+      'error:',
+      '()',
+      'foo-bar#baz',
+    ]);
+  });
+
+  it('keeps the text after a URL fragment in a fingerprint', () => {
+    const first = scrubEvent(
+      unhandledError('{"url":"https://api.example.com/a#shortvalue","status":500}')
+    );
+    const second = scrubEvent(
+      unhandledError('{"url":"https://api.example.com/a#shortvalue","status":502}')
+    );
+    const quotedValue = scrubEvent(
+      unhandledError('{"url":"https://api.example.com/a#token=\'shortvalue\'","status":500}')
+    );
+
+    expect(first.fingerprint).toEqual(['Error', '{"url":"<host>/a","status":500}']);
+    expect(second.fingerprint).not.toEqual(first.fingerprint);
+    expect(first.fingerprint?.[1]).not.toContain('shortvalue');
+    expect(quotedValue.fingerprint).toEqual(['Error', '{"url":"<host>/a","status":500}']);
+  });
+
+  it('keeps structured fields after slashless fragments in quoted JSON messages', () => {
+    const first = scrubEvent(
+      unhandledError('{"msg":"fragment=#access_token=shortvalue","status":"500"}')
+    );
+    const second = scrubEvent(
+      unhandledError('{"msg":"fragment=#access_token=shortvalue","status":"502"}')
+    );
+    const singleQuoted = scrubEvent(
+      unhandledError('{"msg":"fragment=#token=\'shortvalue\'","status":500}')
+    );
+    const midString = scrubEvent(
+      unhandledError('{"value":"callback#access_token=shortvalue","status":500}')
+    );
+    const expired = scrubEvent(unhandledError('auth="redirect#token=abc" reason="expired"'));
+    const revoked = scrubEvent(unhandledError('auth="redirect#token=abc" reason="revoked"'));
+
+    expect(first.fingerprint).toEqual(['Error', '{"msg":"fragment=","status":"500"}']);
+    expect(second.fingerprint).toEqual(['Error', '{"msg":"fragment=","status":"502"}']);
+    expect(singleQuoted.fingerprint).toEqual(['Error', '{"msg":"fragment=","status":500}']);
+    expect(midString.fingerprint).toEqual(['Error', '{"value":"callback","status":500}']);
+    expect(expired.fingerprint).toEqual(['Error', 'auth="redirect" reason="expired"']);
+    expect(revoked.fingerprint).toEqual(['Error', 'auth="redirect" reason="revoked"']);
+  });
+
+  it('keeps structured fields after base64-padded URL queries and fragments', () => {
+    const fragment = scrubEvent(
+      unhandledError('{"url":"https://api.example.com/a#token=YWJj=","status":500}')
+    );
+    const query = scrubEvent(
+      unhandledError('{"url":"https://api.example.com/a?sig=YWJj=","status":500}')
+    );
+    const standalone = scrubEvent(unhandledError('{"fragment":"#token=YWJj=","status":500}'));
+    const expired = scrubEvent(
+      unhandledError('redirect failed: "#access_token=YWJj=" reason="expired"')
+    );
+    const revoked = scrubEvent(
+      unhandledError('redirect failed: "#access_token=YWJj=" reason="revoked"')
+    );
+
+    expect(fragment.fingerprint).toEqual(['Error', '{"url":"<host>/a","status":500}']);
+    expect(query.fingerprint).toEqual(['Error', '{"url":"<host>/a","status":500}']);
+    expect(standalone.fingerprint).toEqual(['Error', '{"fragment":"","status":500}']);
+    expect(expired.fingerprint).toEqual(['Error', 'redirect failed: "" reason="expired"']);
+    expect(revoked.fingerprint).toEqual(['Error', 'redirect failed: "" reason="revoked"']);
+  });
+
   it('redacts a mid-string Bearer credential and URL fragment in the fallback', () => {
     const event = unhandledError(
       'request failed with Bearer abcdefghijklmnopqrst at https://api.example.com/oauth/callback#secret-fragment'

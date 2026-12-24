@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { openPackage, sha256 } from './pinned.mjs';
+import { buildPagesWorker, openPackage, sha256 } from './pinned.mjs';
 import { archiveOf, goodMembers } from './test-archive.mjs';
 
 const BUILD_ID = '0123456789ab';
@@ -63,3 +72,122 @@ test('refuses a package from another build', async () => {
     /reports build 0123456789ab, not the one pages-ba9876543210 names/
   );
 });
+
+const commit = name => ({
+  name,
+  main: 'dist/worker/index.js',
+  assets: { directory: 'dist/public', binding: 'ASSETS' },
+});
+
+const packagedConfig = JSON.stringify({
+  main: 'worker/index.js',
+  assets: { directory: 'public', binding: 'ASSETS' },
+});
+
+const rows = (overrides = {}) => {
+  const id = overrides.build_id ?? BUILD_ID;
+  const receiptJson = JSON.stringify({
+    build_id: id,
+    source_sha: 'abcdef0123456789',
+    document_formats: ['nbformat', 'marimo'],
+    ...overrides.receipt,
+  });
+  return goodMembers.map(([name, contents]) => {
+    if (name === 'build-receipt.json') return [name, receiptJson];
+    if (name === 'wrangler.json') return [name, overrides.packaged ?? packagedConfig];
+    return [name, contents];
+  });
+};
+
+const pinFor = (archive, id = BUILD_ID) => ({
+  repository: 'nteract/nteract',
+  tag: `pages-${id}`,
+  sha256: sha256(archive),
+});
+
+function serviceDir(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pages-build-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('buildPagesWorker reads the service pin and writes only its release files', async t => {
+  const service = serviceDir(t);
+  const archive = archiveOf(rows());
+  const source = pinFor(archive);
+  writeFileSync(path.join(service, 'source.json'), JSON.stringify(source));
+  const dist = path.join(service, 'dist');
+  mkdirSync(path.join(dist, 'worker'), { recursive: true });
+  writeFileSync(path.join(dist, 'stale.txt'), 'old');
+  writeFileSync(path.join(dist, 'worker', 'old.js'), 'old');
+
+  const summary = await buildPagesWorker({
+    service,
+    committed: commit('pages-test'),
+    localArchive: writeArchive(t, archive),
+  });
+
+  assert.deepEqual(summary, {
+    worker: 'pages-test',
+    repository: 'nteract/nteract',
+    tag: `pages-${BUILD_ID}`,
+    build_id: BUILD_ID,
+    source_commit: 'abcdef0123456789',
+    document_formats: ['nbformat', 'marimo'],
+  });
+  assert.deepEqual(readdirSync(dist).sort(), ['build-receipt.json', 'public', 'worker']);
+  assert.equal(existsSync(path.join(dist, 'stale.txt')), false);
+  assert.equal(existsSync(path.join(dist, 'worker', 'old.js')), false);
+  assert.equal(existsSync(path.join(dist, 'output')), false);
+  assert.equal(existsSync(path.join(dist, 'wrangler.json')), false);
+  assert.equal(readFileSync(path.join(dist, 'worker', 'index.js'), 'utf8'), 'export default {}');
+  assert.equal(readFileSync(path.join(dist, 'public', 'index.html'), 'utf8'), '<!doctype html>');
+});
+
+test('buildPagesWorker rejects an archive that does not match the service pin', async t => {
+  const service = serviceDir(t);
+  const archive = archiveOf(rows());
+  writeFileSync(
+    path.join(service, 'source.json'),
+    JSON.stringify({ ...pinFor(archive), sha256: '0'.repeat(64) })
+  );
+  mkdirSync(path.join(service, 'dist'));
+  writeFileSync(path.join(service, 'dist', 'keep.txt'), 'keep');
+
+  await assert.rejects(
+    buildPagesWorker({
+      service,
+      committed: commit('pages-test'),
+      localArchive: writeArchive(t, archive),
+    }),
+    /but source\.json pins 0{64}/
+  );
+  assert.equal(readFileSync(path.join(service, 'dist', 'keep.txt'), 'utf8'), 'keep');
+});
+
+test('buildPagesWorker rejects config drift before changing dist', async t => {
+  const service = serviceDir(t);
+  const archive = archiveOf(rows());
+  writeFileSync(path.join(service, 'source.json'), JSON.stringify(pinFor(archive)));
+  const dist = path.join(service, 'dist');
+  mkdirSync(dist);
+  writeFileSync(path.join(dist, 'existing.txt'), 'keep');
+
+  await assert.rejects(
+    buildPagesWorker({
+      service,
+      committed: { ...commit('pages-test'), main: 'dist/worker/other.js' },
+      localArchive: writeArchive(t, archive),
+    }),
+    /main in wrangler\.jsonc differs/
+  );
+  assert.equal(existsSync(path.join(dist, 'existing.txt')), true);
+  assert.equal(readFileSync(path.join(dist, 'existing.txt'), 'utf8'), 'keep');
+});
+
+function writeArchive(t, archive) {
+  const dir = serviceDir(t);
+  const file = path.join(dir, 'package.tar.gz');
+  writeFileSync(file, archive);
+  return file;
+}

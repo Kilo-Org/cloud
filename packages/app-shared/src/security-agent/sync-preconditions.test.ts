@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  SECURITY_GITHUB_INTEGRATION_ERROR_CODES,
+  SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE,
   SECURITY_SYNC_PRECONDITION_CODES,
+  isSecurityGitHubIntegrationErrorCode,
   securitySyncPreconditionForCode,
 } from './sync-preconditions';
 
@@ -29,5 +32,29 @@ describe('securitySyncPreconditionForCode', () => {
     expect(securitySyncPreconditionForCode('constructor')).toBeNull();
     expect(securitySyncPreconditionForCode('toString')).toBeNull();
     expect(securitySyncPreconditionForCode('__proto__')).toBeNull();
+  });
+});
+
+describe('isSecurityGitHubIntegrationErrorCode', () => {
+  it.each(SECURITY_GITHUB_INTEGRATION_ERROR_CODES)(
+    'recognizes canonical GitHub integration code %s',
+    code => {
+      expect(isSecurityGitHubIntegrationErrorCode(code)).toBe(true);
+    }
+  );
+
+  it('includes the repository-not-found code alongside the integration preconditions', () => {
+    expect(SECURITY_GITHUB_INTEGRATION_ERROR_CODES).toContain(
+      SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE
+    );
+  });
+
+  it('excludes non-GitHub preconditions and unknown codes', () => {
+    expect(
+      isSecurityGitHubIntegrationErrorCode(SECURITY_SYNC_PRECONDITION_CODES.noRepositories)
+    ).toBe(false);
+    expect(isSecurityGitHubIntegrationErrorCode(undefined)).toBe(false);
+    expect(isSecurityGitHubIntegrationErrorCode('')).toBe(false);
+    expect(isSecurityGitHubIntegrationErrorCode('some_other_upstream_failure')).toBe(false);
   });
 });

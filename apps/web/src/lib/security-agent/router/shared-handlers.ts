@@ -97,6 +97,7 @@ import {
   OPERATION_REPLAY_FAILED_MESSAGE,
   OPERATION_SETTLE_FAILED_MESSAGE,
   SECURITY_AMBIGUOUS_MESSAGE,
+  SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE,
   SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
   SECURITY_SYNC_PRECONDITION_CODES,
   type SecuritySyncPreconditionCode,
@@ -1869,6 +1870,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             throw new TRPCError({
               code: 'FORBIDDEN',
               message: 'Repository not found in your GitHub integration',
+              cause: new UpstreamApiError(SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE),
             });
           }
           syncScope = {
@@ -2000,18 +2002,18 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const integration = await deps.getIntegration(ctx, input);
         if (!integration || integration.integration_status !== 'active') {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: 'GitHub integration not found or inactive',
-          });
+          throw securityAgentPreconditionError(
+            SECURITY_SYNC_PRECONDITION_CODES.integrationInactive,
+            'GitHub integration not found or inactive'
+          );
         }
 
         const installationId = integration.platform_installation_id;
         if (!installationId) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: 'GitHub installation ID not found',
-          });
+          throw securityAgentPreconditionError(
+            SECURITY_SYNC_PRECONDITION_CODES.integrationInactive,
+            'GitHub installation ID not found'
+          );
         }
 
         const resourceKey = securityDismissLedgerResourceKey(

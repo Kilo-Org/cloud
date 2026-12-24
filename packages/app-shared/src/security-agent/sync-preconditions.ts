@@ -21,6 +21,38 @@ export type SecuritySyncPrecondition = keyof typeof SECURITY_SYNC_PRECONDITION_C
 export type SecuritySyncPreconditionCode =
   (typeof SECURITY_SYNC_PRECONDITION_CODES)[SecuritySyncPrecondition];
 
+/**
+ * Stable wire code for a manual sync whose target repository is not in the
+ * owner's GitHub integration. The UI treats this like the integration
+ * preconditions above and guides the user to reconnect or update the scope.
+ */
+export const SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE = 'security_github_repository_not_found';
+
+/**
+ * Upstream codes that mark a GitHub integration failure the UI can remediate
+ * by reconnecting the integration or adjusting its repository scope. Non-GitHub
+ * preconditions such as `noRepositories` are intentionally excluded.
+ */
+export const SECURITY_GITHUB_INTEGRATION_ERROR_CODES = [
+  SECURITY_SYNC_PRECONDITION_CODES.integrationInactive,
+  SECURITY_SYNC_PRECONDITION_CODES.missingPermission,
+  SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE,
+] as const;
+
+export type SecurityGitHubIntegrationErrorCode =
+  (typeof SECURITY_GITHUB_INTEGRATION_ERROR_CODES)[number];
+
+const GITHUB_INTEGRATION_ERROR_CODE_SET: ReadonlySet<string> = new Set(
+  SECURITY_GITHUB_INTEGRATION_ERROR_CODES
+);
+
+/** Whether an upstream code identifies a GitHub integration failure. */
+export function isSecurityGitHubIntegrationErrorCode(
+  code: string | undefined
+): code is SecurityGitHubIntegrationErrorCode {
+  return code !== undefined && GITHUB_INTEGRATION_ERROR_CODE_SET.has(code);
+}
+
 // Derived by inverting SECURITY_SYNC_PRECONDITION_CODES: a code added to that
 // object is mapped here too, so it cannot resolve to null. A Map, not an
 // object literal: an inherited `Object.prototype` name such as `constructor`

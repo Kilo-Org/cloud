@@ -15,6 +15,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
+import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   getUserFromAuth,
@@ -32,6 +33,13 @@ import { GET, PUT } from './route';
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client');
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware');
 jest.mock('@kilocode/web-shared/lib/user/server');
+const mockResolveSsoPolicy = jest.fn();
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<typeof OrganizationSsoPolicyModule>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockResolveSsoPolicy(...args),
+}));
 
 const mockedGetMode = jest.mocked(getAutoRoutingMode);
 const mockedUpdateMode = jest.mocked(updateAutoRoutingMode);
@@ -58,6 +66,7 @@ describe('/api/auto-routing/mode', () => {
     jest.resetAllMocks();
     user = await insertTestUser();
     signIn(user);
+    mockResolveSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId: 'unused' });
     mockedRequireActiveSubscription.mockResolvedValue({ isReadOnly: false, daysRemaining: 30 });
     mockedGetMode.mockImplementation(async owner => ({
       status: 200,
@@ -406,6 +415,166 @@ describe('/api/auto-routing/mode', () => {
 
     expect((await GET(request(query))).status).toBe(200);
     expect(mockedGetMode).toHaveBeenCalledWith({ ownerType: 'org', ownerId: upper });
+  });
+
+  test('rejects legacy human bearer tokens on SSO-required and misconfigured organizations before reading or changing mode', async () => {
+    const organization = await createTestOrganization('SSO enforced mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+      signedOrganizationId: organization.id,
+    } as never);
+    const query = `?organizationId=${organization.id.toUpperCase()}`;
+    const policies = [
+      {
+        status: 'required',
+        organizationId: organization.id,
+        source: 'self',
+        sourceOrganizationId: organization.id,
+        domains: ['example.com'],
+      },
+      {
+        status: 'required',
+        organizationId: organization.id,
+        source: 'direct_parent',
+        sourceOrganizationId: organization.id,
+        domains: ['example.com'],
+      },
+      {
+        status: 'misconfigured',
+        organizationId: organization.id,
+        reason: 'ambiguous_domain',
+      },
+    ];
+
+    for (const policy of policies) {
+      mockResolveSsoPolicy.mockResolvedValue(policy);
+      for (const response of [
+        await GET(request(query)),
+        await PUT(request(query, { mode: 'best_accuracy' })),
+      ]) {
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toEqual({
+          error: 'This organization requires SSO sign-in',
+        });
+      }
+      expect(mockResolveSsoPolicy).toHaveBeenLastCalledWith(organization.id);
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
+  });
+
+  test('rejects a legacy personal bearer token targeting an SSO-required organization', async () => {
+    const organization = await createTestOrganization('Personal SSO mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    } as never);
+    mockResolveSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.com'],
+    });
+    const query = `?organizationId=${organization.id}`;
+
+    for (const response of [
+      await GET(request(query)),
+      await PUT(request(query, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'This organization requires SSO sign-in',
+      });
+    }
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with 503 when a legacy bearer organization SSO policy cannot be resolved', async () => {
+    const organization = await createTestOrganization('SSO unavailable mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    } as never);
+    mockResolveSsoPolicy.mockRejectedValue(new Error('policy lookup failed'));
+    const query = `?organizationId=${organization.id}`;
+
+    for (const response of [
+      await GET(request(query)),
+      await PUT(request(query, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Organization SSO policy is unavailable',
+      });
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
+  });
+
+  test('admits a legacy bearer on a non-SSO organization with uppercase UUID lookup', async () => {
+    const organization = await createTestOrganization('Non-SSO mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+      signedOrganizationId: organization.id,
+    } as never);
+    const query = `?organizationId=${organization.id.toUpperCase()}`;
+
+    expect((await GET(request(query))).status).toBe(200);
+    expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+    expect(mockedGetMode).toHaveBeenCalledTimes(1);
+    expect(mockedUpdateMode).toHaveBeenCalledTimes(1);
+  });
+
+  test.each<
+    [
+      string,
+      {
+        credential: 'human_bearer' | 'delegated_workload' | 'service_assertion';
+        botUser?: boolean;
+        botId?: string;
+        internalApiUse?: boolean;
+      },
+    ]
+  >([
+    ['a bot account', { credential: 'human_bearer', botUser: true }],
+    ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
+    ['a delegated workload', { credential: 'delegated_workload' }],
+    ['a service assertion', { credential: 'service_assertion' }],
+    ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
+  ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {
+    const organization = await createTestOrganization('Exempt SSO mode', user.id, 0);
+    const { botUser, ...authFields } = fields;
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: botUser ? { ...user, is_bot: true } : user,
+      authFailedResponse: null,
+      signedOrganizationId: organization.id,
+      ...authFields,
+    } as never);
+    mockResolveSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: ['example.com'],
+    });
+    const query = `?organizationId=${organization.id}`;
+
+    expect((await GET(request(query))).status).toBe(200);
+    expect((await PUT(request(query, { mode: 'best_accuracy' }))).status).toBe(200);
+    expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
   });
 
   test('lets ordinary members read organization modes but not change them', async () => {

@@ -631,7 +631,13 @@ test('batch workspaces reports the same key as one target at a time', t => {
 
 test('every required ROOT_FILES_BY_KIND entry exists in the live repository', () => {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-  const optional = new Set(['tsconfig.json', 'tsconfig.base.json']);
+  const optional = new Set([
+    'tsconfig.json',
+    'tsconfig.base.json',
+    '.npmrc',
+    '.pnpmfile.cjs',
+    '.pnpmfile.mjs',
+  ]);
   const entries = new Set(Object.values(ROOT_FILES_BY_KIND).flat());
   for (const entry of entries) {
     if (optional.has(entry)) continue;
@@ -695,4 +701,197 @@ test('storybook typecheck target hashes apps/storybook independently of web and 
     storybookAfterStory,
     'storybook key excludes dev'
   );
+});
+
+test('root pnpm configuration and hook files invalidate every check kind', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+
+  const kinds = ['test', 'typecheck', 'lint', 'build'];
+  const baseline = Object.fromEntries(
+    kinds.map(kind => [kind, run(repo.root, argsFor('@t/b', kind)).key])
+  );
+
+  for (const [file, v1, v2] of [
+    ['.npmrc', 'shamefully-hoist=true\n', 'shamefully-hoist=false\n'],
+    [
+      '.pnpmfile.cjs',
+      'module.exports = { hooks: { readPackage(pkg) { return pkg; } } };\n',
+      'module.exports = { hooks: { readPackage(pkg) { pkg.dependencies = {}; return pkg; } } };\n',
+    ],
+    [
+      '.pnpmfile.mjs',
+      'export const hooks = { readPackage(pkg) { return pkg; } };\n',
+      'export const hooks = { readPackage(pkg) { pkg.dependencies = {}; return pkg; } };\n',
+    ],
+  ]) {
+    repo.write(file, v1);
+    repo.commit(`add ${file}`);
+    const afterAdd = {};
+    for (const kind of kinds) {
+      afterAdd[kind] = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(afterAdd[kind], baseline[kind], `adding ${file} invalidates ${kind}`);
+    }
+
+    repo.write(file, v2);
+    repo.commit(`edit ${file}`);
+    for (const kind of kinds) {
+      const afterEdit = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(afterEdit, afterAdd[kind], `editing ${file} invalidates ${kind}`);
+      baseline[kind] = afterEdit;
+    }
+  }
+});
+
+test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and external paths fail open', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write(
+    'scripts/custom-pnpmfile.cjs',
+    'const helper = require("./custom-pnpm-helper.cjs");\nmodule.exports = { hooks: { readPackage: helper } };\n'
+  );
+  repo.write('scripts/custom-pnpm-helper.cjs', 'module.exports = pkg => pkg;\n');
+  repo.write('.npmrc', 'pnpmfile=scripts/custom-pnpmfile.cjs\n');
+  repo.commit('configure pnpmfile via .npmrc');
+
+  const kinds = ['test', 'typecheck', 'lint', 'build'];
+  const npmrcKeys = Object.fromEntries(
+    kinds.map(kind => {
+      const res = run(repo.root, argsFor('@t/b', kind));
+      assert.equal(res.cacheable, 'true', `${kind} is cacheable with repo-relative pnpmfile`);
+      return [kind, res.key];
+    })
+  );
+
+  repo.write(
+    'scripts/custom-pnpmfile.cjs',
+    'const helper = require("./custom-pnpm-helper.cjs");\nmodule.exports = { hooks: { readPackage: p => helper(p) } };\n'
+  );
+  repo.commit('edit configured pnpmfile');
+  const afterHookEdit = {};
+  for (const kind of kinds) {
+    afterHookEdit[kind] = run(repo.root, argsFor('@t/b', kind)).key;
+    assert.notEqual(
+      afterHookEdit[kind],
+      npmrcKeys[kind],
+      `editing configured pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // Relative helper required by the configured pnpmfile also invalidates every check kind.
+  repo.write('scripts/custom-pnpm-helper.cjs', 'module.exports = pkg => ({ ...pkg });\n');
+  repo.commit('edit helper imported by configured pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      afterHookEdit[kind],
+      `editing helper required by pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // pnpmfile configured in pnpm-workspace.yaml is also hashed across every check kind.
+  repo.write('.npmrc', '');
+  repo.write('scripts/ws-pnpmfile.cjs', 'module.exports = { hooks: {} };\n');
+  repo.write(
+    'pnpm-workspace.yaml',
+    'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile: scripts/ws-pnpmfile.cjs\n'
+  );
+  repo.commit('configure pnpmfile in pnpm-workspace.yaml');
+  const wsKeys = Object.fromEntries(
+    kinds.map(kind => [kind, run(repo.root, argsFor('@t/b', kind)).key])
+  );
+  repo.write('scripts/ws-pnpmfile.cjs', 'module.exports = { hooks: { readPackage: p => p } };\n');
+  repo.commit('edit pnpm-workspace.yaml pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      wsKeys[kind],
+      `editing workspace-configured pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // Zero-indent YAML block list under pnpmfile: is parsed and hashed.
+  repo.write('scripts/zero-indent-hook.cjs', 'module.exports = { hooks: {} };\n');
+  repo.write(
+    'pnpm-workspace.yaml',
+    'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n- scripts/zero-indent-hook.cjs\n'
+  );
+  repo.commit('configure zero-indent YAML list pnpmfile');
+  const zeroIndentKeys = Object.fromEntries(
+    kinds.map(kind => {
+      const res = run(repo.root, argsFor('@t/b', kind));
+      assert.equal(res.cacheable, 'true', `${kind} is cacheable for zero-indent YAML list`);
+      return [kind, res.key];
+    })
+  );
+  repo.write(
+    'scripts/zero-indent-hook.cjs',
+    'module.exports = { hooks: { readPackage: p => p } };\n'
+  );
+  repo.commit('edit zero-indent YAML list pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      zeroIndentKeys[kind],
+      `editing zero-indent YAML list pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // Quoted YAML keys ("pnpmfile", 'globalPnpmfile') are parsed and hashed.
+  repo.write('scripts/quoted-key-hook.cjs', 'module.exports = { hooks: {} };\n');
+  repo.write(
+    'pnpm-workspace.yaml',
+    'packages:\n  - apps/*\n  - packages/*\n  - services/*\n"pnpmfile": scripts/quoted-key-hook.cjs\n'
+  );
+  repo.commit('configure quoted-key pnpmfile');
+  const quotedKeyKeys = Object.fromEntries(
+    kinds.map(kind => {
+      const res = run(repo.root, argsFor('@t/b', kind));
+      assert.equal(res.cacheable, 'true', `${kind} is cacheable for quoted YAML key`);
+      return [kind, res.key];
+    })
+  );
+  repo.write(
+    'scripts/quoted-key-hook.cjs',
+    'module.exports = { hooks: { readPackage: p => p } };\n'
+  );
+  repo.commit('edit quoted-key pnpmfile');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      quotedKeyKeys[kind],
+      `editing quoted-key pnpmfile invalidates ${kind}`
+    );
+  }
+
+  // External, parent-escaping, env-expanded, empty, tagged, or unrecognized pnpmfile
+  // configurations must fail closed to uncacheable.
+  for (const [file, content] of [
+    ['.npmrc', 'pnpmfile=/etc/pnpmfile.cjs\n'],
+    ['.npmrc', 'pnpmfile=../outside.cjs\n'],
+    ['.npmrc', 'pnpmfile=\n'],
+    ['.npmrc', 'global-pnpmfile=${HOME}/hooks.cjs\n'],
+    [
+      'pnpm-workspace.yaml',
+      'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n  - ../outside.cjs\n',
+    ],
+    [
+      'pnpm-workspace.yaml',
+      'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile: !str scripts/ws-pnpmfile.cjs\n',
+    ],
+    ['pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile:\n'],
+    [
+      'pnpm-workspace.yaml',
+      'packages:\n  - apps/*\n  - packages/*\n  - services/*\npnpmfile: null\n',
+    ],
+  ]) {
+    repo.write('.npmrc', '');
+    repo.write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - services/*\n');
+    repo.write(file, content);
+    repo.commit(`external pnpmfile in ${file}`);
+    const res = run(repo.root, argsFor('@t/b', 'test'));
+    assert.equal(res.cacheable, 'false', `must fail open for ${file}: ${content.trim()}`);
+    assert.equal(res.key, '');
+  }
 });

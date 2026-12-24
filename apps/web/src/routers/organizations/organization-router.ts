@@ -714,7 +714,7 @@ export const organizationsRouter = createTRPCRouter({
     return await getCreditTransactionsForOrganization(opts.input.organizationId);
   }),
 
-  creditTransactionsPage: organizationMemberProcedure
+  creditTransactionsPage: organizationBillingProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationTransactionsPageInputSchema)
     .query(async opts => {

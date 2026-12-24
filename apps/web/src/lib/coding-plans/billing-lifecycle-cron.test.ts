@@ -9,6 +9,7 @@ import { subscribeToCodingPlan, uploadKeysToInventory } from '@/lib/coding-plans
 import type { CodingPlanId } from '@/lib/coding-plans/pricing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
+import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import {
   testByokEnvelope,
   useFakeByokKms,
@@ -31,6 +32,9 @@ import {
 
 jest.mock('@kilocode/web-shared/lib/autoTopUp', () => ({
   maybePerformAutoTopUp: jest.fn(async () => undefined),
+}));
+jest.mock('@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus', () => ({
+  maybeIssueKiloPassBonusFromUsageThreshold: jest.fn(async () => {}),
 }));
 jest.mock('@kilocode/db/credit-expiration', () => {
   const actual = jest.requireActual('@kilocode/db/credit-expiration');
@@ -134,8 +138,82 @@ async function createGrandfatheredMiniMaxSubscription(planId: CodingPlanId, cost
 
 useFakeByokKms();
 
+async function insertDueSubscriptions(
+  subscriptionsPerUser: number[],
+  options: {
+    totalMicrodollarsAcquired: number;
+    microdollarsUsed: number;
+    autoTopUpEnabled?: boolean;
+    kiloPassThreshold?: number | null;
+  }
+) {
+  const users = subscriptionsPerUser.map(() =>
+    defineTestUserInsert({
+      id: `due-user-${crypto.randomUUID()}`,
+      total_microdollars_acquired: options.totalMicrodollarsAcquired,
+      microdollars_used: options.microdollarsUsed,
+      auto_top_up_enabled: options.autoTopUpEnabled ?? false,
+      kilo_pass_threshold: options.kiloPassThreshold ?? null,
+    })
+  );
+  await db.insert(kilocode_users).values(users);
+  const userIds = users.map(user => user.id!);
+  const subscriptionSpecs = subscriptionsPerUser.flatMap((count, userIndex) =>
+    Array.from({ length: count }, (_, subscriptionIndex) => ({
+      userId: userIds[userIndex]!,
+      planId: subscriptionIndex === 0 ? BYTEPLUS_PLAN_ID : 'minimax-token-plan-plus',
+      providerId: subscriptionIndex === 0 ? 'byteplus-coding' : 'minimax',
+      inventoryKey: `due-plan-${crypto.randomUUID()}`,
+    }))
+  );
+  const inventories = await db
+    .insert(coding_plan_key_inventory)
+    .values(
+      subscriptionSpecs.map(spec => ({
+        plan_id: spec.planId,
+        provider_id: spec.providerId,
+        upstream_plan_id: spec.inventoryKey,
+        credential_fingerprint: crypto.randomUUID(),
+        status: 'assigned' as const,
+        assigned_to_user_id: spec.userId,
+        assigned_at: dueAt,
+      }))
+    )
+    .returning({
+      id: coding_plan_key_inventory.id,
+      upstream_plan_id: coding_plan_key_inventory.upstream_plan_id,
+    });
+  const inventoryIdByKey = new Map(
+    inventories.map(inventory => [inventory.upstream_plan_id, inventory.id])
+  );
+  const subscriptions = await db
+    .insert(coding_plan_subscriptions)
+    .values(
+      subscriptionSpecs.map(spec => ({
+        user_id: spec.userId,
+        plan_id: spec.planId,
+        provider_id: spec.providerId,
+        key_inventory_id: inventoryIdByKey.get(spec.inventoryKey)!,
+        status: 'active' as const,
+        cost_microdollars: COST_MICRODOLLARS,
+        billing_period_days: 30,
+        current_period_start: dueAt,
+        current_period_end: dueAt,
+        credit_renewal_at: dueAt,
+      }))
+    )
+    .returning({
+      id: coding_plan_subscriptions.id,
+      user_id: coding_plan_subscriptions.user_id,
+    });
+  return { userIds, subscriptions };
+}
+
 afterEach(async () => {
-  jest.mocked(maybePerformAutoTopUp).mockClear();
+  jest.mocked(maybePerformAutoTopUp).mockReset();
+  jest.mocked(maybePerformAutoTopUp).mockImplementation(async () => undefined);
+  jest.mocked(maybeIssueKiloPassBonusFromUsageThreshold).mockReset();
+  jest.mocked(maybeIssueKiloPassBonusFromUsageThreshold).mockImplementation(async () => {});
   jest.mocked(reconcileCreditExpirationsInTransaction).mockClear();
   await db.delete(coding_plan_terms);
   await db.delete(coding_plan_subscriptions);
@@ -535,6 +613,129 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(maybePerformAutoTopUp).toHaveBeenCalledWith(
       expect.objectContaining({ id: second.user.id })
     );
+  });
+
+  it('runs auto top-up recovery with bounded concurrency and sequential per-user attempts', async () => {
+    const { userIds } = await insertDueSubscriptions([2, 1, 1, 1, 1, 1, 1, 1, 1, 1], {
+      totalMicrodollarsAcquired: COST_MICRODOLLARS * 2,
+      microdollarsUsed: COST_MICRODOLLARS * 2,
+      autoTopUpEnabled: true,
+    });
+    const multiSubscriptionUserId = userIds[0];
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const inFlightByUser = new Map<string, number>();
+    const peakByUser = new Map<string, number>();
+    jest.mocked(maybePerformAutoTopUp).mockImplementation(async payer => {
+      const userId = (payer as { id: string }).id;
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      const userInFlight = (inFlightByUser.get(userId) ?? 0) + 1;
+      inFlightByUser.set(userId, userInFlight);
+      peakByUser.set(userId, Math.max(peakByUser.get(userId) ?? 0, userInFlight));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      inFlight--;
+      inFlightByUser.set(userId, userInFlight - 1);
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+
+    expect(summary).toMatchObject({ past_due_started: 11, auto_top_up_triggered: 11 });
+    expect(maybePerformAutoTopUp).toHaveBeenCalledTimes(11);
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(8);
+    expect(peakByUser.get(multiSubscriptionUserId)).toBe(1);
+  });
+
+  it('evaluates usage bonuses concurrently and completes them before auto top-up recovery', async () => {
+    const { userIds: bonusUserIds } = await insertDueSubscriptions(
+      Array.from({ length: 10 }, () => 1),
+      {
+        totalMicrodollarsAcquired: COST_MICRODOLLARS * 2,
+        microdollarsUsed: COST_MICRODOLLARS,
+        kiloPassThreshold: 0,
+      }
+    );
+    await insertDueSubscriptions([1], {
+      totalMicrodollarsAcquired: COST_MICRODOLLARS * 2,
+      microdollarsUsed: COST_MICRODOLLARS * 2,
+      autoTopUpEnabled: true,
+    });
+    let bonusInFlight = 0;
+    let bonusPeakInFlight = 0;
+    let bonusCompleted = 0;
+    jest.mocked(maybeIssueKiloPassBonusFromUsageThreshold).mockImplementation(async () => {
+      bonusInFlight++;
+      bonusPeakInFlight = Math.max(bonusPeakInFlight, bonusInFlight);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      bonusInFlight--;
+      bonusCompleted++;
+    });
+    let completedBonusesWhenAutoTopUpStarted: number | null = null;
+    jest.mocked(maybePerformAutoTopUp).mockImplementation(async () => {
+      completedBonusesWhenAutoTopUpStarted ??= bonusCompleted;
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+
+    expect(summary).toMatchObject({ renewals: 10, past_due_started: 1, auto_top_up_triggered: 1 });
+    expect(maybeIssueKiloPassBonusFromUsageThreshold).toHaveBeenCalledTimes(10);
+    const bonusCalls = jest.mocked(maybeIssueKiloPassBonusFromUsageThreshold).mock.calls;
+    expect(bonusCalls.map(([params]) => params.kiloUserId)).toEqual(
+      expect.arrayContaining(bonusUserIds)
+    );
+    expect(bonusPeakInFlight).toBeGreaterThan(1);
+    expect(bonusPeakInFlight).toBeLessThanOrEqual(8);
+    expect(completedBonusesWhenAutoTopUpStarted).toBe(10);
+  });
+
+  it('loads a missing batch payer once per user even with multiple due terms', async () => {
+    await insertDueSubscriptions([2, 1], {
+      totalMicrodollarsAcquired: COST_MICRODOLLARS * 2,
+      microdollarsUsed: COST_MICRODOLLARS * 2,
+      autoTopUpEnabled: true,
+    });
+    let payerSelectAttempts = 0;
+    const wrappedDatabase = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'select') {
+          return (...args: Parameters<typeof db.select>) => {
+            payerSelectAttempts++;
+            if (payerSelectAttempts === 1) {
+              throw new Error('payer batch load failed');
+            }
+            return db.select(...args);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(wrappedDatabase);
+
+    expect(summary).toMatchObject({ past_due_started: 3, auto_top_up_triggered: 3 });
+    expect(payerSelectAttempts).toBe(3);
+    expect(maybePerformAutoTopUp).toHaveBeenCalledTimes(3);
+  });
+
+  it('isolates a failing auto top-up so other users still recover', async () => {
+    const { userIds } = await insertDueSubscriptions([1, 1], {
+      totalMicrodollarsAcquired: COST_MICRODOLLARS,
+      microdollarsUsed: COST_MICRODOLLARS,
+      autoTopUpEnabled: true,
+    });
+    const failingUserId = userIds[0];
+    jest.mocked(maybePerformAutoTopUp).mockImplementation(async payer => {
+      if ((payer as { id: string }).id === failingUserId) {
+        throw new Error('top-up failed');
+      }
+    });
+
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+
+    expect(summary).toMatchObject({ past_due_started: 2, auto_top_up_triggered: 2, errors: 0 });
+    expect(maybePerformAutoTopUp).toHaveBeenCalledTimes(2);
   });
 
   it('continues per-payer auto top-up when one individual payer load fails', async () => {

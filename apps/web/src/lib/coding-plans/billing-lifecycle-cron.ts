@@ -3,6 +3,7 @@ import 'server-only';
 import { addDays, addHours } from 'date-fns';
 import { and, asc, eq, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
+import pLimit from 'p-limit';
 
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import {
@@ -29,6 +30,7 @@ const logInfo = sentryLogger('coding-plans-billing-cron', 'info');
 const logError = sentryLogger('coding-plans-billing-cron', 'error');
 const BILLING_LIFECYCLE_SWEEP_LIMIT = 1_000;
 const BILLING_LIFECYCLE_CHUNK_SIZE = 100;
+const RENEWAL_POST_COMMIT_CONCURRENCY = 8;
 
 function idExclusionCondition(ids: ReadonlySet<string>): SQL {
   const idList = [...ids];
@@ -706,12 +708,36 @@ async function sweepRenewals(
     summary.past_due_started += chunkResult.pastDueStarted;
     summary.canceled_insufficient_balance += chunkResult.terminated;
 
-    for (const kiloUserId of new Set(chunkResult.bonusUserIds)) {
-      await evaluateCodingPlanUsageBonus(kiloUserId, nowIso);
+    const bonusUserIds = [...new Set(chunkResult.bonusUserIds)];
+    if (bonusUserIds.length > 0) {
+      const bonusLimit = pLimit(RENEWAL_POST_COMMIT_CONCURRENCY);
+      await Promise.all(
+        bonusUserIds.map(kiloUserId =>
+          bonusLimit(async () => {
+            try {
+              await evaluateCodingPlanUsageBonus(kiloUserId, nowIso);
+            } catch (error) {
+              logError('Coding plan usage bonus evaluation failed', {
+                user_id: kiloUserId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          })
+        )
+      );
     }
 
     if (chunkResult.pastDueOutcomes.length > 0) {
-      const payerIds = [...new Set(chunkResult.pastDueOutcomes.map(outcome => outcome.userId))];
+      const outcomesByUser = new Map<string, string[]>();
+      for (const outcome of chunkResult.pastDueOutcomes) {
+        const subscriptionIds = outcomesByUser.get(outcome.userId);
+        if (subscriptionIds) {
+          subscriptionIds.push(outcome.subscriptionId);
+        } else {
+          outcomesByUser.set(outcome.userId, [outcome.subscriptionId]);
+        }
+      }
+      const payerIds = [...outcomesByUser.keys()];
       let payersById = new Map<string, typeof kilocode_users.$inferSelect>();
       let batchLoadFailed = false;
       try {
@@ -727,39 +753,49 @@ async function sweepRenewals(
         });
       }
 
-      for (const outcome of chunkResult.pastDueOutcomes) {
-        let payer = payersById.get(outcome.userId);
-        if (!payer && batchLoadFailed) {
-          try {
-            const [loaded] = await database
-              .select()
-              .from(kilocode_users)
-              .where(eq(kilocode_users.id, outcome.userId))
-              .limit(1);
-            payer = loaded;
-          } catch (error) {
-            logError('Failed to load coding plan payer for auto top-up', {
-              user_id: outcome.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            continue;
-          }
-        }
-        if (!payer) continue;
-        try {
-          await maybePerformAutoTopUp(payer);
-        } catch (error) {
-          logError('Auto top-up attempt failed during coding plan recovery', {
-            user_id: outcome.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        // Counts auto-top-up attempts that were triggered, not successful charges.
-        // maybePerformAutoTopUp is best-effort, so the attempt still counts when it
-        // throws (the failure is logged above). This matches spec rule 5.5: at most
-        // one auto-top-up attempt is triggered per due term, regardless of outcome.
-        summary.auto_top_up_triggered++;
-      }
+      const topUpLimit = pLimit(RENEWAL_POST_COMMIT_CONCURRENCY);
+      await Promise.all(
+        payerIds.map(userId =>
+          topUpLimit(async () => {
+            let payer = payersById.get(userId);
+            if (!payer && batchLoadFailed) {
+              try {
+                const [loaded] = await database
+                  .select()
+                  .from(kilocode_users)
+                  .where(eq(kilocode_users.id, userId))
+                  .limit(1);
+                payer = loaded;
+              } catch (error) {
+                logError('Failed to load coding plan payer for auto top-up', {
+                  user_id: userId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+                return;
+              }
+            }
+            if (!payer) return;
+            // Multiple due terms for the same user run sequentially so per-user
+            // auto-top-up locking never self-contends.
+            const attemptCount = outcomesByUser.get(userId)?.length ?? 0;
+            for (let attempt = 0; attempt < attemptCount; attempt++) {
+              try {
+                await maybePerformAutoTopUp(payer);
+              } catch (error) {
+                logError('Auto top-up attempt failed during coding plan recovery', {
+                  user_id: userId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+              // Counts auto-top-up attempts that were triggered, not successful charges.
+              // maybePerformAutoTopUp is best-effort, so the attempt still counts when it
+              // throws (the failure is logged above). This matches spec rule 5.5: at most
+              // one auto-top-up attempt is triggered per due term, regardless of outcome.
+              summary.auto_top_up_triggered++;
+            }
+          })
+        )
+      );
     }
 
     if (claimedRows.length < chunkSize) break;

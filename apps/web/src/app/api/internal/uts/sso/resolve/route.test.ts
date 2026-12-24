@@ -176,6 +176,7 @@ async function seedOrganization(input: {
   name?: string;
   parentId?: string | null;
   domains?: string[];
+  externalOrgId?: string | null;
   deleted?: boolean;
 }) {
   const id = randomUUID();
@@ -185,6 +186,7 @@ async function seedOrganization(input: {
     name: input.name ?? `Org ${id.slice(0, 8)}`,
     require_seats: false,
     parent_organization_id: input.parentId ?? null,
+    external_org_id: input.externalOrgId ?? null,
     ...(input.deleted ? { deleted_at: new Date().toISOString() } : {}),
   });
   if (input.domains !== undefined && input.domains.length > 0) {
@@ -485,7 +487,7 @@ describe('the organization branch', () => {
     expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(parentId);
   });
 
-  it('reads inherited source facts in two selects', async () => {
+  it('reads inherited source facts in one statement', async () => {
     const domain = uniqueDomain();
     const parentId = await seedOrganization({ name: 'Inherited Parent', domains: [domain] });
     const childId = await seedOrganization({ name: 'Inheriting Child', parentId });
@@ -510,10 +512,36 @@ describe('the organization branch', () => {
       enforcement: 'required',
       organization_authority_version: 666_000,
     });
-    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(2);
-    expect(statements).toHaveLength(4);
-    expect(statements[0]).toMatch(/^\s*begin isolation level repeatable read read only\s*$/i);
-    expect(statements[3]).toMatch(/^\s*commit\s*$/i);
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+  });
+
+  it('reads an optional organization in one statement', async () => {
+    const organizationId = await seedOrganization({ name: 'Optional Read' });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: ['optional-read.example.test'],
+      connections: [{ id: 'conn_optread1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'organization', appOrganizationId: organizationId })
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Optional Read',
+      enforcement: 'optional',
+    });
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
   });
 
   it('refuses a child organization whose required policy names a deleted parent', async () => {
@@ -752,6 +780,253 @@ describe('the connection branch', () => {
     });
     return { organizationId, domain, workosOrganizationId, connectionId: 'conn_abc123' };
   }
+
+  it('answers a linked organization in one statement without getOrganization', async () => {
+    const domain = uniqueDomain();
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Linked',
+      domains: [domain],
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [domain],
+      connections: [{ id: 'conn_linked1' }],
+    });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organizationId,
+      source_version: 123_456,
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'connection', workosConnectionId: 'conn_linked1' })
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Linked',
+      workosOrganizationId: workosId,
+      workosConnectionIds: ['conn_linked1'],
+      workosConnectionId: 'conn_linked1',
+      verifiedDomains: [domain],
+      enforcement: 'required',
+      organization_authority_version: 123_456,
+    });
+    expect(mockGetOrganization).not.toHaveBeenCalled();
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+  });
+
+  it('answers not_found when a linked external_org_id names a missing provider organization', async () => {
+    const domain = uniqueDomain();
+    const missingWorkosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Stale Link',
+      domains: [domain],
+      externalOrgId: missingWorkosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_stale404' }],
+    });
+    provider.connectionsById.set('conn_stale404', {
+      id: 'conn_stale404',
+      state: 'active',
+      organizationId: missingWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_stale404' });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+    expect(mockGetOrganization).toHaveBeenCalledWith(missingWorkosId);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+    expect(mockGetOrganizationByExternalId).not.toHaveBeenCalledWith(missingWorkosId);
+  });
+
+  it('falls back when external_org_id moved to another app organization', async () => {
+    const domainA = uniqueDomain();
+    const domainB = uniqueDomain();
+    const staleWorkosId = workosOrganizationId();
+    const aWorkosId = workosOrganizationId();
+    const organizationA = await seedOrganization({
+      name: 'Moved A',
+      domains: [domainA],
+      externalOrgId: staleWorkosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationA,
+      workosOrganizationId: aWorkosId,
+      domains: [domainA],
+      connections: [{ id: 'conn_moved1' }],
+    });
+    const organizationB = await seedOrganization({ name: 'Moved B', domains: [domainB] });
+    const staleWorkosOrganization: OrganizationFixture = {
+      id: staleWorkosId,
+      externalId: organizationB,
+      domains: [{ state: 'verified', domain: domainB }],
+    };
+    provider.organizationsById.set(staleWorkosId, staleWorkosOrganization);
+    provider.organizationsByExternalId.set(organizationB, staleWorkosOrganization);
+    provider.connectionsByOrganization.set(staleWorkosId, [
+      { id: 'conn_moved1', state: 'active', organizationId: staleWorkosId },
+    ]);
+    provider.connectionsById.set('conn_moved1', {
+      id: 'conn_moved1',
+      state: 'active',
+      organizationId: staleWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_moved1' });
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationB,
+      orgName: 'Moved B',
+      workosOrganizationId: staleWorkosId,
+      workosConnectionIds: ['conn_moved1'],
+      workosConnectionId: 'conn_moved1',
+      verifiedDomains: [domainB],
+      enforcement: 'required',
+      organization_authority_version: 0,
+    });
+  });
+
+  it('falls back past a misconfigured linked organization without reading its provider binding', async () => {
+    const domainB = uniqueDomain();
+    const staleWorkosId = workosOrganizationId();
+    const deletedParent = await seedOrganization({ name: 'Deleted Parent', deleted: true });
+    const organizationA = await seedOrganization({
+      name: 'Misconfigured Child',
+      parentId: deletedParent,
+      externalOrgId: staleWorkosId,
+    });
+    const organizationB = await seedOrganization({ name: 'Healthy B', domains: [domainB] });
+    const staleWorkosOrganization: OrganizationFixture = {
+      id: staleWorkosId,
+      externalId: organizationB,
+      domains: [{ state: 'verified', domain: domainB }],
+    };
+    provider.organizationsById.set(staleWorkosId, staleWorkosOrganization);
+    provider.organizationsByExternalId.set(organizationB, staleWorkosOrganization);
+    provider.connectionsByOrganization.set(staleWorkosId, [
+      { id: 'conn_misconf1', state: 'active', organizationId: staleWorkosId },
+    ]);
+    provider.connectionsById.set('conn_misconf1', {
+      id: 'conn_misconf1',
+      state: 'active',
+      organizationId: staleWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_misconf1' });
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationB,
+      orgName: 'Healthy B',
+      workosOrganizationId: staleWorkosId,
+      workosConnectionIds: ['conn_misconf1'],
+      enforcement: 'required',
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationB);
+    expect(mockGetOrganizationByExternalId).not.toHaveBeenCalledWith(organizationA);
+  });
+
+  it('refuses a split-brain provider mapping with one reverse lookup', async () => {
+    const domain = uniqueDomain();
+    const connectionWorkosId = workosOrganizationId();
+    const lookupWorkosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Split Brain',
+      domains: [domain],
+      externalOrgId: connectionWorkosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: lookupWorkosId,
+      domains: [domain],
+      connections: [{ id: 'conn_split1' }],
+    });
+    provider.organizationsById.set(connectionWorkosId, {
+      id: connectionWorkosId,
+      externalId: organizationId,
+      domains: [{ state: 'verified', domain }],
+    });
+    provider.connectionsById.set('conn_split1', {
+      id: 'conn_split1',
+      state: 'active',
+      organizationId: connectionWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_split1' });
+
+    expect(body).toEqual({
+      outcome: 'misconfigured',
+      reason: 'connection_organization_mismatch',
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+  });
+
+  it('refuses a linked connection the live organization connection list does not serve', async () => {
+    const domain = uniqueDomain();
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Unserved',
+      domains: [domain],
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [domain],
+      connections: [],
+    });
+    provider.connectionsById.set('conn_unserved1', {
+      id: 'conn_unserved1',
+      state: 'active',
+      organizationId: workosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_unserved1' });
+
+    expect(body).toEqual({
+      outcome: 'misconfigured',
+      reason: 'connection_organization_mismatch',
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+  });
+
+  it('answers not_found for a linked optional organization with no verified domain', async () => {
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Optional Linked',
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [],
+      connections: [{ id: 'conn_optlinked1' }],
+    });
+
+    const { body } = await callJson({
+      kind: 'connection',
+      workosConnectionId: 'conn_optlinked1',
+    });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+    expect(mockGetOrganization).not.toHaveBeenCalled();
+  });
 
   it('answers the authority of the organization the connection is bound to', async () => {
     const fixture = await seedConnectedOrganization();

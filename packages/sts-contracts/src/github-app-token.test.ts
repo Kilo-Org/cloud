@@ -6,14 +6,18 @@ import {
   GITHUB_APP_PERMISSION_NAMES,
   GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  GITHUB_RELAY_AUTHORIZATION_HEADER,
   SECURITY_REVIEW_GITHUB_PERMISSION,
   SECURITY_REVIEW_GITHUB_PERMISSION_DISMISS_LEVEL,
   SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  extractUnverifiedGithubAccessToken,
   hasSecurityReviewPermission,
   isOrganizationOnlyGithubAppPermissions,
   stsGithubAppRelayInstallationByClientId,
+  summarizeGithubAccessTokenReplyShape,
+  validateGithubAccessTokenReply,
 } from './github-app-token';
 
 describe('GitHub App token timing contracts', () => {
@@ -84,6 +88,216 @@ describe('organization-only GitHub App permission classification', () => {
     expect(isOrganizationOnlyGithubAppPermissions({ members: 'read', pull_requests: 'read' })).toBe(
       false
     );
+  });
+});
+
+const NOW = 1_700_000_000_000;
+const VALID_EXPIRY = new Date(NOW + 3_600_000).toISOString();
+const SAMPLE_VALUE = ['synthetic', 'access', 'token'].join('_');
+const VALID_REPLY = {
+  token: SAMPLE_VALUE,
+  expires_at: VALID_EXPIRY,
+  permissions: { contents: 'read', metadata: 'read' },
+  repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+  repository_selection: 'selected',
+};
+const EXPECTED = {
+  repositories: ['Kilo-Org/kilocode'] as const,
+  permissions: { contents: 'read' } as const,
+  now: NOW,
+};
+
+describe('GitHub relay wire contracts', () => {
+  it('pins the relay authorization header name shared by STS and the relay', () => {
+    expect(GITHUB_RELAY_AUTHORIZATION_HEADER).toBe('kilo-relay-authorization');
+  });
+});
+
+describe('GitHub installation access token reply validation', () => {
+  it('accepts an exact selected reply with implicit metadata:read and case-insensitive repositories', () => {
+    const validated = validateGithubAccessTokenReply(
+      {
+        ...VALID_REPLY,
+        repositories: [{ full_name: 'kilo-org/KILOCODE' }],
+      },
+      EXPECTED
+    );
+    expect(validated).toEqual({
+      ok: true,
+      reply: {
+        token: SAMPLE_VALUE,
+        expires_at: VALID_EXPIRY,
+        permissions: { contents: 'read', metadata: 'read' },
+        repositories: [{ full_name: 'kilo-org/KILOCODE' }],
+        repository_selection: 'selected',
+      },
+    });
+  });
+
+  it('enforces token syntax and length while extracting only valid unverified tokens', () => {
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, token: 'not a token' }, EXPECTED)
+    ).toMatchObject({
+      ok: false,
+      unverifiedToken: null,
+      detail: { check: 'missing_token' },
+    });
+    const oversized = 'a'.repeat(2049);
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, token: oversized }, EXPECTED)
+    ).toMatchObject({
+      ok: false,
+      unverifiedToken: null,
+      detail: { check: 'missing_token' },
+    });
+    expect(extractUnverifiedGithubAccessToken({ token: { toString: () => 'a' } })).toBeNull();
+    expect(extractUnverifiedGithubAccessToken({ token: SAMPLE_VALUE })).toBe(SAMPLE_VALUE);
+  });
+
+  it('enforces UTC ISO expiry syntax, calendar rollover, and (now, now + cap] bounds', () => {
+    const maxExpiry = new Date(
+      NOW + (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS) * 1000
+    ).toISOString();
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, expires_at: maxExpiry }, EXPECTED)
+    ).toMatchObject({ ok: true });
+    const overCap = new Date(
+      NOW +
+        (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS + 1) * 1000
+    ).toISOString();
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, expires_at: overCap }, EXPECTED)
+    ).toMatchObject({ ok: false, detail: { check: 'invalid_expiry' } });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...VALID_REPLY, expires_at: new Date(NOW).toISOString() },
+        EXPECTED
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'invalid_expiry' } });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...VALID_REPLY, expires_at: VALID_EXPIRY.replace('Z', '+00:00') },
+        EXPECTED
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'invalid_expiry' } });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...VALID_REPLY, expires_at: '2026-02-30T00:00:00Z' },
+        { ...EXPECTED, now: Date.UTC(2026, 2, 1, 23, 0, 0) }
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'invalid_expiry' } });
+  });
+
+  it('refuses widened or incomplete permission maps fail-closed', () => {
+    expect(
+      validateGithubAccessTokenReply(
+        {
+          ...VALID_REPLY,
+          permissions: { contents: 'read', metadata: 'read', actions: 'write' },
+        },
+        EXPECTED
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'extra_permission' } });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...VALID_REPLY, permissions: { contents: 'write', metadata: 'read' } },
+        { ...EXPECTED, permissions: { contents: 'read' } }
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'permission_level_mismatch' } });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...VALID_REPLY, permissions: { metadata: 'read' } },
+        EXPECTED
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'missing_permission' } });
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, permissions: [] }, EXPECTED)
+    ).toMatchObject({ ok: false, detail: { check: 'permissions_invalid' } });
+  });
+
+  it('allows omitted repositories only for organization-only unscoped grants without metadata:read', () => {
+    const orgOnly = {
+      ...VALID_REPLY,
+      permissions: { members: 'read' },
+      repository_selection: 'selected',
+    };
+    delete (orgOnly as { repositories?: unknown }).repositories;
+    expect(
+      validateGithubAccessTokenReply(orgOnly, { ...EXPECTED, permissions: { members: 'read' } })
+    ).toMatchObject({
+      ok: true,
+      reply: { permissions: { members: 'read' }, repository_selection: 'selected' },
+    });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...orgOnly, permissions: { members: 'read', metadata: 'read' } },
+        { ...EXPECTED, permissions: { members: 'read' } }
+      )
+    ).toMatchObject({
+      ok: false,
+      detail: { check: 'extra_permission', hasMetadataRead: true },
+    });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...orgOnly, repositories: [], permissions: { members: 'read', metadata: 'read' } },
+        { ...EXPECTED, permissions: { members: 'read' } }
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'extra_permission' } });
+  });
+
+  it('requires selected scoped repositories with duplicate-free exact full_name matches', () => {
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, repository_selection: 'all' }, EXPECTED)
+    ).toMatchObject({ ok: false, detail: { check: 'selection_not_selected' } });
+    const missingRepos = { ...VALID_REPLY };
+    delete (missingRepos as { repositories?: unknown }).repositories;
+    expect(validateGithubAccessTokenReply(missingRepos, EXPECTED)).toMatchObject({
+      ok: false,
+      detail: { check: 'repositories_missing', selection: 'selected', reposCount: null },
+    });
+    expect(
+      validateGithubAccessTokenReply(
+        {
+          ...VALID_REPLY,
+          repositories: [{ full_name: 'Kilo-Org/kilocode' }, { full_name: 'kilo-org/KILOCODE' }],
+        },
+        EXPECTED
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'repositories_mismatch' } });
+    expect(
+      validateGithubAccessTokenReply(
+        { ...VALID_REPLY, repositories: [{ full_name: 'Kilo-Org/other' }] },
+        EXPECTED
+      )
+    ).toMatchObject({ ok: false, detail: { check: 'repositories_mismatch' } });
+  });
+
+  it('summarizes reply shape without exposing values and preserves unverified token on failures', () => {
+    expect(
+      summarizeGithubAccessTokenReplyShape({
+        repository_selection: 'all',
+        repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+        permissions: { contents: 'read', metadata: 'read' },
+      })
+    ).toEqual({
+      selection: 'all',
+      reposCount: 1,
+      hasMetadataRead: true,
+      permissionCount: 2,
+    });
+    expect(
+      validateGithubAccessTokenReply({ ...VALID_REPLY, repository_selection: 'all' }, EXPECTED)
+    ).toMatchObject({
+      ok: false,
+      unverifiedToken: SAMPLE_VALUE,
+      detail: {
+        check: 'selection_not_selected',
+        selection: 'all',
+        reposCount: 1,
+        hasMetadataRead: true,
+        permissionCount: 2,
+      },
+    });
   });
 });
 

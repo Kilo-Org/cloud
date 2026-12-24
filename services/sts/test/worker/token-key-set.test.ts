@@ -17,6 +17,7 @@ import {
   type TokenKeySetRead,
 } from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
+import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import type { KeyRing, TokenJwk } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
@@ -66,10 +67,10 @@ async function perShardKeys(revoked: readonly string[]): Promise<TokenJwk[]> {
   return keys.filter(key => !revoked.includes(key.kid));
 }
 
-async function served(revoked: readonly string[]) {
+async function served(revoked: readonly string[], overrides: Partial<Env> = {}) {
   const response = await handleRequest(
     new Request(`${config.issuer}${JWKS_PATH}`),
-    { ...env, TOKEN_SIGNING_KIDS_REVOKED: revoked.join(',') },
+    { ...env, TOKEN_SIGNING_KIDS_REVOKED: revoked.join(','), ...overrides },
     createExecutionContext()
   );
   const body = await response.json<{ keys?: TokenJwk[] }>();
@@ -414,6 +415,44 @@ describe('token key-set object', () => {
     const [first, second] = await Promise.all([read(), read()]);
     expect(second).toEqual(first);
     expect(shardReads).toHaveBeenCalledTimes(TOKEN_SIGNER_SHARDS);
+  });
+
+  it('coalesces concurrent HTTP key-set misses into one object read', async () => {
+    const revoked = unusedKid();
+    const keys = await perShardKeys([]);
+    const ownerStarted = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let reads = 0;
+    const read = vi.fn(async (): Promise<TokenKeySetRead> => {
+      reads += 1;
+      if (reads === 1) {
+        ownerStarted.resolve();
+        await gate.promise;
+      }
+      return { status: 'ok', keys, builtAt: Date.now(), stale: false };
+    });
+    const namespace = new Proxy(env.STS_TOKEN_KEY_SET_DO, {
+      get(target, property): unknown {
+        if (property === 'getByName') return () => ({ read });
+        return Reflect.get(target, property);
+      },
+    });
+    const overrides = { STS_TOKEN_KEY_SET_DO: namespace };
+    vi.useFakeTimers();
+    try {
+      const pending = Promise.all(Array.from({ length: 3 }, () => served([revoked], overrides)));
+      await ownerStarted.promise;
+      // Hold the owner's read open while the followers reach the miss path and start polling.
+      await vi.advanceTimersByTimeAsync(20);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(500);
+      const results = await pending;
+      expect(results.map(result => result.status)).toEqual([200, 200, 200]);
+      expect(read).toHaveBeenCalledTimes(1);
+      for (const result of results) expect(result.keys).toEqual(keys);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('marks a build stale when a shard changes after it answered, and no isolate keeps it', async () => {

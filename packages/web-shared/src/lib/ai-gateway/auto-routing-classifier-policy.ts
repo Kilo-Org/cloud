@@ -1,10 +1,15 @@
-import type {
-  AllowedClassifiers,
-  AutoRoutingDeniedModelsRequest,
-  AutoRoutingDeniedModelsResponse,
-  ClassifierProvider,
+import {
+  selectRegionalClassifier,
+  type AllowedClassifiers,
+  type AutoRoutingClassifierModelResponse,
+  type AutoRoutingDeniedModelsRequest,
+  type AutoRoutingDeniedModelsResponse,
+  type ClassifierPolicy,
+  type ClassifierProvider,
+  type RegionalClassifiers,
 } from '@kilocode/auto-routing-contracts';
 import { organizations } from '@kilocode/db/schema';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
   autoRoutingPolicyForCaller,
@@ -22,6 +27,7 @@ import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/a
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { getRegionalSystemOneRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -38,48 +44,93 @@ type ClassifierPolicyInput = {
   /** The data policy the classifier request will carry. */
   privacy: ClassifierProvider | undefined;
   openRouterDisabled: boolean;
+  dataRegion: OrganizationDataRegion | null;
 };
 
 /**
- * The classifiers the caller's policies permit, or undefined when they restrict none. Only
+ * The classifiers the caller's policies permit, empty when they restrict none. Only
  * the auto-routing Worker knows which classifier it is configured to use, so this answers for every
  * System One model instead of adding a lookup between the two on each request. A failed evaluation
  * permits none, so the request still gets a model without classification.
  */
-export async function getAllowedClassifiers(
+export async function getPermittedClassifiers(
   input: ClassifierPolicyInput
-): Promise<AllowedClassifiers | undefined> {
+): Promise<Pick<ClassifierPolicy, 'allowedClassifiers' | 'regionalClassifiers'>> {
   try {
-    return (await evaluateClassifiers(input)).allowed;
+    const { allowed, regional } = await evaluateClassifiers(input);
+    return {
+      ...(allowed && { allowedClassifiers: allowed }),
+      ...(regional && { regionalClassifiers: regional }),
+    };
   } catch (error) {
     warnExceptInTest('Auto routing classifier policy unavailable', {
       error: error instanceof Error ? error.message : String(error),
     });
-    return {};
+    return { allowedClassifiers: {} };
   }
 }
 
 export type ClassifierEvaluation = {
   allowed: AllowedClassifiers | undefined;
+  /** Set when the organization has an inference region that serves a permitted classifier. */
+  regional?: RegionalClassifiers;
   /**
-   * Whether a classifier missing from `allowed` was refused by the policies. False when the catalog
+   * Whether a classifier missing from both was refused by the policies. False when the catalog
    * was unavailable or an alias has no known target, which leave classifiers out as well.
    */
   conclusive: boolean;
 };
 
-/** `getAllowedClassifiers` for callers that must tell a policy refusal from a failed evaluation. */
+/** `getPermittedClassifiers` for callers that must tell a policy refusal from a failed evaluation. */
 export async function evaluateClassifiers({
   policy,
   privacy,
   openRouterDisabled,
+  dataRegion,
 }: ClassifierPolicyInput): Promise<ClassifierEvaluation> {
-  // Every classifier runs on Kilo's OpenRouter account, which cannot pin a region either.
-  if (openRouterDisabled) return { allowed: {}, conclusive: true };
   const modelPolicy = policy && policyNeedsCandidateEvaluation(policy) ? policy : null;
+  if (dataRegion) return evaluateRegionalClassifiers(modelPolicy, privacy, dataRegion);
+  // Without a region, every classifier runs on Kilo's OpenRouter account.
+  if (openRouterDisabled) return { allowed: {}, conclusive: true };
   if (!modelPolicy && !isDataCollectionExplicitlyDisallowed(privacy)) {
     return { allowed: undefined, conclusive: true };
   }
+  return evaluateSystemOneModels(modelPolicy, privacy);
+}
+
+/**
+ * `allowed` stays empty so that a worker without regional support classifies nothing, instead of
+ * sending the prompt to OpenRouter, which cannot pin a region.
+ */
+async function evaluateRegionalClassifiers(
+  modelPolicy: EffectiveOrganizationModelPolicy | null,
+  privacy: ClassifierProvider | undefined,
+  region: OrganizationDataRegion
+): Promise<ClassifierEvaluation> {
+  const permitted = await evaluateSystemOneModels(modelPolicy, privacy);
+  const models: RegionalClassifiers['models'] = {};
+  let { conclusive } = permitted;
+  await Promise.all(
+    Object.entries(permitted.allowed).map(async ([modelId, { model, only }]) => {
+      const route = await getRegionalSystemOneRoute(model, { ...privacy, only }, region);
+      if (route.coldDefault) conclusive = false;
+      else if (route.providers.length > 0) {
+        models[modelId] = { model: route.vercelModelId, only: route.providers };
+      }
+    })
+  );
+  return {
+    allowed: {},
+    ...(Object.keys(models).length > 0 && { regional: { region, models } }),
+    conclusive,
+  };
+}
+
+/** The System One models the policies permit, each with the providers that may serve it. */
+async function evaluateSystemOneModels(
+  modelPolicy: EffectiveOrganizationModelPolicy | null,
+  privacy: ClassifierProvider | undefined
+): Promise<{ allowed: AllowedClassifiers; conclusive: boolean }> {
   const [catalog, providerIndex] = await Promise.all([
     readCachedWithSource(getOpenRouterSystemOneModelIdsFromDatabase),
     getModelIdToProviderSlugsIndex(),
@@ -141,14 +192,16 @@ async function loadClassifierPolicyInput(
 export async function autoRoutingPolicyForMember(
   request: AutoRoutingDeniedModelsRequest
 ): Promise<AutoRoutingDeniedModelsResponse> {
-  const { policy, privacy, openRouterDisabled } = await loadClassifierPolicyInput(request);
-  const [deniedModelIds, allowedClassifiers] = await Promise.all([
+  const input = await loadClassifierPolicyInput(request);
+  const { policy, privacy } = input;
+  const [deniedModelIds, { allowedClassifiers, regionalClassifiers }] = await Promise.all([
     deniedAutoRoutingModelIdsForMember(request, policy),
-    getAllowedClassifiers({ policy, privacy, openRouterDisabled }),
+    getPermittedClassifiers(input),
   ]);
   return {
     deniedModelIds,
     allowedClassifiers: allowedClassifiers ?? null,
+    ...(regionalClassifiers && { regionalClassifiers }),
     ...(privacy && { classifierProvider: privacy }),
   };
 }
@@ -164,18 +217,40 @@ export type ClassifierBlock =
  */
 export async function getOrganizationClassifierBlock(
   organizationId: string,
-  classifierModel: string
+  classifier: Pick<AutoRoutingClassifierModelResponse, 'model' | 'regional'>
 ): Promise<ClassifierBlock | null> {
-  const { dataRegion, ...input } = await loadClassifierPolicyInput({
+  const input = await loadClassifierPolicyInput({
     organizationId,
     organizationBot: true,
     userId: organizationId,
     modelIds: [],
   });
-  if (dataRegion) return { reason: 'inference_region' };
+  if (input.dataRegion) return regionalClassifierBlock(input, classifier);
   if (input.openRouterDisabled) return { reason: 'openrouter_disabled' };
   const { allowed, conclusive } = await evaluateClassifiers(input);
-  if (!allowed || Object.hasOwn(allowed, classifierModel)) return null;
+  if (!allowed || Object.hasOwn(allowed, classifier.model)) return null;
   if (!conclusive) throw new Error('Classifier catalog unavailable');
-  return { reason: 'model_access', model: classifierModel };
+  return { reason: 'model_access', model: classifier.model };
+}
+
+async function regionalClassifierBlock(
+  input: ClassifierPolicyInput,
+  { model, regional }: Pick<AutoRoutingClassifierModelResponse, 'model' | 'regional'>
+): Promise<ClassifierBlock | null> {
+  // An older worker, or one without its Vercel key, classifies nothing in a region.
+  if (!regional || regional.keyConfigured === false) return { reason: 'inference_region' };
+  if (regional.keyConfigured === null)
+    throw new Error('Regional classifier key status unavailable');
+  const select = (evaluation: ClassifierEvaluation) =>
+    evaluation.regional && selectRegionalClassifier(evaluation.regional, model, regional.model);
+  const evaluation = await evaluateClassifiers(input);
+  if (select(evaluation)) return null;
+  if (!evaluation.conclusive) throw new Error('Classifier catalog unavailable');
+  const unrestricted = await evaluateClassifiers({ ...input, policy: null, privacy: undefined });
+  const servedInRegion = select(unrestricted);
+  if (servedInRegion) {
+    return { reason: 'model_access', model: servedInRegion };
+  }
+  if (!unrestricted.conclusive) throw new Error('Classifier catalog unavailable');
+  return { reason: 'inference_region' };
 }

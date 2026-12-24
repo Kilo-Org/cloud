@@ -57,7 +57,7 @@ import {
   getConfiguredUnavailableModelIdSet,
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
+import { getPermittedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
@@ -409,7 +409,7 @@ async function resolveAutoModelId(
     AutoRouter,
     { deniedModelIds: string[]; tableCandidateIds: Promise<string[]> | undefined }
   >();
-  const loadAllowedClassifiers = async () => {
+  const loadPermittedClassifiers = async () => {
     const [caller, { plan }, policy, routing] = await Promise.all([
       ctx.callerPromise,
       ctx.balanceAndSettingsPromise,
@@ -417,11 +417,14 @@ async function resolveAutoModelId(
       getGatewaySettingsRouting(),
     ]);
     // Settings are not loaded for a member who cannot spend, such as a billing manager.
-    if (caller.kind === 'signed-in' && caller.organizationId && !plan) return {};
-    return await getAllowedClassifiers({
+    if (caller.kind === 'signed-in' && caller.organizationId && !plan) {
+      return { allowedClassifiers: {} };
+    }
+    return await getPermittedClassifiers({
       policy,
       privacy: ctx.effectivePrivacy,
       openRouterDisabled: routing !== null,
+      dataRegion: routing?.region ?? null,
     });
   };
 
@@ -447,7 +450,7 @@ async function resolveAutoModelId(
       (tableCandidateIds ??= getCachedRoutingTable(router)
         .then(candidateModelIdsFromTable)
         .catch(() => []));
-    const [deniedModelIds, allowedClassifiers] = await Promise.all([
+    const [deniedModelIds, permittedClassifiers] = await Promise.all([
       autoRoutingDenials(
         ctx,
         (policy, memo) => {
@@ -470,7 +473,7 @@ async function resolveAutoModelId(
           ),
         getTableCandidateIds
       ),
-      loadAllowedClassifiers(),
+      loadPermittedClassifiers(),
     ]);
     routerDenials.set(router, { deniedModelIds, tableCandidateIds });
     const result = await fetchEfficientAutoDecision({
@@ -478,7 +481,7 @@ async function resolveAutoModelId(
       ...(router === 'frontier' ? { router } : {}),
       requestedModel,
       deniedModelIds,
-      allowedClassifiers,
+      ...permittedClassifiers,
     });
     classifierCostUsd = result?.costUsd ?? 0;
     builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
@@ -636,7 +639,7 @@ async function resolveAutoModelId(
           customRouterAliasTargets: aliasTargets,
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
-          allowedClassifiers: await loadAllowedClassifiers(),
+          ...(await loadPermittedClassifiers()),
         });
         if (outcome.kind === 'ok') classifierCostUsd = outcome.costUsd;
         return outcome;

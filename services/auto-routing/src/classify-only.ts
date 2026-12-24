@@ -5,12 +5,8 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { Handler } from 'hono';
 import type { HonoEnv } from './hono-env';
-import {
-  getClassifierModel,
-  getManualSampleRate,
-  MANUAL_LABELING_ENABLED,
-} from './classifier-config';
-import { classifyUnderPolicy } from './classifier-policy';
+import { getManualSampleRate, MANUAL_LABELING_ENABLED } from './classifier-config';
+import { classifyUnderPolicy, getClassifierModelUnderPolicy } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 
@@ -45,7 +41,7 @@ export const classifyOnlyHandler: Handler<HonoEnv> = async c => {
   }
 
   const ctx = c.executionCtx;
-  const classifierModel = await getClassifierModel(c.env, ctx);
+  const classifierModel = await getClassifierModelUnderPolicy(c.env, payload, ctx);
   const startedAt = performance.now();
   try {
     const classifier = await classifyUnderPolicy(

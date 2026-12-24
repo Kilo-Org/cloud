@@ -164,6 +164,8 @@ Kilo's Vercel route pinned to that region.
 The Auto classifier is a separate Kilo-paid request that sees the start of the prompt, and
 it obeys the same policies plus organization model access. `auto-routing-classifier-policy.ts`
 names the permitted classifiers and the auto-routing Worker sends the prompt to no other.
+Under `data_region` that is only Kilo's Vercel route pinned to the region, for classifiers that
+Vercel's endpoint metadata places there; never add an OpenRouter or unpinned fallback.
 When none is permitted, nothing is classified: Auto keeps a cached or conversation pick, or
 serves its fallback. That is deliberate; do not exempt the classifier to keep routing by task.
 

@@ -268,7 +268,7 @@ describe('every admin call names the route family its receiver governs', () => {
 
     const calls: (() => Promise<unknown>)[] = [
       () => admin.getAutoRoutingClassifierModel(),
-      () => admin.updateAutoRoutingClassifierModel(null),
+      () => admin.updateAutoRoutingClassifierModel({ model: null }),
       () => admin.getAutoRoutingClassifierAnalytics('7d'),
       () => admin.getAutoRoutingMode(modeOwner),
       () => admin.updateAutoRoutingMode(modeUpdate),

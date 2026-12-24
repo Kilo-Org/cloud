@@ -607,22 +607,23 @@ test.each(['alias', 'policy'] as const)(
   }
 );
 
-test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
-  'rejects the classifier transport under enterprise org settings %o before worker or paid work',
-  async settings => {
-    authorize(organizationId);
-    getAccount.mockResolvedValue({ balance: 10_000, plan: 'enterprise', settings });
-    getTable.mockResolvedValue(policyTable);
+test('rejects the classifier transport before worker or paid work when only OpenRouter is off', async () => {
+  authorize(organizationId);
+  getAccount.mockResolvedValue({
+    balance: 10_000,
+    plan: 'enterprise',
+    settings: { disable_openrouter: true },
+  });
+  getTable.mockResolvedValue(policyTable);
 
-    const response = await handleAutoRoutingPreview(request());
+  const response = await handleAutoRoutingPreview(request());
 
-    expect(response.status).toBe(404);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(decide).not.toHaveBeenCalled();
-    expect(getTable).not.toHaveBeenCalled();
-    expect(fetchPreview).not.toHaveBeenCalled();
-  }
-);
+  expect(response.status).toBe(404);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(decide).not.toHaveBeenCalled();
+  expect(getTable).not.toHaveBeenCalled();
+  expect(fetchPreview).not.toHaveBeenCalled();
+});
 
 test('applies the org policy before selection and rechecks returned pairs for table drift', async () => {
   authorize(organizationId);
@@ -676,6 +677,50 @@ test('explains a classifier refusal instead of reporting an outage', async () =>
   await expect(response.json()).resolves.toMatchObject({
     error: expect.stringContaining('do not allow the Auto classifier'),
     error_type: 'model_not_allowed',
+  });
+});
+
+describe('with an inference region', () => {
+  const regional = {
+    region: 'eu' as const,
+    models: { 'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] } },
+  };
+
+  beforeEach(() => {
+    authorize(organizationId);
+    getTable.mockResolvedValue(policyTable);
+    getAccount.mockResolvedValue({
+      balance: 10_000,
+      plan: 'enterprise',
+      settings: { data_region: 'eu' },
+    });
+    jest
+      .mocked(evaluateClassifiers)
+      .mockResolvedValueOnce({ allowed: {}, regional, conclusive: true });
+  });
+
+  test('previews with the regional classifiers', async () => {
+    const response = await handleAutoRoutingPreview(request());
+
+    expect(response.status).toBe(200);
+    expect(evaluateClassifiers).toHaveBeenCalledWith(
+      expect.objectContaining({ openRouterDisabled: true, dataRegion: 'eu' })
+    );
+    expect(fetchPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ allowedClassifiers: {}, regionalClassifiers: regional })
+    );
+  });
+
+  test('explains the region when the worker cannot classify there', async () => {
+    fetchPreview.mockResolvedValue('classifier_not_allowed');
+    const response = await handleAutoRoutingPreview(request());
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('inference region (European Union)'),
+      message: expect.not.stringContaining('BYOK'),
+    });
   });
 });
 

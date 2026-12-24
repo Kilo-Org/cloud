@@ -13,6 +13,7 @@ import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
 
 export { CLASSIFIER_MODEL_CONFIG_KEY };
+export const REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY = 'regional_classifier_model';
 export const DECISION_LOG_SAMPLE_RATE_CONFIG_KEY = 'decision_log_sample_rate';
 export const MANUAL_SAMPLE_RATE_CONFIG_KEY = 'manual_sample_rate';
 export const SHADOW_ROUTING_TABLE_CONFIG_KEY = 'shadow_routing_table_v1';
@@ -101,6 +102,12 @@ const classifierModelCache = ttlCached(
   }
 );
 
+const regionalClassifierModelCache = ttlCached(
+  CONFIG_CACHE_TTL_MS,
+  async (env: Pick<Env, 'AUTO_ROUTING_CONFIG'>) =>
+    (await env.AUTO_ROUTING_CONFIG.get(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY))?.trim() || null
+);
+
 const decisionLogSampleRateCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async (env: ClassifierConfigEnv) => {
@@ -150,6 +157,7 @@ export function getShadowRoutingTable(
 
 export function clearClassifierConfigCache(): void {
   classifierModelCache.clear();
+  regionalClassifierModelCache.clear();
   decisionLogSampleRateCache.clear();
   manualSampleRateCache.clear();
   shadowRoutingTableCache.clear();
@@ -190,6 +198,28 @@ export async function getClassifierModel(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   return (await getClassifierModelInfo(env, ctx)).model;
+}
+
+/**
+ * The classifier for organizations whose inference region does not serve the configured one, or
+ * null while none is set.
+ */
+export function getRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
+): Promise<string | null> {
+  return regionalClassifierModelCache
+    .get(env)
+    .catch(failClosed(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, null));
+}
+
+export async function setRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>,
+  model: string | null
+): Promise<void> {
+  await (model === null
+    ? env.AUTO_ROUTING_CONFIG.delete(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY)
+    : env.AUTO_ROUTING_CONFIG.put(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, model));
+  regionalClassifierModelCache.clear();
 }
 
 export function getDecisionLogSampleRate(env: ClassifierConfigEnv): Promise<number> {

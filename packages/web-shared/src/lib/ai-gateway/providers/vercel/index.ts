@@ -369,24 +369,55 @@ function endpointsSatisfyingPrivacy(
   );
 }
 
-function endpointsAdmitRegion(
+type RegionRoutingSettings =
+  | Pick<OpenRouterProviderConfig, 'only' | 'ignore' | 'data_collection' | 'zdr'>
+  | undefined;
+
+/** The Vercel providers that serve the model in the region and that the settings admit. */
+function providersServingRegion(
   endpoints: readonly VercelEndpointRoutingInfo[] | null,
-  provider:
-    | Pick<OpenRouterProviderConfig, 'only' | 'ignore' | 'data_collection' | 'zdr'>
-    | undefined,
+  provider: RegionRoutingSettings,
   region: OrganizationDataRegion
-): boolean {
-  if (!endpoints) return false;
+): string[] {
+  if (!endpoints) return [];
   const providersInRegion = endpointsSatisfyingPrivacy(endpoints, provider)
     .filter(endpoint => endpoint.regions.has(region))
     .map(endpoint => endpoint.providerId);
-  return (
-    getVercelInferenceProvidersExcludingIgnored(
-      provider?.ignore ?? [],
-      provider?.only,
-      providersInRegion
-    ).length > 0
+  return getVercelInferenceProvidersExcludingIgnored(
+    provider?.ignore ?? [],
+    provider?.only,
+    providersInRegion
   );
+}
+
+function endpointsAdmitRegion(
+  endpoints: readonly VercelEndpointRoutingInfo[] | null,
+  provider: RegionRoutingSettings,
+  region: OrganizationDataRegion
+): boolean {
+  return providersServingRegion(endpoints, provider, region).length > 0;
+}
+
+/**
+ * Where Vercel serves a resolved (non-alias) System One model pinned to the region: the model's Vercel ID and the
+ * providers the settings admit, and whether that is unknown because the metadata is unavailable.
+ */
+export async function getRegionalSystemOneRoute(
+  modelId: string,
+  provider: RegionRoutingSettings,
+  region: OrganizationDataRegion
+): Promise<{ vercelModelId: string; providers: string[]; coldDefault: boolean }> {
+  const overrides = await readCachedWithSource(getVercelModelIdOverrides);
+  const vercelModelId = mapResolvedModelIdToVercel(modelId, overrides.value);
+  const { endpoints, coldDefault } = await getCachedVercelModelEndpointsForModelWithSource(
+    vercelModelId,
+    'evaluation'
+  );
+  return {
+    vercelModelId,
+    providers: providersServingRegion(endpoints, provider, region),
+    coldDefault: coldDefault || overrides.coldDefault,
+  };
 }
 
 /**

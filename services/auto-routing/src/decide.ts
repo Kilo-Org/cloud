@@ -35,11 +35,7 @@ import {
 import { findCustomRouter, type CustomRouterOwner } from './custom-router-store';
 import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 import type { ClassifierAnalyticsStatus } from './classifier-analytics';
-import {
-  getClassifierModel,
-  getDecisionLogSampleRate,
-  getShadowRoutingTable,
-} from './classifier-config';
+import { getDecisionLogSampleRate, getShadowRoutingTable } from './classifier-config';
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
 import {
   computeContentHashes,
@@ -65,7 +61,7 @@ import {
   type DecisionSelection,
   type ShadowDecision,
 } from './decision-engine';
-import { classifyUnderPolicy } from './classifier-policy';
+import { classifyUnderPolicy, getClassifierModelUnderPolicy } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 import type { ClassifierRunResult } from './model-classifier';
 import { requestContext } from './secrets';
@@ -118,6 +114,11 @@ let isolateRequestSeq = 0;
 
 // The gateway aborts /decide at 5 s; leave margin for network RTT.
 const DECIDE_CLASSIFIER_BUDGET_MS = 4_200;
+
+function classifierBudgetMs(startedAt: number): number {
+  return Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)));
+}
+
 // A cold Durable Object read can take over a second and almost always returns
 // nothing, so classification starts without it once this elapses.
 const COLD_CACHE_READ_BUDGET_MS = 500;
@@ -168,6 +169,7 @@ function emptyDecisionResponse(): AutoRoutingDecisionResponse {
 
 function getClassifierFailureMetadata(error: unknown): {
   cost?: number | null;
+  inferenceProvider?: string;
   classifierModel?: string;
   failureStage?: string;
   schemaIssueSummary?: string[];
@@ -175,6 +177,7 @@ function getClassifierFailureMetadata(error: unknown): {
   if (error instanceof ClassifierRunError) {
     return {
       cost: error.cost,
+      inferenceProvider: error.inferenceProvider,
       classifierModel: error.classifierModel,
       failureStage: error.failureStage,
       schemaIssueSummary: error.schemaIssueSummary,
@@ -354,6 +357,7 @@ function recordDecision(
       status: summary.status,
       cacheHit: summary.cacheHit,
       classifierModel: summary.classifierModel,
+      classifierRegion: ctx.payload.regionalClassifiers?.region ?? null,
       requestedModel: ctx.payload.input.requestedModel,
       apiKind: ctx.payload.input.apiKind,
       sessionId: ctx.payload.sessionId,
@@ -507,18 +511,20 @@ async function classifyAndRecordUsage(
     );
     if (!classifier) return null;
     c.executionCtx.waitUntil(
-      recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
-    );
-    return classifier;
-  } catch (error) {
-    c.executionCtx.waitUntil(
       recordClassifierUsage(
         c.env,
         payload,
         identity,
-        getClassifierFailureMetadata(error).cost,
-        usageCreatedAt
+        classifier.cost,
+        usageCreatedAt,
+        classifier.inferenceProvider
       )
+    );
+    return classifier;
+  } catch (error) {
+    const { cost, inferenceProvider } = getClassifierFailureMetadata(error);
+    c.executionCtx.waitUntil(
+      recordClassifierUsage(c.env, payload, identity, cost, usageCreatedAt, inferenceProvider)
     );
     throw error;
   }
@@ -565,9 +571,7 @@ export async function runDecision(
       payload,
       identity,
       usageCreatedAt,
-      kind === 'background'
-        ? undefined
-        : Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)))
+      kind === 'background' ? undefined : classifierBudgetMs(startedAt)
     );
   };
 
@@ -589,7 +593,7 @@ export async function runDecision(
     const [hashes, userIdHash, classifierModel, successSampleRate] = await Promise.all([
       computeContentHashes(payload.input),
       hashIdentifierForTelemetry(payload.userId),
-      getClassifierModel(c.env, requestContext(c)),
+      getClassifierModelUnderPolicy(c.env, payload, requestContext(c)),
       getDecisionLogSampleRate(c.env),
     ]);
     timings.prepMs = performance.now() - prepStartedAt;
@@ -1241,6 +1245,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
   const parsed = AutoRoutingPreviewRequestSchema.safeParse(rawBody);
   if (!parsed.success) return c.json({ error: 'Invalid preview payload' }, 400);
 
+  const startedAt = performance.now();
   const payload = {
     ...parsed.data,
     sessionId: null,
@@ -1254,7 +1259,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
   if (!routing.routingTable) return c.json({ error: 'Routing preview unavailable' }, 503);
 
   try {
-    const classifierModel = await getClassifierModel(c.env, requestContext(c));
+    const classifierModel = await getClassifierModelUnderPolicy(c.env, payload, requestContext(c));
     // Keep the accounting retry queue separate from every live conversation's state.
     const now = Date.now();
     const requestId = crypto.randomUUID();
@@ -1271,7 +1276,8 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
         requestedModel: payload.input.requestedModel,
         bouncerSpendWatch: payload.bouncerSpendWatch,
       },
-      new Date(now).toISOString()
+      new Date(now).toISOString(),
+      classifierBudgetMs(startedAt)
     );
     c.executionCtx.waitUntil(
       classificationWork.then(

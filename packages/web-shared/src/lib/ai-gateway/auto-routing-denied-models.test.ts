@@ -1230,6 +1230,14 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     });
   });
 
+  it('denies preview candidates outside the region for the previewed API', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    await expect(
+      deniedAutoRoutingModelIdsForMember({ ...member, modelIds, apiKind: 'chat_completions' })
+    ).resolves.toEqual(regionDenied);
+    expect(lastRouting()).toMatchObject({ region: 'eu', apiKind: 'chat_completions' });
+  });
+
   it('combines initialized model access with privacy and region denials', async () => {
     const member = await setUp({ settings: { data_region: 'eu', data_collection: 'deny' } });
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(

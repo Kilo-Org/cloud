@@ -24,6 +24,8 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // Held by several Workloads (auto-routing and o11y, auto-routing and its benchmark Worker).
   'O11Y_CF_AE_API_TOKEN',
   'OPENROUTER_API_KEY',
+  // Kilo's Vercel AI Gateway key: Web, AI Gateway and auto-routing.
+  'AI_GATEWAY_PROVIDER_API_KEY',
   'AUTO_ROUTING_DECISION_SECRET',
   // Held by git-token-service and apps/web; the D115 shared value is the only copy.
   'GITHUB_APP_CLIENT_SECRET',

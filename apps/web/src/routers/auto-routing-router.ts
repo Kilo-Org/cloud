@@ -353,7 +353,7 @@ export const autoRoutingRouter = createTRPCRouter({
           message: 'Auto-routing classifier is unavailable',
         });
       }
-      return await getOrganizationClassifierBlock(ownerId, classifier.data.model);
+      return await getOrganizationClassifierBlock(ownerId, classifier.data);
     }),
 
   setMode: baseProcedure

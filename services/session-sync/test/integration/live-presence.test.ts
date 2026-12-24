@@ -58,15 +58,18 @@ async function connect(
   return open(await ticket(principal, role), transport);
 }
 
+let nextTestClientIp = 1;
+
 async function open(
   token: string,
   transport: 'bearer' | 'subprotocol' = 'bearer'
 ): Promise<Connection> {
   const protocol = `kilo-session-ticket.${token}`;
+  const testIp = `198.51.100.${(nextTestClientIp++ % 250) + 1}`;
   const headers: HeadersInit =
     transport === 'bearer'
-      ? { upgrade: 'websocket', authorization: `Bearer ${token}` }
-      : { upgrade: 'websocket', 'sec-websocket-protocol': protocol };
+      ? { upgrade: 'websocket', authorization: `Bearer ${token}`, 'cf-connecting-ip': testIp }
+      : { upgrade: 'websocket', 'sec-websocket-protocol': protocol, 'cf-connecting-ip': testIp };
   const response = await SELF.fetch('https://session-sync.test/v1/presence', { headers });
   if (transport === 'subprotocol')
     expect(response.headers.get('sec-websocket-protocol')).toBe(protocol);

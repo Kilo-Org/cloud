@@ -1080,9 +1080,9 @@ export class SessionPresenceDO extends DurableObject<Env> {
     await phase(this.env, 'relayWatch', 'schedule', () => this.schedule(), tenant.type);
   }
 
-  async list(): Promise<Instance[]> {
+  async list(tenant?: Tenant): Promise<Instance[]> {
     await this.sweep();
-    return this.instances();
+    return this.instances(tenant);
   }
 
   async alarm(): Promise<void> {

@@ -1,6 +1,7 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import { rosterSelectionSchema, type RosterSelection } from '@kilocode/session-ingest-contracts';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { getTenantConnection } from '../dos/TenantConnectionDO';
 import {
@@ -17,6 +18,14 @@ import { readInterruptFence } from '../services/live-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
+const MAX_INTERRUPT_BODY_BYTES = 2048;
+const interruptBodyLimit = bodyLimit({
+  maxSize: MAX_INTERRUPT_BODY_BYTES,
+  onError: c => {
+    c.header('cache-control', 'no-store');
+    return c.json({ error: 'Request body too large' }, 413);
+  },
+});
 const interruptTicketRequestSchema = rosterSelectionSchema.extend({
   command: z.literal('interrupt'),
 });
@@ -62,7 +71,7 @@ function respondToDispatch(
 
 export const tenantInterruptApi = new Hono<{ Bindings: Env; Variables: KiloJwtAuthVariables }>();
 
-tenantInterruptApi.post(ticketPath, async c => {
+tenantInterruptApi.post(ticketPath, interruptBodyLimit, async c => {
   c.header('cache-control', 'no-store');
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);
@@ -99,7 +108,7 @@ tenantInterruptApi.post(ticketPath, async c => {
   }
 });
 
-tenantInterruptApi.post(dispatchPath, async c => {
+tenantInterruptApi.post(dispatchPath, interruptBodyLimit, async c => {
   c.header('cache-control', 'no-store');
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);

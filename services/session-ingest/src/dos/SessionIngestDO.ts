@@ -9,6 +9,7 @@ import {
   type SessionShareDuration,
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
+import { MAX_SESSION_MODEL_ID_LENGTH } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   desc,
@@ -443,7 +444,8 @@ export async function persistLiveSessionColumns(
     liveSummary?: { summary: SessionLiveSummary; atIso: string };
     briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
   },
-  expectedOrganizationId?: string | null
+  expectedOrganizationId?: string | null,
+  onPersistedSession?: (session: { organizationId: string | null }) => void
 ): Promise<boolean> {
   const set: {
     total_cost_microdollars?: SQL;
@@ -491,7 +493,7 @@ export async function persistLiveSessionColumns(
     | { worktreeId: string | null; organizationId: string | null; parentSessionId: string | null }
     | undefined;
   const runUpdate = async (writer: Pick<typeof db, 'update'>) => {
-    if (!columns.lastActivityAtIso) {
+    if (!columns.lastActivityAtIso && !onPersistedSession) {
       await update(writer);
       return;
     }
@@ -501,6 +503,9 @@ export async function persistLiveSessionColumns(
       parentSessionId: cli_sessions_v2.parent_session_id,
     });
     updatedSession = row;
+    if (row && onPersistedSession) {
+      onPersistedSession({ organizationId: row.organizationId });
+    }
   };
   if (expectedOrganizationId === undefined) {
     await runUpdate(db);
@@ -2727,7 +2732,13 @@ export class SessionIngestDO extends DurableObject<Env> {
           { type: 'model' }
         >['data'];
         if (arr.length > 0) {
-          model = arr[arr.length - 1].id;
+          const lastId = arr[arr.length - 1]?.id;
+          if (typeof lastId === 'string') {
+            const trimmed = lastId.trim();
+            if (trimmed.length > 0) {
+              model = trimmed.slice(0, MAX_SESSION_MODEL_ID_LENGTH);
+            }
+          }
         }
       } catch {
         // Best-effort: skip model on parse errors.
@@ -2737,6 +2748,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     const metricsOrganizationId = readIngestMetaValue(this.db, 'metricsOrganizationId');
     const expectedOrganizationId =
       metricsOrganizationId === null ? undefined : metricsOrganizationId || null;
+    let authoritativeOrganizationId: string | undefined =
+      expectedOrganizationId === undefined ? undefined : (expectedOrganizationId ?? undefined);
 
     // Best-effort persist the per-session total cost to Postgres so the session
     // list can surface it. Runs before the O11Y RPC so an analytics failure cannot
@@ -2750,7 +2763,12 @@ export class SessionIngestDO extends DurableObject<Env> {
           kiloUserId,
           sessionId,
           { costMicrodollars: totalCostMicrodollars },
-          expectedOrganizationId
+          expectedOrganizationId,
+          expectedOrganizationId === undefined
+            ? session => {
+                authoritativeOrganizationId = session.organizationId ?? undefined;
+              }
+            : undefined
         );
         if (!persisted) return false;
       }
@@ -2768,9 +2786,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       ingestVersion,
       model,
       ...metrics,
-      ...(expectedOrganizationId !== undefined && {
-        organizationId: expectedOrganizationId ?? undefined,
-      }),
+      organizationId: authoritativeOrganizationId,
     });
 
     if (this.isDeleted()) return false;

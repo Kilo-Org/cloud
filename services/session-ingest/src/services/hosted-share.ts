@@ -39,8 +39,68 @@ const SESSION_SYNC_TRANSCRIPT_PATH = /^\/v1\/sessions\/[^/]+(?:\/entities|\/blob
  * also finishes inside the transcript credential's 60 s lifetime; aborting at 45 s leaves room for
  * clock skew and leaves the failure a closed read instead of a 401 on a later page.
  */
-const MAX_TRANSCRIPT_RESPONSE_BYTES = 8 * 1024 * 1024;
+export const MAX_TRANSCRIPT_RESPONSE_BYTES = 8 * 1024 * 1024;
+export const MAX_TRANSCRIPT_TOTAL_BYTES = 8 * 1024 * 1024;
+export const MAX_TRANSCRIPT_SUBREQUESTS = 64;
 const TRANSCRIPT_SNAPSHOT_DEADLINE_MS = 45_000;
+
+class TranscriptReadBudget {
+  private remainingBytes: number;
+  private remainingRequests: number;
+  private tripped = false;
+
+  constructor(
+    private readonly onExceeded: () => void,
+    maxTotalBytes = MAX_TRANSCRIPT_TOTAL_BYTES,
+    maxSubrequests = MAX_TRANSCRIPT_SUBREQUESTS
+  ) {
+    this.remainingBytes = maxTotalBytes;
+    this.remainingRequests = maxSubrequests;
+  }
+
+  isExceeded(): boolean {
+    return this.tripped;
+  }
+
+  consumeSubrequest(): void {
+    if (this.tripped || this.remainingRequests <= 0) {
+      this.tripped = true;
+      this.onExceeded();
+      throw Object.assign(new Error('The Session Sync transcript exceeded the subrequest limit'), {
+        code: 'response_too_large',
+      });
+    }
+    this.remainingRequests -= 1;
+  }
+
+  reserveBytes(bytes: number): void {
+    if (this.tripped || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > this.remainingBytes) {
+      this.tripped = true;
+      this.remainingBytes = 0;
+      this.onExceeded();
+      throw Object.assign(
+        new Error('The Session Sync transcript exceeded the aggregate size cap'),
+        {
+          code: 'response_too_large',
+        }
+      );
+    }
+    this.remainingBytes -= bytes;
+  }
+
+  releaseBytes(bytes: number): void {
+    if (!this.tripped && bytes > 0) this.remainingBytes += bytes;
+  }
+
+  exceeded(): never {
+    this.tripped = true;
+    this.remainingBytes = 0;
+    this.onExceeded();
+    throw Object.assign(new Error('The Session Sync transcript exceeded the aggregate size cap'), {
+      code: 'response_too_large',
+    });
+  }
+}
 
 export type HostedShareEnv = SessionIngestSecretsEnv & {
   SESSION_SYNC?: Fetcher;
@@ -118,11 +178,16 @@ async function transcriptToken(
 type TranscriptFetch = (path: string, init?: RequestInit) => Promise<Response>;
 type TranscriptRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
 
-function transcriptFetch(binding: Fetcher, credential: TranscriptCredential): TranscriptFetch {
+function transcriptFetch(
+  binding: Fetcher,
+  credential: TranscriptCredential,
+  budget?: TranscriptReadBudget
+): TranscriptFetch {
   return async (path, init) => {
     if (!SESSION_SYNC_TRANSCRIPT_PATH.test(path.split('?')[0] ?? '')) {
       throw new Error('Unexpected Session Sync transcript path');
     }
+    budget?.consumeSubrequest();
     const response = await binding.fetch(new URL(path, SESSION_SYNC_ORIGIN), {
       ...init,
       // The request carries a credential: a redirect target never receives it.
@@ -146,20 +211,76 @@ function transcriptFetch(binding: Fetcher, credential: TranscriptCredential): Tr
   };
 }
 
-function transcriptRequest(fetch: TranscriptFetch): TranscriptRequest {
+async function readBudgetedStream(
+  stream: ReadableStream<Uint8Array>,
+  maxSingleBytes: number,
+  budget: TranscriptReadBudget
+): Promise<Uint8Array<ArrayBuffer>> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      if (budget.isExceeded()) {
+        budget.exceeded();
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        throw new Error('Unexpected non-byte chunk in Session Sync transcript response');
+      }
+      if (value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxSingleBytes) {
+        budget.exceeded();
+      }
+      // Charge every chunk against the shared aggregate budget before buffering so concurrent
+      // JSON blob reads cannot collectively buffer multiples of MAX_TRANSCRIPT_TOTAL_BYTES.
+      budget.reserveBytes(value.byteLength);
+      chunks.push(value);
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function transcriptRequest(
+  fetch: TranscriptFetch,
+  budget?: TranscriptReadBudget
+): TranscriptRequest {
   return async <T>(path: string, init?: RequestInit): Promise<T> => {
     const response = await fetch(path, init);
     let text: string;
     if (response.body === null) {
       text = '';
     } else {
-      const read = await readBoundedStream(response.body, MAX_TRANSCRIPT_RESPONSE_BYTES);
-      if (!read.ok) {
-        throw Object.assign(new Error('The Session Sync transcript response is too large'), {
-          code: 'response_too_large',
-        });
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (budget === undefined) {
+        const read = await readBoundedStream(response.body, MAX_TRANSCRIPT_RESPONSE_BYTES);
+        if (!read.ok) {
+          throw Object.assign(new Error('The Session Sync transcript response is too large'), {
+            code: 'response_too_large',
+          });
+        }
+        bytes = read.bytes;
+      } else {
+        bytes = await readBudgetedStream(
+          response.body as ReadableStream<Uint8Array>,
+          MAX_TRANSCRIPT_RESPONSE_BYTES,
+          budget
+        );
       }
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     }
     const body: unknown = text === '' ? null : JSON.parse(text);
     if (!response.ok) {
@@ -176,12 +297,19 @@ function transcriptRequest(fetch: TranscriptFetch): TranscriptRequest {
 }
 
 /** Attachment bytes bounded to the size the entity authorized, never a whole response. */
-function transcriptAssetReader(fetch: TranscriptFetch): NativeAssetReader {
+function transcriptAssetReader(
+  fetch: TranscriptFetch,
+  budget: TranscriptReadBudget
+): NativeAssetReader {
   return async (path, advertisedBytes, init) => {
+    budget.reserveBytes(advertisedBytes);
     const response = await fetch(path, init);
     if (!response.body) throw new Error('The Session Sync attachment is missing a body');
     const result = await readBoundedStream(response.body, advertisedBytes);
-    if (!result.ok) throw new Error('The Session Sync attachment exceeds its advertised size');
+    if (!result.ok) {
+      budget.exceeded();
+    }
+    budget.releaseBytes(advertisedBytes - result.bytes.byteLength);
     return result.bytes.slice().buffer;
   };
 }
@@ -265,15 +393,20 @@ export async function readHostedShareTranscript(
   if (token === null) return { kind: 'unavailable', reason: 'unconfigured' };
 
   try {
-    const sessionSyncFetch = transcriptFetch(env.SESSION_SYNC, token);
     // Finish inside the credential's lifetime: a read that outlives it fails on a later request.
+    const budgetController = new AbortController();
+    const budget = new TranscriptReadBudget(() => budgetController.abort());
+    const sessionSyncFetch = transcriptFetch(env.SESSION_SYNC, token, budget);
     const deadline = AbortSignal.timeout(TRANSCRIPT_SNAPSHOT_DEADLINE_MS);
-    const readSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+    const readSignal =
+      signal === undefined
+        ? AbortSignal.any([deadline, budgetController.signal])
+        : AbortSignal.any([signal, deadline, budgetController.signal]);
     const snapshot = await fetchNativeSnapshot(
-      transcriptRequest(sessionSyncFetch),
+      transcriptRequest(sessionSyncFetch, budget),
       share.sessionId,
       readSignal,
-      transcriptAssetReader(sessionSyncFetch),
+      transcriptAssetReader(sessionSyncFetch, budget),
       undefined,
       frozen ? { maxRevision: share.syncRevision ?? undefined } : {}
     );

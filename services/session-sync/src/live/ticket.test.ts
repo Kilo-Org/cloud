@@ -950,4 +950,59 @@ describe('UTS one-use live tickets', () => {
       await verifyTicket(command, utsEnv, 'session-relay', undefined, 'upgrade')
     ).toBeUndefined();
   });
+
+  it.each([
+    ['relay', `/v1/sessions/${SESSION}/live?role=viewer`],
+    ['presence', '/v1/presence?role=viewer'],
+    ['notifications', '/v1/notifications'],
+  ] as const)(
+    'rate-limits %s socket upgrades by client IP before redeeming a UTS ticket',
+    async (_name, path) => {
+      const ipLimit = vi.fn(async () => ({ success: false }));
+      const redeem = vi.fn(async () => {
+        throw new Error('UTS_TICKETS.redeem must not be called when IP rate-limited');
+      });
+      const response = await app.request(
+        path,
+        {
+          headers: {
+            upgrade: 'websocket',
+            authorization: `Bearer ${OPAQUE}`,
+            'cf-connecting-ip': '203.0.113.55',
+          },
+        },
+        {
+          ...utsEnv,
+          EXCHANGE_IP_LIMITER: { limit: ipLimit } as unknown as Env['EXCHANGE_IP_LIMITER'],
+          UTS_TICKETS: { redeem } as unknown as Env['UTS_TICKETS'],
+        }
+      );
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+      expect(ipLimit).toHaveBeenCalledExactlyOnceWith({ key: 'ticket:203.0.113.55' });
+      expect(redeem).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rate-limits legacy JWT socket upgrades by client IP before verifying the signature', async () => {
+    const ipLimit = vi.fn(async () => ({ success: false }));
+    const token = await sign(ticketClaims());
+    const response = await app.request(
+      `/v1/sessions/${SESSION}/live?role=viewer`,
+      {
+        headers: {
+          upgrade: 'websocket',
+          authorization: `Bearer ${token}`,
+          'cf-connecting-ip': '198.51.100.12',
+        },
+      },
+      {
+        ...env,
+        EXCHANGE_IP_LIMITER: { limit: ipLimit } as unknown as Env['EXCHANGE_IP_LIMITER'],
+      }
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+    expect(ipLimit).toHaveBeenCalledExactlyOnceWith({ key: 'ticket:198.51.100.12' });
+  });
 });

@@ -203,6 +203,16 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
+  it('reports an undeclared target before reading the Live Activity switch', async () => {
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
+
+    await expect(handleGlanceableInteraction(event(ACTIVITY_ID, 'dismiss'))).resolves.toEqual({
+      kind: 'unhandled',
+    });
+
+    expect(mocks.whenLiveActivityPreferenceLoaded).not.toHaveBeenCalled();
+  });
+
   it('routes Approve through the shared flow and republishes the tray', async () => {
     await expect(approveFromCard()).resolves.toEqual({ kind: 'approved' });
 

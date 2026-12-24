@@ -306,6 +306,9 @@ export async function handleGlanceableInteraction(
     return { kind: 'ignored' };
   }
   try {
+    if (event.target !== GLANCEABLE_APPROVE_TARGET) {
+      return { kind: 'unhandled' };
+    }
     const enabled = await liveActivityEnabled();
     if (enabled === null) {
       return { kind: 'retryable' };
@@ -313,13 +316,10 @@ export async function handleGlanceableInteraction(
     if (!enabled) {
       return { kind: 'none' };
     }
-    if (event.target === GLANCEABLE_APPROVE_TARGET) {
-      return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
-    }
+    return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
   } catch {
     // An escaping throw is a failed press, not a crash: the card keeps its
     // Approve, and the tap that failed is the tap the user can repeat.
     return { kind: 'retryable' };
   }
-  return { kind: 'unhandled' };
 }

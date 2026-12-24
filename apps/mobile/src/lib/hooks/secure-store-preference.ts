@@ -295,6 +295,9 @@ export function createSecureStorePreference<T>(options: {
 
   const load = async () => {
     if (reading) {
+      // Wait for the read already in flight so a caller such as refresh() only
+      // settles once that read's value (or failure) has landed.
+      await readInFlight;
       return;
     }
     reading = true;
@@ -360,7 +363,12 @@ export function createSecureStorePreference<T>(options: {
       if (!dirty) {
         value = parse(raw);
         confirmed = true;
-      } else if (mergeOnLoad && !cleared) {
+      } else if (cleared) {
+        // A read that began after clear() and saw its delete land describes the
+        // cleared state: confirm the default so a later sign-in in this process
+        // can read the switch again instead of staying unconfirmed forever.
+        confirmed = true;
+      } else if (mergeOnLoad) {
         // The disk value and the choice made before the read settled are both
         // real entries, so the merge is applied at once: it already contains
         // everything the disk holds. The write that raced the read is
@@ -434,9 +442,7 @@ export function createSecureStorePreference<T>(options: {
      * that outlasts the bounded wait leaves the value unknown, not absent, and a
      * headless caller must still return.
      */
-    whenLoaded: async () => {
-      await readInFlight;
-    },
+    whenLoaded: async () => void (await readInFlight),
     /** Re-reads when the last one did not confirm a value, e.g. a proof that
      *  landed after the first attempt. */
     refresh: async () => {
@@ -471,9 +477,7 @@ export function createSecureStorePreference<T>(options: {
     /** Resolves once every requested value has been written or dropped. */
     whenPersisted,
     /** Resolves once the delete queued by the latest clear() has settled. */
-    whenCleared: async () => {
-      await clearDeletion;
-    },
+    whenCleared: async () => void (await clearDeletion),
     /**
      * Whether a choice is queued or on its way to disk. The language follow
      * reads this to admit a device change only when no manual pick is

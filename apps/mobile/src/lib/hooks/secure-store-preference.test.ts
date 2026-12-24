@@ -690,6 +690,59 @@ describe('createSecureStorePreference', () => {
     unsubscribe();
   });
 
+  it('confirms the cleared default on a read after clear()', async () => {
+    getItemAsync.mockResolvedValue('true');
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    await store.whenLoaded();
+    expect(store.get()).toBe(true);
+
+    store.clear();
+    await store.whenCleared();
+    getItemAsync.mockResolvedValue(null);
+    await store.refresh();
+
+    expect(store.get()).toBe(false);
+    expect(store.getIsConfirmed()).toBe(true);
+  });
+
+  it('waits for an in-flight read before refresh resolves', async () => {
+    const pendingRead = Promise.withResolvers<string | null>();
+    getItemAsync.mockReturnValueOnce(pendingRead.promise);
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    const first = store.refresh();
+    const second = store.refresh();
+    let settled = 0;
+    void (async () => {
+      await first;
+      settled += 1;
+    })();
+    void (async () => {
+      await second;
+      settled += 1;
+    })();
+    await flushMicrotasks();
+    expect(settled).toBe(0);
+
+    pendingRead.resolve('true');
+    await Promise.all([first, second]);
+    expect(settled).toBe(2);
+
+    expect(store.get()).toBe(true);
+    expect(store.getIsConfirmed()).toBe(true);
+  });
+
   it('keeps a pre-clear read out of the store when a set() follows the clear', async () => {
     const pendingRead = Promise.withResolvers<string | null>();
     getItemAsync.mockReturnValueOnce(pendingRead.promise);

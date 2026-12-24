@@ -183,6 +183,28 @@ describe('live-activity preference store', () => {
     expect(sink.getLiveActivityEnabled()).toBe(false);
   });
 
+  it('confirms the cleared switch on a read after sign-out', async () => {
+    getItemAsync.mockResolvedValue('false');
+    const {
+      clearLiveActivityPreference,
+      getLiveActivityEnabled,
+      whenLiveActivityPreferenceLoaded,
+    } = await import('./use-live-activity-preference');
+
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(true);
+    expect(getLiveActivityEnabled()).toBe(false);
+
+    clearLiveActivityPreference();
+    await flushMicrotasks();
+    getItemAsync.mockImplementation(async (key: string) => {
+      await Promise.resolve();
+      return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
+    });
+
+    await expect(whenLiveActivityPreferenceLoaded()).resolves.toBe(true);
+    expect(getLiveActivityEnabled()).toBe(true);
+  });
+
   it('clears back to the default and deletes the key', async () => {
     getItemAsync.mockResolvedValue('false');
     const { clearLiveActivityPreference, getLiveActivityEnabled } =

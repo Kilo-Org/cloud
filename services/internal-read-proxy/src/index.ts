@@ -462,37 +462,26 @@ export async function handleRequest(
         return invalidRequest('invalid mint request');
       }
       const binding = auth.staff.decisionBinding;
-      if (binding !== undefined) {
-        const expectedParamsHash = await hashInternalReadProxyMintParams(parsed.data);
-        if (
-          binding.action !== 'read_proxy_mint' ||
-          binding.service !== parsed.data.service ||
-          binding.ttl_days !== parsed.data.ttlDays ||
-          binding.params_hash !== expectedParamsHash
-        ) {
-          console.warn(
-            JSON.stringify({
-              event: 'internal_read_proxy.mint.decision_binding_mismatch',
-              staffSessionId: auth.staff.sid,
-              requestedService: parsed.data.service,
-              requestedTtlDays: parsed.data.ttlDays,
-              boundService: binding.service,
-              boundTtlDays: binding.ttl_days,
-            })
-          );
-          return manageResponse({ status: 'forbidden', reason: 'decision_binding_mismatch' });
-        }
-      } else {
-        // Expand rollout (PR 1): dual-accept unbound staff tokens while Web and UTS roll out
-        // `read_proxy_mint` binding; PR 2 removes this branch once unbound warnings reach zero.
+      const expectedParamsHash = await hashInternalReadProxyMintParams(parsed.data);
+      if (
+        binding === undefined ||
+        binding.action !== 'read_proxy_mint' ||
+        binding.service !== parsed.data.service ||
+        binding.ttl_days !== parsed.data.ttlDays ||
+        binding.params_hash !== expectedParamsHash
+      ) {
         console.warn(
           JSON.stringify({
-            event: 'internal_read_proxy.mint.unbound_staff_token',
+            event: 'internal_read_proxy.mint.decision_binding_mismatch',
             staffSessionId: auth.staff.sid,
-            service: parsed.data.service,
-            ttlDays: parsed.data.ttlDays,
+            requestedService: parsed.data.service,
+            requestedTtlDays: parsed.data.ttlDays,
+            boundService: binding?.service ?? null,
+            boundTtlDays: binding?.ttl_days ?? null,
+            missingBinding: binding === undefined,
           })
         );
+        return manageResponse({ status: 'forbidden', reason: 'decision_binding_mismatch' });
       }
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });

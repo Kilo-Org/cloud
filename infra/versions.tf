@@ -32,9 +32,5 @@ terraform {
       source  = "cloudflare/cloudflare"
       version = "~> 5.0"
     }
-    vercel = {
-      source  = "vercel/vercel"
-      version = "~> 2.0"
-    }
   }
 }

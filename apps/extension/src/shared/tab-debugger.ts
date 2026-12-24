@@ -918,19 +918,48 @@ const isGuardedEvalEnvelope = (value: unknown): value is GuardedEvalEnvelope =>
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same boundary: the envelope's error text arrives as an untyped page-side value.
     (value.ok === false && 'error' in value && typeof value.error === 'string'));
 
+/** Runs only in the isolated world: page script can replace `origin` in its own. */
 const runGuardedEval = async (
   code: string,
   expectedOrigin: string
 ): Promise<GuardedEvalEnvelope> => {
   try {
-    const locationOrigin =
+    const pageLocation =
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- page-side function probing the page's document global; no narrower module type crosses the serialization boundary.
-      typeof document === 'object' && document !== null && document.location !== undefined
-        ? document.location.origin
-        : undefined;
-    if (locationOrigin !== expectedOrigin) {
+      typeof document === 'object' && document !== null ? document.location : undefined;
+    // A local file's `location.origin` is `null`, and its grant names every file at once.
+    const urlOrigin = pageLocation?.protocol === 'file:' ? 'file://' : pageLocation?.origin;
+    // A child frame runs under its own origin, whatever its url spells: a srcdoc frame inherits its parent's and a sandboxed one has none. The tab's own document is granted by url.
+    const documentOrigin = globalThis.window === globalThis.top ? urlOrigin : globalThis.origin;
+    if (documentOrigin !== expectedOrigin) {
       return {
-        error: `Origin mismatch: expected ${expectedOrigin}, got ${String(locationOrigin)}.`,
+        error: `Origin mismatch: expected ${expectedOrigin}, got ${String(documentOrigin)}.`,
+        ok: false,
+      };
+    }
+    // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-call
+    const value: unknown = await new Function(`return (async () => { ${code} })()`)();
+    return { ok: true, value };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error), ok: false };
+  }
+};
+
+const CHILD_FRAME_EVAL_UNAVAILABLE_ERROR =
+  'this browser cannot run page code in a child frame safely. Firefox 153 or newer can.';
+
+/**
+ * Runs in the page's own world, where page script can replace every global but
+ * `document` and its `location`. So a document is named by the browser's own id
+ * for it (an empty `urlOrigin`), or, for the tab's own document, by its url.
+ */
+const runPageWorldEval = async (code: string, urlOrigin: string): Promise<GuardedEvalEnvelope> => {
+  try {
+    const { origin, protocol } = document.location;
+    const actualOrigin = protocol === 'file:' ? 'file://' : origin;
+    if (urlOrigin !== '' && actualOrigin !== urlOrigin) {
+      return {
+        error: `Origin mismatch: expected ${urlOrigin}, got ${actualOrigin}.`,
         ok: false,
       };
     }
@@ -1302,22 +1331,61 @@ export const evalInTabWithScripting = async ({
      * one can't. Revisit if scripting ever gains enforced cancellation.
      */
     const target = frameId === undefined ? { tabId } : { frameIds: [frameId], tabId };
+    const runGuarded = async (origin: string): Promise<BrowserScriptingInjectionResult[]> => {
+      if (world === 'ISOLATED') {
+        return scriptingApi.executeScript({
+          args: [code, origin],
+          func: runGuardedEval,
+          target,
+          world,
+        });
+      }
+
+      const checked = await scriptingApi.executeScript({
+        args: ['return true;', origin],
+        func: runGuardedEval,
+        target,
+        world: 'ISOLATED',
+      });
+      const envelope = checked[0]?.result;
+      const documentId = checked[0]?.documentId;
+
+      // A failed check is the answer: the page's world runs nothing.
+      if (!isGuardedEvalEnvelope(envelope) || !envelope.ok) {
+        return checked;
+      }
+
+      if (documentId !== undefined) {
+        // The browser refuses the id once another document replaced the checked one.
+        return scriptingApi.executeScript({
+          args: [code, ''],
+          func: runPageWorldEval,
+          target: { documentIds: [documentId], tabId },
+          world,
+        });
+      }
+
+      // Firefox before 153 names no document. The url still proves the tab's own one, but not a child frame's.
+      return frameId === undefined || frameId === 0
+        ? scriptingApi.executeScript({
+            args: [code, origin],
+            func: runPageWorldEval,
+            target,
+            world,
+          })
+        : [{ error: CHILD_FRAME_EVAL_UNAVAILABLE_ERROR }];
+    };
     const [response] = await withTimeout(
-      Promise.resolve(
-        normalizedExpectedOrigin === undefined
-          ? scriptingApi.executeScript({
+      normalizedExpectedOrigin === undefined
+        ? Promise.resolve(
+            scriptingApi.executeScript({
               args: [code],
               func: runInjectedEval,
               target,
               world,
             })
-          : scriptingApi.executeScript({
-              args: [code, normalizedExpectedOrigin],
-              func: runGuardedEval,
-              target,
-              world,
-            })
-      ),
+          )
+        : runGuarded(normalizedExpectedOrigin),
       timeoutMs
     );
 

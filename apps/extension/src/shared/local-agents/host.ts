@@ -483,7 +483,7 @@ export const startLocalAgentsHost = (
     return false;
   };
 
-  /** A controller the user disconnected stays out of the registry; its `session.open` answers `user_stopped`. */
+  /** A controller the user disconnected stays out of the registry for good; its `session.open` answers `user_stopped`. */
   const ensureController = async (
     connection: LocalAgentConnection,
     controllerId: string

@@ -72,14 +72,22 @@ jobs:
           workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
           service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
 
+      - name: Mint read-only Cloudflare token from STS
+        id: sts
+        if: inputs.root == 'infra'
+        env:
+          STS_ENVIRONMENT: production
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
       - name: Init and plan
         working-directory: ${{ inputs.root }}
         env:
           TF_ROOT: ${{ inputs.root }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
-            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
           tofu init -input=false -lockfile=readonly
           tofu plan -input=false -out=tfplan
@@ -97,9 +105,17 @@ jobs:
         working-directory: ${{ inputs.root }}
         env:
           TF_ROOT: ${{ inputs.root }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
-            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-apply before running infra-apply}"
+            : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
           fi
           tofu apply -input=false -auto-approve tfplan
+
+      - name: Revoke STS token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: production
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"

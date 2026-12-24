@@ -125,7 +125,7 @@ describe('session-ingest wrangler.jsonc', () => {
       ],
     });
     expect(production.services).toEqual([
-      { binding: 'O11Y', service: 'o11y' },
+      { binding: 'O11Y', service: 'o11y', props: { caller: 'session-ingest' } },
       { binding: 'NOTIFICATIONS', service: 'notifications', entrypoint: 'NotificationsService' },
       {
         binding: 'STS',

@@ -135,6 +135,31 @@ it('completes and releases outbox claims in one fenced set-based update each', a
   expect(released.sql).toContain('attempt_count = attempt_count + 1');
 });
 
+it('queues the archive key in the same statement that fails an export', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValue({ rows: [] });
+
+  await state.markFailed('export-id', 3);
+  await state.markLeasedExportFailed({
+    exportId: 'export-id',
+    generation: 3,
+    leaseToken: 'lease',
+    failureCode: 'code',
+    redactedMessage: 'message',
+  });
+  await state.reconcile();
+
+  const dialect = new PgDialect();
+  const failing = execute.mock.calls
+    .map(([statement]) => dialect.sqlToQuery(statement as SQL).sql)
+    .filter(statement => statement.includes("SET status = 'failed'"));
+  expect(failing).toHaveLength(3);
+  for (const statement of failing) {
+    expect(statement).toContain('INSERT INTO user_data_export_object_deletions');
+    expect(statement).toContain('ON CONFLICT (object_key) DO UPDATE');
+  }
+});
+
 it('returns without querying when batch outbox or deletion inputs are empty', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
 

@@ -1,7 +1,9 @@
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
+  MIN_WEBHOOK_SECRET_LENGTH,
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  meetsWebhookSecretStrength,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
   triggerChatIdRequired,
@@ -29,6 +31,8 @@ const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
   allocation => getSandboxAllocationProvider(allocation) !== 'vercel',
   'Vercel compute is retired'
 );
+
+const webhookSecretTooShort = `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`;
 
 const api = new Hono<HonoContext>();
 
@@ -160,7 +164,11 @@ export const TriggerConfigInput = z
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'webhookAuth.header is required'),
-        secret: z.string().trim().min(1, 'webhookAuth.secret is required'),
+        secret: z
+          .string()
+          .trim()
+          .min(1, 'webhookAuth.secret is required')
+          .refine(meetsWebhookSecretStrength, webhookSecretTooShort),
       })
       .optional(),
     activationMode: z.enum(['webhook', 'scheduled']).default('webhook'),
@@ -316,7 +324,13 @@ export const TriggerConfigUpdateInput = z
     webhookAuth: z
       .object({
         header: z.string().trim().min(1).nullable().optional(),
-        secret: z.string().trim().min(1).nullable().optional(),
+        secret: z
+          .string()
+          .trim()
+          .min(1)
+          .refine(meetsWebhookSecretStrength, webhookSecretTooShort)
+          .nullable()
+          .optional(),
       })
       .optional(),
     // activationMode is immutable — not included here

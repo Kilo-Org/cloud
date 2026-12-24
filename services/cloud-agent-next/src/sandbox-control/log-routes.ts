@@ -18,7 +18,8 @@ import {
   authorizeTransfer,
   declaredLength,
   mediaType,
-  readBoundedBytes,
+  readBoundedBytesResult,
+  type BoundedBodyReadResult,
 } from './sandbox-transfer-http.js';
 import { CONTROL_LOG_STORE_FAILED, reportStorageFailure } from './storage-failure.js';
 
@@ -188,6 +189,15 @@ async function admitUpload(
   return authorized;
 }
 
+function bodyReadFailureResponse(
+  c: Context<HonoContext>,
+  failure: Extract<BoundedBodyReadResult, { ok: false }>
+): Response {
+  if (failure.reason === 'too_large') return c.text('Body too large', 413);
+  if (failure.reason === 'timeout') return c.text('Request body timeout', 408);
+  return c.text(failure.reason === 'aborted' ? 'Request aborted' : 'Invalid request body', 400);
+}
+
 function registerAt(app: Hono<HonoContext>, base: string, identityPath: string): void {
   app.put(`${base}${identityPath}/${CONTROL_LOG_ARCHIVE_NAME}`, async c => {
     const startedAt = Date.now();
@@ -203,8 +213,9 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     if (length !== undefined && length > CONTROL_LOG_MAX_ARCHIVE_BYTES) {
       return c.text('Body too large', 413);
     }
-    const body = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_ARCHIVE_BYTES);
-    if (body === undefined) return c.text('Body too large', 413);
+    const read = await readBoundedBytesResult(c.req.raw, CONTROL_LOG_MAX_ARCHIVE_BYTES);
+    if (!read.ok) return bodyReadFailureResponse(c, read);
+    const body = read.bytes;
     if (body.byteLength === 0) return c.text('Missing request body', 400);
     const putStartedAt = Date.now();
     try {
@@ -243,14 +254,13 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
       return c.text('Body too large', 413);
     }
 
+    const read = await readBoundedBytesResult(c.req.raw, CONTROL_LOG_MAX_BATCH_BYTES);
+    if (!read.ok) return bodyReadFailureResponse(c, read);
+    const bodyBytes = read.bytes.byteLength;
     let parsed: unknown;
-    let bodyBytes = 0;
     try {
-      const bytes = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_BATCH_BYTES);
-      if (bytes === undefined) return c.text('Body too large', 413);
-      bodyBytes = bytes.byteLength;
       parsed = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
       );
     } catch {
       return c.text('Invalid log batch', 400);

@@ -1,9 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FixedLengthStreamStub } from '../../test/stubs/fixed-length-stream.js';
 import {
+  BoundedBodyReadError,
   declaredLength,
   mediaType,
   readBoundedBytes,
+  readBoundedBytesResult,
   streamToBucket,
 } from './sandbox-transfer-http.js';
 
@@ -194,5 +196,250 @@ describe('sandbox transfer HTTP helpers', () => {
         contentType: 'application/octet-stream',
       })
     ).toEqual({ status: 'hash_mismatch' });
+  });
+});
+
+describe('bounded body read deadlines and stream failures', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function settleWithinTurn<T>(promise: Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const handle = setImmediate(() => reject(new Error('Read did not settle')));
+      promise.then(
+        value => {
+          clearImmediate(handle);
+          resolve(value);
+        },
+        error => {
+          clearImmediate(handle);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  function stallingStream() {
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          markStarted();
+          return new Promise<void>(() => {});
+        },
+        cancel,
+      },
+      { highWaterMark: 0 }
+    );
+    return { stream, started, cancel };
+  }
+
+  function erroringStream(error: Error) {
+    let pulls = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          return;
+        }
+        controller.error(error);
+      },
+    });
+  }
+
+  async function readFailure(promise: Promise<Uint8Array | undefined>): Promise<unknown> {
+    try {
+      await promise;
+    } catch (error) {
+      return error;
+    }
+    throw new Error('Expected readBoundedBytes to reject');
+  }
+
+  it('reads bytes into the result and clears the deadline timer', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3]));
+        controller.close();
+      },
+    });
+    const result = await readBoundedBytesResult({ body: stream } as unknown as Request, 16);
+    expect(result).toEqual({ ok: true, bytes: new Uint8Array([1, 2, 3]) });
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('returns timeout when a stalled body exceeds the default deadline', async () => {
+    const { stream, started, cancel } = stallingStream();
+    const pending = readBoundedBytesResult({ body: stream } as unknown as Request, 16);
+    await started;
+    await vi.advanceTimersByTimeAsync(29_999);
+    const early = await Promise.race([
+      pending.then(() => 'settled' as const),
+      Promise.resolve('pending' as const),
+    ]);
+    expect(early).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await settleWithinTurn(pending);
+    expect(result).toEqual({ ok: false, reason: 'timeout' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('returns aborted when the request signal aborts during a read', async () => {
+    const controller = new AbortController();
+    const { stream, started, cancel } = stallingStream();
+    const pending = readBoundedBytesResult(
+      { body: stream, signal: controller.signal } as unknown as Request,
+      16
+    );
+    await started;
+    controller.abort();
+    const result = await settleWithinTurn(pending);
+    expect(result).toEqual({ ok: false, reason: 'aborted' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('honors a pre-aborted options signal without reading the body', async () => {
+    const requestSignal = new AbortController().signal;
+    const optionController = new AbortController();
+    optionController.abort();
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('body must not be read after abort');
+      },
+      cancel,
+    });
+    const result = await readBoundedBytesResult(
+      { body: stream, signal: requestSignal } as unknown as Request,
+      16,
+      { signal: optionController.signal }
+    );
+    expect(result).toEqual({ ok: false, reason: 'aborted' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  });
+
+  it('returns stream_error when a stream fails after a partial chunk', async () => {
+    const failure = new Error('stream reset');
+    const stream = erroringStream(failure);
+    const result = await readBoundedBytesResult({ body: stream } as unknown as Request, 16);
+    expect(result).toMatchObject({ ok: false, reason: 'stream_error' });
+    if (!result.ok) expect(result.error).toBe(failure);
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('returns stream_error when the stream is already locked', async () => {
+    const stream = new ReadableStream<Uint8Array>();
+    const other = stream.getReader();
+    try {
+      const result = await readBoundedBytesResult({ body: stream } as unknown as Request, 16);
+      expect(result).toMatchObject({ ok: false, reason: 'stream_error' });
+      if (!result.ok) expect(result.error).toBeInstanceOf(TypeError);
+    } finally {
+      other.releaseLock();
+    }
+  });
+
+  it('returns stream_error for a non-byte chunk', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue('not bytes' as unknown as Uint8Array);
+        controller.close();
+      },
+    });
+    const result = await readBoundedBytesResult({ body: stream } as unknown as Request, 16);
+    expect(result).toMatchObject({ ok: false, reason: 'stream_error' });
+    if (!result.ok) expect(result.error).toBeInstanceOf(Error);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('returns stream_error after too many consecutive empty chunks', async () => {
+    const empty = new Uint8Array(0);
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (pulls >= 1500) return controller.close();
+          pulls += 1;
+          controller.enqueue(empty);
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const result = await readBoundedBytesResult({ body: stream } as unknown as Request, 16);
+    expect(result).toMatchObject({ ok: false, reason: 'stream_error' });
+    if (!result.ok) expect(result.error).toBeInstanceOf(Error);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('returns too_large as soon as cumulative chunks exceed the cap and cancels once', async () => {
+    const cancel = vi.fn();
+    const chunk = new Uint8Array(4).fill(7);
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          controller.enqueue(chunk);
+        },
+        cancel,
+      },
+      { highWaterMark: 0 }
+    );
+    const result = await readBoundedBytesResult({ body: stream } as unknown as Request, 10);
+    expect(result).toEqual({ ok: false, reason: 'too_large' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps readBoundedBytes throwing BoundedBodyReadError for aborts and stream errors', async () => {
+    const abortedController = new AbortController();
+    abortedController.abort();
+    const abortedStream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('body must not be read after abort');
+      },
+    });
+    const aborted = await readFailure(
+      readBoundedBytes(
+        { body: abortedStream, signal: abortedController.signal } as unknown as Request,
+        16
+      )
+    );
+    expect(aborted).toBeInstanceOf(BoundedBodyReadError);
+    expect(aborted).toMatchObject({ name: 'BoundedBodyReadError', reason: 'aborted' });
+
+    const streamFailure = new Error('stream failed');
+    const failed = await readFailure(
+      readBoundedBytes({ body: erroringStream(streamFailure) } as unknown as Request, 16)
+    );
+    expect(failed).toBeInstanceOf(BoundedBodyReadError);
+    expect(failed).toMatchObject({ name: 'BoundedBodyReadError', reason: 'stream_error' });
+    expect((failed as BoundedBodyReadError).cause).toBe(streamFailure);
+  });
+
+  it('keeps readBoundedBytes throwing BoundedBodyReadError on timeout', async () => {
+    const { stream, started } = stallingStream();
+    const pending = readFailure(readBoundedBytes({ body: stream } as unknown as Request, 16));
+    await started;
+    await vi.advanceTimersByTimeAsync(30_000);
+    const timeout = await settleWithinTurn(pending);
+    expect(timeout).toBeInstanceOf(BoundedBodyReadError);
+    expect(timeout).toMatchObject({ name: 'BoundedBodyReadError', reason: 'timeout' });
   });
 });

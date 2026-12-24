@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   classifyCollectionPath,
   classifyNativeRoute,
@@ -142,5 +142,84 @@ describe('native body parsing', () => {
       ok: true,
       body: { command: 'commit', arguments: '-m done' },
     });
+  });
+});
+
+describe('native command body failures', () => {
+  const url = 'http://worker.test/kilo/session/ses_1/command';
+
+  function settleWithinTurn<T>(promise: Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const handle = setImmediate(() => reject(new Error('Body read did not settle')));
+      promise.then(
+        value => {
+          clearImmediate(handle);
+          resolve(value);
+        },
+        error => {
+          clearImmediate(handle);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  it('rejects a stalled command body after the read deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let markStarted!: () => void;
+      const started = new Promise<void>(resolve => {
+        markStarted = resolve;
+      });
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            markStarted();
+            return new Promise<void>(() => {});
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const pending = parseNativeCommandBody(
+        new Request(url, { method: 'POST', body: stream, duplex: 'half' } as RequestInit)
+      );
+      await started;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const response = await settleWithinTurn(pending);
+      expect(response).toMatchObject({ ok: false, status: 400, code: 'KILO_REQUEST_INVALID' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a pre-aborted command body', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const response = await parseNativeCommandBody(
+      new Request(url, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'commit' }),
+        signal: controller.signal,
+      })
+    );
+    expect(response).toMatchObject({ ok: false, status: 400, code: 'KILO_REQUEST_INVALID' });
+  });
+
+  it('rejects a command body that fails after a partial chunk', async () => {
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) {
+          controller.enqueue(new Uint8Array([1]));
+          return;
+        }
+        controller.error(new Error('stream reset'));
+      },
+    });
+    const response = await parseNativeCommandBody(
+      new Request(url, { method: 'POST', body: stream, duplex: 'half' } as RequestInit)
+    );
+    expect(response).toMatchObject({ ok: false, status: 400, code: 'KILO_REQUEST_INVALID' });
   });
 });

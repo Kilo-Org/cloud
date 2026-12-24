@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import jwt from 'jsonwebtoken';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
 import { RUNTIME_BUN_PATH, selectedRuntimeCli } from '../shared/runtime-distribution.js';
@@ -1041,5 +1041,182 @@ describe('startup failure admission', () => {
         code: 'wrapper_start_failed',
       }
     );
+  });
+});
+
+describe('startup failure body reads', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const allocationId = '00000000-0000-4000-8000-000000000003';
+
+  function setup() {
+    const app = new Hono<HonoContext>();
+    registerStartupFailureRoute(app);
+    const reportStartupFailure = vi.fn().mockResolvedValue(true);
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      SANDBOX_CONTROL: {
+        getByName() {
+          return { reportStartupFailure };
+        },
+      },
+    } as unknown as Env;
+    const token = mintSandboxLaunchCredential(
+      { sandboxId: 'sbx_test', allocationId, credential: 'a'.repeat(64) },
+      secret
+    );
+    const send = (body: BodyInit, init: RequestInit = {}) =>
+      Promise.resolve(
+        app.request(
+          '/sandbox-control/sbx_test/startup-failure',
+          {
+            method: 'POST',
+            ...init,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              ...((init.headers as Record<string, string> | undefined) ?? {}),
+            },
+            body,
+          },
+          env
+        )
+      );
+    return { send, reportStartupFailure };
+  }
+
+  function settleWithinTurn<T>(promise: Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const handle = setImmediate(() => reject(new Error('Request did not settle')));
+      promise.then(
+        value => {
+          clearImmediate(handle);
+          resolve(value);
+        },
+        error => {
+          clearImmediate(handle);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  function stallingStream() {
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          markStarted();
+          return new Promise<void>(() => {});
+        },
+        cancel,
+      },
+      { highWaterMark: 0 }
+    );
+    return { stream, started, cancel };
+  }
+
+  function erroringStream(error: Error) {
+    let pulls = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) {
+          controller.enqueue(new Uint8Array([1]));
+          return;
+        }
+        controller.error(error);
+      },
+    });
+  }
+
+  it('returns 408 when the body stalls past the ten-second deadline', async () => {
+    const { send, reportStartupFailure } = setup();
+    const { stream, started, cancel } = stallingStream();
+    const pending = send(stream, { duplex: 'half' } as RequestInit);
+    await started;
+    await vi.advanceTimersByTimeAsync(9_999);
+    const early = await Promise.race([
+      pending.then(() => 'settled' as const),
+      Promise.resolve('pending' as const),
+    ]);
+    expect(early).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await settleWithinTurn(pending);
+    expect(response.status).toBe(408);
+    expect(reportStartupFailure).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('returns 400 when the request aborts mid-read', async () => {
+    const { send, reportStartupFailure } = setup();
+    const controller = new AbortController();
+    const { stream, started, cancel } = stallingStream();
+    const pending = send(stream, { signal: controller.signal, duplex: 'half' } as RequestInit);
+    await started;
+    controller.abort();
+    const response = await settleWithinTurn(pending);
+    expect(response.status).toBe(400);
+    expect(reportStartupFailure).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  });
+
+  it('returns 400 for a pre-aborted request without dispatching', async () => {
+    const { send, reportStartupFailure } = setup();
+    const controller = new AbortController();
+    controller.abort();
+    const response = await settleWithinTurn(
+      send(JSON.stringify({ allocationId, code: 'artifact_invalid' }), {
+        signal: controller.signal,
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(reportStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when the body stream fails after a partial chunk', async () => {
+    const { send, reportStartupFailure } = setup();
+    const stream = erroringStream(new Error('stream reset'));
+    const response = await settleWithinTurn(send(stream, { duplex: 'half' } as RequestInit));
+    expect(response.status).toBe(400);
+    expect(reportStartupFailure).not.toHaveBeenCalled();
+    expect(stream.locked).toBe(false);
+  });
+
+  it('returns 413 when a streamed body exceeds the cap without Content-Length', async () => {
+    const { send, reportStartupFailure } = setup();
+    const chunk = new Uint8Array(512).fill(0x20);
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (sent > 2048) return controller.close();
+          sent += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const response = await settleWithinTurn(send(stream, { duplex: 'half' } as RequestInit));
+    expect(response.status).toBe(413);
+    expect(reportStartupFailure).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 for an invalid JSON body without dispatching', async () => {
+    const { send, reportStartupFailure } = setup();
+    const response = await send('not json');
+    expect(response.status).toBe(400);
+    expect(reportStartupFailure).not.toHaveBeenCalled();
   });
 });

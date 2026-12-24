@@ -4,6 +4,7 @@ import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
+import { readBoundedBytesResult } from './sandbox-transfer-http.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
 
 export const STARTUP_FAILURES = {
@@ -143,29 +144,22 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
     const launch = verifySandboxLaunchCredential(token, secret);
     if (launch === null || launch.sandboxId !== sandboxId) return c.text('Unauthorized', 401);
     // Streaming limit also applies when Content-Length is absent or incorrect.
-    const stream: ReadableStream<Uint8Array> | null = c.req.raw.body;
-    const reader = stream?.getReader();
-    if (!reader) return c.text('Invalid startup report', 400);
-    let text = '';
-    const decoder = new TextDecoder();
-    let bytes = 0;
+    const read = await readBoundedBytesResult(c.req.raw, 1024, { timeoutMs: 10_000 });
+    if (!read.ok) {
+      if (read.reason === 'too_large') return c.text('Body too large', 413);
+      if (read.reason === 'timeout') return c.text('Request body timeout', 408);
+      return c.text('Invalid startup report', 400);
+    }
     let report: z.infer<typeof startupFailureReportSchema>;
     try {
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        bytes += part.value.byteLength;
-        if (bytes > 1024) return c.text('Body too large', 413);
-        text += decoder.decode(part.value, { stream: true });
-      }
-      const parsed = startupFailureReportSchema.safeParse(JSON.parse(text + decoder.decode()));
+      const parsed = startupFailureReportSchema.safeParse(
+        JSON.parse(new TextDecoder().decode(read.bytes))
+      );
       if (!parsed.success || parsed.data.allocationId !== launch.allocationId)
         return c.text('Invalid startup report', 400);
       report = parsed.data;
     } catch {
       return c.text('Invalid startup report', 400);
-    } finally {
-      void reader.cancel().catch(() => undefined);
     }
     const accepted = await getSandboxControlStub(c.env, sandboxId).reportStartupFailure({
       ...report,

@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
-import { declaredLength, readBoundedBytes } from '../sandbox-control/sandbox-transfer-http.js';
+import {
+  BoundedBodyReadError,
+  declaredLength,
+  readBoundedBytes,
+} from '../sandbox-control/sandbox-transfer-http.js';
 import {
   environmentBuildEventsSchema,
   environmentBuildResultSchema,
@@ -60,6 +64,14 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
   };
 }
 
+function invalidBodyResponse(c: RunnerContext, error: unknown, message: string): Response {
+  if (error instanceof BoundedBodyReadError) {
+    if (error.reason === 'timeout') return c.json({ error: 'request body timeout' }, 408);
+    return c.json({ error: 'request body unreadable' }, 400);
+  }
+  return c.json({ error: message }, 400);
+}
+
 async function readJson(c: RunnerContext): Promise<unknown> {
   const declared = declaredLength(c.req.header('content-length'));
   if (declared === 'invalid' || (declared !== undefined && declared > MAX_BODY_BYTES)) {
@@ -88,8 +100,8 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
     let report;
     try {
       report = startupFailureReportSchema.parse(await readJson(c));
-    } catch {
-      return c.json({ error: 'invalid startup report' }, 400);
+    } catch (error) {
+      return invalidBodyResponse(c, error, 'invalid startup report');
     }
     if (report.allocationId !== auth.allocationId) return c.json({ error: 'unauthorized' }, 401);
     const reply = await coordinator(c, auth.environmentId).runnerStartupFailure(auth, report.code);
@@ -111,8 +123,8 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
     let events;
     try {
       events = environmentBuildEventsSchema.parse(await readJson(c));
-    } catch {
-      return c.json({ error: 'invalid events' }, 400);
+    } catch (error) {
+      return invalidBodyResponse(c, error, 'invalid events');
     }
     const reply = await coordinator(c, auth.environmentId).runnerEvents(auth, events);
     if ('refused' in reply) return refusalResponse(c, reply);
@@ -125,8 +137,8 @@ export function registerEnvironmentBuildRoutes(app: Hono<HonoContext>): void {
     let result;
     try {
       result = environmentBuildResultSchema.parse(await readJson(c));
-    } catch {
-      return c.json({ error: 'invalid result' }, 400);
+    } catch (error) {
+      return invalidBodyResponse(c, error, 'invalid result');
     }
     const reply = await coordinator(c, auth.environmentId).runnerResult(auth, result);
     if (reply !== 'ok') return refusalResponse(c, reply);

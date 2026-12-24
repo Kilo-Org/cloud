@@ -40,11 +40,12 @@ const env = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
 };
 const END = { session_id: 'session-1:0', authorization_id: 'a', allocation_id: 'b' };
+const NOW = Date.parse('2026-12-23T00:00:00Z');
 
-function answer(status: number, body: string | null = null) {
+function answer(status: number, body: string | null = null, headers?: Record<string, string>) {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response(body, { status }))
+    vi.fn(async () => new Response(body, { status, headers }))
   );
 }
 
@@ -134,6 +135,59 @@ describe('issuer source of truth', () => {
 });
 
 describe('requestUtsLocalCredential', () => {
+  it.each([
+    ['delta-seconds', 429, '90', 90_000],
+    ['an HTTP-date', 502, new Date(NOW + 120_000).toUTCString(), 120_000],
+  ] as const)(
+    'propagates a Retry-After %s on a UTS failure',
+    async (_, status, header, expected) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      try {
+        answer(status, null, { 'Retry-After': header });
+        await expect(
+          requestUtsLocalCredential(
+            freshEnv(),
+            '/internal/sandbox-grants',
+            'uts:sandbox-grant.issue',
+            END
+          )
+        ).resolves.toEqual({ status: 'unavailable', dispatched: true, retryAfterMs: expected });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  it('forwards STS retryAfterSeconds as retryAfterMs when STS is unavailable', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const unavailable = stsWithMint(async (): Promise<MintResult> => ({
+      status: 'unavailable',
+      retryAfterSeconds: 7,
+    }));
+    await expect(
+      requestUtsLocalCredential(
+        { ...env, STS: unavailable },
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterMs: 7_000 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('drops a Retry-After header whose millisecond value overflows', async () => {
+    answer(429, null, { 'Retry-After': `1${'0'.repeat(307)}` });
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true });
+  });
+
   it('confirms an end only with 204', async () => {
     answer(204);
     await expect(
@@ -236,8 +290,8 @@ describe('requestUtsLocalCredential', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(outcome).toBe('pending');
     await vi.advanceTimersByTimeAsync(7_000);
-    expect(outcome).toEqual({ status: 'unavailable' });
-    await expect(request).resolves.toEqual({ status: 'unavailable' });
+    expect(outcome).toEqual({ status: 'unavailable', retryAfterMs: 2_000 });
+    await expect(request).resolves.toEqual({ status: 'unavailable', retryAfterMs: 2_000 });
     expect(mintCalls).toBe(1);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
@@ -325,8 +379,8 @@ describe('requestUtsLocalCredential', () => {
     await vi.advanceTimersByTimeAsync(20);
     controller.abort();
     await vi.advanceTimersByTimeAsync(0);
-    expect(outcome).toEqual({ status: 'unavailable' });
-    await expect(request).resolves.toEqual({ status: 'unavailable' });
+    expect(outcome).toEqual({ status: 'unavailable', retryAfterMs: 2_000 });
+    await expect(request).resolves.toEqual({ status: 'unavailable', retryAfterMs: 2_000 });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -414,5 +468,133 @@ describe('requestUtsLocalCredential', () => {
     const now = Date.now();
     expect(await retireSandboxGrants({ env, storage, all: true, now })).toBe(now + 60_000);
     expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({ retiring: [binding] });
+  });
+
+  it('propagates UTS Retry-After into the sandbox grant retry schedule', async () => {
+    const binding = {
+      sessionKey: 'session-1:0',
+      sub: 'user-1',
+      org: null,
+      authorizationId: 'a',
+      allocationId: 'b',
+      attemptId: 'attempt-1',
+      grantId: '11111111-1111-4111-8111-111111111111',
+      expiresAt: Date.now() + 60_000,
+    };
+    const now = Date.now();
+    const map = new Map<string, unknown>([
+      [
+        UTS_SANDBOX_GRANT_KEY,
+        {
+          generation: 1,
+          attempt: 'attempt-1',
+          current: null,
+          retiring: [binding],
+          retryAt: now,
+        },
+      ],
+    ]);
+    const storage = {
+      get: async <T>(key: string) => map.get(key) as T | undefined,
+      put: async (key: string, value: unknown) => void map.set(key, value),
+    };
+    answer(429, null, { 'Retry-After': '90' });
+    expect(await retireSandboxGrants({ env, storage, all: false, now })).toBe(now + 90_000);
+    expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
+      retiring: [binding],
+      retryAt: now + 90_000,
+      retryFailures: 1,
+    });
+  });
+
+  it('injects a deterministic 429/502/truncated/timeout fault script and recovers', async () => {
+    const bindings = [0, 1, 2].map(index => ({
+      sessionKey: `session-1:${index}`,
+      sub: 'user-1',
+      org: null,
+      authorizationId: 'a',
+      allocationId: `alloc-${index}`,
+      attemptId: 'attempt-1',
+      grantId: '11111111-1111-4111-8111-111111111111',
+      expiresAt: Date.now() + 60_000,
+    }));
+    let at = Date.now();
+    const map = new Map<string, unknown>([
+      [
+        UTS_SANDBOX_GRANT_KEY,
+        {
+          generation: 3,
+          attempt: 'attempt-1',
+          current: null,
+          retiring: bindings,
+          retryAt: at,
+        },
+      ],
+    ]);
+    const storage = {
+      get: async <T>(key: string) => map.get(key) as T | undefined,
+      put: async (key: string, value: unknown) => void map.set(key, value),
+    };
+    const faults: ((init?: RequestInit) => Response | Promise<Response>)[] = [
+      () => new Response(null, { status: 429, headers: { 'Retry-After': '90' } }),
+      () => new Response(null, { status: 502, headers: { 'Retry-After': '60' } }),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"session_id":'));
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        ),
+      init =>
+        new Promise<Response>((_, reject) => {
+          const signal = init?.signal;
+          const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (signal?.aborted) abort();
+          else signal?.addEventListener('abort', abort, { once: true });
+        }),
+    ];
+    let fetchCalls = 0;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const fault = faults[fetchCalls++];
+      return fault === undefined
+        ? Promise.resolve(new Response(null, { status: 500 }))
+        : fault(init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const expectedDelays = [90_000, 120_000, 240_000, 480_000];
+    for (const [index, delay] of expectedDelays.entries()) {
+      const retryAt = await retireSandboxGrants({
+        env,
+        storage,
+        all: false,
+        now: at,
+        budgetMs: 200,
+      });
+      expect(retryAt).toBe(at + delay);
+      expect(fetchCalls).toBe(index + 1);
+      expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
+        retiring: bindings,
+        retryAt: at + delay,
+        retryFailures: index + 1,
+      });
+      at += delay;
+    }
+
+    fetchCalls = 0;
+    fetchMock.mockImplementation(async () => {
+      fetchCalls++;
+      return new Response(null, { status: 204 });
+    });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: at })).toBeNull();
+    expect(fetchCalls).toBe(3);
+    expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
+      retiring: [],
+      retryAt: null,
+      retryFailures: 0,
+    });
   });
 });

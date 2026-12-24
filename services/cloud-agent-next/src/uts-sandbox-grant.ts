@@ -40,6 +40,12 @@ const DESTINATION_SCOPES: Partial<Record<RuntimeTokenDestination, string>> = {
 const GRANT_SCOPES = [...new Set(Object.values(DESTINATION_SCOPES))].sort();
 
 const RETRY_MS = 60_000;
+const MAX_RETRY_MS = 60 * 60_000;
+
+function retryDelayMs(failures: number): number {
+  const exponent = Math.min(Math.max(failures - 1, 0), 30);
+  return Math.min(RETRY_MS * 2 ** exponent, MAX_RETRY_MS);
+}
 
 /**
  * One grant this session reserved. The key, account and binding are stored before UTS is asked,
@@ -72,6 +78,8 @@ const StateSchema = z.strictObject({
   current: BindingSchema.nullable(),
   retiring: z.array(BindingSchema),
   retryAt: z.number().int().positive().nullable(),
+  /** Consecutive retirement passes that made no progress; absent on older records. */
+  retryFailures: z.number().int().nonnegative().optional(),
 });
 type State = z.infer<typeof StateSchema>;
 
@@ -293,19 +301,36 @@ export async function retireSandboxGrants(input: {
     state = { ...state, current: null, retiring: [...state.retiring, state.current], retryAt: now };
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
   }
-  if (state.retiring.length === 0) return null;
+  if (state.retiring.length === 0) {
+    if (state.retryAt !== null || (state.retryFailures ?? 0) !== 0) {
+      await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
+        ...state,
+        retryAt: null,
+        retryFailures: 0,
+      });
+    }
+    return null;
+  }
+  const queued = state.retiring;
   const budget = new AbortController();
   const budgetMs = input.budgetMs ?? 5_000;
   const timer = budgetMs > 0 ? setTimeout(() => budget.abort(), budgetMs) : undefined;
   if (budgetMs <= 0) budget.abort();
   const left: Binding[] = [];
+  let progress = false;
+  let retryAfterMs: number | undefined;
+  const boundedRetryAfterMs = () =>
+    retryAfterMs !== undefined && Number.isFinite(retryAfterMs)
+      ? Math.ceil(Math.min(Math.max(retryAfterMs, 0), MAX_RETRY_MS))
+      : 0;
+  const scheduledRetryAt = (delayMs: number) => now + Math.max(delayMs, boundedRetryAfterMs());
   try {
-    for (let index = 0; index < state.retiring.length; index++) {
+    for (let index = 0; index < queued.length; index++) {
       if (budget.signal.aborted) {
-        left.push(...state.retiring.slice(index));
+        left.push(...queued.slice(index));
         break;
       }
-      const binding = state.retiring[index];
+      const binding = queued[index];
       // The end names the reserved key and binding, so it also retires a key whose issue answer was
       // lost or never written: UTS refuses any later issue for it.
       const answer = await requestUtsLocalCredential(
@@ -321,15 +346,48 @@ export async function retireSandboxGrants(input: {
         'DELETE',
         { signal: budget.signal }
       );
+      if (answer.status === 'ok') {
+        progress = true;
+        const remaining = [...left, ...queued.slice(index + 1)];
+        const checkpoint: State = {
+          ...state,
+          retiring: remaining,
+          retryAt: remaining.length === 0 ? null : scheduledRetryAt(RETRY_MS),
+          retryFailures: 0,
+        };
+        await input.storage.put(UTS_SANDBOX_GRANT_KEY, checkpoint);
+        state = checkpoint;
+        if (remaining.length === 0) return null;
+        continue;
+      }
+      if (answer.retryAfterMs !== undefined) {
+        retryAfterMs =
+          retryAfterMs === undefined
+            ? answer.retryAfterMs
+            : Math.max(retryAfterMs, answer.retryAfterMs);
+      }
+      // An unavailable upstream cannot answer the rest of the backlog either: stop the pass at
+      // once and keep the failed binding plus every unattempted one for the next retry.
+      if (answer.status === 'unavailable') {
+        left.push(binding, ...queued.slice(index + 1));
+        break;
+      }
       // Only 204 confirms the key is retired. Every refusal, the caller's or the issuer's, keeps the
       // end queued for a retry.
-      if (answer.status !== 'ok') left.push(binding);
+      left.push(binding);
     }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-  const retryAt = left.length === 0 ? null : now + RETRY_MS;
-  await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, retiring: left, retryAt });
+  const failures = progress ? 0 : (state.retryFailures ?? 0) + 1;
+  const backoffMs = progress ? RETRY_MS : retryDelayMs(failures);
+  const retryAt = scheduledRetryAt(backoffMs);
+  await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
+    ...state,
+    retiring: left,
+    retryAt,
+    retryFailures: failures,
+  });
   return retryAt;
 }
 

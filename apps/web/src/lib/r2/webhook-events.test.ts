@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { getSecretUnavailableReason as GetSecretUnavailableReason } from '@kilocode/web-shared/lib/server-secret';
 import type {
   putWebhookEventObject as PutWebhookEventObject,
   webhookEventObjectKey as WebhookEventObjectKey,
@@ -28,9 +29,15 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client-reader', () => ({
 const mockReadServerSecrets = jest.fn(async (names: readonly string[]) =>
   names.map(name => process.env[name] ?? '')
 );
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  readServerSecrets: (names: readonly string[]) => mockReadServerSecrets(names),
-}));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual<{
+    getSecretUnavailableReason: typeof GetSecretUnavailableReason;
+  }>('@kilocode/web-shared/lib/server-secret');
+  return {
+    getSecretUnavailableReason: actual.getSecretUnavailableReason,
+    readServerSecrets: (names: readonly string[]) => mockReadServerSecrets(names),
+  };
+});
 
 /** Shaped like the secrets client's error, which this module reads structurally. */
 function secretUnavailable(reason: string) {

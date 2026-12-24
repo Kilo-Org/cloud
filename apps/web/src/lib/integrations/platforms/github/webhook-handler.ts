@@ -47,7 +47,7 @@ import {
   WebhookBodyTooLargeError,
 } from '@/lib/webhook-body';
 import {
-  isSecretUnavailableError,
+  isRetryableSecretUnavailableError,
   secretUnavailableResponse,
 } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -202,14 +202,7 @@ async function processGitHubWebhook(
     try {
       signatureStatus = await verifyGitHubWebhookSignature(rawBody, signature, appType);
     } catch (error) {
-      if (
-        isSecretUnavailableError(error) &&
-        error instanceof Error &&
-        'reason' in error &&
-        error.reason === 'unavailable' &&
-        'retryable' in error &&
-        error.retryable === true
-      ) {
+      if (isRetryableSecretUnavailableError(error)) {
         return secretUnavailableResponse();
       }
       throw error;

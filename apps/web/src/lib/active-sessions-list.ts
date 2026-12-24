@@ -29,6 +29,7 @@ import {
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
+import { isRetryableSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
 import {
   assertSessionIngestWebDestination,
@@ -532,23 +533,10 @@ async function startPhase<T>(
  * mint or read it. Walks `cause` chains because the failure can be wrapped.
  */
 function isRetryableCredentialUnavailable(error: unknown): boolean {
-  if (retryableServiceCredentialFailure(error) !== undefined) return true;
-  const seen = new Set<unknown>();
-  let current: unknown = error;
-  while (current instanceof Error && !seen.has(current)) {
-    if (current.name === 'SecretUnavailableError') {
-      const secret = current as { retryable?: unknown; reason?: unknown };
-      if (
-        secret.retryable === true ||
-        (secret.retryable === undefined && secret.reason === 'unavailable')
-      ) {
-        return true;
-      }
-    }
-    seen.add(current);
-    current = current.cause;
-  }
-  return false;
+  return (
+    retryableServiceCredentialFailure(error) !== undefined ||
+    isRetryableSecretUnavailableError(error)
+  );
 }
 
 /**

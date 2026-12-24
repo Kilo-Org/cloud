@@ -310,6 +310,52 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties.$elements[0].attr__href).toBe(event.properties.$current_url);
   });
 
+  it('redacts plain email addresses from autocapture text, attributes, and mailto hrefs', () => {
+    const textEmail = 'canary.text.marker@example.test';
+    const hrefEmail = 'canary.href.marker@example.test';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact ${textEmail} for help`,
+        $elements_chain: `a:attr__href="mailto:${hrefEmail}"`,
+        $elements: [
+          {
+            tag_name: 'a',
+            $el_text: `Email ${textEmail}`,
+            href: `mailto:${hrefEmail}`,
+            'attr__aria-label': `Send to ${textEmail}`,
+            attr__title: `Owner: ${textEmail}`,
+            attributes: {
+              'attr__aria-label': `Reply ${hrefEmail}`,
+              attr__href: `mailto:${hrefEmail}`,
+            },
+          },
+        ],
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('canary.text.marker');
+    expect(serialized).not.toContain('canary.href.marker');
+    expect(event.properties.$el_text).toBe('Contact [redacted-email] for help');
+    expect(event.properties.$elements_chain).toBe('a:attr__href="mailto:[redacted-email]"');
+    expect(event.properties.$elements).toEqual([
+      {
+        tag_name: 'a',
+        $el_text: 'Email [redacted-email]',
+        href: 'mailto:[redacted-email]',
+        'attr__aria-label': 'Send to [redacted-email]',
+        attr__title: 'Owner: [redacted-email]',
+        attributes: {
+          'attr__aria-label': 'Reply [redacted-email]',
+          attr__href: 'mailto:[redacted-email]',
+        },
+      },
+    ]);
+  });
+
   it('scrubs sensitive query parameters from embedded URLs in element text fields', () => {
     const canaryEmail = 'canary.pii.marker@example.test';
     const canarySecret = 'canary-secret-marker-7f3a9c';

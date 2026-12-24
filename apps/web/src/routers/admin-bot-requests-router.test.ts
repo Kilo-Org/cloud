@@ -9,7 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
-import { buildNewUsersPerDayQuery } from './admin-bot-requests-router';
+import { buildBotRequestsListQuery, buildNewUsersPerDayQuery } from './admin-bot-requests-router';
 
 describe('adminBotRequestsRouter.getById', () => {
   let adminUser: User;
@@ -34,6 +34,20 @@ describe('adminBotRequestsRouter.getById', () => {
       createdUserIds.length = 0;
     }
   });
+
+  async function insertPagedBotRequest(id: string, createdAt: string) {
+    await db.insert(bot_requests).values({
+      id,
+      created_by: adminUser.id,
+      platform: 'slack',
+      platform_thread_id: `slack:T1:C1:${randomUUID()}`,
+      platform_message_id: `message-${randomUUID()}`,
+      user_message: 'Run the task',
+      status: 'pending',
+      created_at: createdAt,
+    });
+    createdBotRequestIds.push(id);
+  }
 
   async function insertBotRequest(legacyCloudAgentSessionId: string | null) {
     const [row] = await db
@@ -106,6 +120,95 @@ describe('adminBotRequestsRouter.getById', () => {
     expect(normalized).toContain('NOT EXISTS (');
     expect(normalized).toContain('prior_requests.created_by = window_users.created_by');
     expect(normalized).toContain('prior_requests.created_at < DATE($');
+  });
+
+  it('builds a keyset pagination query without offset or per-page count', () => {
+    const { sql, params } = buildBotRequestsListQuery({
+      limit: 25,
+      cursor: {
+        createdAt: '2026-12-01T12:34:56.789123Z',
+        id: '00000000-0000-4000-8000-000000000001',
+      },
+    }).toSQL();
+    const normalized = sql.replace(/\s+/g, ' ').toLowerCase();
+
+    expect(normalized).toContain('"bot_requests"."created_at" <= $');
+    expect(normalized).toMatch(/"bot_requests"\."created_at" < \$/);
+    expect(normalized).toContain('"bot_requests"."id" < $');
+    expect(normalized).toContain(
+      'order by "bot_requests"."created_at" desc, "bot_requests"."id" desc'
+    );
+    expect(normalized).not.toMatch(/\boffset\b/);
+    expect(normalized).not.toMatch(/count\(\s*\*\s*\)/);
+    expect(params).toContain(26);
+  });
+
+  it('paginates equal-timestamp requests deterministically and ignores concurrent inserts', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const timestamp = '2099-01-01T00:00:00.123456Z';
+    const ids = Array.from(
+      { length: 25 },
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+    );
+
+    for (const id of ids) {
+      await insertPagedBotRequest(id, timestamp);
+    }
+
+    const first = await caller.admin.botRequests.list({ limit: 10 });
+    expect(first.requests.map(row => row.id)).toEqual(ids.slice(15).reverse());
+    expect(first.pagination.nextCursor?.id).toBe(ids[15]);
+    expect(first.pagination.nextCursor?.createdAt).toContain('.123456');
+
+    await insertPagedBotRequest('00000000-0000-4000-8000-000000000026', timestamp);
+
+    const second = await caller.admin.botRequests.list({
+      limit: 10,
+      cursor: first.pagination.nextCursor ?? undefined,
+    });
+    expect(second.requests.map(row => row.id)).toEqual(ids.slice(5, 15).reverse());
+    expect(second.pagination.nextCursor?.id).toBe(ids[5]);
+
+    const third = await caller.admin.botRequests.list({
+      limit: 10,
+      cursor: second.pagination.nextCursor ?? undefined,
+    });
+    expect(third.requests.map(row => row.id)).toEqual(ids.slice(0, 5).reverse());
+    expect(third.pagination.nextCursor).toBeNull();
+  });
+
+  it('rejects malformed cursors', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    await expect(
+      caller.admin.botRequests.list({
+        limit: 10,
+        cursor: {
+          createdAt: '2026-12-01 12:00:00',
+          id: '00000000-0000-4000-8000-000000000001',
+        } as never,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.admin.botRequests.list({
+        limit: 10,
+        cursor: {
+          createdAt: '2026-12-01T12:00:00.000000Z',
+          id: 'not-a-uuid',
+        } as never,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.admin.botRequests.list({
+        limit: 10,
+        cursor: {
+          createdAt: '2026-12-01T12:00:00+16:00',
+          id: '00000000-0000-4000-8000-000000000001',
+        } as never,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('counts first-time users in the window and excludes users with prior history', async () => {

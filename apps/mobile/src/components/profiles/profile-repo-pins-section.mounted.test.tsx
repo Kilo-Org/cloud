@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one mounted suite pins the card's skeleton, both error classifications, rows, pin and unbind */
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -84,6 +84,36 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  type Item = { platform: 'github' | 'gitlab'; fullName: string; private: boolean };
+  return {
+    FlashList: React.forwardRef(
+      (
+        props: {
+          data: readonly Item[];
+          renderItem?: (info: { item: Item; index: number }) => ReactNode;
+          keyExtractor?: (item: Item | undefined, index: number) => string;
+          extraData?: unknown;
+        },
+        ref
+      ) => {
+        React.useImperativeHandle(ref, () => ({ scrollToOffset: () => undefined }));
+        return React.createElement(
+          'FlashList',
+          { extraData: props.extraData },
+          ...props.data.map((item, index) =>
+            React.createElement(
+              React.Fragment,
+              { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+              props.renderItem ? props.renderItem({ item, index }) : null
+            )
+          )
+        );
+      }
+    ),
+  };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
     mutedForeground: '#000000',

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the picker's empty, loading, error, search, row and scroll-reset cases share one mounted harness */
 /* eslint-disable typescript-eslint/no-deprecated -- the DOM-free `test-renderer` mounts React/RN trees under vitest (see src/test/renderer.ts) */
 import { createElement, type ReactNode } from 'react';
 import { type Href } from 'expo-router';
@@ -21,10 +22,59 @@ import { RepoPickerSheet } from './repo-picker-sheet';
  */
 
 const router = vi.hoisted(() => ({ push: vi.fn<(href: Href) => void>() }));
+const keyboardDismiss = vi.hoisted(() => vi.fn());
+const flashListState = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+
+type TestRepoOption = { platform: 'github' | 'gitlab'; fullName: string; private: boolean };
 
 vi.mock('expo-router', () => ({ useRouter: () => router }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  return {
+    FlashList: React.forwardRef(
+      (
+        props: {
+          data: readonly TestRepoOption[];
+          renderItem?: (info: { item: TestRepoOption; index: number }) => ReactNode;
+          keyExtractor?: (item: TestRepoOption | undefined, index: number) => string;
+          extraData?: unknown;
+          style?: unknown;
+          contentContainerStyle?: unknown;
+          maintainVisibleContentPosition?: unknown;
+          keyboardShouldPersistTaps?: unknown;
+          keyboardDismissMode?: unknown;
+        },
+        ref
+      ) => {
+        React.useImperativeHandle(ref, () => ({
+          scrollToOffset: (params: { offset: number; animated: boolean }) =>
+            flashListState.scrollToOffset(params),
+        }));
+        return React.createElement(
+          'FlashList',
+          {
+            itemCount: props.data.length,
+            extraData: props.extraData,
+            style: props.style,
+            contentContainerStyle: props.contentContainerStyle,
+            maintainVisibleContentPosition: props.maintainVisibleContentPosition,
+            keyboardShouldPersistTaps: props.keyboardShouldPersistTaps,
+            keyboardDismissMode: props.keyboardDismissMode,
+          },
+          ...props.data.map((item, index) =>
+            React.createElement(
+              React.Fragment,
+              { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+              props.renderItem ? props.renderItem({ item, index }) : null
+            )
+          )
+        );
+      }
+    ),
+  };
+});
 vi.mock('react-native', () => ({
-  Keyboard: { dismiss: vi.fn() },
+  Keyboard: { dismiss: keyboardDismiss },
   ScrollView: 'ScrollView',
   View: 'View',
 }));
@@ -117,19 +167,27 @@ function queryErrorProps(): {
 
 function mountSheet(
   href: Href,
-  options: { isLoading?: boolean; isError?: boolean; error?: unknown; onRetry?: () => void } = {}
+  options: {
+    isLoading?: boolean;
+    isError?: boolean;
+    error?: unknown;
+    onRetry?: () => void;
+    repositories?: readonly TestRepoOption[];
+    selectedKey?: string | null;
+    onSelect?: (repo: TestRepoOption) => void;
+  } = {}
 ) {
   const onClose = vi.fn<() => void>();
   act(() => {
     renderer = TestRenderer.create(
       createElement(RepoPickerSheet, {
-        repositories: [],
+        repositories: options.repositories ?? [],
         isLoading: options.isLoading ?? false,
         isError: options.isError ?? false,
         error: options.error,
         onRetry: options.onRetry ?? vi.fn<() => void>(),
-        selectedKey: null,
-        onSelect: vi.fn<() => void>(),
+        selectedKey: options.selectedKey ?? null,
+        onSelect: options.onSelect ?? vi.fn<() => void>(),
         onClose,
         connectedServicesHref: href,
       })
@@ -141,6 +199,8 @@ function mountSheet(
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   router.push.mockReset();
+  keyboardDismiss.mockReset();
+  flashListState.scrollToOffset.mockReset();
 });
 afterEach(() => {
   act(() => renderer?.unmount());
@@ -272,5 +332,93 @@ describe('RepoPickerSheet empty state', () => {
     // The sheet names its own list on a load failure, not the profiles one.
     expect(props.title).toBe(i18n.t('common.couldNotLoadRepositories'));
     expect(props.onRetry).toBe(onRetry);
+  });
+});
+
+type ChoiceRowProps = {
+  accessibleName?: string;
+  selected?: boolean;
+  onPress?: () => void;
+};
+
+function choiceRows(): ChoiceRowProps[] {
+  return nodesOfType('ChoiceRow').map(node => node.props as ChoiceRowProps);
+}
+
+const REPOS: readonly TestRepoOption[] = [
+  { platform: 'github', fullName: 'acme/api', private: true },
+  { platform: 'gitlab', fullName: 'acme/infra', private: false },
+];
+
+describe('RepoPickerSheet repository list', () => {
+  it('renders populated rows through a virtualized FlashList, not a ScrollView', () => {
+    const onSelect = vi.fn<(repo: TestRepoOption) => void>();
+    mountSheet(connectedServicesHref(), {
+      repositories: REPOS,
+      selectedKey: 'github:acme/api',
+      onSelect,
+    });
+
+    const [list] = nodesOfType('FlashList');
+    if (!list) {
+      throw new Error('the FlashList did not render');
+    }
+    expect(nodesOfType('ScrollView')).toHaveLength(0);
+    expect(list.props).toMatchObject({
+      extraData: 'github:acme/api',
+      style: { flex: 1 },
+      contentContainerStyle: { paddingBottom: 16 },
+      maintainVisibleContentPosition: { disabled: true },
+      keyboardShouldPersistTaps: 'always',
+      keyboardDismissMode: 'on-drag',
+    });
+
+    const rows = choiceRows();
+    expect(rows.map(row => row.accessibleName)).toEqual([
+      'acme/api, private repository',
+      'acme/infra',
+    ]);
+    expect(rows.map(row => row.selected)).toEqual([true, false]);
+
+    act(() => {
+      rows[1]?.onPress?.();
+    });
+    expect(keyboardDismiss).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(REPOS[1]);
+  });
+
+  it('filters rows and resets scroll to the top when the deferred search changes', async () => {
+    mountSheet(connectedServicesHref(), { repositories: REPOS });
+    expect(choiceRows()).toHaveLength(2);
+    flashListState.scrollToOffset.mockClear();
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    const { onChangeText } = field.props as SearchFieldProps;
+    await act(() => {
+      onChangeText?.('INFRA');
+    });
+
+    expect(choiceRows().map(row => row.accessibleName)).toEqual(['acme/infra']);
+    expect(flashListState.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+  });
+
+  it('renders the no-matches state outside FlashList', async () => {
+    mountSheet(connectedServicesHref(), { repositories: REPOS });
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    const { onChangeText } = field.props as SearchFieldProps;
+    await act(() => {
+      onChangeText?.('nothing-matches');
+    });
+
+    expect(nodesOfType('FlashList')).toHaveLength(0);
+    expect(nodesOfType('ScrollView')).toHaveLength(1);
+    expect(emptyStateProps().title).toBe(i18n.t('common.noRepositoriesFound'));
   });
 });

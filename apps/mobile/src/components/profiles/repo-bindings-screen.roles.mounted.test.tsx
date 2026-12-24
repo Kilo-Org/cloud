@@ -82,6 +82,36 @@ vi.mock('react-native', () => ({
   TextInput: 'TextInput',
   I18nManager: { isRTL: false },
 }));
+vi.mock('@shopify/flash-list', async () => {
+  const React = await import('react');
+  type Item = { platform: 'github' | 'gitlab'; fullName: string; private: boolean };
+  return {
+    FlashList: React.forwardRef(
+      (
+        props: {
+          data: readonly Item[];
+          renderItem?: (info: { item: Item; index: number }) => ReactNode;
+          keyExtractor?: (item: Item | undefined, index: number) => string;
+          extraData?: unknown;
+        },
+        ref
+      ) => {
+        React.useImperativeHandle(ref, () => ({ scrollToOffset: () => undefined }));
+        return React.createElement(
+          'FlashList',
+          { extraData: props.extraData },
+          ...props.data.map((item, index) =>
+            React.createElement(
+              React.Fragment,
+              { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+              props.renderItem ? props.renderItem({ item, index }) : null
+            )
+          )
+        );
+      }
+    ),
+  };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
     mutedForeground: '#000000',

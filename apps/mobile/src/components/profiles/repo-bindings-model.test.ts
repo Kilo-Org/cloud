@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as FoldForSearchModule from '@/i18n/fold-for-search';
 
 import {
   bindingsForProfile,
@@ -9,6 +10,18 @@ import {
   repositoryOptionKey,
 } from '@/components/profiles/repo-bindings-model';
 
+const foldSpy = vi.hoisted(() => vi.fn());
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<typeof FoldForSearchModule>();
+  return {
+    foldForSearch: (value: string) => {
+      foldSpy(value);
+      return actual.foldForSearch(value);
+    },
+  };
+});
+
 const GITHUB = [
   { fullName: 'acme/api', private: true },
   { fullName: 'acme/web', private: false },
@@ -18,9 +31,9 @@ const GITLAB = [{ fullName: 'acme/infra', private: false }];
 describe('mergeRepositoryOptions', () => {
   it('lists GitHub rows first, then GitLab, tagged with their platform', () => {
     expect(mergeRepositoryOptions(GITHUB, GITLAB)).toEqual([
-      { platform: 'github', fullName: 'acme/api', private: true },
-      { platform: 'github', fullName: 'acme/web', private: false },
-      { platform: 'gitlab', fullName: 'acme/infra', private: false },
+      { platform: 'github', fullName: 'acme/api', private: true, foldedFullName: 'acme/api' },
+      { platform: 'github', fullName: 'acme/web', private: false, foldedFullName: 'acme/web' },
+      { platform: 'gitlab', fullName: 'acme/infra', private: false, foldedFullName: 'acme/infra' },
     ]);
   });
 
@@ -71,6 +84,33 @@ describe('filterRepositoryOptions', () => {
 
   it('returns no rows when nothing matches', () => {
     expect(filterRepositoryOptions(options, 'zzz')).toEqual([]);
+  });
+
+  it('falls back to folding fullName when an option has no precomputed folded name', () => {
+    const plain = [{ platform: 'github' as const, fullName: 'Acme/Café', private: false }];
+    expect(filterRepositoryOptions(plain, 'CAFE').map(repo => repo.fullName)).toEqual([
+      'Acme/Café',
+    ]);
+  });
+
+  it('folds prebuilt option names once at merge time, not per search', () => {
+    const repos = mergeRepositoryOptions(
+      Array.from({ length: 50 }, (_, index) => ({
+        fullName: `acme/repo-${index}`,
+        private: false,
+      })),
+      []
+    );
+    foldSpy.mockClear();
+
+    expect(filterRepositoryOptions(repos, 'REPO-4').map(repo => repo.fullName)).toHaveLength(11);
+    // Only the trimmed query is folded; every row reuses its precomputed name.
+    expect(foldSpy).toHaveBeenCalledTimes(1);
+    expect(foldSpy).toHaveBeenCalledWith('REPO-4');
+
+    foldSpy.mockClear();
+    expect(filterRepositoryOptions(repos, '   ')).toHaveLength(50);
+    expect(foldSpy).not.toHaveBeenCalled();
   });
 });
 

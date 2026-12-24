@@ -19,6 +19,8 @@ export type RepoOption = Readonly<{
   platform: RepoBindingPlatform;
   fullName: string;
   private: boolean;
+  /** Precomputed {@link foldForSearch} of `fullName`, so filtering does not refold every row. */
+  foldedFullName?: string;
 }>;
 
 /** The provider row shape the merge reads; only the fields the option needs. */
@@ -45,11 +47,13 @@ export function mergeRepositoryOptions(
       platform: 'github' as const,
       fullName: repo.fullName,
       private: repo.private,
+      foldedFullName: foldForSearch(repo.fullName),
     })),
     ...gitlab.map(repo => ({
       platform: 'gitlab' as const,
       fullName: repo.fullName,
       private: repo.private,
+      foldedFullName: foldForSearch(repo.fullName),
     })),
   ];
 }
@@ -64,11 +68,14 @@ export function filterRepositoryOptions(
   repositories: readonly RepoOption[],
   query: string
 ): RepoOption[] {
-  const needle = foldForSearch(query.trim());
-  if (needle === '') {
+  const trimmed = query.trim();
+  if (trimmed === '') {
     return [...repositories];
   }
-  return repositories.filter(repo => foldForSearch(repo.fullName).includes(needle));
+  const needle = foldForSearch(trimmed);
+  return repositories.filter(repo =>
+    (repo.foldedFullName ?? foldForSearch(repo.fullName)).includes(needle)
+  );
 }
 
 /**

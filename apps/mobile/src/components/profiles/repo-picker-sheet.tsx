@@ -1,7 +1,8 @@
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
-import { useDeferredValue, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -24,6 +25,9 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { CONTROL_TO_STATE_GAP_CLASS } from '@/lib/layout';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
+
+const listStyle = { flex: 1 } satisfies ViewStyle;
+const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
 
 type RepoPickerSheetProps = Readonly<{
   repositories: readonly RepoOption[];
@@ -60,20 +64,23 @@ function RepoPickerSkeleton() {
  * localized privacy qualifier for a private row, because the lock is decorative
  * and a screen reader would otherwise read both kinds of row the same way.
  */
-function RepoOptionRow({
+const RepoOptionRow = memo(function RepoOptionRow({
   repo,
   isSelected,
   onSelect,
-}: Readonly<{ repo: RepoOption; isSelected: boolean; onSelect: () => void }>) {
+}: Readonly<{ repo: RepoOption; isSelected: boolean; onSelect: (repo: RepoOption) => void }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const handlePress = useCallback(() => {
+    onSelect(repo);
+  }, [onSelect, repo]);
   return (
     <ChoiceRow
       accessibleName={
         repo.private ? t('common.privateRepositoryA11y', { name: repo.fullName }) : repo.fullName
       }
       selected={isSelected}
-      onPress={onSelect}
+      onPress={handlePress}
     >
       <View className="min-w-0 flex-1 flex-row items-center gap-2">
         <View
@@ -94,7 +101,7 @@ function RepoOptionRow({
       </View>
     </ChoiceRow>
   );
-}
+});
 
 /**
  * The repo picker sheet: a search field over the merged GitHub + GitLab options
@@ -136,6 +143,7 @@ export function RepoPickerSheet({
   // sheet the reader cannot see past (`review-memory-proposal-sheet` and
   // `backend-settings-sheet` hand a route over this way too).
   const afterDismissRef = useRef<Href | null>(null);
+  const listRef = useRef<FlashListRef<RepoOption>>(null);
   // `Sheet` forwards its own close edge — the finish of the close asked for
   // here — before the finished-dismissal report, so that edge only withdraws
   // the sheet. Clearing the queued route there would drop the navigation the
@@ -160,6 +168,32 @@ export function RepoPickerSheet({
     [repositories, deferredSearch]
   );
   const isSearching = deferredSearch.trim().length > 0;
+  const hasRepos = !isLoading && !isError && visibleRepos.length > 0;
+  const handleSelect = useCallback(
+    (repo: RepoOption) => {
+      dismissSearchPickerKeyboard();
+      onSelect(repo);
+    },
+    [onSelect]
+  );
+
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [deferredSearch]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: RepoOption | undefined }) =>
+      // FlashList can index past the end of a shorter rows array for a render
+      // React discarded; the row is then undefined (see the model picker).
+      item ? (
+        <RepoOptionRow
+          repo={item}
+          isSelected={repositoryOptionKey(item) === selectedKey}
+          onSelect={handleSelect}
+        />
+      ) : null,
+    [handleSelect, selectedKey]
+  );
 
   let body = null;
   if (isLoading) {
@@ -206,18 +240,6 @@ export function RepoPickerSheet({
         }
       />
     );
-  } else {
-    body = visibleRepos.map(repo => (
-      <RepoOptionRow
-        key={repositoryOptionKey(repo)}
-        repo={repo}
-        isSelected={repositoryOptionKey(repo) === selectedKey}
-        onSelect={() => {
-          dismissSearchPickerKeyboard();
-          onSelect(repo);
-        }}
-      />
-    ));
   }
 
   return (
@@ -240,14 +262,33 @@ export function RepoPickerSheet({
         hasText={search !== ''}
         onChangeText={setSearch}
       />
-      <ScrollView
-        className="flex-1"
-        contentContainerClassName="pb-4"
-        {...SEARCHABLE_PICKER_LIST_PROPS}
-        showsVerticalScrollIndicator={false}
-      >
-        {body}
-      </ScrollView>
+      {hasRepos ? (
+        <FlashList<RepoOption>
+          ref={listRef}
+          style={listStyle}
+          contentContainerStyle={listContentStyle}
+          data={visibleRepos}
+          extraData={selectedKey}
+          // FlashList stores its props during render and can index `data` past
+          // its end for a render React discarded; the fallbacks are the ones
+          // FlashList uses when these callbacks are absent.
+          keyExtractor={(repo: RepoOption | undefined, index) =>
+            repo ? repositoryOptionKey(repo) : String(index)
+          }
+          maintainVisibleContentPosition={{ disabled: true }}
+          renderItem={renderItem}
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+        />
+      ) : (
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="pb-4"
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+          showsVerticalScrollIndicator={false}
+        >
+          {body}
+        </ScrollView>
+      )}
       <View style={{ height: insets.bottom }} className="bg-background" />
     </SessionPageSheet>
   );

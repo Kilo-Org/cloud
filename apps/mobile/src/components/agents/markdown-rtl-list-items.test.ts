@@ -118,6 +118,16 @@ describe('rtlListItems', () => {
     const value = 'A reply with no list.\n\n> quoted\n';
     expect(rtlListItems(value)).toBe(value);
   });
+
+  it('keeps CRLF line endings and places the closer before the carriage return', () => {
+    expect(rtlListItems('- item\r\n  continuation\r\n\r\nnext\r\n')).toBe(
+      '- \u200F\u2068item\r\n  continuation\u2069\r\n\r\nnext\r\n'
+    );
+    expect(rtlListItems('* * *\r\n')).toBe('* * *\r\n');
+    expect(rtlListItems('```\r\n- inside\r\n```\r\n- after\r\n')).toBe(
+      '```\r\n- inside\r\n```\r\n- \u200F\u2068after\u2069\r\n'
+    );
+  });
 });
 
 describe('rtlListItemsIncremental', () => {
@@ -130,6 +140,10 @@ describe('rtlListItemsIncremental', () => {
     '- [ ] task\n- [x] done\n',
     '- \n-\n',
     '---\n- item\n',
+    '- item\r\n  lazy continuation\r\n\r\nparagraph\r\n',
+    '```\r\n- inside fence\r\n```\r\n- after\r\n',
+    '* * *\r\n- after rule\r\n',
+    'Example:\r\n\r\n    - indented\r\n\r\n- real\r\n',
   ].join('');
 
   it('scans only the appended line and keeps cumulative work linear across appends', () => {

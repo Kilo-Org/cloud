@@ -119,7 +119,7 @@ function continuesItem(line: string): boolean {
  * `null` before any line). Keeping the last line separate means closing a
  * pending isolate or appending a new line never copies the whole document.
  */
-export type RtlScannerState = {
+type RtlScannerState = {
   prefix: string;
   last: string | null;
   open: Fence | null;
@@ -141,7 +141,7 @@ export type MarkdownRtlSnapshot = {
   state: RtlScannerState | null;
 };
 
-export type MarkdownRtlIncrementalResult = {
+type MarkdownRtlIncrementalResult = {
   markdown: string;
   output: string;
   snapshot: MarkdownRtlSnapshot;
@@ -183,18 +183,25 @@ function closeRtlIsolate(state: RtlScannerState): void {
     return;
   }
   if (state.last !== null) {
-    state.last += POP_DIRECTIONAL_ISOLATE;
+    // A CRLF line keeps its `\r`; the closer belongs before the line ending.
+    state.last = state.last.endsWith('\r')
+      ? `${state.last.slice(0, -1)}${POP_DIRECTIONAL_ISOLATE}\r`
+      : `${state.last}${POP_DIRECTIONAL_ISOLATE}`;
   }
   state.pending = false;
 }
 
 /** Adds one source line, mirroring the full-document scanner. */
-function emitRtlLine(state: RtlScannerState, line: string): void {
+function emitRtlLine(state: RtlScannerState, rawLine: string): void {
+  // Classify the line without a CRLF `\r`, but keep the original ending in the
+  // output so CRLF documents round-trip byte for byte.
+  const hasCarriageReturn = rawLine.endsWith('\r');
+  const line = hasCarriageReturn ? rawLine.slice(0, -1) : rawLine;
   if (state.pending) {
     if (continuesItem(line)) {
       state.afterBlankLine = false;
       state.pending = true;
-      pushRtlLine(state, line);
+      pushRtlLine(state, rawLine);
       return;
     }
     closeRtlIsolate(state);
@@ -206,12 +213,12 @@ function emitRtlLine(state: RtlScannerState, line: string): void {
       state.open = null;
     }
     state.afterBlankLine = false;
-    pushRtlLine(state, line);
+    pushRtlLine(state, rawLine);
     return;
   }
   if (state.indentedCode) {
     if (line.trim() === '' || INDENTED_CODE.test(line)) {
-      pushRtlLine(state, line);
+      pushRtlLine(state, rawLine);
       return;
     }
     state.indentedCode = false;
@@ -220,23 +227,23 @@ function emitRtlLine(state: RtlScannerState, line: string): void {
   if (fence !== undefined) {
     state.open = { mark: fence, length: fence.length };
     state.afterBlankLine = false;
-    pushRtlLine(state, line);
+    pushRtlLine(state, rawLine);
     return;
   }
   if (state.afterBlankLine && INDENTED_CODE.test(line)) {
     state.indentedCode = true;
     state.afterBlankLine = false;
-    pushRtlLine(state, line);
+    pushRtlLine(state, rawLine);
     return;
   }
   state.afterBlankLine = line.trim() === '';
   const rewritten = withStartEdge(line);
   if (rewritten === null) {
-    pushRtlLine(state, line);
+    pushRtlLine(state, rawLine);
     return;
   }
   state.pending = true;
-  pushRtlLine(state, rewritten);
+  pushRtlLine(state, `${rewritten}${hasCarriageReturn ? '\r' : ''}`);
 }
 
 function joinedRtlState(state: RtlScannerState): string {

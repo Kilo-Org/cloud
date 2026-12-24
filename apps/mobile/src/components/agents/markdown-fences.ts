@@ -50,7 +50,7 @@ function languageOf(info: string): string | null {
 }
 
 /** The scanner state committed through the last newline of a previous value. */
-export type FenceOpenState = {
+type FenceOpenState = {
   fenceChar: string;
   fenceLength: number;
   language: string | null;
@@ -58,7 +58,7 @@ export type FenceOpenState = {
   hasLines: boolean;
 };
 
-export type FenceScannerState = {
+type FenceScannerState = {
   runs: MarkdownRun[];
   text: string;
   openFence: FenceOpenState | null;
@@ -78,7 +78,7 @@ export type MarkdownFencesSnapshot = {
 };
 
 /** A streaming fence split plus the snapshot the next append reuses. */
-export type MarkdownFencesIncrementalResult = MarkdownRun[] & {
+type MarkdownFencesIncrementalResult = MarkdownRun[] & {
   readonly runs: MarkdownRun[];
   readonly snapshot: MarkdownFencesSnapshot;
 };

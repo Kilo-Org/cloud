@@ -113,7 +113,7 @@ export type MarkdownImagesSnapshot = {
   tailSyntax: boolean;
 };
 
-export type MarkdownImagesIncrementalResult = MarkdownImageRef[] & {
+type MarkdownImagesIncrementalResult = MarkdownImageRef[] & {
   readonly images: MarkdownImageRef[];
   readonly snapshot: MarkdownImagesSnapshot;
 };

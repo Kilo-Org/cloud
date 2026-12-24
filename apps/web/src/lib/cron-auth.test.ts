@@ -78,9 +78,9 @@ describe('cron authorization attempt limit', () => {
     globalThis.__kilocodeServerSecretRead = undefined;
   });
 
-  it('stops answering guesses from an address after ten failures, even the right one', async () => {
+  it('stops answering guesses from an address after ten, even the right one', async () => {
     for (let guess = 0; guess < 10; guess++) {
-      expect((await attempt('wrong-secret', '203.0.113.7'))?.status).toBe(401);
+      expect((await attempt(`wrong-secret-${guess}`, '203.0.113.7'))?.status).toBe(401);
     }
 
     const limited = await attempt('cron-secret', '203.0.113.7');
@@ -91,10 +91,27 @@ describe('cron authorization attempt limit', () => {
     expect(await attempt('cron-secret', '198.51.100.4')).toBeNull();
   });
 
-  it('never counts the scheduler or locks out a caller the platform did not name', async () => {
-    for (let run = 0; run < 20; run++) {
-      expect(await attempt('cron-secret', '203.0.113.7')).toBeNull();
-      expect((await attempt('wrong-secret', null))?.status).toBe(401);
+  it('answers only ten guesses of a parallel burst', async () => {
+    const refusals = await Promise.all(
+      Array.from({ length: 30 }, (_, guess) => attempt(`wrong-secret-${guess}`, '203.0.113.7'))
+    );
+
+    const statuses = refusals.map(refusal => refusal?.status);
+    expect(statuses.filter(status => status === 401)).toHaveLength(10);
+    expect(statuses.filter(status => status === 429)).toHaveLength(20);
+  });
+
+  it('admits every scheduled job that starts at the same moment from one address', async () => {
+    const refusals = await Promise.all(
+      Array.from({ length: 40 }, () => attempt('cron-secret', '203.0.113.7'))
+    );
+
+    expect(refusals.every(refusal => refusal === null)).toBe(true);
+  });
+
+  it('never locks out a caller the platform did not name', async () => {
+    for (let guess = 0; guess < 20; guess++) {
+      expect((await attempt(`wrong-secret-${guess}`, null))?.status).toBe(401);
     }
     expect(await attempt('cron-secret', null)).toBeNull();
   });

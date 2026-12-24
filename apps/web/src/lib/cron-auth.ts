@@ -6,26 +6,25 @@ import {
 } from '@kilocode/web-shared/lib/server-secret';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import {
-  consumeFixedWindowRateLimit,
-  peekFixedWindowRateLimit,
+  consumeDistinctFixedWindowRateLimit,
   type FixedWindowRateLimit,
 } from '@/lib/fixed-window-rate-limit';
 
-const FAILED_AUTH_LIMIT = 10;
-const FAILED_AUTH_WINDOW_SECONDS = 60;
+const GUESS_LIMIT = 10;
+const GUESS_WINDOW_SECONDS = 60;
 
 /**
- * The failed-attempt budget of one caller, or null when the platform named no address. A shared
+ * The guess budget of one caller, or null when the platform named no address. A shared
  * bucket for unnamed callers would let one of them lock the scheduler out.
  */
-function failedAuthBudget(request: Request): FixedWindowRateLimit | null {
+function guessBudget(request: Request): FixedWindowRateLimit | null {
   const address = callerAddressOrNull(request.headers);
   if (address === null) return null;
   return {
-    name: 'cron-auth-failure',
+    name: 'cron-auth-guess',
     subject: address,
-    limit: FAILED_AUTH_LIMIT,
-    windowSeconds: FAILED_AUTH_WINDOW_SECONDS,
+    limit: GUESS_LIMIT,
+    windowSeconds: GUESS_WINDOW_SECONDS,
   };
 }
 
@@ -36,7 +35,7 @@ function cronRateLimitedResponse(): Response {
       status: 429,
       headers: {
         'Cache-Control': 'no-store',
-        'Retry-After': String(FAILED_AUTH_WINDOW_SECONDS),
+        'Retry-After': String(GUESS_WINDOW_SECONDS),
       },
     }
   );
@@ -68,22 +67,23 @@ export function isCronAuthorizationValid(authHeader: string | null, cronSecret: 
  * the server could not read answers a retryable 503: the scheduler is not at fault, so it is never
  * reported as an unauthorized call. Any other read failure refuses as unauthorized.
  *
- * Only failed attempts are counted, per platform-observed address. An address that spent its budget
- * gets a 429 before the secret is read, whatever bearer it presents, so guesses cannot be confirmed.
- * A limiter that cannot answer does not stop the scheduled jobs.
+ * Distinct bearers are counted per platform-observed address, atomically and before the comparison,
+ * so parallel guesses share one budget. The scheduler repeats one bearer and uses one slot, however
+ * many jobs start together. An address that spent its budget gets a 429 whatever bearer it presents,
+ * so guesses cannot be confirmed. A limiter that cannot answer does not stop the scheduled jobs.
  */
 export async function cronAuthorizationRefusal(request: Request): Promise<Response | null> {
-  const budget = failedAuthBudget(request);
-  if (budget !== null && (await peekFixedWindowRateLimit(budget)) === 'limited') {
+  const authorization = request.headers.get('authorization');
+  const budget = guessBudget(request);
+  if (
+    budget !== null &&
+    (await consumeDistinctFixedWindowRateLimit(budget, authorization ?? '')) === 'limited'
+  ) {
     return cronRateLimitedResponse();
   }
   const cronSecret = await readServerSecret('CRON_SECRET').catch((error: unknown) =>
     isSecretUnavailableError(error) ? null : ''
   );
   if (cronSecret === null) return secretUnavailableResponse();
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    if (budget !== null) await consumeFixedWindowRateLimit(budget);
-    return cronUnauthorizedResponse();
-  }
-  return null;
+  return isCronAuthorizationValid(authorization, cronSecret) ? null : cronUnauthorizedResponse();
 }

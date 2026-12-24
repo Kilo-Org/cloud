@@ -222,6 +222,45 @@ describe('fetchTopUpTransactionForStripeSession', () => {
     expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    [
+      'authentication',
+      new Stripe.errors.StripeAuthenticationError({
+        type: 'authentication_error',
+        message: 'Invalid API key provided',
+      }),
+    ],
+    [
+      'permission',
+      new Stripe.errors.StripePermissionError({
+        type: 'invalid_request_error',
+        message: 'The provided key does not have the required permissions',
+      }),
+    ],
+  ])('finds the purchase once a Stripe %s fault on our side recovers', async (_label, fault) => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    const transactionId = await insertLedgerRow({
+      kiloUserId: buyer.id,
+      organizationId: null,
+      stripePaymentId: 'pi_test_recovered',
+    });
+    stripeMock.checkout.sessions.retrieve.mockRejectedValueOnce(fault).mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: buyer.id },
+        paymentIntentId: 'pi_test_recovered',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'found',
+      transaction: { id: transactionId, organizationId: null, amountMicrodollars: 20_000_000 },
+    });
+  });
+
   it('caps the Stripe lookups one account can cause, and not another account', async () => {
     const caller = await insertTestUser();
     const other = await insertTestUser();

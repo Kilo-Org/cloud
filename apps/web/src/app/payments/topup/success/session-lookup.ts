@@ -14,12 +14,6 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const STRIPE_CHECKOUT_SESSION_ID_PATTERN = /^cs_[A-Za-z0-9_]{1,255}$/;
 
-const PERMANENT_STRIPE_LOOKUP_FAILURES = [
-  Stripe.errors.StripeInvalidRequestError,
-  Stripe.errors.StripeAuthenticationError,
-  Stripe.errors.StripePermissionError,
-];
-
 const DEFAULT_SESSION_CACHE_TTL_MS = 30_000;
 const DEFAULT_SESSION_CACHE_MAX_ENTRIES = 500;
 
@@ -249,12 +243,9 @@ export async function fetchTopUpTransactionForStripeSession(
       tags: { source: 'payments/topup/success/actions' },
       extra: { errorName: error instanceof Error ? error.name : 'UnknownError' },
     });
-    // A transport failure, a 429 or a Stripe-side 5xx says nothing about this
-    // checkout, so the page keeps retrying those while the payment settles.
-    const repeatsIdentically = PERMANENT_STRIPE_LOOKUP_FAILURES.some(
-      failure => error instanceof failure
-    );
-    if (!repeatsIdentically) return { status: 'pending' };
+    // Only an invalid request is about this checkout. A transport failure, a 429, a Stripe-side
+    // 5xx or a refused server credential is not, so the page keeps retrying those.
+    if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) return { status: 'pending' };
     writeCachedSession(key, UNRESOLVABLE, Date.now());
     return { status: 'unavailable' };
   }

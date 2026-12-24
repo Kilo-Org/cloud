@@ -44,15 +44,32 @@ export async function consumeFixedWindowRateLimit(
   }
 }
 
-/** Reports whether the window's limit is already spent, without counting an attempt. */
-export async function peekFixedWindowRateLimit(
-  rule: FixedWindowRateLimit
+/**
+ * Counts the distinct values one subject presents in the window. The add and the count are one
+ * atomic step, so concurrent requests share the limit, while repeating a value costs nothing. Only
+ * a digest of the value, salted with the subject, is stored.
+ */
+export async function consumeDistinctFixedWindowRateLimit(
+  rule: FixedWindowRateLimit,
+  value: string
 ): Promise<FixedWindowRateLimitResult> {
   try {
+    const key = windowKey(rule);
+    const member = createHash('sha256')
+      .update(JSON.stringify([rule.subject, value]))
+      .digest('hex');
     const redis = await getRedisClient();
-    const count = Number((await redis.get<string>(windowKey(rule))) ?? 0);
-    if (!Number.isFinite(count)) return 'unavailable';
-    return count >= rule.limit ? 'limited' : 'allowed';
+    // A spent window takes no more members, so a flood cannot grow the set.
+    if ((await redis.scard(key)) > rule.limit) return 'limited';
+    const result = await redis
+      .multi()
+      .sadd(key, member)
+      .scard(key)
+      .expire(key, rule.windowSeconds * 2)
+      .exec();
+    const count: unknown = Array.isArray(result) ? result[1] : undefined;
+    if (typeof count !== 'number') return 'unavailable';
+    return count > rule.limit ? 'limited' : 'allowed';
   } catch {
     return 'unavailable';
   }

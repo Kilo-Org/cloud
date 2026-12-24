@@ -72,7 +72,10 @@ import {
 } from './attestation';
 import {
   UTS_NATIVE_CHALLENGE_METHODS,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_ERRORS,
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartRequestSchema,
@@ -208,6 +211,8 @@ import {
   CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
   cloudAgentEntryTicketScopeAndAudience,
   ticketMappingOfAudience,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_TICKET_SCOPE_MAPPING,
 } from './signin';
 import {
@@ -3092,6 +3097,17 @@ describe('the native email start', () => {
       expires_in: UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
     });
     expect(parsed.method).toBe('email');
+  });
+
+  it('derives the native challenge lifetimes from the shared sign-in contracts', () => {
+    expect(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS).toBe(600);
+    expect(UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS).toBe(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(
+      UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS
+    );
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_CODE_LIFETIME_SECONDS).toBe(60);
   });
 
   it('requires the challenge pair, and one key id only for App Attest', () => {

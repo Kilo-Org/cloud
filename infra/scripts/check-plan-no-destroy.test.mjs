@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { checkPlanNoDestroy } from './check-plan-no-destroy.mjs';
+import { checkPlanNoDestroy, collectHclKeys, sanitizeAddress } from './check-plan-no-destroy.mjs';
 
 test('allows empty and no-op plans', () => {
   assert.deepEqual(checkPlanNoDestroy({}), { ok: true, violations: [], error: null });
@@ -65,4 +70,63 @@ test('fails closed on malformed plan objects', () => {
   assert.equal(checkPlanNoDestroy([]).ok, false);
   assert.equal(checkPlanNoDestroy({ resource_changes: 'bad' }).ok, false);
   assert.equal(checkPlanNoDestroy({ resource_changes: [{ address: 'x', change: {} }] }).ok, false);
+});
+
+test('sanitizes addresses with quoted and identifier HCL keys and redacts others', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-keys-'));
+  try {
+    writeFileSync(
+      join(root, 'main.tf'),
+      'locals {\n  names = {\n    kiloapps_io = "x"\n    "kilo-quoted" = "y"\n  }\n}\n'
+    );
+    const keys = collectHclKeys(root);
+    assert.ok(keys.has('kiloapps_io'));
+    assert.ok(keys.has('kilo-quoted'));
+    assert.equal(
+      sanitizeAddress('cloudflare_queue.all["kiloapps_io"]', keys),
+      'cloudflare_queue.all["kiloapps_io"]'
+    );
+    assert.equal(
+      sanitizeAddress('cloudflare_queue.all["kilo-quoted"]', keys),
+      'cloudflare_queue.all["kilo-quoted"]'
+    );
+    assert.equal(
+      sanitizeAddress('cloudflare_queue.all["secret-key"]', keys),
+      'cloudflare_queue.all["<redacted>"]'
+    );
+    assert.equal(sanitizeAddress('cloudflare_queue.all[0]', keys), 'cloudflare_queue.all[0]');
+    assert.equal(
+      sanitizeAddress('cloudflare_queue.all[secret]', keys),
+      'cloudflare_queue.all[<redacted>]'
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI prints sanitized addresses for refused plans', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-cli-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    writeFileSync(join(root, 'main.tf'), 'locals {\n  names = {\n    allowed_key = "x"\n  }\n}\n');
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        resource_changes: [
+          { address: 'cloudflare_queue.all["allowed_key"]', change: { actions: ['delete'] } },
+          { address: 'cloudflare_queue.all["secret-key"]', change: { actions: ['delete'] } },
+        ],
+      })
+    );
+    const result = spawnSync(process.execPath, [script, planPath, '--root', root], {
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /cloudflare_queue\.all\["allowed_key"\] \(delete\)/);
+    assert.match(result.stderr, /cloudflare_queue\.all\["<redacted>"\] \(delete\)/);
+    assert.equal(result.stderr.includes('secret-key'), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

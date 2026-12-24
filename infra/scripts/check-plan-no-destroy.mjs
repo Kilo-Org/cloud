@@ -4,8 +4,58 @@
  * any `delete` action (including `replace` = `["delete", "create"]` or `["create", "delete"]`).
  * With `--import-only`, it also rejects creates and in-place updates, so apply can only import.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+export function collectHclKeys(root) {
+  const keys = new Set();
+  const visit = dir => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(path);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith('.tf')) continue;
+      const text = readFileSync(path, 'utf8');
+      for (const match of text.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
+        keys.add(match[1]);
+        try {
+          keys.add(JSON.parse(`"${match[1]}"`));
+        } catch {
+          // Keep the raw literal when it is not JSON-escaped.
+        }
+      }
+      for (const match of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_-]*)\s*=/g)) {
+        keys.add(match[1]);
+      }
+    }
+  };
+  if (root) visit(resolve(root));
+  return keys;
+}
+
+export function sanitizeAddress(address, allowedKeys = new Set()) {
+  return String(address).replace(/\[([^\]]*)\]/g, (whole, raw) => {
+    if (/^\d+$/.test(raw)) return whole;
+    if (!/^"(?:\\.|[^"\\])*"$/.test(raw)) return '[<redacted>]';
+    let key = raw.slice(1, -1);
+    try {
+      key = JSON.parse(raw);
+    } catch {
+      // Keep raw key text when the escape form is not JSON.
+    }
+    return allowedKeys.has(key) ? `[${raw}]` : '["<redacted>"]';
+  });
+}
 
 export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
@@ -58,8 +108,22 @@ export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {
 }
 
 function main() {
-  const [planPath, flag] = process.argv.slice(2);
-  if (!planPath || (flag !== undefined && flag !== '--import-only')) {
+  const args = process.argv.slice(2);
+  let importOnly = false;
+  let root = process.env.TF_ROOT;
+  let planPath;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--import-only') importOnly = true;
+    else if (arg === '--root') root = args[++index] ?? root;
+    else if (arg.startsWith('--') || planPath) {
+      console.error(
+        'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only]'
+      );
+      process.exit(2);
+    } else planPath = arg;
+  }
+  if (!planPath) {
     console.error(
       'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only]'
     );
@@ -76,9 +140,21 @@ function main() {
     process.exit(1);
   }
 
-  const result = checkPlanNoDestroy(parsed, { importOnly: flag === '--import-only' });
+  const result = checkPlanNoDestroy(parsed, { importOnly });
   if (!result.ok) {
-    console.error(`::error::${result.error}`);
+    if (typeof result.error === 'string' && result.error.startsWith('Invalid plan JSON')) {
+      console.error(`::error::${result.error}`);
+      process.exit(1);
+    }
+    const keys = collectHclKeys(root);
+    const detail = result.violations
+      .map(
+        violation => `${sanitizeAddress(violation.address, keys)} (${violation.actions.join(',')})`
+      )
+      .join('; ');
+    console.error(
+      `::error::Refusing plan with ${importOnly ? 'resource changes' : 'destructive actions'}: ${detail}`
+    );
     process.exit(1);
   }
 

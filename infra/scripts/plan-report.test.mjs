@@ -1,0 +1,521 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const SCRIPT = fileURLToPath(new URL('./plan-report.mjs', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const CANARY = 'CANARY_PLAN_REPORT_7f2a9b1c4d';
+
+const FAKE_TOFU = `#!/usr/bin/env bash
+set -u
+cmd="\${1:-}"
+shift || true
+case "$cmd" in
+  init)
+    echo "init stdout \${FAKE_CANARY:-canary}"
+    if [ -n "\${FAKE_INIT_STDERR:-}" ]; then printf '%s\\n' "$FAKE_INIT_STDERR" >&2; else echo "init stderr \${FAKE_CANARY:-canary}" >&2; fi
+    exit "\${FAKE_INIT_EXIT:-0}"
+    ;;
+  plan)
+    out=""
+    for arg in "$@"; do
+      case "$arg" in
+        -out=*) out="\${arg#-out=}" ;;
+      esac
+    done
+    echo "plan stdout \${FAKE_CANARY:-canary}"
+    if [ -n "\${FAKE_PLAN_STDERR:-}" ]; then printf '%s\\n' "$FAKE_PLAN_STDERR" >&2; else echo "plan stderr \${FAKE_CANARY:-canary}" >&2; fi
+    code="\${FAKE_PLAN_EXIT:-0}"
+    if [ "$code" = "0" ] || [ "$code" = "2" ]; then
+      if [ -n "$out" ] && [ "\${FAKE_PLAN_WRITE:-1}" = "1" ]; then
+        cp "$FAKE_PLAN_JSON" "$out"
+      fi
+    fi
+    exit "$code"
+    ;;
+  show)
+    code="\${FAKE_SHOW_EXIT:-0}"
+    if [ "$code" != "0" ]; then
+      if [ -n "\${FAKE_SHOW_STDERR:-}" ]; then printf '%s\\n' "$FAKE_SHOW_STDERR" >&2; else echo "show error \${FAKE_CANARY:-canary}" >&2; fi
+      exit "$code"
+    fi
+    cat "$FAKE_PLAN_JSON"
+    echo "show stderr \${FAKE_CANARY:-canary}" >&2
+    exit 0
+    ;;
+  apply)
+    echo "apply stdout \${FAKE_CANARY:-canary}"
+    if [ -n "\${FAKE_APPLY_STDERR:-}" ]; then printf '%s\\n' "$FAKE_APPLY_STDERR" >&2; else echo "apply stderr \${FAKE_CANARY:-canary}" >&2; fi
+    exit "\${FAKE_APPLY_EXIT:-0}"
+    ;;
+  validate)
+    echo "validate stdout \${FAKE_CANARY:-canary}"
+    if [ -n "\${FAKE_VALIDATE_STDERR:-}" ]; then printf '%s\\n' "$FAKE_VALIDATE_STDERR" >&2; else echo "validate stderr \${FAKE_CANARY:-canary}" >&2; fi
+    exit "\${FAKE_VALIDATE_EXIT:-0}"
+    ;;
+  *)
+    echo "unknown command" >&2
+    exit 99
+    ;;
+esac
+`;
+
+const DEFAULT_HCL = `variable "names" {
+  default = {
+    allowed_key = "x"
+    "allowed-key" = "y"
+  }
+}
+`;
+
+function resourceChange(
+  address,
+  actions,
+  {
+    before = { input: CANARY },
+    after = { input: CANARY },
+    afterUnknown = {},
+    fields = {},
+    resourceFields = {},
+  } = {}
+) {
+  return {
+    address,
+    mode: 'managed',
+    type: address.split('.')[0],
+    name: address.split('.').slice(1).join('.'),
+    provider_name: 'test',
+    ...resourceFields,
+    change: {
+      actions,
+      before,
+      after,
+      after_unknown: afterUnknown,
+      before_sensitive: false,
+      after_sensitive: false,
+      ...fields,
+    },
+  };
+}
+
+function plan(resourceChanges = [], extra = {}) {
+  return {
+    format_version: '1.2',
+    terraform_version: '1.9.1',
+    planned_values: { root_module: {} },
+    resource_changes: resourceChanges,
+    errored: false,
+    complete: true,
+    ...extra,
+  };
+}
+
+function setup({ hcl = DEFAULT_HCL, planText, planObject, env = {} } = {}) {
+  const base = mkdtempSync(join(tmpdir(), 'plan-report-test-'));
+  const root = join(base, 'root');
+  const runnerTemp = join(base, 'runner');
+  const planDir = join(base, 'plan');
+  const binDir = join(base, 'bin');
+  const planJsonPath = join(base, 'fixture-plan.json');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(runnerTemp, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(root, 'main.tf'), hcl);
+  writeFileSync(join(binDir, 'tofu'), FAKE_TOFU, { mode: 0o755 });
+  writeFileSync(planJsonPath, planText ?? JSON.stringify(planObject ?? plan()), 'utf8');
+  return { base, root, runnerTemp, planDir, binDir, planJsonPath, env };
+}
+
+function run(fixture, args, env = {}) {
+  const baseEnv = { ...process.env };
+  delete baseEnv.TF_LOG;
+  delete baseEnv.TF_LOG_CORE;
+  delete baseEnv.TF_LOG_PATH;
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    env: {
+      ...baseEnv,
+      PATH: `${fixture.binDir}:${process.env.PATH}`,
+      RUNNER_TEMP: fixture.runnerTemp,
+      FAKE_PLAN_JSON: fixture.planJsonPath,
+      FAKE_CANARY: CANARY,
+      ...fixture.env,
+      ...env,
+    },
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.stdout.includes(CANARY), false, `stdout leaked canary:\n${result.stdout}`);
+  assert.equal(result.stderr.includes(CANARY), false, `stderr leaked canary:\n${result.stderr}`);
+  return result;
+}
+
+function cleanup(fixture) {
+  rmSync(fixture.base, { recursive: true, force: true });
+}
+
+function assertNoLogsLeft(fixture) {
+  assert.deepEqual(readdirSync(fixture.runnerTemp), []);
+}
+
+test('clean plan prints clean state, zero counts, and no values', () => {
+  const fixture = setup({
+    planObject: plan(
+      [
+        resourceChange('terraform_data.unchanged', ['no-op'], {
+          before: { id: CANARY, input: CANARY },
+          after: { id: CANARY, input: CANARY },
+        }),
+      ],
+      {
+        output_changes: {
+          unchanged: { actions: ['no-op'], before: CANARY, after: CANARY },
+        },
+      }
+    ),
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root], { FAKE_PLAN_EXIT: '0' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`^root: ${fixture.root}$`, 'm'));
+    assert.match(result.stdout, /^state: clean$/m);
+    assert.match(
+      result.stdout,
+      /^counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0$/m
+    );
+    assert.equal(result.stdout.trim().split('\n').length, 3);
+    assert.equal(result.stdout.includes('terraform_data'), false);
+    assertNoLogsLeft(fixture);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('import-only plan accepts quoted and identifier for_each keys and redacts others', () => {
+  const fixture = setup({
+    planObject: plan([
+      resourceChange('cloudflare_queue.jobs["allowed_key"]', ['no-op'], {
+        before: { name: CANARY },
+        after: { name: CANARY },
+        fields: { importing: { id: CANARY } },
+      }),
+      resourceChange('cloudflare_queue.jobs["allowed-key"]', ['no-op'], {
+        before: { name: CANARY },
+        after: { name: CANARY },
+        fields: { importing: { id: CANARY } },
+      }),
+      resourceChange(`cloudflare_queue.jobs["confidential-${CANARY}"]`, ['no-op'], {
+        before: { name: CANARY },
+        after: { name: CANARY },
+        fields: { importing: { id: CANARY } },
+      }),
+    ]),
+    env: { FAKE_PLAN_EXIT: '2' },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /^state: drift$/m);
+    assert.match(
+      result.stdout,
+      /^counts: import=3 create=0 update=0 delete=0 replace=0 forget=0 move=0$/m
+    );
+    assert.match(result.stdout, /^cloudflare_queue\.jobs\["allowed_key"\]: import$/m);
+    assert.match(result.stdout, /^cloudflare_queue\.jobs\["allowed-key"\]: import$/m);
+    assert.match(result.stdout, /^cloudflare_queue\.jobs\["<redacted>"\]: import$/m);
+    assert.equal(result.stdout.includes('confidential-'), false);
+    assertNoLogsLeft(fixture);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('update plan prints changed attribute names only', () => {
+  const fixture = setup({
+    planObject: plan([
+      resourceChange('cloudflare_r2_bucket.main', ['update'], {
+        before: {
+          name: `${CANARY}_old`,
+          settings: { mode: `${CANARY}_old` },
+          untouched: CANARY,
+        },
+        after: {
+          name: `${CANARY}_new`,
+          settings: { mode: `${CANARY}_new` },
+          untouched: CANARY,
+        },
+      }),
+    ]),
+    env: { FAKE_PLAN_EXIT: '2' },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /^state: drift$/m);
+    assert.match(
+      result.stdout,
+      /^counts: import=0 create=0 update=1 delete=0 replace=0 forget=0 move=0$/m
+    );
+    assert.match(result.stdout, /^cloudflare_r2_bucket\.main: update \[name, settings\]$/m);
+    assert.equal(result.stdout.includes('untouched'), false);
+    assert.equal(result.stdout.includes(CANARY), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('delete, replace, forget, and move plans report each category', () => {
+  const cases = [
+    {
+      name: 'delete',
+      change: resourceChange('terraform_data.gone', ['delete'], {
+        before: { input: CANARY },
+        after: null,
+      }),
+      action: 'delete',
+      expected: 'counts: import=0 create=0 update=0 delete=1 replace=0 forget=0 move=0',
+    },
+    {
+      name: 'replace',
+      change: resourceChange('terraform_data.replaced', ['delete', 'create'], {
+        before: { input: `${CANARY}_old` },
+        after: { input: `${CANARY}_new` },
+      }),
+      action: 'replace',
+      expected: 'counts: import=0 create=0 update=0 delete=0 replace=1 forget=0 move=0',
+    },
+    {
+      name: 'forget',
+      change: resourceChange('terraform_data.forgotten', ['forget'], {
+        before: { id: CANARY, input: CANARY },
+        after: null,
+      }),
+      action: 'forget',
+      expected: 'counts: import=0 create=0 update=0 delete=0 replace=0 forget=1 move=0',
+    },
+    {
+      name: 'move',
+      change: resourceChange('terraform_data.moved', ['no-op'], {
+        before: { input: CANARY },
+        after: { input: CANARY },
+        resourceFields: { previous_address: `terraform_data.old["confidential-${CANARY}"]` },
+      }),
+      action: 'move',
+      expected: 'counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=1',
+      address: 'terraform_data.moved',
+    },
+  ];
+  for (const item of cases) {
+    const fixture = setup({ planObject: plan([item.change]), env: { FAKE_PLAN_EXIT: '2' } });
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root]);
+      assert.equal(result.status, 2, `${item.name}: ${result.stderr}`);
+      assert.match(result.stdout, /^state: drift$/m);
+      assert.ok(result.stdout.includes(item.expected), `${item.name}: ${result.stdout}`);
+      const address = item.address ?? item.change.address;
+      assert.match(
+        result.stdout,
+        new RegExp(`^${address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: ${item.action}$`, 'm')
+      );
+      assert.equal(result.stdout.includes('confidential-'), false);
+      assertNoLogsLeft(fixture);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
+test('malformed plans are unchecked even when the plan exit code says drift', () => {
+  for (const planText of [
+    '{"resource_changes":"bad"}',
+    '{not json',
+    '{"resource_changes":[{"address":"x","change":{}}]}',
+  ]) {
+    const fixture = setup({ planText, env: { FAKE_PLAN_EXIT: '2' } });
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root]);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stdout, /^state: unchecked$/m);
+      assert.match(result.stdout, /^stage: parse$/m);
+      assert.match(result.stdout, /^error: malformed_plan$/m);
+      assert.equal(result.stdout.includes('counts:'), false);
+      assertNoLogsLeft(fixture);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
+test('403 failure prints strict HTTP status, permission, and masked address only', () => {
+  const fixture = setup({
+    hcl: DEFAULT_HCL,
+    planObject: plan(),
+    env: {
+      FAKE_PLAN_EXIT: '1',
+      FAKE_PLAN_STDERR: [
+        `Error 403 ${CANARY}`,
+        `  with cloudflare_queue.jobs["confidential-${CANARY}"],`,
+        '  on cloudflare_queues.tf line 12, in resource "cloudflare_queue" "jobs":',
+        "Permission 'storage.buckets.get' denied",
+      ].join('\n'),
+    },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /^state: unchecked$/m);
+    assert.match(result.stdout, /^stage: plan$/m);
+    assert.match(result.stdout, /^resource: cloudflare_queue\.jobs\["<redacted>"\]$/m);
+    assert.match(result.stdout, /^error: http_403 permission=storage\.buckets\.get$/m);
+    assert.equal(result.stdout.includes('failed to read queue'), false);
+    assert.equal(result.stdout.includes('cloudflare_queues.tf'), false);
+    assert.equal(result.stderr, '');
+    assertNoLogsLeft(fixture);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('sign-in failure prints plan_failed, keeps the real exit code, and hides provider text', () => {
+  const fixture = setup({
+    planObject: plan(),
+    env: {
+      FAKE_PLAN_EXIT: '7',
+      FAKE_PLAN_STDERR: `Error: failed to sign in to Cloudflare: invalid credentials ${CANARY}`,
+    },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 7);
+    assert.match(result.stdout, /^state: unchecked$/m);
+    assert.match(result.stdout, /^stage: plan$/m);
+    assert.match(result.stdout, /^error: plan_failed$/m);
+    assert.equal(result.stdout.includes('invalid credentials'), false);
+    assert.equal(result.stdout.includes('failed to sign in'), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('init failure keeps the real exit code and never prints output', () => {
+  const fixture = setup({
+    planObject: plan(),
+    env: {
+      FAKE_INIT_EXIT: '5',
+      FAKE_INIT_STDERR: `Error: failed to read state: Error 500 ${CANARY}`,
+    },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 5);
+    assert.match(result.stdout, /^state: unchecked$/m);
+    assert.match(result.stdout, /^stage: init$/m);
+    assert.match(result.stdout, /^error: http_500$/m);
+    assert.equal(result.stdout.includes('failed to read state'), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('TF_LOG set fails the script before running tofu', () => {
+  const fixture = setup({ planObject: plan() });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root], { TF_LOG: 'TRACE' });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /^state: unchecked$/m);
+    assert.match(result.stdout, /^stage: config$/m);
+    assert.match(result.stdout, /^error: config_failed$/m);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('canary near permission, address, credential, and status words never leaks', () => {
+  const fixture = setup({
+    planObject: plan(),
+    env: {
+      FAKE_PLAN_EXIT: '1',
+      FAKE_PLAN_STDERR: [
+        `credential ${CANARY}`,
+        `permission ${CANARY}`,
+        `address ${CANARY}`,
+        `status ${CANARY}`,
+        `status code: ${CANARY}`,
+        `HTTP ${CANARY}`,
+        `Error ${CANARY}`,
+        `Permission '${CANARY}' denied`,
+        `Permission ${CANARY}`,
+        `with ${CANARY},`,
+      ].join('\n'),
+    },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /^state: unchecked$/m);
+    assert.match(result.stdout, /^stage: plan$/m);
+    assert.match(result.stdout, /^error: plan_failed$/m);
+    assert.equal(result.stdout.includes('resource:'), false);
+    assert.equal(result.stdout.includes('permission='), false);
+    assert.equal(result.stdout.includes('http_'), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('apply prints summary counts from the saved plan and masks apply failures', () => {
+  const fixture = setup({
+    planObject: plan([
+      resourceChange('cloudflare_queue.jobs["allowed-key"]', ['update'], {
+        before: { name: `${CANARY}_old` },
+        after: { name: `${CANARY}_new` },
+        fields: { importing: { id: CANARY } },
+      }),
+    ]),
+  });
+  try {
+    const planned = run(fixture, ['plan', '--root', fixture.root, '--plan-dir', fixture.planDir], {
+      FAKE_PLAN_EXIT: '2',
+    });
+    assert.equal(planned.status, 2, planned.stderr);
+    assert.equal(statSync(fixture.planDir).mode & 0o077, 0);
+    assert.equal(statSync(join(fixture.planDir, 'tfplan')).mode & 0o077, 0);
+    assert.equal(statSync(join(fixture.planDir, 'tfplan.json')).mode & 0o077, 0);
+    assertNoLogsLeft(fixture);
+
+    const applied = run(fixture, ['apply', '--root', fixture.root, '--plan-dir', fixture.planDir]);
+    assert.equal(applied.status, 0, applied.stderr);
+    assert.match(applied.stdout, /^state: applied$/m);
+    assert.match(
+      applied.stdout,
+      /^counts: import=1 create=0 update=1 delete=0 replace=0 forget=0 move=0$/m
+    );
+    assert.match(
+      applied.stdout,
+      /^cloudflare_queue\.jobs\["allowed-key"\]: import,update \[name\]$/m
+    );
+    assertNoLogsLeft(fixture);
+
+    const failed = run(fixture, ['apply', '--root', fixture.root, '--plan-dir', fixture.planDir], {
+      FAKE_APPLY_EXIT: '9',
+      FAKE_APPLY_STDERR: [
+        `HTTP 403 ${CANARY}`,
+        `  with cloudflare_queue.jobs["allowed-key"],`,
+        "Permission 'storage.buckets.get' denied",
+      ].join('\n'),
+    });
+    assert.equal(failed.status, 9);
+    assert.match(failed.stdout, /^state: unchecked$/m);
+    assert.match(failed.stdout, /^stage: apply$/m);
+    assert.match(failed.stdout, /^resource: cloudflare_queue\.jobs\["allowed-key"\]$/m);
+    assert.match(failed.stdout, /^error: http_403 permission=storage\.buckets\.get$/m);
+    assert.equal(failed.stdout.includes('Forbidden'), false);
+    assertNoLogsLeft(fixture);
+  } finally {
+    cleanup(fixture);
+  }
+});

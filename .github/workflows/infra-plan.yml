@@ -60,5 +60,5 @@ jobs:
             (cd "$dir" && tofu init -backend=false -input=false -lockfile=readonly && tofu validate)
           done
 
-      - name: Run plan-guard unit tests
-        run: node --test infra/scripts/check-plan-no-destroy.test.mjs
+      - name: Run plan-guard and plan-report unit tests
+        run: node --test infra/scripts/*.test.mjs

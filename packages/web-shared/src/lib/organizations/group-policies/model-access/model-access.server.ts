@@ -4,10 +4,10 @@ import {
   ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
   type OrganizationGroupModelAccessPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
-import { modelsByProvider, organizations } from '@kilocode/db/schema';
+import { organizations } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   normalizeInferenceProviderId,
@@ -17,6 +17,7 @@ import {
   getProviderSlugsForModel,
   getProviderSlugsForModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
   getEligibleProviderRoutes,
   getModelInferenceProviders,
@@ -387,18 +388,11 @@ export function normalizeModelAccessPolicy(
 }
 
 export async function getModelAccessPolicyEditorData(organizationId: string) {
-  const [[organization], [catalog]] = await Promise.all([
-    db
-      .select({ plan: organizations.plan })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1),
-    db
-      .select({ data: modelsByProvider.data })
-      .from(modelsByProvider)
-      .orderBy(desc(modelsByProvider.id))
-      .limit(1),
-  ]);
+  const [organization] = await db
+    .select({ plan: organizations.plan })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
   if (!organization) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
@@ -408,6 +402,7 @@ export async function getModelAccessPolicyEditorData(organizationId: string) {
       message: ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
     });
   }
+  const catalog = await getModelsByProviderSnapshot();
   if (!catalog) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -416,7 +411,7 @@ export async function getModelAccessPolicyEditorData(organizationId: string) {
   }
   return {
     policyType: 'model_access' as const,
-    catalog: catalog.data,
+    catalog,
   };
 }
 

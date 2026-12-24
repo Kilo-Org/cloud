@@ -206,7 +206,7 @@ describe('CodeReviewCouncilConfigSchema', () => {
 });
 
 describe('OpenRouterProvider', () => {
-  it('keeps terms and privacy links from the OpenRouter provider catalog', () => {
+  it('turns OpenRouter risks into guarantees and keeps terms and privacy links', () => {
     const parsed = OpenRouterProvider.parse({
       name: 'Anthropic',
       displayName: 'Anthropic',
@@ -221,11 +221,25 @@ describe('OpenRouterProvider', () => {
       },
     });
 
+    expect(parsed.dataPolicy).toMatchObject({ noTraining: true, zdr: false });
+    expect(parsed.dataPolicy).not.toHaveProperty('training');
+    expect(parsed.dataPolicy).not.toHaveProperty('retainsPrompts');
     expect(parsed.dataPolicy.termsOfServiceURL).toBe(
       'https://www.anthropic.com/legal/commercial-terms'
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+
+  it('rejects a provider that does not report a flag instead of assuming a guarantee', () => {
+    const provider = { name: 'A', displayName: 'A', slug: 'a' };
+    for (const dataPolicy of [
+      { training: false, canPublish: false },
+      { retainsPrompts: false, canPublish: false },
+      { noTraining: true, zdr: true, canPublish: false },
+    ]) {
+      expect(OpenRouterProvider.safeParse({ ...provider, dataPolicy }).success).toBe(false);
+    }
   });
 });
 
@@ -264,7 +278,13 @@ describe('NormalizedProvider', () => {
     expect(parsed.byokOnly).toBe(true);
     expect(parsed.headquarters).toBe('US');
     expect(parsed.datacenters).toEqual(['us-east-1']);
-    expect(parsed.dataPolicy).toStrictEqual(provider.dataPolicy);
+    expect(parsed.dataPolicy).toStrictEqual({
+      noTraining: true,
+      zdr: false,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    });
     expect(parsed.models).toEqual([]);
   });
 });

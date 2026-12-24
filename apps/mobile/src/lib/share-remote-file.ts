@@ -4,6 +4,9 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 import * as Sharing from 'expo-sharing';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { registerTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
 import { isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
@@ -85,6 +88,13 @@ export type MaterializedRemoteFile = {
   uri: string;
   delete: () => void;
 };
+
+/** `'cancelled'` when an account transition stopped the share; otherwise undefined. */
+export type ShareCancelled = 'cancelled';
+
+function isShareFenceCurrent(epoch: number): boolean {
+  return isCurrentAuthEpoch(epoch) && !isSignOutActive();
+}
 
 /**
  * A copy of `sink` that reports a rejected write as `download-failed`. `pipeTo`
@@ -363,8 +373,18 @@ export async function downloadRemoteFile({
 export async function shareLocalFile(
   localUri: string,
   options?: { mimeType?: string }
-): Promise<void> {
+): Promise<ShareCancelled | undefined> {
+  const epoch = currentAuthEpoch();
+  if (!isShareFenceCurrent(epoch)) {
+    // The caller owns the file: a borrowed attachment must survive the
+    // account change, and an owned copy is cleaned up by the code that
+    // materialized it.
+    return 'cancelled';
+  }
   const available = await Sharing.isAvailableAsync();
+  if (!isShareFenceCurrent(epoch)) {
+    return 'cancelled';
+  }
   if (!available) {
     throw new ShareRemoteFileError('sharing-unavailable');
   }
@@ -373,24 +393,44 @@ export async function shareLocalFile(
     localUri,
     options?.mimeType ? { mimeType: options.mimeType } : undefined
   );
+  return undefined;
 }
 
 export async function shareMaterializedRemoteFile(
   file: MaterializedRemoteFile,
-  shareFile: (uri: string) => Promise<void> = shareLocalFile
-): Promise<void> {
+  shareFile:
+    | ((uri: string) => Promise<ShareCancelled | undefined>)
+    | ((uri: string) => Promise<void>) = shareLocalFile
+): Promise<ShareCancelled | undefined> {
+  if (!isShareFenceCurrent(currentAuthEpoch())) {
+    try {
+      file.delete();
+    } catch {
+      // Best-effort: the copy belongs to an account that is already gone.
+    }
+    return 'cancelled';
+  }
   try {
-    await shareFile(file.uri);
-    // `shareAsync` resolves when the share sheet closes, not when the
-    // receiving app finished reading the uri (Android hands the target a
-    // lazily-read content:// uri). Deleting here truncates that read, so the
-    // copy goes to the TTL reap instead.
-    registerTempFile(file.uri);
+    const outcome = await shareFile(file.uri);
+    if (outcome === 'cancelled') {
+      try {
+        file.delete();
+      } catch {
+        // Best-effort: the copy belongs to an account that is already gone.
+      }
+      return 'cancelled';
+    }
   } catch (error) {
     // Nothing consumed the copy on the failure path, so drop it now.
     file.delete();
     throw error;
   }
+  // `shareAsync` resolves when the share sheet closes, not when the
+  // receiving app finished reading the uri (Android hands the target a
+  // lazily-read content:// uri). Deleting here truncates that read, so the
+  // copy goes to the TTL reap instead.
+  registerTempFile(file.uri);
+  return undefined;
 }
 
 export async function shareRemoteFile({
@@ -411,7 +451,11 @@ export async function shareRemoteFile({
   maxBytes?: number | null;
   isAllowedUrl?: (url: string) => boolean;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<ShareCancelled | undefined> {
+  const epoch = currentAuthEpoch();
+  if (!isShareFenceCurrent(epoch)) {
+    return 'cancelled';
+  }
   // Every attempt keeps its own name: a second share of the same key must not
   // rewrite the file whose uri the first one already handed to a receiving app.
   const cacheFilename = tokenizedFilename(
@@ -428,7 +472,15 @@ export async function shareRemoteFile({
     isAllowedUrl,
     signal,
   });
-  await shareMaterializedRemoteFile(materialized);
+  if (!isShareFenceCurrent(epoch)) {
+    try {
+      materialized.delete();
+    } catch {
+      // Best-effort: the copy belongs to an account that is already gone.
+    }
+    return 'cancelled';
+  }
+  return shareMaterializedRemoteFile(materialized);
 }
 
 export function getSafeCacheFilename({ id, filename }: { id: string; filename: string }): string {

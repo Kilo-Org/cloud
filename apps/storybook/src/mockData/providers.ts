@@ -53,8 +53,8 @@ export function generateProvider(): OpenRouterProvider {
     displayName: providerName,
     slug,
     dataPolicy: {
-      training: randomBoolean(rng),
-      retainsPrompts: randomBoolean(rng),
+      noTraining: !randomBoolean(rng),
+      zdr: !randomBoolean(rng),
       canPublish: randomBoolean(rng),
     },
     headquarters: randomChoice(rng, PROVIDER_HEADQUARTERS),
@@ -71,8 +71,8 @@ export function generateAnthropicProvider(): OpenRouterProvider {
     displayName: 'Anthropic',
     slug: 'anthropic',
     dataPolicy: {
-      training: false,
-      retainsPrompts: true,
+      noTraining: true,
+      zdr: false,
       canPublish: false,
     },
     headquarters: 'US',

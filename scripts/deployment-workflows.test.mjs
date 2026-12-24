@@ -233,13 +233,26 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   const workflows = readdirSync(workflowDirectory)
     .filter(file => /\.ya?ml$/.test(file))
     .toSorted();
+  const ubuntuAggregatorJobs = new Set([
+    'ci.yml:typecheck',
+    'ci.yml:lint',
+    'ci.yml:test',
+    'kilo-app-ci.yml:mobile-test-result',
+    'extension-ci.yml:e2e-chrome',
+  ]);
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(document.jobs)) {
       const location = `${file}:${name}`;
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
-      if (!reuse && (typeof runner !== 'string' || !blacksmithRunner.test(runner))) {
+      const allowedUbuntuAggregator =
+        runner === 'ubuntu-latest' && ubuntuAggregatorJobs.has(location);
+      if (
+        !reuse &&
+        !allowedUbuntuAggregator &&
+        (typeof runner !== 'string' || !blacksmithRunner.test(runner))
+      ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
       const permissions = job.permissions ?? document.permissions;

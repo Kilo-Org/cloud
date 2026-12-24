@@ -47,6 +47,7 @@ export const chatFetch: FetchLike = async (url, request) => {
     method: request.method,
     headers: { ...request.headers, [FEATURE_HEADER]: FEATURE },
     body: request.body,
+    ...(request.credentials === undefined ? {} : { credentials: request.credentials }),
     // The runtime's own signal type. Dropping it would leave a stopped answer
     // still arriving, and still being paid for, at the provider.
     signal: (request.signal ?? null) as AbortSignal | null,

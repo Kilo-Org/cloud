@@ -152,14 +152,18 @@ function brokerCallerConfig(rawKeys: string): BrokerCallerConfig | Promise<Broke
   return pending;
 }
 
-/** Verifies the proof before any caller policy, signer, bundle or ledger hop. */
+/**
+ * Verifies the proof before any caller policy, signer, bundle or ledger hop. `args` are the RPC
+ * arguments before the proof, as received: a v3 proof binds them.
+ */
 export async function verifyBrokerCaller(
   env: Pick<Env, 'STS_BROKER_CALLER_HMAC_KEYS'>,
   config: Pick<StsConfig, 'environment'>,
   method: BrokerMethod,
   caller: string,
   presented: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  args?: readonly unknown[]
 ): Promise<BrokerCallerVerdict> {
   const { environment } = config;
   const rawKeys = env.STS_BROKER_CALLER_HMAC_KEYS;
@@ -186,7 +190,8 @@ export async function verifyBrokerCaller(
       environment,
       caller,
       presented,
-      nowMs
+      nowMs,
+      args
     );
     if (keySlot !== null) {
       console.info('sts: broker caller proof verified', {

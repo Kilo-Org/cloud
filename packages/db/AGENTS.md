@@ -195,7 +195,10 @@ changes. Do not use v2 as a read fallback.
   data, or unavailable Redis. Stop after two consecutive minutes of ≥1% writer
   rejections or two consecutive minutes with persistence failures. Divide rejections
   by rejections plus completions (weight successes by `1 / sample_rate`). Resume at
-  the saved pace after healthy observations in two adjacent minutes below 5,000 pending.
+  the saved pace after healthy observations in two adjacent UTC minutes below 5,000
+  pending. Count consecutive writer windows by minute, not elapsed time between
+  probes. Current queue and writer evidence must both be under 90 seconds old;
+  repeating a probe in the same minute never extends that deadline.
 - Start at 500 rows every 5 s, ten batches per run. After checking replica lag,
   WAL and vacuum progress, an admin can adjust batch size and minimum start
   interval in **Usage backfill**. A change ends the current run after any

@@ -379,7 +379,7 @@ function toPrivateModel(
     else {
       fail(
         'reasoning_options',
-        'select an effort or the on/off option, or follow the guess from the model ID'
+        'select an effort or the on/off option, or clear "Set reasoning effort levels"'
       );
     }
   }

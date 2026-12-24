@@ -25,6 +25,7 @@ import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-r
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import { getDateThreshold, type Period } from '@/routers/user-router';
+import { readProfileUsage } from '@/lib/profile-usage';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -304,6 +305,64 @@ describe('GET /api/profile/usage', () => {
     authenticateAs('legacy');
 
     expect(await usageTotal('all')).toBe(PERSONAL_COST);
+  });
+
+  it('excludes an SSO-restricted organization from the all view while another organization is admitted', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_B_COST);
+  });
+
+  it('excludes a removed organization from the all view while another membership remains admitted', async () => {
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.kilo_user_id, userId),
+          eq(organization_memberships.organization_id, organizationB)
+        )
+      );
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST);
+  });
+
+  it('admits only the SSO-restricted organization matching a browser session provenance in the all view', async () => {
+    await db.insert(organization_sso_domains).values([
+      { organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` },
+      { organization_id: organizationB, domain: `sso-${randomUUID()}.example.com` },
+    ]);
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationA,
+    });
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST);
+  });
+
+  it('filters a mixed-case duplicate organization subset in readProfileUsage', async () => {
+    const coverage = await getUsageCoverage();
+    const usage = await readProfileUsage(db, {
+      userId,
+      scope: {
+        kind: 'personal_and_organizations',
+        organizationIds: [organizationA.toUpperCase(), organizationA, organizationA.toLowerCase()],
+      },
+      since: null,
+      groupBy: {},
+      coverage,
+    });
+
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(
+      PERSONAL_COST + ORGANIZATION_A_COST
+    );
   });
 
   it.each(['personal', 'all'])(

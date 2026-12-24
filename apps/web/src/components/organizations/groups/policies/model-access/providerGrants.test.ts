@@ -14,7 +14,7 @@ const provider = (slug: string, models: string[], byokOnly = false) =>
     slug,
     displayName: slug,
     byokOnly,
-    dataPolicy: { training: false, retainsPrompts: false },
+    dataPolicy: { noTraining: true, zdr: true },
     models: models.map(model => ({ slug: model, name: model, endpoint: {} })),
   }) as unknown as NormalizedProvider;
 

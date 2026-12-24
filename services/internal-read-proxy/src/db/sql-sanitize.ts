@@ -6,7 +6,8 @@ import { hasCredentialPrefix } from '../upstream';
 
 // Reject PostgreSQL catalog/system routines and views that:
 // - execute dynamic/inner SQL strings (`query_to_xml*`, `table_to_xml*`, `cursor_to_xml*`,
-//   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`),
+//   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`, tablefunc's `crosstab*` and
+//   `connectby`, xml2's `xpath_table`),
 // - expose other proxy principals' active SQL text or server internals (`pg_stat_*`,
 //   `pg_locks`, `pg_lock_status`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`,
 //   `pg_file_settings`, `pg_hba_file_rules`),
@@ -54,7 +55,7 @@ const FORBIDDEN_META_KEYWORDS = new Set([
   'current_schema',
 ]);
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|reg(?:class|namespace|role|type|proc|procedure|oper|operator|collation|config|dictionary)$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
+  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|crosstab|connectby$|xpath_table$|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|reg(?:class|namespace|role|type|proc|procedure|oper|operator|collation|config|dictionary)$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;

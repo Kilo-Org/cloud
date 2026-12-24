@@ -90,6 +90,32 @@ describe('broker caller proof', () => {
     expect(BrokerCallerProofSchema.safeParse(proof).success).toBe(true);
   });
 
+  it('binds a v3 proof to its arguments while v2 proofs keep verifying', async () => {
+    const call = ['secretCrudChallenge', 'production', 'uts'] as const;
+    const args = [{ requestId: 'r-1', nonceHash: 'n-1' }, undefined];
+    const v3 = await mintBrokerCallerProof(KEY, ...call, NOW, args);
+    expect(v3).toMatch(/^v3\./);
+    const verify = (proof: string, received?: readonly unknown[]) =>
+      verifyBrokerCallerProof(KEY, ...call, proof, NOW, received);
+
+    // Key order and an undefined member do not change the arguments.
+    const same = [{ nonceHash: 'n-1', extra: undefined, requestId: 'r-1' }, undefined];
+    expect(await verify(v3, same)).toBe(true);
+    for (const received of [
+      undefined,
+      [],
+      [{ requestId: 'r-2', nonceHash: 'n-1' }, undefined],
+      [{ requestId: 'r-1', nonceHash: 'n-1' }, { includeContext: true }],
+      [new Map(), undefined],
+      [1n, undefined],
+    ]) {
+      expect(await verify(v3, received)).toBe(false);
+    }
+    // The version is part of the signed message, so a v3 tag cannot be replayed as v2.
+    expect(await verify(`v2.${v3.slice(3)}`, args)).toBe(false);
+    expect(await verify(await mintBrokerCallerProof(KEY, ...call, NOW), args)).toBe(true);
+  });
+
   it('verifies in the same and adjacent buckets, and refuses two buckets away', async () => {
     const proof = await mintBrokerCallerProof(KEY, 'mintTokens', 'development', 'uts', NOW);
     await expect(

@@ -55,3 +55,18 @@ export function isFromCurrentDispatchSession(error: unknown): boolean {
   const epoch = dispatchEpochs.get(error);
   return epoch !== undefined && isCurrentAuthEpoch(epoch);
 }
+
+/**
+ * True only when this exact error object carries a dispatch session that has
+ * since ended. An untagged error carries no session to compare, so it is not
+ * stale. Unlike `isFromCurrentDispatchSession`, this lets callers reject a
+ * previous session's refusal without also dropping errors that were never
+ * tagged.
+ */
+export function isStaleDispatchSession(error: unknown): boolean {
+  if (!isTrackable(error)) {
+    return false;
+  }
+  const epoch = dispatchEpochs.get(error);
+  return epoch !== undefined && !isCurrentAuthEpoch(epoch);
+}

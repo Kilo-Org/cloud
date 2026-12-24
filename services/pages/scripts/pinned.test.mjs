@@ -11,7 +11,14 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { SOURCE, buildPagesWorker, openPackage, readSource, sha256 } from './pinned.mjs';
+import {
+  SOURCE,
+  buildPagesWorker,
+  openPackage,
+  readSource,
+  sha256,
+  withPinnedPackage,
+} from './pinned.mjs';
 import { archiveOf, goodMembers } from './test-archive.mjs';
 
 const BUILD_ID = '0123456789ab';
@@ -115,6 +122,50 @@ test('refuses a package from another build', async () => {
   );
 });
 
+test('withPinnedPackage reads a custom pin and removes its staging directory', async t => {
+  const archive = archiveOf(members);
+  const source = { ...pin(archive), repository: 'example/example' };
+  const sourcePath = path.join(serviceDir(t), 'source.json');
+  writeFileSync(sourcePath, JSON.stringify(source));
+  let staged;
+
+  const result = await withPinnedPackage(
+    writeArchive(t, archive),
+    opened => {
+      staged = opened.staged;
+      assert.deepEqual(opened.source, source);
+      assert.equal(opened.receipt.build_id, BUILD_ID);
+      return readFileSync(path.join(staged, 'worker', 'index.js'), 'utf8');
+    },
+    sourcePath
+  );
+
+  assert.equal(result, 'export default {}');
+  assert.equal(existsSync(staged), false);
+});
+
+test('withPinnedPackage rejects an archive that does not match the custom pin', async t => {
+  const archive = archiveOf(members);
+  const sourcePath = path.join(serviceDir(t), 'source.json');
+  writeFileSync(sourcePath, JSON.stringify({ ...pin(archive), sha256: 'f'.repeat(64) }));
+
+  await assert.rejects(
+    withPinnedPackage(writeArchive(t, archive), () => {}, sourcePath),
+    /but source\.json pins f{64}/
+  );
+});
+
+test('withPinnedPackage reads the default pin when sourcePath is omitted', async t => {
+  const archive = archiveOf(members);
+  const source = readSource();
+  assert.notEqual(sha256(archive), source.sha256);
+
+  await assert.rejects(
+    withPinnedPackage(writeArchive(t, archive), () => {}),
+    new RegExp(`but source\\.json pins ${source.sha256}`)
+  );
+});
+
 const commit = name => ({
   name,
   main: 'dist/worker/index.js',
@@ -208,6 +259,32 @@ test('buildPagesWorker rejects an archive that does not match the service pin', 
     /but source\.json pins 0{64}/
   );
   assert.equal(readFileSync(path.join(service, 'dist', 'keep.txt'), 'utf8'), 'keep');
+});
+
+test('buildPagesWorker forwards an explicit sourcePath override', async t => {
+  const service = serviceDir(t);
+  const customBuildId = 'ba9876543210';
+  const customArchive = archiveOf(rows({ build_id: customBuildId }));
+  const customSourcePath = path.join(serviceDir(t), 'custom-source.json');
+  writeFileSync(customSourcePath, JSON.stringify(pinFor(customArchive, customBuildId)));
+  writeFileSync(
+    path.join(service, 'source.json'),
+    JSON.stringify({ ...pinFor(customArchive), sha256: '0'.repeat(64) })
+  );
+
+  const summary = await buildPagesWorker({
+    service,
+    committed: commit('pages-test'),
+    localArchive: writeArchive(t, customArchive),
+    sourcePath: customSourcePath,
+  });
+
+  assert.equal(summary.tag, `pages-${customBuildId}`);
+  assert.equal(summary.build_id, customBuildId);
+  assert.equal(
+    JSON.parse(readFileSync(path.join(service, 'dist', 'build-receipt.json'), 'utf8')).build_id,
+    customBuildId
+  );
 });
 
 test('buildPagesWorker rejects config drift before changing dist', async t => {

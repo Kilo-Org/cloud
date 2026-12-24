@@ -12,6 +12,7 @@ import {
 } from './bounded-service-fetch';
 import type { SessionSnapshot } from './session-ingest-client';
 import {
+  fetchSessionDiff,
   fetchSessionSnapshot,
   fetchSessionMessages,
   fetchSessionMessagesPage,
@@ -1139,6 +1140,39 @@ describe('fetchSharedSessionWithMetadata', () => {
   });
 });
 
+describe('fetchSessionDiff', () => {
+  it.each([
+    { status: 401, errorType: SessionIngestAuthDeniedError },
+    { status: 503, errorType: SessionIngestUnavailableError },
+  ])('types a $status on the UTS arm without its body', async ({ status, errorType }) => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockFetch.mockResolvedValue(new Response('worker detail', { status }));
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      errorType
+    );
+    expect(String(mockCaptureException.mock.calls[0]?.[0])).not.toContain('worker detail');
+  });
+
+  it('sends the UTS bearer and never forwards it through a redirect', async () => {
+    mockFetch.mockReset();
+    mockGenerateBoundedInternalServiceToken.mockClear();
+    mockFetch.mockResolvedValue(new Response(null, { status: 404 }));
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toBeNull();
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123/diff',
+      expect.objectContaining({
+        redirect: 'error',
+        headers: expect.objectContaining({ Authorization: 'Bearer uts-token' }),
+      })
+    );
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+  });
+});
+
 describe('fetchSharedSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
@@ -1200,6 +1234,32 @@ describe('fetchSharedSession', () => {
     });
     expect(shared?.transcriptUnavailable).toBe(false);
     expect(shared?.messages.map(message => message.info.id)).toEqual(['msg_1']);
+  });
+
+  it('replaces a private worktree directory everywhere in the public transcript', async () => {
+    const directory = '/workspace/worktrees/worktree_12345678-1234-4234-9234-123456789abc';
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          metadata,
+          snapshot: {
+            info: { directory },
+            messages: [
+              {
+                ...transcriptMessage,
+                parts: [{ ...transcriptMessage.parts[0], text: `edited ${directory}/src/a.ts` }],
+              },
+            ],
+          },
+        }),
+    });
+
+    const shared = await fetchSharedSession('share.jwt.token');
+
+    expect(JSON.stringify(shared?.messages)).not.toContain('worktrees');
+    expect(JSON.stringify(shared?.messages)).toContain('/src/a.ts');
   });
 
   it('returns null when the token names no live share', async () => {

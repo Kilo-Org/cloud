@@ -642,3 +642,39 @@ describe('organization create links', () => {
     expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/org_1');
   });
 });
+
+describe('production builds', () => {
+  beforeEach(() => {
+    _resetDeepLinkLaunchForTests();
+    vi.stubGlobal('__DEV__', false);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    _resetDeepLinkLaunchForTests();
+  });
+
+  it.each([
+    'kiloapp:///(app)/agent-chat/new?organizationId=org_1&autoSend=1',
+    'kiloapp:///(app)/agent-chat/ses_0123456789abcdefghijklmnop?organizationId=org_1',
+    'kiloapp://agent-chat/ses_0123456789abcdefghijklmnop?organizationId=org_1&autoSend=1',
+    'kiloapp:///(auth)/session-row-fixture',
+    'kiloapp:///force-update',
+    'kiloapp:///button-label-fixture',
+    '/(app)/agent-chat/new?mode=code',
+  ])('ignores the internal app route %s', path => {
+    for (const initial of [true, false]) {
+      expect(redirectSystemPath({ path, initial })).toBeNull();
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
+    }
+  });
+
+  it('still stashes a published universal link', () => {
+    const path = 'https://app.kilo.ai/cloud/sessions/ses_0123456789abcdefghijklmnop';
+    for (const initial of [true, false]) {
+      _resetDeepLinkLaunchForTests();
+      expect(redirectSystemPath({ path, initial })).toBeNull();
+      expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_0123456789abcdefghijklmnop');
+    }
+  });
+});

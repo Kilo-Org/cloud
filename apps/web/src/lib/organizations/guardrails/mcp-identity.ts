@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   OrganizationMcpConnectTarget,
   OrganizationMcpGuardrailConfig,
@@ -15,6 +16,45 @@ const PYPI_PACKAGE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const MAX_NPM_NAME_LENGTH = 214;
 const MAX_PYPI_NAME_LENGTH = 100;
 
+/** Words that mark a query parameter as a credential rather than a server selector. */
+const CREDENTIAL_WORDS = new Set([
+  ...['token', 'accesstoken', 'authtoken', 'jwt', 'bearer', 'pat', 'secret', 'apikey'],
+  ...['auth', 'authorization', 'pass', 'password', 'passwd', 'passphrase', 'pwd'],
+  ...['sig', 'signature', 'credential', 'credentials', 'session', 'sessionid'],
+]);
+/** `apiKey` is a credential, but `projectKey` selects a project. */
+const CREDENTIAL_KEY_QUALIFIERS = new Set(['api', 'access', 'private', 'client', 'app']);
+const HASHED_TEXT = /^sha256-[0-9a-f]{16}$/;
+
+function isCredentialParameter(name: string): boolean {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(word => word !== '');
+  if (words.length === 1 && (words[0] === 'key' || words[0] === 'code')) return true;
+  return words.some(
+    (word, index) =>
+      CREDENTIAL_WORDS.has(word) ||
+      (word === 'key' && CREDENTIAL_KEY_QUALIFIERS.has(words[index - 1] ?? ''))
+  );
+}
+
+/** Text that is already hashed stays as it is, so normalizing a stored URL changes nothing. */
+function hashText(text: string): string {
+  if (HASHED_TEXT.test(text)) return text;
+  return `sha256-${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+}
+
+/**
+ * The query is part of the identity, in a fixed parameter order: it can select
+ * another server or tenant behind the same path. The identity is stored in the
+ * allow list and the audit log, so credential parameters are left out, because
+ * they rotate, and every other value is hashed, because its name may not reveal
+ * that it is a credential. A parameter without a value can be a bare credential,
+ * so its name is hashed instead.
+ */
 export function normalizeRemoteMcpUrl(input: string): Normalized<string> {
   const trimmed = input.trim();
   if (trimmed.includes('{') || trimmed.includes('}')) {
@@ -33,7 +73,14 @@ export function normalizeRemoteMcpUrl(input: string): Normalized<string> {
     return { ok: false, reason: 'URLs can’t contain a username or password.' };
   }
   const path = url.pathname.replace(/\/+$/, '');
-  return { ok: true, value: `https://${url.host}${path}` };
+  const selectors = new URLSearchParams(
+    [...url.searchParams]
+      .filter(([name]) => !isCredentialParameter(name))
+      .map(([name, value]) => (value === '' ? [hashText(name), ''] : [name, hashText(value)]))
+  );
+  selectors.sort();
+  const query = selectors.toString();
+  return { ok: true, value: `https://${url.host}${path}${query === '' ? '' : `?${query}`}` };
 }
 
 export function normalizePackageIdentifier(

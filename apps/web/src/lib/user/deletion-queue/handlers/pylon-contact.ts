@@ -160,6 +160,16 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
         };
   }
 
+  // The search filter is Pylon's to apply. A contact that does not show the target
+  // address is not proven to be this person, so nothing in the batch is deleted.
+  if (
+    parsed.contacts.some(
+      contact => !contact.emails.some(email => deletionEmailsEqual(email, emailOrOutcome))
+    )
+  ) {
+    return { kind: 'needs_attention', errorCode: 'pylon_contact_lookup_incomplete' };
+  }
+
   for (const contact of parsed.contacts) {
     const extras = contact.emails.filter(email => !deletionEmailsEqual(email, emailOrOutcome));
     const kiloUsers = await kiloUsersForEmails(extras);

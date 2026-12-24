@@ -25,6 +25,12 @@ type FileInstance = {
   filename: string;
 };
 
+const R2_HOST = `${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
+const R2_URL = `https://${R2_HOST}`;
+const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(8)}.r2.cloudflarestorage.com`;
+
 const fileInstances: FileInstance[] = [];
 
 const expoFileSystemMock = vi.hoisted(() => {
@@ -92,13 +98,13 @@ async function drainCacheWrites(): Promise<void> {
 describe('cacheFilePart', () => {
   it('records url, mime, and filename for a part id', () => {
     cacheFilePart('part-1', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/report.pdf',
+      url: `${R2_URL}/report.pdf`,
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
 
     expect(getFilePartCacheEntry('part-1')).toEqual({
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/report.pdf',
+      url: `${R2_URL}/report.pdf`,
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
@@ -106,28 +112,28 @@ describe('cacheFilePart', () => {
 
   it('omits filename when the payload has none', () => {
     cacheFilePart('part-img', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+      url: `${R2_URL}/a.png`,
       mime: 'image/png',
     });
 
     expect(getFilePartCacheEntry('part-img')).toEqual({
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+      url: `${R2_URL}/a.png`,
       mime: 'image/png',
     });
   });
 
   it('first write wins for a duplicate part id', () => {
     cacheFilePart('part-dup', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+      url: `${R2_URL}/a.png`,
       mime: 'image/png',
     });
     cacheFilePart('part-dup', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/b.png',
+      url: `${R2_URL}/b.png`,
       mime: 'image/png',
     });
 
     expect(getFilePartCacheEntry('part-dup')).toEqual({
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+      url: `${R2_URL}/a.png`,
       mime: 'image/png',
     });
   });
@@ -151,15 +157,13 @@ describe('cacheFilePart', () => {
 
   it('stores an http(s) URL as-is without writing to disk', () => {
     cacheFilePart('part-1', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/report.pdf',
+      url: `${R2_URL}/report.pdf`,
       mime: 'application/pdf',
       filename: 'report.pdf',
     });
 
     expect(fileInstances).toHaveLength(0);
-    expect(getFilePartCacheEntry('part-1')?.url).toBe(
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/report.pdf'
-    );
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/report.pdf`);
   });
 
   it('stores the raw URL when the data: prefix cannot be stripped', async () => {
@@ -256,17 +260,15 @@ describe('overwriteFilePartCacheEntry', () => {
     await act(async () => {
       await Promise.resolve();
       overwriteFilePartCacheEntry('part-overwrite', {
-        url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/signed',
+        url: `${R2_URL}/signed`,
         mime: 'text/markdown',
         filename: `${uuid}.md`,
       });
     });
 
-    expect(textOf(renderer)).toBe(
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/signed|ok'
-    );
+    expect(textOf(renderer)).toBe(`${R2_URL}/signed|ok`);
     expect(getFilePartCacheEntry('part-overwrite')).toEqual({
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/signed',
+      url: `${R2_URL}/signed`,
       mime: 'text/markdown',
       filename: `${uuid}.md`,
       attachmentRef: { messageUuid: uuid, filename: `${uuid}.md` },
@@ -283,13 +285,13 @@ describe('overwriteFilePartCacheEntry', () => {
     markFilePartResolveFailed('part-overwrite-failed');
 
     overwriteFilePartCacheEntry('part-overwrite-failed', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/fresh.md',
+      url: `${R2_URL}/fresh.md`,
       mime: 'text/markdown',
       filename: 'fresh.md',
     });
 
     expect(getFilePartCacheEntry('part-overwrite-failed')).toEqual({
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/fresh.md',
+      url: `${R2_URL}/fresh.md`,
       mime: 'text/markdown',
       filename: 'fresh.md',
       attachmentRef: { messageUuid: uuid, filename: `${uuid}.md` },
@@ -305,14 +307,14 @@ describe('overwriteFilePartCacheEntry', () => {
     });
 
     overwriteFilePartCacheEntry('part-overwrite-expiry', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/fresh.md',
+      url: `${R2_URL}/fresh.md`,
       mime: 'text/markdown',
       filename: `${uuid}.md`,
       urlExpiresAt: 1_800_000_000_000,
     });
 
     expect(getFilePartCacheEntry('part-overwrite-expiry')).toEqual({
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/fresh.md',
+      url: `${R2_URL}/fresh.md`,
       mime: 'text/markdown',
       filename: `${uuid}.md`,
       urlExpiresAt: 1_800_000_000_000,
@@ -322,7 +324,7 @@ describe('overwriteFilePartCacheEntry', () => {
 
   it('does not overwrite or emit when the payload URL is unusable', async () => {
     cacheFilePart('part-overwrite-unusable', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/keep.md',
+      url: `${R2_URL}/keep.md`,
       mime: 'text/markdown',
       filename: 'keep.md',
     });
@@ -341,9 +343,7 @@ describe('overwriteFilePartCacheEntry', () => {
       throw new Error('renderer was not created');
     }
     const rendersBefore = onRender.mock.calls.length;
-    expect(textOf(renderer)).toBe(
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/keep.md'
-    );
+    expect(textOf(renderer)).toBe(`${R2_URL}/keep.md`);
 
     await act(async () => {
       await Promise.resolve();
@@ -355,9 +355,7 @@ describe('overwriteFilePartCacheEntry', () => {
     });
 
     expect(getFilePartCacheEntry('part-overwrite-unusable')).toBe(before);
-    expect(textOf(renderer)).toBe(
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/keep.md'
-    );
+    expect(textOf(renderer)).toBe(`${R2_URL}/keep.md`);
     expect(onRender.mock.calls.length).toBe(rendersBefore);
 
     renderer.unmount();
@@ -453,11 +451,11 @@ describe('markFilePartResolveFailed clears renewing', () => {
 describe('listFilePartCacheEntries', () => {
   it('returns every part id in the map', () => {
     cacheFilePart('part-a', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+      url: `${R2_URL}/a.png`,
       mime: 'image/png',
     });
     cacheFilePart('part-b', {
-      url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/b.png',
+      url: `${R2_URL}/b.png`,
       mime: 'image/png',
     });
 
@@ -468,7 +466,7 @@ describe('listFilePartCacheEntries', () => {
   });
 });
 describe('isUsableFilePartUrl', () => {
-  const r2Host = 'abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+  const r2Host = R2_HOST;
 
   it('accepts data: URLs and R2 storage https URLs', () => {
     expect(isUsableFilePartUrl('data:image/png;base64,AAA')).toBe(true);
@@ -487,6 +485,7 @@ describe('isUsableFilePartUrl', () => {
     expect(isUsableFilePartUrl(`https://${r2Host}:8443/a.png`)).toBe(false);
     expect(isUsableFilePartUrl(`https://${r2Host}.outside.example/a.png`)).toBe(false);
     expect(isUsableFilePartUrl('https://0123.r2.cloudflarestorage.com/a.png')).toBe(false);
+    expect(isUsableFilePartUrl(`${THIRD_PARTY_R2_URL}/a.png`)).toBe(false);
     expect(isUsableFilePartUrl('file:///cache/a.png')).toBe(false);
     expect(isUsableFilePartUrl('ftp://example.com/a.png')).toBe(false);
     expect(isUsableFilePartUrl('')).toBe(false);
@@ -494,12 +493,13 @@ describe('isUsableFilePartUrl', () => {
 });
 
 describe('untrusted FilePart URL rejection', () => {
-  const r2Host = 'abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+  const r2Host = R2_HOST;
 
   it.each<[string, string]>([
     ['a cleartext URL', 'http://127.0.0.1/a.png'],
     ['a LAN URL', 'http://192.168.1.10/a.png'],
     ['a third-party https URL', 'https://outside.example/a.png'],
+    ['a third-party R2 URL', `${THIRD_PARTY_R2_URL}/a.png`],
     ['a userinfo URL', `https://user:pw@${r2Host}/a.png`],
     ['a non-default port URL', `https://${r2Host}:8443/a.png`],
   ])('does not cache %s', (_label, url) => {
@@ -574,14 +574,12 @@ describe('useFilePartCache', () => {
     await act(async () => {
       await Promise.resolve();
       cacheFilePart('p1', {
-        url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+        url: `${R2_URL}/a.png`,
         mime: 'image/png',
       });
     });
 
-    expect(textOf(renderer)).toBe(
-      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png'
-    );
+    expect(textOf(renderer)).toBe(`${R2_URL}/a.png`);
 
     renderer.unmount();
   });
@@ -611,7 +609,7 @@ describe('useFilePartCache', () => {
     await act(async () => {
       await Promise.resolve();
       cacheFilePart('part-a', {
-        url: 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/a.png',
+        url: `${R2_URL}/a.png`,
         mime: 'image/png',
       });
     });

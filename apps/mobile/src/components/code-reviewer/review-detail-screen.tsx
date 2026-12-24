@@ -42,6 +42,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { i18n } from '@/i18n';
 import { resolveCodeReviewerOpenPrDestination } from '@/lib/code-reviewer-open-pr-destination';
 import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
@@ -358,7 +359,9 @@ export function ReviewDetailScreen({
                       icon={Settings}
                       emphasis="quiet"
                       onPress={() => {
-                        pushOnce(`/(app)/code-reviewer/${scope}/${review.platform}` as Href);
+                        pushOnce(
+                          `/(app)/code-reviewer/${encodeRouteSegment(scope)}/${encodeRouteSegment(review.platform)}` as Href
+                        );
                       }}
                     />
                   </View>

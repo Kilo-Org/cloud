@@ -4,6 +4,8 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import {
   github_app_installations,
@@ -961,7 +963,13 @@ export type AutoCompleteInstallationOutcome =
   | { ok: true }
   | {
       ok: false;
-      reason: 'not_pending' | 'requester_mismatch' | 'account_mismatch' | 'installation_claimed';
+      reason:
+        | 'not_pending'
+        | 'requester_mismatch'
+        | 'requester_not_authorized'
+        | 'account_mismatch'
+        | 'installation_claimed'
+        | 'multiple_installations_disabled';
     };
 
 /**
@@ -972,8 +980,10 @@ export type AutoCompleteInstallationOutcome =
  * requested the connection (`platform_requester_account_id`), and only a
  * delivery attributed to that identity may activate it. A row whose recorded
  * target account is set must also target the account this installation
- * belongs to. Anything else leaves the row pending for the verified connect
- * flow, which proves installation administration through OAuth.
+ * belongs to. An organization request further needs its Kilo requester to
+ * still manage the organization, and the organization to have a free
+ * installation slot. Anything else leaves the row pending for the verified
+ * connect flow, which proves installation administration through OAuth.
  */
 export async function autoCompleteInstallation(
   {
@@ -1068,6 +1078,41 @@ export async function autoCompleteInstallation(
       )
       .limit(1);
     if (peer) return { ok: false, reason: 'installation_claimed' };
+    const organizationId = pending.owned_by_organization_id;
+    if (organizationId) {
+      const requesterRows = pending.kilo_requester_user_id
+        ? await loadEffectiveMembershipRows(pending.kilo_requester_user_id, organizationId, tx)
+        : [];
+      if (
+        !requesterRows.some(row => ORGANIZATION_MANAGE_ROLES.some(allowed => allowed === row.role))
+      ) {
+        return { ok: false, reason: 'requester_not_authorized' };
+      }
+      if (!canOrganizationUseMultipleGitHubInstallations(organizationId)) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`org:${organizationId}`}))`);
+        const ownerIntegrations = await tx
+          .select({
+            installationId: platform_integrations.platform_installation_id,
+            appType: platform_integrations.github_app_type,
+          })
+          .from(platform_integrations)
+          .where(
+            and(
+              eq(platform_integrations.owned_by_organization_id, organizationId),
+              eq(platform_integrations.platform, PLATFORM.GITHUB),
+              isNull(platform_integrations.github_disconnected_at)
+            )
+          );
+        const candidate = { installationId: installationData.installation_id, appType };
+        if (
+          ownerIntegrations.some(integration =>
+            occupiesAnotherGitHubInstallationSlot(integration, candidate)
+          )
+        ) {
+          return { ok: false, reason: 'multiple_installations_disabled' };
+        }
+      }
+    }
     // The early read is only a fast path: a writer that does not hold this
     // installation's advisory lock (an owner-scoped delete) can remove the
     // pending row between the read and this update. Gate the outcome on the

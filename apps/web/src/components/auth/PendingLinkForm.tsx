@@ -22,6 +22,7 @@ import {
   SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
   SignInMethodChangeRefusedError,
   isSignInMethodChangeRefusalCode,
+  signInMethodChangeErrorMessage,
 } from '@/lib/auth/sign-in-method-change-codes';
 
 const COMPLETE_URL = '/api/auth/pending-link/complete';
@@ -371,7 +372,7 @@ export function PendingLinkForm({
       return;
     }
     setRetryableError(
-      SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[pageError] ?? pendingLinkErrorMessage(pageError)
+      signInMethodChangeErrorMessage(pageError) ?? pendingLinkErrorMessage(pageError)
     );
   }, []);
 

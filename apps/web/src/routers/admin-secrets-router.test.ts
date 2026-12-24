@@ -5,6 +5,7 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   STS_SECRET_CRUD_DEV_EXPORT_PATH,
+  STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
 } from '@kilocode/sts-contracts';
 import type { User } from '@kilocode/db/schema';
@@ -107,6 +108,26 @@ describe('adminSecretsRouter', () => {
         utsBrowserSession: { handle: 'handle-1', generation: 'generation-1' },
       },
     });
+    expect(mockCall.mock.calls[0]?.[2]?.secretCrudWrite).toEqual({
+      request_id: requestId,
+      // SHA-256 of the UTF-8 bytes of 'blind-value'.
+      value_sha256: '6325f37d052be52770e7bfc614fcae481ef4f7bd175ccc93ec7400e6da37ab53',
+    });
+  });
+
+  it('sends no write binding on executeDelete', async () => {
+    mockCall.mockResolvedValue({
+      status: 'ok',
+      request: { ...requestView(admin.id), operation: 'delete' },
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(caller.admin.secrets.executeDelete({ requestId })).resolves.toMatchObject({
+      id: requestId,
+    });
+
+    expect(mockCall).toHaveBeenCalledTimes(1);
+    expect(mockCall.mock.calls[0]?.[0]).toBe(STS_SECRET_CRUD_EXECUTE_DELETE_PATH);
     expect(mockCall.mock.calls[0]?.[2]).not.toHaveProperty('secretCrudWrite');
   });
 

@@ -3,6 +3,7 @@ import 'server-only';
 import * as z from 'zod';
 
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 
 const CLOUDFLARE_ANALYTICS_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 export const DEFAULT_CLOUDFLARE_ANALYTICS_TIMEOUT_MS = 10_000;
@@ -128,25 +129,29 @@ export async function postCloudflareAnalyticsGraphql(args: {
       `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
     );
   }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new args.ErrorClass('network_error', 'Cloudflare Analytics response could not be read.');
-  }
-  const bytes = new TextEncoder().encode(text).byteLength;
-  if (bytes > args.responseSizeLimit.maxBytes) {
+  const { maxBytes } = args.responseSizeLimit;
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    void response.body?.cancel().catch(() => {});
     throw new args.ErrorClass(args.responseSizeLimit.code, args.responseSizeLimit.message);
   }
+  const read = response.body
+    ? await readBoundedBody(response.body, maxBytes)
+    : { ok: true as const, bytes: new Uint8Array(0) };
+  if (!read.ok) {
+    if (read.reason === 'too_large') {
+      throw new args.ErrorClass(args.responseSizeLimit.code, args.responseSizeLimit.message);
+    }
+    throw new args.ErrorClass('network_error', 'Cloudflare Analytics response could not be read.');
+  }
   if (args.retainedSizeLimit) {
-    args.retainedSizeLimit.retainedBytes.value += bytes;
+    args.retainedSizeLimit.retainedBytes.value += read.bytes.byteLength;
     if (args.retainedSizeLimit.retainedBytes.value > args.retainedSizeLimit.maxBytes) {
       throw new args.ErrorClass(args.retainedSizeLimit.code, args.retainedSizeLimit.message);
     }
   }
 
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
   } catch {
     throw new args.ErrorClass('invalid_json', 'Cloudflare Analytics returned a non-JSON response.');
   }

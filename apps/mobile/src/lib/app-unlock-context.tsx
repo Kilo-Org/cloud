@@ -12,7 +12,10 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
+import { widgetStoreOptions } from '@/lib/auth/secure-store-value';
+import { chainSave } from '@/lib/hooks/save-chain';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
@@ -44,7 +47,7 @@ type Outcome =
 
 type UnlockState = {
   enabled: boolean;
-  status: 'preference-loading' | 'locked' | 'unlocked';
+  status: AppLockStatus;
   purpose: 'unlock' | 'setting' | null;
   phase: 'idle' | 'reading' | 'authenticating' | 'saving';
   outcome: Outcome | null;
@@ -191,7 +194,9 @@ export function AppUnlockProvider({
         publish({ phase: 'saving' });
         try {
           const preference = nextEnabled ? 'enabled' : 'disabled';
-          await SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference);
+          await chainSave(APP_UNLOCK_ENABLED_KEY, () =>
+            SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference, widgetStoreOptions())
+          );
           publish({
             enabled: nextEnabled,
             // Saving is not authentication: preserve a newer gate unless now disabled.
@@ -349,7 +354,11 @@ export function AppUnlockProvider({
     () => ({ ...state, busy, retry, setEnabled, clearSettingOutcome }),
     [state, busy, retry, setEnabled, clearSettingOutcome]
   );
-  return <AppUnlockContext value={value}>{children}</AppUnlockContext>;
+  return (
+    <AppUnlockContext value={value}>
+      <AppUnlockStatusContext value={state.status}>{children}</AppUnlockStatusContext>
+    </AppUnlockContext>
+  );
 }
 
 export function useAppUnlock(): AppUnlockContextValue {

@@ -290,6 +290,54 @@ describe('GET /api/profile/usage', () => {
     expect(await usageTotal(organizationA)).toBe(ORGANIZATION_A_COST);
   });
 
+  it('normalizes an uppercase organization UUID before authenticating and authorizing', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationA,
+      signedOrganizationId: organizationA.toUpperCase(),
+    });
+
+    const response = await responseFor(`period=all&viewType=${organizationA.toUpperCase()}`);
+
+    expect(response.status).toBe(200);
+    const { usage } = (await response.json()) as { usage: { total_cost: number }[] };
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(ORGANIZATION_A_COST);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      uts: {
+        scope: KILO_API_UTS_SCOPES.profileRead,
+        organizationId: organizationA.toLowerCase(),
+      },
+    });
+  });
+
+  it('rejects a browser session whose SSO provenance is for another organization', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationB,
+    });
+
+    const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'sso_required' });
+  });
+
   it('excludes SSO-restricted and removed organizations from the all view for legacy credentials', async () => {
     await db
       .insert(organization_sso_domains)

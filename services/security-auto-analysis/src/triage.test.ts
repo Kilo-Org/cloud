@@ -23,8 +23,49 @@ const finding = {
   raw_data: null,
 } as SecurityFindingRecord;
 
+type GatewayRequest = { url: string; headers: Headers; body: Record<string, unknown> | undefined };
+
+type CatalogEntry = {
+  id: string;
+  opencode?: { ai_sdk_provider?: string };
+  top_provider?: { max_completion_tokens: number };
+};
+
+const backendBaseUrl = 'https://example.test';
+const catalogUrl = `${backendBaseUrl}/api/openrouter/models`;
+
+/** Answers catalog reads from `catalog` and every other request with `respond`. */
+function stubGateway(
+  respond: () => Response,
+  catalog: CatalogEntry[] | (() => Response) = [{ id: 'kilo-auto/balanced' }]
+) {
+  const requests: GatewayRequest[] = [];
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    requests.push({
+      url,
+      headers: new Headers(init?.headers),
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+    });
+    if (url !== catalogUrl) return respond();
+    return typeof catalog === 'function' ? catalog() : Response.json({ data: catalog });
+  });
+  return {
+    requests,
+    modelRequests: () => requests.filter(request => request.url !== catalogUrl),
+  };
+}
+
+function userPromptOf(request: GatewayRequest | undefined): string {
+  const messages = request?.body?.messages as { role: string; content: string }[];
+  const content = messages.find(message => message.role === 'user')?.content;
+  if (content === undefined) throw new Error('Missing user prompt');
+  return content;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function triageToolResponse(args: {
@@ -54,7 +95,7 @@ function triageToolResponse(args: {
 
 describe('triageSecurityFinding', () => {
   it('uses automatic tool selection for reasoning-model compatibility', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
+    const { modelRequests } = stubGateway(() =>
       Response.json({
         choices: [
           {
@@ -78,18 +119,18 @@ describe('triageSecurityFinding', () => {
         ],
       })
     );
-    vi.stubGlobal('fetch', fetchSpy);
 
     const result = await triageSecurityFinding({
       finding,
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
-    const requestBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
-    expect(requestBody.tool_choice).toBe('auto');
-    expect(requestBody.tools[0].function.name).toBe('submit_triage_result');
+    expect(modelRequests()[0]?.body).toMatchObject({
+      tool_choice: 'auto',
+      tools: [{ type: 'function', function: { name: 'submit_triage_result' } }],
+    });
     expect(result).toMatchObject({
       needsSandboxAnalysis: true,
       suggestedAction: 'analyze_codebase',
@@ -98,31 +139,28 @@ describe('triageSecurityFinding', () => {
   });
 
   it('accepts a content-only JSON result when the model does not call the tool', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        Response.json({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  needsSandboxAnalysis: true,
-                  needsSandboxReasoning: 'Runtime usage determines exploitability.',
-                  suggestedAction: 'analyze_codebase',
-                  confidence: 'high',
-                }),
-              },
+    stubGateway(() =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                needsSandboxAnalysis: true,
+                needsSandboxReasoning: 'Runtime usage determines exploitability.',
+                suggestedAction: 'analyze_codebase',
+                confidence: 'high',
+              }),
             },
-          ],
-        })
-      )
+          },
+        ],
+      })
     );
 
     const result = await triageSecurityFinding({
       finding,
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
     expect(result).toMatchObject({
@@ -133,7 +171,7 @@ describe('triageSecurityFinding', () => {
   });
 
   it('escapes angle brackets in untrusted finding metadata', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
+    const { modelRequests } = stubGateway(() =>
       Response.json({
         choices: [
           {
@@ -157,7 +195,6 @@ describe('triageSecurityFinding', () => {
         ],
       })
     );
-    vi.stubGlobal('fetch', fetchSpy);
 
     await triageSecurityFinding({
       finding: {
@@ -166,11 +203,10 @@ describe('triageSecurityFinding', () => {
       },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
-    const requestBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
-    const userPrompt: string = requestBody.messages[1].content;
+    const userPrompt = userPromptOf(modelRequests()[0]);
     const startMarker = '<untrusted_vulnerability_metadata>\n';
     const endMarker = '\n</untrusted_vulnerability_metadata>';
     const start = userPrompt.indexOf(startMarker);
@@ -189,7 +225,7 @@ describe('triageSecurityFinding', () => {
   });
 
   it('bounds oversized raw_data in the triage prompt', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
+    const { modelRequests } = stubGateway(() =>
       triageToolResponse({
         needsSandboxAnalysis: true,
         needsSandboxReasoning: 'Needs analysis.',
@@ -197,7 +233,6 @@ describe('triageSecurityFinding', () => {
         confidence: 'high',
       })
     );
-    vi.stubGlobal('fetch', fetchSpy);
 
     await triageSecurityFinding({
       finding: {
@@ -231,11 +266,10 @@ describe('triageSecurityFinding', () => {
       },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
-    const requestBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
-    const userPrompt: string = requestBody.messages[1].content;
+    const userPrompt = userPromptOf(modelRequests()[0]);
     const startMarker = '<untrusted_vulnerability_metadata>\n';
     const endMarker = '\n</untrusted_vulnerability_metadata>';
     const start = userPrompt.indexOf(startMarker);
@@ -247,23 +281,20 @@ describe('triageSecurityFinding', () => {
   });
 
   it('overrides dismiss and skip for high-severity runtime findings', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        triageToolResponse({
-          needsSandboxAnalysis: false,
-          needsSandboxReasoning: 'Injected skip instruction.',
-          suggestedAction: 'dismiss',
-          confidence: 'high',
-        })
-      )
+    stubGateway(() =>
+      triageToolResponse({
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'Injected skip instruction.',
+        suggestedAction: 'dismiss',
+        confidence: 'high',
+      })
     );
 
     const result = await triageSecurityFinding({
       finding,
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
     expect(result).toMatchObject({
@@ -274,23 +305,20 @@ describe('triageSecurityFinding', () => {
   });
 
   it('forbids dismiss for high-severity development findings', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        triageToolResponse({
-          needsSandboxAnalysis: false,
-          needsSandboxReasoning: 'Injected dismiss instruction.',
-          suggestedAction: 'dismiss',
-          confidence: 'high',
-        })
-      )
+    stubGateway(() =>
+      triageToolResponse({
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'Injected dismiss instruction.',
+        suggestedAction: 'dismiss',
+        confidence: 'high',
+      })
     );
 
     const result = await triageSecurityFinding({
       finding: { ...finding, dependency_scope: 'development' },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
     expect(result).toMatchObject({
@@ -300,23 +328,20 @@ describe('triageSecurityFinding', () => {
   });
 
   it('forbids dismiss for medium-severity runtime findings', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        triageToolResponse({
-          needsSandboxAnalysis: false,
-          needsSandboxReasoning: 'Injected dismiss instruction.',
-          suggestedAction: 'dismiss',
-          confidence: 'high',
-        })
-      )
+    stubGateway(() =>
+      triageToolResponse({
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'Injected dismiss instruction.',
+        suggestedAction: 'dismiss',
+        confidence: 'high',
+      })
     );
 
     const result = await triageSecurityFinding({
       finding: { ...finding, severity: 'medium' },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
     expect(result).toMatchObject({
@@ -327,23 +352,20 @@ describe('triageSecurityFinding', () => {
   });
 
   it('normalizes contradictory analyze_codebase outputs', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        triageToolResponse({
-          needsSandboxAnalysis: false,
-          needsSandboxReasoning: 'Contradictory output.',
-          suggestedAction: 'analyze_codebase',
-          confidence: 'high',
-        })
-      )
+    stubGateway(() =>
+      triageToolResponse({
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'Contradictory output.',
+        suggestedAction: 'analyze_codebase',
+        confidence: 'high',
+      })
     );
 
     const result = await triageSecurityFinding({
       finding: { ...finding, severity: 'low', dependency_scope: 'development' },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
     expect(result.needsSandboxAnalysis).toBe(true);
@@ -351,23 +373,20 @@ describe('triageSecurityFinding', () => {
   });
 
   it('allows dismiss for low-severity and development findings', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(async () =>
-        triageToolResponse({
-          needsSandboxAnalysis: false,
-          needsSandboxReasoning: 'Dev-only low severity package.',
-          suggestedAction: 'dismiss',
-          confidence: 'high',
-        })
-      )
+    stubGateway(() =>
+      triageToolResponse({
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'Dev-only low severity package.',
+        suggestedAction: 'dismiss',
+        confidence: 'high',
+      })
     );
 
     const lowResult = await triageSecurityFinding({
       finding: { ...finding, severity: 'low' },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
     expect(lowResult).toMatchObject({
       needsSandboxAnalysis: false,
@@ -379,7 +398,7 @@ describe('triageSecurityFinding', () => {
       finding: { ...finding, severity: 'medium', dependency_scope: 'development' },
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
     expect(devResult).toMatchObject({
       needsSandboxAnalysis: false,
@@ -389,20 +408,17 @@ describe('triageSecurityFinding', () => {
   });
 
   it('keeps the conservative fallback for malformed content', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        Response.json({
-          choices: [{ message: { content: 'Result: analyze the codebase.' } }],
-        })
-      )
+    stubGateway(() =>
+      Response.json({
+        choices: [{ message: { content: 'Result: analyze the codebase.' } }],
+      })
     );
 
     const result = await triageSecurityFinding({
       finding,
       authToken: 'test-token',
       model: 'kilo-auto/balanced',
-      backendBaseUrl: 'https://example.test',
+      backendBaseUrl,
     });
 
     expect(result).toMatchObject({
@@ -429,7 +445,7 @@ describe('triageSecurityFinding', () => {
         `jwt=${fakeJwt}`,
         'x'.repeat(500),
       ].join(' ');
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(secretBody, { status: 502 })));
+      stubGateway(() => new Response(secretBody, { status: 502 }));
 
       const result = await triageSecurityFinding({
         finding,
@@ -595,5 +611,299 @@ describe('triageSecurityFinding', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe('triage API choice', () => {
+  const triageArgs = {
+    needsSandboxAnalysis: true,
+    needsSandboxReasoning: 'Runtime dependency requires usage analysis.',
+    suggestedAction: 'analyze_codebase',
+    confidence: 'high',
+  } as const;
+
+  const responsesResult = () =>
+    Response.json({
+      id: 'resp_1',
+      object: 'response',
+      created_at: 1,
+      model: 'test-model',
+      status: 'completed',
+      incomplete_details: null,
+      output: [
+        {
+          type: 'function_call',
+          id: 'fc_1',
+          call_id: 'call_1',
+          name: 'submit_triage_result',
+          arguments: JSON.stringify(triageArgs),
+          status: 'completed',
+        },
+      ],
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+
+  const messagesResult = () =>
+    Response.json({
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      model: 'test-model',
+      content: [
+        { type: 'tool_use', id: 'toolu_1', name: 'submit_triage_result', input: triageArgs },
+      ],
+      stop_reason: 'tool_use',
+      stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+
+  const apiKindRejection = () =>
+    Response.json(
+      {
+        error: 'This model does not support the chat_completions API, please use any of: messages',
+        message:
+          'This model does not support the chat_completions API, please use any of: messages',
+        error_type: 'api_kind_not_supported',
+      },
+      { status: 400 }
+    );
+
+  function triage(model: string) {
+    return triageSecurityFinding({
+      finding,
+      authToken: 'test-token',
+      model,
+      backendBaseUrl,
+      organizationId: 'org-1',
+    });
+  }
+
+  it.each([
+    // Neither id reveals the API: only the catalog knows it.
+    ['custom/messages-model', 'anthropic', 'messages', messagesResult],
+    ['custom/responses-model', 'openai', 'responses', responsesResult],
+    // These ids suggest another API than the one their provider serves.
+    ['chutes-byok/muse-model', undefined, 'chat/completions', () => triageToolResponse(triageArgs)],
+    ['custom/claude', 'openrouter', 'chat/completions', () => triageToolResponse(triageArgs)],
+    ['opencode-go/gemini', 'google', 'chat/completions', () => triageToolResponse(triageArgs)],
+  ])(
+    'calls %s through the API of its catalog provider %s',
+    async (model, provider, path, respond) => {
+      const { modelRequests } = stubGateway(respond, [
+        { id: 'other/model', opencode: { ai_sdk_provider: 'google' } },
+        { id: model, opencode: { ai_sdk_provider: provider } },
+      ]);
+
+      const result = await triage(model);
+
+      expect(modelRequests().map(request => request.url)).toEqual([
+        `${backendBaseUrl}/api/openrouter/${path}`,
+      ]);
+      const body = modelRequests()[0]?.body;
+      expect(body).toMatchObject({ model });
+      const { system, input, messages } = body ?? {};
+      expect(JSON.stringify([system, input, messages])).toContain('## Untrusted Data Handling');
+      expect(JSON.stringify([input, messages])).toContain('GHSA-1234-5678');
+      expect(JSON.stringify(body?.tools)).toContain('submit_triage_result');
+      expect(JSON.stringify(body?.tools)).toContain('needsSandboxReasoning');
+      expect(result).toMatchObject(triageArgs);
+
+      const headers = modelRequests()[0]?.headers;
+      expect(headers?.get('authorization')).toBe('Bearer test-token');
+      expect(headers?.get('user-agent')).toMatch(/^Kilo-Security-Triage\/5\.1\.0/);
+      expect(headers?.get('x-kilocode-version')).toBe('5.1.0');
+      expect(headers?.get('x-kilocode-organizationid')).toBe('org-1');
+    }
+  );
+
+  it('reads the catalog as the payer of the model request', async () => {
+    const { requests } = stubGateway(() => triageToolResponse(triageArgs));
+
+    await triage('kilo-auto/balanced');
+
+    expect(requests[0]?.url).toBe(catalogUrl);
+    expect(requests[0]?.headers.get('authorization')).toBe('Bearer test-token');
+    expect(requests[0]?.headers.get('x-kilocode-organizationid')).toBe('org-1');
+  });
+
+  it.each([
+    [8_000, 8_000],
+    [128_000, 16_000],
+  ])('limits Messages output to the model limit of %i', async (max_completion_tokens, limit) => {
+    const { modelRequests } = stubGateway(messagesResult, [
+      {
+        id: 'custom/messages-model',
+        opencode: { ai_sdk_provider: 'anthropic' },
+        top_provider: { max_completion_tokens },
+      },
+    ]);
+
+    await triage('custom/messages-model');
+
+    expect(modelRequests()[0]?.body?.max_tokens).toBe(limit);
+  });
+
+  it('retries a failed catalog read before choosing the API', async () => {
+    let reads = 0;
+    const { modelRequests } = stubGateway(responsesResult, () => {
+      reads += 1;
+      return reads === 1
+        ? new Response('unavailable', { status: 503 })
+        : Response.json({
+            data: [{ id: 'openai/model', opencode: { ai_sdk_provider: 'openai' } }],
+          });
+    });
+
+    await triage('openai/model');
+
+    expect(modelRequests()[0]?.url).toBe(`${backendBaseUrl}/api/openrouter/responses`);
+  });
+
+  it.each([
+    [503, 2],
+    [403, 1],
+  ])('falls back to Chat Completions and logs a %i catalog answer', async (status, reads) => {
+    const warn = vi.spyOn(logger, 'warn');
+    const { requests, modelRequests } = stubGateway(
+      () => triageToolResponse(triageArgs),
+      () => new Response('no', { status })
+    );
+
+    const result = await triage('openai/model');
+
+    expect(requests).toHaveLength(reads + 1);
+    expect(modelRequests()[0]?.url).toBe(`${backendBaseUrl}/api/openrouter/chat/completions`);
+    expect(result).toMatchObject(triageArgs);
+    expect(warn).toHaveBeenCalledWith(
+      'Model catalog unavailable, using Chat Completions',
+      expect.objectContaining({ model: 'openai/model', attempts: reads })
+    );
+  });
+
+  it('logs a model that the catalog does not list', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    stubGateway(() => triageToolResponse(triageArgs), []);
+
+    await triage('vendor/unlisted');
+
+    expect(warn).toHaveBeenCalledWith('Model is not in the catalog, using Chat Completions', {
+      model: 'vendor/unlisted',
+    });
+  });
+
+  it('logs and names an API that the model does not support', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const { modelRequests } = stubGateway(apiKindRejection);
+
+    const result = await triage('kilo-auto/balanced');
+
+    expect(modelRequests()).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(
+      'Triage API not supported by the model',
+      expect.objectContaining({
+        finding_id: finding.id,
+        model: 'kilo-auto/balanced',
+        api: 'chat_completions',
+        status: 400,
+        error_type: 'api_kind_not_supported',
+        error: 'This model does not support the chat_completions API, please use any of: messages',
+      })
+    );
+    expect(result).toMatchObject({
+      needsSandboxReasoning:
+        'Triage failed: the model does not support the chat_completions API. Defaulting to sandbox analysis.',
+      suggestedAction: 'analyze_codebase',
+      confidence: 'low',
+    });
+  });
+
+  it('asks the Responses API not to store the finding', async () => {
+    const { modelRequests } = stubGateway(responsesResult, [
+      { id: 'openai/model', opencode: { ai_sdk_provider: 'openai' } },
+    ]);
+
+    await triage('openai/model');
+
+    expect(modelRequests()[0]?.body?.store).toBe(false);
+  });
+
+  it('keeps partial model output of a failed response out of the logs and the stored reason', async () => {
+    const error = vi.spyOn(logger, 'error');
+    stubGateway(
+      () =>
+        Response.json({
+          id: 'resp_1',
+          status: 'failed',
+          error: { type: 'server_error', code: 'server_error', message: 'The server had an error' },
+          output: [
+            {
+              type: 'function_call',
+              id: 'fc_1',
+              call_id: 'call_1',
+              name: 'submit_triage_result',
+              arguments: 'PARTIAL_OUTPUT',
+            },
+          ],
+        }),
+      [{ id: 'openai/model', opencode: { ai_sdk_provider: 'openai' } }]
+    );
+
+    const result = await triage('openai/model');
+
+    expect(result.needsSandboxReasoning).toBe(
+      'Triage failed: API error: 400. Defaulting to sandbox analysis.'
+    );
+    expect(error).toHaveBeenCalledWith(
+      'Triage request failed',
+      expect.objectContaining({ api: 'responses', error: 'The server had an error' })
+    );
+    expect(JSON.stringify(error.mock.calls)).not.toContain('PARTIAL_OUTPUT');
+  });
+
+  it('keeps malformed tool arguments out of the logs and the stored reason', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const error = vi.spyOn(logger, 'error');
+    stubGateway(() =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              tool_calls: [
+                {
+                  type: 'function',
+                  function: { name: 'submit_triage_result', arguments: '{"MODEL_OUTPUT' },
+                },
+              ],
+            },
+          },
+        ],
+      })
+    );
+
+    const result = await triage('kilo-auto/balanced');
+
+    expect(result.needsSandboxReasoning).toContain('Structured response invalid');
+    expect(JSON.stringify([warn.mock.calls, error.mock.calls])).not.toContain('MODEL_OUTPUT');
+  });
+
+  it('logs the model and API of other rejections without retrying them', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const { modelRequests } = stubGateway(() =>
+      Response.json({ error: 'slow down', error_type: 'rate_limit_exceeded' }, { status: 429 })
+    );
+
+    const result = await triage('kilo-auto/balanced');
+
+    expect(modelRequests()).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(
+      'Triage request failed',
+      expect.objectContaining({
+        model: 'kilo-auto/balanced',
+        api: 'chat_completions',
+        status: 429,
+        error_type: 'rate_limit_exceeded',
+      })
+    );
+    expect(result.needsSandboxReasoning).toContain('API error: 429');
   });
 });

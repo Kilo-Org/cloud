@@ -20,7 +20,7 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
-import { fakeAuthDeps } from './fake-auth';
+import { fakeAuthDeps, withMintBindingFor } from './fake-auth';
 
 const mockContractState = vi.hoisted(() => ({ maxResultRows: 1_000 }));
 
@@ -90,7 +90,7 @@ async function post(
     { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', ...env, STS: secret },
 
     ctx,
-    { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
+    { authDeps: () => withMintBindingFor(fakeAuthDeps({}, subject), path, body), fetch: fetchImpl }
   );
   await waitOnExecutionContext(ctx);
   return response;

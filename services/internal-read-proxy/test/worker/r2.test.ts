@@ -21,7 +21,7 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { handleRequest } from '../../src/index';
 import { awsClientForCredentials, connectR2, isKeyAllowedByPrefixes } from '../../src/r2/client';
 import { sha256Hex } from '../../src/token-ledger';
-import { fakeAuthDeps } from './fake-auth';
+import { fakeAuthDeps, withMintBindingFor } from './fake-auth';
 
 const RUNTIME = 'cloud-agent-runtime';
 const ARCHIVE = 'kilocode-sessions';
@@ -82,7 +82,7 @@ async function post(
     }),
     workerEnv,
     ctx,
-    { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
+    { authDeps: () => withMintBindingFor(fakeAuthDeps({}, subject), path, body), fetch: fetchImpl }
   );
   await waitOnExecutionContext(ctx);
   return { status: response.status, body: await response.json() };

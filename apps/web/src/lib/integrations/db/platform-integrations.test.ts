@@ -3,6 +3,7 @@ import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   platform_integrations,
   kilocode_users,
+  organization_memberships,
   organizations,
   github_app_installations,
   cloud_agent_code_review_attempts,
@@ -83,6 +84,10 @@ describe('upsertPlatformIntegrationForOwner', () => {
     await db
       .delete(platform_integrations)
       .where(eq(platform_integrations.owned_by_organization_id, otherOrgId));
+    // Memberships do not cascade, so a leftover row would reach the next test.
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, orgId));
     await db.delete(organizations).where(eq(organizations.id, orgId));
     await db.delete(organizations).where(eq(organizations.id, otherOrgId));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
@@ -709,6 +714,74 @@ describe('upsertPlatformIntegrationForOwner', () => {
       integration_status: 'pending',
       platform_installation_id: null,
       platform_account_id: accountId,
+    });
+  });
+
+  async function completeOrganizationRequest(installationId: string) {
+    const accountId = `autocomplete-org-${crypto.randomUUID()}`;
+    const pending = await createPendingIntegration({
+      organizationId: orgId,
+      requester: {
+        kilo_user_id: userId,
+        kilo_user_email: 'requester@example.com',
+        kilo_user_name: 'Requester',
+        requested_at: new Date().toISOString(),
+      },
+      githubRequester: { id: 'github-requester-org', login: 'requester' },
+      githubRequest: { id: 'github-request-org', accountId, accountLogin: 'target-org' },
+      githubAppType: 'standard',
+    });
+    if (!pending) throw new Error('Expected a pending row to be created');
+    const outcome = await autoCompleteInstallation({
+      integrationId: pending.id,
+      installationData: {
+        installation_id: installationId,
+        account_id: accountId,
+        account_login: 'target-org',
+        repository_selection: 'all',
+        permissions: {},
+        events: [],
+        created_at: new Date().toISOString(),
+      },
+      existingMetadata: pending.metadata as Record<string, unknown>,
+      authorizedRequesterAccountIds: ['github-requester-org'],
+    });
+    const [row] = await db
+      .select({ status: platform_integrations.integration_status })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, pending.id));
+    return { outcome, status: row?.status };
+  }
+
+  test.each([
+    { requester: 'removed', role: null, expected: false },
+    { requester: 'demoted', role: 'member' as const, expected: false },
+    { requester: 'managing', role: 'admin' as const, expected: true },
+  ])('autoCompleteInstallation decides a $requester requester by live membership', async input => {
+    if (input.role) {
+      await db
+        .insert(organization_memberships)
+        .values({ organization_id: orgId, kilo_user_id: userId, role: input.role });
+    }
+
+    await expect(completeOrganizationRequest(INSTALLATION_ID)).resolves.toEqual(
+      input.expected
+        ? { outcome: { ok: true }, status: 'active' }
+        : { outcome: { ok: false, reason: 'requester_not_authorized' }, status: 'pending' }
+    );
+  });
+
+  test('autoCompleteInstallation refuses a second installation of one organization', async () => {
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgId, kilo_user_id: userId, role: 'owner' });
+
+    await expect(completeOrganizationRequest(INSTALLATION_ID)).resolves.toMatchObject({
+      outcome: { ok: true },
+    });
+    await expect(completeOrganizationRequest(`${INSTALLATION_ID}-second`)).resolves.toEqual({
+      outcome: { ok: false, reason: 'multiple_installations_disabled' },
+      status: 'pending',
     });
   });
 

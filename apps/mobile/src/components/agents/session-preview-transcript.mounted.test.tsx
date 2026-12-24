@@ -5,6 +5,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { publishRemoteMcpViews } from '@/lib/chat/remote-mcp-surface';
 
 import { SessionPreviewTranscript } from './session-preview-transcript';
 
@@ -209,6 +210,25 @@ function makeBashPart(id: string, command: string, output: string): ToolPart {
   };
 }
 
+function makeMcpToolPart(id: string, tool: string): ToolPart {
+  return {
+    id,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    callID: `call-${id}`,
+    tool,
+    state: {
+      status: 'completed',
+      input: { series: [1, 2, 3] },
+      output: 'chart data',
+      title: tool,
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+}
+
 function makeAssistantMessage(id: string, parts: Part[]): StoredMessage {
   return {
     info: {
@@ -308,12 +328,31 @@ afterEach(() => {
       renderer.unmount();
     });
   }
+  publishRemoteMcpViews(new Map());
   requestMock.mockClear();
   readMock.mockClear();
   writeMock.mockClear();
 });
 
 describe('SessionPreviewTranscript part detail', () => {
+  it('does not mount an MCP App view for a tool name a Quick Chat server published', () => {
+    publishRemoteMcpViews(
+      new Map([
+        [
+          'mcp_alpha_chart',
+          { serverId: 'alpha', serverToolName: 'chart', resourceUri: 'ui://alpha/chart.html' },
+        ],
+      ])
+    );
+    const renderer = mountTranscript([
+      makeAssistantMessage('m1', [makeMcpToolPart('chart-1', 'mcp_alpha_chart')]),
+    ]);
+
+    expect(renderer.root.findAll(node => (node.type as string) === 'McpAppToolCard')).toHaveLength(
+      0
+    );
+  });
+
   it('opens the part detail sheet from a tool row press', () => {
     const renderer = mountTranscript([
       makeAssistantMessage('m1', [makeBashPart('bash-1', COMMAND, OUTPUT)]),

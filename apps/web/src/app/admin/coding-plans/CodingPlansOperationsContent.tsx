@@ -72,6 +72,7 @@ import {
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CodingPlanId } from '@/lib/coding-plans/pricing';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 
 type SubscriptionDisplayStatus = 'active' | 'pending_cancellation' | 'past_due' | 'canceled';
 
@@ -163,6 +164,16 @@ export function CodingPlansOperationsContent() {
     reduceSelection,
     reduceCount,
   } = state;
+  // The upload entries are credentials too.
+  useRetireSecretDrafts(() =>
+    updateState({
+      entriesText: '',
+      replacementSelection: null,
+      replacementApiKey: '',
+      inventoryReplacementApiKey: '',
+      inventoryReplacementConfirmOpen: false,
+    })
+  );
   const [subscriptionPage, setSubscriptionPage] = useState(1);
   const [subscriptionSearchDraft, setSubscriptionSearchDraft] = useState('');
   const [subscriptionSearch, setSubscriptionSearch] = useState('');

@@ -27,7 +27,11 @@ import { formatNumber } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { PERSONAL_SCOPE, reviewerPlatformLabel } from '@/lib/code-reviewer-config';
+import {
+  parseReviewerScope,
+  PERSONAL_SCOPE,
+  reviewerPlatformLabel,
+} from '@/lib/code-reviewer-config';
 import { reviewerScopeTitle } from '@/lib/code-reviewer-scope-title';
 import { useReviewerScopeName } from '@/lib/hooks/use-reviewer-scope-title';
 import { classifyOrganizationScopeAccess } from '@/lib/organization-scope-access';
@@ -37,7 +41,8 @@ import { useTRPC } from '@/lib/trpc';
 import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 
 export default function CodeReviewerAnalyticsRoute() {
-  const { scope } = useLocalSearchParams<{ scope: string }>();
+  const { scope: rawScope } = useLocalSearchParams<{ scope: string }>();
+  const scope = parseReviewerScope(rawScope);
   if (!scope || scope === PERSONAL_SCOPE) {
     return <InvalidRouteState backTo={'/(app)/code-reviewer' as Href} />;
   }

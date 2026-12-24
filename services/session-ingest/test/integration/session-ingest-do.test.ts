@@ -9,6 +9,7 @@ import {
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
   MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES,
   MAX_SESSION_DIFF_READ_BYTES,
+  SessionSnapshotSchema,
   getSessionShareExpiresAt,
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -436,6 +437,132 @@ describe('SessionIngestDO integration', () => {
       expect(snapshot.info).toEqual({ title: 'Missing R2 Diff Export' });
       expect(snapshot.messages).toEqual([]);
       expect(snapshot.sessionDiff).toEqual([]);
+    });
+
+    it('omits missing R2-backed parts and messages during export so the snapshot stays schema-valid', async () => {
+      const sessionId = 'ses_roundtrip_missing_r2_parts_001';
+      const stub = getStub(kiloUserId, sessionId);
+      const presentPartKey = `items/${sessionId}/msg_3/part_6/present`;
+      const presentPart = {
+        id: 'part_6',
+        sessionID: sessionId,
+        messageID: 'msg_3',
+        type: 'text',
+        text: 'streamed from R2',
+      };
+      await env.SESSION_INGEST_R2.put(presentPartKey, JSON.stringify(presentPart));
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await stub.ingest(
+          [
+            { type: 'session', data: { id: sessionId, title: 'Missing R2 Parts Export' } },
+            {
+              type: 'message',
+              data: { id: 'msg_1', sessionID: sessionId, role: 'user', time: { created: 1000 } },
+            },
+            {
+              type: 'part',
+              data: { id: 'part_1', sessionID: sessionId, messageID: 'msg_1', type: 'text' },
+            },
+            {
+              type: 'part',
+              data: {
+                id: 'part_2',
+                sessionID: sessionId,
+                messageID: 'msg_1',
+                type: 'text',
+                text: 'surviving middle part',
+              },
+            },
+            {
+              type: 'part',
+              data: { id: 'part_3', sessionID: sessionId, messageID: 'msg_1', type: 'text' },
+            },
+            {
+              type: 'message',
+              data: {
+                id: 'msg_2',
+                sessionID: sessionId,
+                role: 'assistant',
+                time: { created: 2000 },
+              },
+            },
+            {
+              type: 'part',
+              data: {
+                id: 'part_4',
+                sessionID: sessionId,
+                messageID: 'msg_2',
+                type: 'text',
+                text: 'orphan child of missing message',
+              },
+            },
+            {
+              type: 'message',
+              data: {
+                id: 'msg_3',
+                sessionID: sessionId,
+                role: 'assistant',
+                time: { created: 3000 },
+              },
+            },
+            {
+              type: 'part',
+              data: { id: 'part_5', sessionID: sessionId, messageID: 'msg_3', type: 'text' },
+            },
+            {
+              type: 'part',
+              data: presentPart,
+            },
+            {
+              type: 'message',
+              data: {
+                id: 'msg_4',
+                sessionID: sessionId,
+                role: 'assistant',
+                time: { created: 4000 },
+              },
+            },
+            {
+              type: 'part',
+              data: { id: 'part_7', sessionID: sessionId, messageID: 'msg_4', type: 'text' },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          {
+            'part/msg_1/part_1': `items/${sessionId}/msg_1/part_1/missing`,
+            'part/msg_1/part_3': `items/${sessionId}/msg_1/part_3/missing`,
+            'message/msg_2': `items/${sessionId}/msg_2/missing`,
+            'part/msg_3/part_5': `items/${sessionId}/msg_3/part_5/missing`,
+            'part/msg_3/part_6': presentPartKey,
+            'part/msg_4/part_7': `items/${sessionId}/msg_4/part_7/missing`,
+          }
+        );
+
+        const raw = await stub.getAllStream().then(s => new Response(s).text());
+        const snapshot = SessionSnapshotSchema.parse(JSON.parse(raw));
+
+        expect(snapshot.info).toEqual({ id: sessionId, title: 'Missing R2 Parts Export' });
+        expect(snapshot.messages.map(m => m.info.id)).toEqual(['msg_1', 'msg_3', 'msg_4']);
+        expect(snapshot.messages[0]?.parts.map(p => p.id)).toEqual(['part_2']);
+        expect(snapshot.messages[1]?.parts).toEqual([presentPart]);
+        expect(snapshot.messages[2]?.parts).toEqual([]);
+        expect(errorSpy).toHaveBeenCalledWith(
+          'R2 blob missing during export, omitting message',
+          expect.objectContaining({ r2Key: `items/${sessionId}/msg_2/missing` })
+        );
+        expect(errorSpy).toHaveBeenCalledWith(
+          'R2 blob missing during export, omitting part',
+          expect.objectContaining({ r2Key: `items/${sessionId}/msg_1/part_1/missing` })
+        );
+      } finally {
+        errorSpy.mockRestore();
+        await env.SESSION_INGEST_R2.delete(presentPartKey);
+      }
     });
 
     it('ingests multiple items and exports a full snapshot', async () => {

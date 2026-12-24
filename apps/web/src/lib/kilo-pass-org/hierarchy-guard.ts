@@ -17,6 +17,8 @@ export const KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR =
  * non-ended Kilo Pass agreement that allocates at least one pass to that child.
  * Allocation plans cover both the initial allocation and future windows; issued
  * credit records are intentionally not part of this check.
+ * Also rejects giving a parent to an organization that owns a non-ended
+ * agreement: only a root is billed and issued to.
  */
 export async function assertOrganizationHierarchyChangeAllowed(
   tx: DrizzleTransaction,
@@ -24,6 +26,20 @@ export async function assertOrganizationHierarchyChangeAllowed(
   currentParentId: string | null,
   nextParentOrganizationId?: string | null
 ): Promise<void> {
+  if (nextParentOrganizationId && nextParentOrganizationId !== currentParentId) {
+    const [ownAgreement] = await tx
+      .select({ id: kilo_pass_org_agreements.id })
+      .from(kilo_pass_org_agreements)
+      .where(
+        and(
+          eq(kilo_pass_org_agreements.parent_organization_id, organizationId),
+          ne(kilo_pass_org_agreements.state, 'ended')
+        )
+      )
+      .limit(1)
+      .for('update');
+    if (ownAgreement) throw new Error(KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR);
+  }
   if (!currentParentId || nextParentOrganizationId === currentParentId) return;
 
   // Callers hold the hierarchy key; agreement locks precede organization row locks, as in issuance.

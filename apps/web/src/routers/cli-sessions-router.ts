@@ -45,7 +45,23 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  callerRoleFields,
+  selectCallerRoleRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  verifyOrgOwnsSessionV2ByCloudAgentId,
+  verifyUserOwnsSessionV2ByCloudAgentId,
+} from '@/lib/cloud-agent/session-ownership';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -467,6 +483,7 @@ function buildScopeConditions(opts: {
   userId: string;
   createdOnPlatform?: string | string[];
   organizationId?: string | null;
+  accessibleOrganizationIds?: readonly string[];
 }): SQL[] {
   const conditions: SQL[] = [];
 
@@ -492,16 +509,102 @@ function buildScopeConditions(opts: {
       conditions.push(eq(cliSessions.organization_id, opts.organizationId));
     }
   } else {
-    // Unfiltered lists keep only personal rows and rows whose organization
-    // still grants the caller access, so a removed member's organization
-    // sessions disappear instead of staying readable by owner id alone.
-    conditions.push(activeOrganizationAccessSql(cliSessions.organization_id, opts.userId));
+    // Unfiltered lists span personal rows and only the live organizations whose
+    // SSO policy admits this credential's provenance. Callers resolve that set
+    // from live direct/inherited memberships before building the scope.
+    const organizationIds = opts.accessibleOrganizationIds ?? [];
+    if (organizationIds.length === 0) {
+      conditions.push(isNull(cliSessions.organization_id));
+    } else {
+      const organizationScope = or(
+        isNull(cliSessions.organization_id),
+        inArray(cliSessions.organization_id, [...organizationIds])
+      );
+      if (organizationScope) {
+        conditions.push(organizationScope);
+      }
+    }
   }
 
   return conditions;
 }
 
 type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
+
+type CliSessionScopeContext = CliSessionTenantContext & {
+  signedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  userBearerFamily?: string;
+};
+
+function ssoProofFromContext(ctx: CliSessionScopeContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
+/**
+ * Live organizations an unfiltered query may read beyond personal rows: the
+ * caller's direct and inherited memberships whose effective SSO policy admits
+ * the credential's verified provenance. Fails closed when policy lookup fails.
+ */
+async function resolveAccessibleOrganizationIds(ctx: CliSessionScopeContext): Promise<string[]> {
+  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
+  const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
+  if (candidateIds.length === 0) {
+    return [];
+  }
+
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(candidateIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+
+  const proof = ssoProofFromContext(ctx);
+  return candidateIds.filter(organizationId => {
+    const policy = policies.get(organizationId);
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+}
+
+async function assertCloudAgentSessionOwnership(
+  ctx: CliSessionTenantContext,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+): Promise<void> {
+  const owned = organizationId
+    ? await verifyOrgOwnsSessionV2ByCloudAgentId(
+        db,
+        organizationId,
+        ctx.user.id,
+        cloudAgentSessionId
+      )
+    : await verifyUserOwnsSessionV2ByCloudAgentId(db, ctx.user.id, cloudAgentSessionId);
+  if (!owned) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Cloud agent session is not owned by this tenant',
+    });
+  }
+}
 
 /**
  * The stored row's tenant decides: a signed or personal-only delegated
@@ -524,7 +627,7 @@ async function assertCliSessionTenant(
  * organization, and any named organization needs live access.
  */
 async function resolveCliSessionListScope(
-  ctx: CliSessionTenantContext & { signedOrganizationId?: string; utsPersonalScopeOnly?: true },
+  ctx: CliSessionScopeContext,
   organizationId: string | null | undefined
 ): Promise<string | null | undefined> {
   if (ctx.utsPersonalScopeOnly === true) {
@@ -555,10 +658,17 @@ export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy } = input;
     const organizationId = await resolveCliSessionListScope(ctx, input.organizationId);
+    const accessibleOrganizationIds =
+      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
-      ...buildScopeConditions({ userId: ctx.user.id, createdOnPlatform, organizationId }),
+      ...buildScopeConditions({
+        userId: ctx.user.id,
+        createdOnPlatform,
+        organizationId,
+        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+      }),
     ];
 
     const orderColumn = orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
@@ -605,6 +715,8 @@ export const cliSessionsRouter = createTRPCRouter({
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform } = input;
     const organizationId = await resolveCliSessionListScope(ctx, input.organizationId);
+    const accessibleOrganizationIds =
+      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
     const whereCondition = and(
       eq(cliSessions.kilo_user_id, ctx.user.id),
@@ -612,7 +724,12 @@ export const cliSessionsRouter = createTRPCRouter({
         ilike(cliSessions.title, `%${search_string}%`),
         sql`${cliSessions.session_id}::text ILIKE ${`%${search_string}%`}`
       ),
-      ...buildScopeConditions({ userId: ctx.user.id, createdOnPlatform, organizationId })
+      ...buildScopeConditions({
+        userId: ctx.user.id,
+        createdOnPlatform,
+        organizationId,
+        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+      })
     );
 
     const [[countResult], results] = await Promise.all([
@@ -656,6 +773,14 @@ export const cliSessionsRouter = createTRPCRouter({
       }
     }
 
+    if (input.cloud_agent_session_id) {
+      await assertCloudAgentSessionOwnership(
+        ctx,
+        input.organization_id ?? null,
+        input.cloud_agent_session_id
+      );
+    }
+
     const newSessionId = crypto.randomUUID();
 
     const [newSession] = await db
@@ -685,6 +810,14 @@ export const cliSessionsRouter = createTRPCRouter({
       }
     }
 
+    if (input.cloud_agent_session_id) {
+      await assertCloudAgentSessionOwnership(
+        ctx,
+        input.organization_id ?? null,
+        input.cloud_agent_session_id
+      );
+    }
+
     const newSessionId = crypto.randomUUID();
 
     const [newSession] = await db
@@ -712,12 +845,23 @@ export const cliSessionsRouter = createTRPCRouter({
 
     const existingSession = await getSessionWithExistsCheck(session_id, ctx.user.id);
     await assertCliSessionTenant(ctx, existingSession);
+    const organizationChanged =
+      input.organization_id !== undefined &&
+      input.organization_id !== existingSession.organization_id;
     if (input.organization_id !== undefined) {
       assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
       if (input.organization_id) {
         await ensureOrganizationAccess(ctx, input.organization_id);
       }
+      if (organizationChanged && existingSession.cloud_agent_session_id) {
+        await assertCloudAgentSessionOwnership(
+          ctx,
+          input.organization_id ?? null,
+          existingSession.cloud_agent_session_id
+        );
+      }
     }
+    const observedCloudAgentSessionId = existingSession.cloud_agent_session_id;
     const [updatedSession] = await db
       .update(cliSessions)
       .set({ ...fields })
@@ -725,7 +869,14 @@ export const cliSessionsRouter = createTRPCRouter({
         and(
           eq(cliSessions.session_id, session_id),
           eq(cliSessions.kilo_user_id, ctx.user.id),
-          sessionTenantCondition(existingSession.organization_id)
+          sessionTenantCondition(existingSession.organization_id),
+          ...(organizationChanged
+            ? [
+                observedCloudAgentSessionId === null
+                  ? isNull(cliSessions.cloud_agent_session_id)
+                  : eq(cliSessions.cloud_agent_session_id, observedCloudAgentSessionId),
+              ]
+            : [])
         )
       )
       .returning(commonSessionFields);
@@ -824,6 +975,7 @@ export const cliSessionsRouter = createTRPCRouter({
         forked_from: forkableSession.session_id,
         created_on_platform: input.created_on_platform,
         version: forkableSession.version,
+        organization_id: forkableSession.organization_id,
       },
     });
   }),
@@ -853,6 +1005,11 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
       await assertCliSessionTenant(ctx, existing);
+      await assertCloudAgentSessionOwnership(
+        ctx,
+        existing.organization_id,
+        input.cloud_agent_session_id
+      );
       const result = await db
         .update(cliSessions)
         .set({

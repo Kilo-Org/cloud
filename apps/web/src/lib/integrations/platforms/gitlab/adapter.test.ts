@@ -388,16 +388,20 @@ describe('validateGitLabInstance', () => {
     expect(mockLookup).toHaveBeenCalledTimes(2);
   });
 
-  it('should reject redirects to unsafe literal IP addresses before fetching them', async () => {
+  it.each([
+    'https://127.0.0.1/api/v4/version',
+    'https://other.example.com/any/path',
+    'https://gitlab.example.com:8443/api/v4/version',
+  ])('should reject a cross-origin redirect to %s before fetching it', async location => {
     mockSelfHostedGitLabResponse({
       status: 302,
-      headers: { location: 'https://127.0.0.1/api/v4/version' },
+      headers: { location },
     });
 
     const result = await validateGitLabInstance('https://gitlab.example.com');
 
     expect(result.valid).toBe(false);
-    expect(result.error).toContain('host is not allowed');
+    expect(result.error).toContain('redirects to another host');
     expect(mockHttpsRequest).toHaveBeenCalledTimes(1);
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -1759,6 +1763,39 @@ describe('validatePersonalAccessToken', () => {
       error: 'Invalid URL protocol. GitLab instance URLs must use https.',
     });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not follow a cross-origin redirect', async () => {
+    mockHttpsRequest.mockClear();
+    mockSelfHostedGitLabResponse({
+      status: 302,
+      headers: { location: 'https://other.example.com/any/path' },
+    });
+
+    const result = await validatePersonalAccessToken('pat-token', 'https://gitlab.example.com');
+
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('redirects to another host');
+    expect(mockHttpsRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds both reads and their redirects with one deadline', async () => {
+    const deadline = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    deadline.abort(new DOMException('The operation timed out', 'TimeoutError'));
+    mockHttpsRequest.mockClear();
+
+    try {
+      await expect(
+        validatePersonalAccessToken('pat-token', 'https://gitlab.example.com')
+      ).resolves.toEqual({
+        valid: false,
+        error: 'Connection timed out. Please verify the URL is accessible.',
+      });
+      expect(mockHttpsRequest).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('rejects unsafe instance URLs before fetching', async () => {

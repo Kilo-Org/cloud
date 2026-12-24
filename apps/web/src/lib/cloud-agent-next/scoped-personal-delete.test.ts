@@ -20,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   existingBrowserSessionSetup: (...args: unknown[]) => mockSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 
@@ -63,6 +64,16 @@ async function tokenFor(scope: string, overrides: Record<string, unknown> = {}) 
     .sign(new Uint8Array(32));
 }
 
+const currentAuthority = {
+  family: 'uts',
+  user_id: user.id,
+  generation: webSessionId,
+  reservation_hash: null,
+  reservation_action: null,
+  reservation_expires_at: null,
+  reservation_rotated: false,
+};
+
 beforeEach(() => {
   jest.resetAllMocks();
   mockSetup.mockReturnValue({
@@ -72,7 +83,7 @@ beforeEach(() => {
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
+    authority: currentAuthority,
     credential: `${handle}.none`,
   });
 });
@@ -146,6 +157,33 @@ it.each([
     code: 'SERVICE_UNAVAILABLE',
   });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an ended session', { kind: 'ended' }],
+  [
+    'another generation',
+    {
+      kind: 'current',
+      authority: { ...currentAuthority, generation: randomUUID() },
+      credential: `${handle}.none`,
+    },
+  ],
+])('refuses both deletions for %s before the mint', async (_name, authority) => {
+  mockReadAuthority.mockResolvedValue(authority);
+
+  await expect(
+    deleteScopedSession(ctx, { sessionId: 'workspace_x', kiloSessionId })
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  await expect(
+    deleteScopedHostedWorkspaceSession(ctx, {
+      workspaceId: 'worktree_x',
+      sessionId: 'workspace_x',
+      kiloSessionId,
+      operationKey: '00000000-0000-4000-8000-000000000000',
+    })
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(mockMint).not.toHaveBeenCalled();
 });
 
 it('refuses a non-scoped browser context before minting', async () => {

@@ -556,15 +556,15 @@ export const mockAgentsApi = async (
         inputs = unwrapTrpcBatchInputs(raw ?? {}, procList.length);
       }
 
-      if (procList.length === 0) {
+      const [proc] = procList;
+
+      if (proc === undefined) {
         await route.fulfill({ json: [], status: 200 });
         return;
       }
 
       // Single-procedure: handle mutations with skipBatch that need special status codes.
       if (!isBatch) {
-        const proc = procList[0]!;
-
         if (
           proc === 'cloudAgentNext.prepareSession' ||
           proc === 'organizations.cloudAgentNext.prepareSession'
@@ -634,8 +634,8 @@ export const mockAgentsApi = async (
 
       // Dispatch through the batch handler (works for single items too).
       const results = dispatchBatchProcedures(procList, inputs);
-      for (let idx = 0; idx < procList.length; idx++) {
-        calledProcedures.push({ input: inputs[idx]!, proc: procList[idx]! });
+      for (const [idx, item] of procList.entries()) {
+        calledProcedures.push({ input: inputs[idx], proc: item });
       }
       await route.fulfill({ json: isBatch ? results : results[0], status: 200 });
     }

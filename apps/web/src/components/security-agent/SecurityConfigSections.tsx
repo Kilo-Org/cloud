@@ -1,6 +1,6 @@
 'use client';
 
-import type { Dispatch, SetStateAction } from 'react';
+import { type Dispatch, type SetStateAction, useMemo } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -20,7 +20,7 @@ import {
   isValidDayCount,
 } from '@kilocode/app-shared/security-agent';
 import { RepositoryMultiSelect } from '@/components/code-reviews/RepositoryMultiSelect';
-import { ModelCombobox } from '@/components/shared/ModelCombobox';
+import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -41,6 +41,7 @@ import type {
   SlaConfig,
 } from './security-config-types';
 import { toRepositoryOptions } from './security-config-types';
+import { withSelectedModel } from './security-model-options';
 
 type StateProps = {
   state: SecurityConfigFormState;
@@ -516,13 +517,48 @@ export function AgentStatusSection({
   );
 }
 
+const UNAVAILABLE_MODEL_HELPER_TEXT =
+  'This model is not in your available models. Select another model.';
+
+function RoleModelCombobox({
+  label,
+  helperText,
+  models,
+  value,
+  onValueChange,
+  isLoading,
+}: {
+  label: string;
+  helperText: string;
+  models: ModelOption[];
+  value: string;
+  onValueChange: (value: string) => void;
+  isLoading: boolean;
+}) {
+  const options = useMemo(() => withSelectedModel(models, value), [models, value]);
+  const isUnavailable = options.some(model => model.id === value && model.unavailable);
+
+  return (
+    <div className="bg-background border-border rounded-lg border p-4">
+      <ModelCombobox
+        label={label}
+        models={options}
+        value={value}
+        onValueChange={onValueChange}
+        isLoading={isLoading}
+        helperText={isUnavailable ? UNAVAILABLE_MODEL_HELPER_TEXT : helperText}
+      />
+    </div>
+  );
+}
+
 export function ModelSection({
   state,
   setState,
   models,
   isLoading,
 }: StateProps & {
-  models: Parameters<typeof ModelCombobox>[0]['models'];
+  models: ModelOption[];
   isLoading: boolean;
 }) {
   return (
@@ -533,42 +569,34 @@ export function ModelSection({
         description="Configure dedicated models for triage, analysis, and remediation."
       />
       <CardContent className="grid gap-4 md:grid-cols-3">
-        <div className="bg-background border-border rounded-lg border p-4">
-          <ModelCombobox
-            label="Triage model"
-            models={models}
-            value={state.triageModelSlug}
-            onValueChange={triageModelSlug =>
-              setState(current => ({ ...current, triageModelSlug }))
-            }
-            isLoading={isLoading}
-            helperText="Used for initial triage and exploitability recommendations."
-          />
-        </div>
-        <div className="bg-background border-border rounded-lg border p-4">
-          <ModelCombobox
-            label="Analysis model"
-            models={models}
-            value={state.analysisModelSlug}
-            onValueChange={analysisModelSlug =>
-              setState(current => ({ ...current, analysisModelSlug }))
-            }
-            isLoading={isLoading}
-            helperText="Used for sandbox analysis and final extraction."
-          />
-        </div>
-        <div className="bg-background border-border rounded-lg border p-4">
-          <ModelCombobox
-            label="Remediation model"
-            models={models}
-            value={state.remediationModelSlug}
-            onValueChange={remediationModelSlug =>
-              setState(current => ({ ...current, remediationModelSlug }))
-            }
-            isLoading={isLoading}
-            helperText="Used by Cloud Agent when creating remediation PRs."
-          />
-        </div>
+        <RoleModelCombobox
+          label="Triage model"
+          helperText="Used for initial triage and exploitability recommendations."
+          models={models}
+          value={state.triageModelSlug}
+          onValueChange={triageModelSlug => setState(current => ({ ...current, triageModelSlug }))}
+          isLoading={isLoading}
+        />
+        <RoleModelCombobox
+          label="Analysis model"
+          helperText="Used for sandbox analysis and final extraction."
+          models={models}
+          value={state.analysisModelSlug}
+          onValueChange={analysisModelSlug =>
+            setState(current => ({ ...current, analysisModelSlug }))
+          }
+          isLoading={isLoading}
+        />
+        <RoleModelCombobox
+          label="Remediation model"
+          helperText="Used by Cloud Agent when creating remediation PRs."
+          models={models}
+          value={state.remediationModelSlug}
+          onValueChange={remediationModelSlug =>
+            setState(current => ({ ...current, remediationModelSlug }))
+          }
+          isLoading={isLoading}
+        />
       </CardContent>
     </Card>
   );

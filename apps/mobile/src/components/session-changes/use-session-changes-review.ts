@@ -91,6 +91,12 @@ export function useSessionChangesReview({
   draftRef.current = draft;
   const setDraftRef = useRef(setDraft);
   setDraftRef.current = setDraft;
+  // Keep the ref ahead of React's commit so a verification that resolves between
+  // a draft mutation and its render merges with that mutation instead of the old draft.
+  const writeDraft = useCallback((nextDraft: SessionChangesDraft) => {
+    draftRef.current = nextDraft;
+    setDraftRef.current(nextDraft);
+  }, []);
   const contextRef = useRef({
     snapshot,
     userId,
@@ -106,13 +112,17 @@ export function useSessionChangesReview({
     worktreeId,
   };
   const mountedRef = useRef(true);
-  const runTokenRef = useRef(0);
+  // Background refreshes and send-time checks own separate attempts, so opening
+  // the sheet or refreshing while a send awaits verification cannot cancel it.
+  const backgroundRunTokenRef = useRef(0);
+  const sendRunTokenRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      runTokenRef.current += 1;
+      backgroundRunTokenRef.current += 1;
+      sendRunTokenRef.current += 1;
     };
   }, []);
 
@@ -172,113 +182,116 @@ export function useSessionChangesReview({
     });
   }, [draft.comments, verificationIds]);
 
-  const verifyComments = useCallback(async (dispatched: readonly WorktreeReviewComment[]) => {
-    if (dispatched.length === 0) {
-      return [];
-    }
-    const token = runTokenRef.current + 1;
-    runTokenRef.current = token;
-    const ids = dispatched.map(comment => comment.id);
-    setCommentStatuses(prev => {
-      let next: Map<string, SessionChangesCommentStatus> | null = null;
-      for (const id of ids) {
-        if ((next ?? prev).get(id) !== 'verifying') {
-          next ??= new Map(prev);
-          next.set(id, 'verifying');
-        }
+  const verifyComments = useCallback(
+    async (dispatched: readonly WorktreeReviewComment[], owner: 'background' | 'send') => {
+      if (dispatched.length === 0) {
+        return [];
       }
-      return next ?? prev;
-    });
-    const context = contextRef.current;
-    const results = await verifySessionChangesComments({
-      comments: dispatched,
-      snapshot: context.snapshot,
-      userId: context.userId,
-      organizationId: context.organizationId,
-      cloudAgentSessionId: context.cloudAgentSessionId,
-      worktreeId: context.worktreeId,
-      fetchFile: input => {
-        const body = {
-          cloudAgentSessionId: input.cloudAgentSessionId,
-          path: input.path,
-          expectedRevision: input.expectedRevision,
-          ...(input.scope === undefined ? {} : { scope: input.scope }),
-        };
-        return input.organizationId
-          ? trpcClient.organizations.cloudAgentNext.getWorktreeFile.query({
-              ...body,
-              organizationId: input.organizationId,
-            })
-          : trpcClient.cloudAgentNext.getWorktreeFile.query(body);
-      },
-    }).catch((): SessionChangesCommentVerification[] =>
-      dispatched.map(() => ({ status: 'unverified' }))
-    );
-    if (token !== runTokenRef.current || !mountedRef.current) {
-      return null;
-    }
-    const touched = new Map<string, SessionChangesCommentStatus | null>();
-    const replacements = new Map<string, WorktreeReviewComment>();
-    const currentDraft = draftRef.current;
-    const recordResult = (
-      comment: WorktreeReviewComment,
-      result: SessionChangesCommentVerification
-    ): void => {
-      const existing = currentDraft.comments.find(candidate => candidate.id === comment.id);
-      if (
-        existing === undefined ||
-        existing.anchor.path !== comment.anchor.path ||
-        !sameWorktreeReviewCapture(existing.anchor.capture, comment.anchor.capture)
-      ) {
-        return;
-      }
-      if (result.status !== 'applied') {
-        touched.set(comment.id, result.status);
-        return;
-      }
-      if (result.comment.anchor.path !== existing.anchor.path) {
-        return;
-      }
-      replacements.set(comment.id, { ...existing, anchor: result.comment.anchor });
-      touched.set(comment.id, null);
-    };
-    for (let index = 0; index < dispatched.length; index += 1) {
-      const comment = dispatched[index];
-      const result = results[index];
-      if (comment !== undefined && result !== undefined) {
-        recordResult(comment, result);
-      }
-    }
-    if (replacements.size > 0) {
-      const nextDraft: SessionChangesDraft = {
-        ...currentDraft,
-        comments: currentDraft.comments.map(
-          candidate => replacements.get(candidate.id) ?? candidate
-        ),
-      };
-      draftRef.current = nextDraft;
-      setDraftRef.current(nextDraft);
-    }
-    if (touched.size > 0) {
+      const tokenRef = owner === 'send' ? sendRunTokenRef : backgroundRunTokenRef;
+      const token = tokenRef.current + 1;
+      tokenRef.current = token;
+      const ids = dispatched.map(comment => comment.id);
       setCommentStatuses(prev => {
         let next: Map<string, SessionChangesCommentStatus> | null = null;
-        for (const [id, status] of touched) {
-          const current = (next ?? prev).get(id);
-          if (status === null) {
-            if (current !== undefined) {
-              next ??= new Map(prev);
-              next.delete(id);
-            }
-          } else if (current !== status) {
+        for (const id of ids) {
+          if ((next ?? prev).get(id) !== 'verifying') {
             next ??= new Map(prev);
-            next.set(id, status);
+            next.set(id, 'verifying');
           }
         }
         return next ?? prev;
       });
-    }
-    return results;
-  }, []);
+      const context = contextRef.current;
+      const results = await verifySessionChangesComments({
+        comments: dispatched,
+        snapshot: context.snapshot,
+        userId: context.userId,
+        organizationId: context.organizationId,
+        cloudAgentSessionId: context.cloudAgentSessionId,
+        worktreeId: context.worktreeId,
+        fetchFile: input => {
+          const body = {
+            cloudAgentSessionId: input.cloudAgentSessionId,
+            path: input.path,
+            expectedRevision: input.expectedRevision,
+            ...(input.scope === undefined ? {} : { scope: input.scope }),
+          };
+          return input.organizationId
+            ? trpcClient.organizations.cloudAgentNext.getWorktreeFile.query({
+                ...body,
+                organizationId: input.organizationId,
+              })
+            : trpcClient.cloudAgentNext.getWorktreeFile.query(body);
+        },
+      }).catch((): SessionChangesCommentVerification[] =>
+        dispatched.map(() => ({ status: 'unverified' }))
+      );
+      if (token !== tokenRef.current || !mountedRef.current) {
+        return null;
+      }
+      const touched = new Map<string, SessionChangesCommentStatus | null>();
+      const replacements = new Map<string, WorktreeReviewComment>();
+      const currentDraft = draftRef.current;
+      const recordResult = (
+        comment: WorktreeReviewComment,
+        result: SessionChangesCommentVerification
+      ): void => {
+        const existing = currentDraft.comments.find(candidate => candidate.id === comment.id);
+        if (
+          existing === undefined ||
+          existing.anchor.path !== comment.anchor.path ||
+          !sameWorktreeReviewCapture(existing.anchor.capture, comment.anchor.capture)
+        ) {
+          return;
+        }
+        if (result.status !== 'applied') {
+          touched.set(comment.id, result.status);
+          return;
+        }
+        if (result.comment.anchor.path !== existing.anchor.path) {
+          return;
+        }
+        replacements.set(comment.id, { ...existing, anchor: result.comment.anchor });
+        touched.set(comment.id, null);
+      };
+      for (let index = 0; index < dispatched.length; index += 1) {
+        const comment = dispatched[index];
+        const result = results[index];
+        if (comment !== undefined && result !== undefined) {
+          recordResult(comment, result);
+        }
+      }
+      if (replacements.size > 0) {
+        const nextDraft: SessionChangesDraft = {
+          ...currentDraft,
+          comments: currentDraft.comments.map(
+            candidate => replacements.get(candidate.id) ?? candidate
+          ),
+        };
+        writeDraft(nextDraft);
+      }
+      if (touched.size > 0) {
+        setCommentStatuses(prev => {
+          let next: Map<string, SessionChangesCommentStatus> | null = null;
+          for (const [id, status] of touched) {
+            const current = (next ?? prev).get(id);
+            if (status === null) {
+              if (current !== undefined) {
+                next ??= new Map(prev);
+                next.delete(id);
+              }
+            } else if (current !== status) {
+              next ??= new Map(prev);
+              next.set(id, status);
+            }
+          }
+          return next ?? prev;
+        });
+      }
+      return results;
+    },
+    [writeDraft]
+  );
 
   const snapshotKey = useMemo(
     () =>
@@ -309,7 +322,7 @@ export function useSessionChangesReview({
     if (!snapshotChanged && !opened && !retried) {
       return;
     }
-    runTokenRef.current += 1;
+    backgroundRunTokenRef.current += 1;
     if (snapshot === null || verificationIds.size === 0) {
       return;
     }
@@ -317,7 +330,7 @@ export function useSessionChangesReview({
     if (dispatched.length === 0) {
       return;
     }
-    void verifyComments(dispatched);
+    void verifyComments(dispatched, 'background');
   }, [snapshotKey, snapshot, reviewOpen, retryNonce, verificationIds, verifyComments]);
 
   const retryVerification = useCallback(() => {
@@ -385,7 +398,7 @@ export function useSessionChangesReview({
       setSendingVerification(true);
       let results: SessionChangesCommentVerification[] | null = null;
       try {
-        results = await verifyComments(toVerify);
+        results = await verifyComments(toVerify, 'send');
       } finally {
         setSendingVerification(false);
       }
@@ -444,7 +457,9 @@ export function useSessionChangesReview({
       {
         onSuccess: () => {
           sendRef.current = null;
-          setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+          backgroundRunTokenRef.current += 1;
+          sendRunTokenRef.current += 1;
+          writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
           setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
           setReviewOpen(false);
           setSent(true);
@@ -462,7 +477,10 @@ export function useSessionChangesReview({
       message: t('agentChat.sessionChanges.discardReviewMessage'),
       confirmLabel: t('common.discard'),
       onConfirm: () => {
-        setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+        backgroundRunTokenRef.current += 1;
+        sendRunTokenRef.current += 1;
+        writeDraft(EMPTY_SESSION_CHANGES_DRAFT);
+        setCommentStatuses(prev => (prev.size === 0 ? prev : new Map()));
         setReviewOpen(false);
       },
     });
@@ -498,22 +516,25 @@ export function useSessionChangesReview({
     const trimmed = text.trim();
     // Editing re-anchors to the capture and line the reader is looking at now;
     // keeping the old anchor would pin the quote to a capture that has moved.
+    const current = draftRef.current;
     const next =
       commentTarget.existingId === undefined
-        ? addSessionChangesComment(draft, {
+        ? addSessionChangesComment(current, {
             id: Crypto.randomUUID(),
             anchor: commentTarget.anchor,
             text: trimmed,
           })
         : addSessionChangesComment(
-            { comments: draft.comments.filter(comment => comment.id !== commentTarget.existingId) },
+            {
+              comments: current.comments.filter(comment => comment.id !== commentTarget.existingId),
+            },
             { id: commentTarget.existingId, anchor: commentTarget.anchor, text: trimmed }
           );
     if (!next.ok) {
       setCommentError(next.error);
       return;
     }
-    setDraft(next.draft);
+    writeDraft(next.draft);
     setCommentTarget(null);
     setCommentError(undefined);
     setSent(false);
@@ -552,7 +573,7 @@ export function useSessionChangesReview({
     sendReview,
     discardReview,
     removeComment: (id: string) => {
-      setDraft(removeSessionChangesComment(draft, id));
+      writeDraft(removeSessionChangesComment(draftRef.current, id));
     },
   };
 }

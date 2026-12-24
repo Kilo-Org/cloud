@@ -28,9 +28,11 @@ vi.mock('@/lib/trpc', () => {
   };
 });
 
+const dialogs = vi.hoisted(() => ({ confirm: vi.fn() }));
+
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'generated-comment-id' }));
 vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn(), dialog: null }),
+  useConfirmDialog: () => ({ confirm: dialogs.confirm, dialog: null }),
 }));
 vi.mock('@/components/agents/mode-normalize', () => ({
   normalizeAgentMode: (mode: string) => mode,
@@ -120,6 +122,18 @@ function fileResult(patch: string, revision = 5): SessionChangesFileResult {
   };
 }
 
+function deferredFileResult() {
+  const deferred = Promise.withResolvers<SessionChangesFileResult>();
+  return { promise: deferred.promise, resolve: deferred.resolve };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 10; index += 1) {
+    // eslint-disable-next-line no-await-in-loop -- each step resumes one awaited verification frame
+    await Promise.resolve();
+  }
+}
+
 type HookResult = ReturnType<typeof useSessionChangesReview>;
 type Holder = {
   current: HookResult | null;
@@ -190,6 +204,7 @@ beforeEach(() => {
   requests.getWorktreeFile.mockReset();
   requests.sendMessage.mockReset();
   requests.sendMessage.mockResolvedValue({});
+  dialogs.confirm.mockReset();
 });
 
 describe('useSessionChangesReview verification', () => {
@@ -302,6 +317,98 @@ describe('useSessionChangesReview verification', () => {
         () => current(holder).sendError === 'agentChat.sessionChanges.commentsUnverified'
       );
       expect(requests.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps send verification alive when a background refresh supersedes it', async () => {
+    const background = deferredFileResult();
+    const send = deferredFileResult();
+    const laterBackground = deferredFileResult();
+    requests.getWorktreeFile
+      .mockReturnValueOnce(background.promise)
+      .mockReturnValueOnce(send.promise)
+      .mockReturnValue(laterBackground.promise);
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 1);
+
+      let sendPromise = Promise.resolve();
+      await act(async () => {
+        sendPromise = current(holder).sendReview();
+        await flushMicrotasks();
+      });
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 2);
+
+      await act(async () => {
+        current(holder).setReviewOpen(true);
+        await flushMicrotasks();
+      });
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 3);
+
+      await act(async () => {
+        send.resolve(fileResult(BUMPED_PATCH));
+        await sendPromise;
+      });
+      await waitFor(() => requests.sendMessage.mock.calls.length === 1);
+      const input = requests.sendMessage.mock.calls[0]?.[0] as {
+        payload: { prompt: string };
+      };
+      expect(input.payload.prompt).toContain('"startLine": 3');
+      await waitFor(() => currentDraft(holder).comments.length === 0);
+      expect(current(holder).sendError).toBeUndefined();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a removal queued while background verification is pending', async () => {
+    const pending = deferredFileResult();
+    requests.getWorktreeFile.mockReturnValueOnce(pending.promise);
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 1);
+
+      await act(async () => {
+        current(holder).removeComment('comment-two');
+        pending.resolve(fileResult(BUMPED_PATCH));
+        await flushMicrotasks();
+      });
+      await waitFor(
+        () =>
+          currentDraft(holder).comments.length === 1 &&
+          currentDraft(holder).comments[0]?.anchor.capture.revision === 5
+      );
+      expect(currentDraft(holder).comments[0]?.id).toBe('comment-one');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('does not resurrect comments discarded while verification is pending', async () => {
+    const pending = deferredFileResult();
+    requests.getWorktreeFile.mockReturnValueOnce(pending.promise);
+    dialogs.confirm.mockImplementation((options: { onConfirm: () => void }) => {
+      options.onConfirm();
+    });
+    const draft = oldDraft();
+    const { holder, unmount } = await mount(draft);
+    try {
+      refreshSnapshot(holder, BUMPED_SNAPSHOT);
+      await waitFor(() => requests.getWorktreeFile.mock.calls.length === 1);
+
+      await act(async () => {
+        current(holder).discardReview();
+        pending.resolve(fileResult(BUMPED_PATCH));
+        await flushMicrotasks();
+      });
+      await waitFor(() => currentDraft(holder).comments.length === 0);
+      expect(current(holder).commentStatuses.size).toBe(0);
     } finally {
       unmount();
     }

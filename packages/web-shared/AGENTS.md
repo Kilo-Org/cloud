@@ -163,10 +163,10 @@ serves its fallback. That is deliberate; do not exempt the classifier to keep ro
 
 Apply [organization model access](../../apps/web/AGENTS.md#organization-model-access)
 independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,
-accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` and
-static fallbacks select the first target that model policy and gateway settings admit,
-including under `data_region`; concrete Organization Auto routes get the route refusal
-instead. Organization model lists keep fixed virtual entries and
+accounting for caller-funded alternatives except in Auto Free. `kilo-auto/small` probes
+`AUTO_SMALL_TARGET_MODELS.paid` in order. It and static fallbacks select the first target that
+model policy and gateway settings admit, including under `data_region`; concrete Organization
+Auto routes get the route refusal instead. Organization model lists keep fixed virtual entries and
 skip the gateway-settings filter when Vercel's catalog is unavailable. That
 exception is for listing only; it does not authorize a route.
 

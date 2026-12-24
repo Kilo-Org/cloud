@@ -139,86 +139,55 @@ const sampleDecision: AutoRoutingDecision = {
 };
 
 describe('resolveAutoModel Auto Small', () => {
-  it.each([
-    { balance: 1, target: AUTO_SMALL_TARGET_MODELS.paid },
-    { balance: 0, target: AUTO_SMALL_TARGET_MODELS.free },
-    { balance: -1, target: AUTO_SMALL_TARGET_MODELS.free },
-  ])('routes balance $balance to $target', async ({ balance, target }) => {
-    const result = await resolveAutoModel(
+  const gemma = 'google/gemma-4-26b-a4b-it';
+  const luna = 'openai/gpt-6-luna';
+  const haiku = 'anthropic/claude-haiku-5.5';
+
+  beforeEach(() => {
+    resolveOpenRouterModelAlias.mockImplementation(async id => {
+      if (id === '~openai/gpt-luna-latest') return luna;
+      if (id === '~anthropic/claude-haiku-latest') return haiku;
+      return id;
+    });
+  });
+
+  function resolveSmall(params: Partial<Parameters<typeof resolveAutoModel>[0]> = {}, balance = 1) {
+    return resolveAutoModel(
       {
         ...baseParams,
         model: KILO_AUTO_SMALL_MODEL.id,
         apiKind: 'chat_completions',
+        ...params,
       },
       nullUserPromise,
       Promise.resolve(balance)
     );
+  }
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: target } });
+  it.each([
+    { balance: 1, target: gemma },
+    { balance: 0, target: AUTO_SMALL_TARGET_MODELS.free },
+    { balance: -1, target: AUTO_SMALL_TARGET_MODELS.free },
+  ])('routes balance $balance to $target', async ({ balance, target }) => {
+    expect(await resolveSmall({}, balance)).toEqual({ kind: 'ok', resolved: { model: target } });
   });
 
-  it('skips the paid target when policy denies it and uses the first allowed fallback', async () => {
-    resolveOpenRouterModelAlias.mockImplementation(async id => {
-      if (id === '~openai/gpt-luna-latest') return 'openai/gpt-6-luna';
-      if (id === '~anthropic/claude-haiku-latest') return 'anthropic/claude-haiku-5.5';
-      return id;
-    });
-    const isSmallCandidateAllowed = jest.fn(
-      async (modelId: string) => modelId === 'openai/gpt-6-luna'
-    );
-    const result = await resolveAutoModel(
-      {
-        ...baseParams,
-        model: KILO_AUTO_SMALL_MODEL.id,
-        apiKind: 'chat_completions',
-        isSmallCandidateAllowed,
-      },
-      nullUserPromise,
-      Promise.resolve(1)
+  it.each([
+    { admitted: [gemma, luna, haiku], probed: [gemma], target: gemma },
+    { admitted: [luna, haiku], probed: [gemma, luna], target: luna },
+    { admitted: [haiku], probed: [gemma, luna, haiku], target: haiku },
+    // Admission then refuses the preferred model with the specific reason.
+    { admitted: [], probed: [gemma, luna, haiku], target: gemma },
+  ])('probes the list in order and picks $target of $admitted', async row => {
+    const isSmallCandidateAllowed = jest.fn(async (id: string) =>
+      (row.admitted as string[]).includes(id)
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: 'openai/gpt-6-luna' } });
-    expect(isSmallCandidateAllowed).toHaveBeenCalledWith(AUTO_SMALL_TARGET_MODELS.paid);
-  });
-
-  it('keeps the paid target when no small candidate is allowed', async () => {
-    resolveOpenRouterModelAlias.mockImplementation(async id => {
-      if (id === '~openai/gpt-luna-latest') return 'openai/gpt-6-luna';
-      if (id === '~anthropic/claude-haiku-latest') return 'anthropic/claude-haiku-5.5';
-      return id;
-    });
-    const result = await resolveAutoModel(
-      {
-        ...baseParams,
-        model: KILO_AUTO_SMALL_MODEL.id,
-        apiKind: 'chat_completions',
-        isSmallCandidateAllowed: async () => false,
-      },
-      nullUserPromise,
-      Promise.resolve(1)
-    );
-
-    expect(result).toEqual({
+    expect(await resolveSmall({ isSmallCandidateAllowed })).toEqual({
       kind: 'ok',
-      resolved: { model: AUTO_SMALL_TARGET_MODELS.paid },
+      resolved: { model: row.target },
     });
-  });
-
-  it('keeps the paid target when unrestricted', async () => {
-    const result = await resolveAutoModel(
-      {
-        ...baseParams,
-        model: KILO_AUTO_SMALL_MODEL.id,
-        apiKind: 'chat_completions',
-      },
-      nullUserPromise,
-      Promise.resolve(1)
-    );
-
-    expect(result).toEqual({
-      kind: 'ok',
-      resolved: { model: AUTO_SMALL_TARGET_MODELS.paid },
-    });
+    expect(isSmallCandidateAllowed.mock.calls.map(([id]) => id)).toEqual(row.probed);
   });
 });
 

@@ -53,6 +53,7 @@ import { OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE } from '@kilocode/web-shared/lib/ai
 import { OPENAI_CHATGPT_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { AUTO_SMALL_FREE_MODEL_UPSTREAM_ID } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import {
   getOpenAiChatGptStoredConnection,
@@ -951,7 +952,7 @@ describe('upstream model catalog validation', () => {
       const result = await attempt({
         providerId,
         requestedModel: AUTO_SMALL_TARGET_MODELS.free,
-        wireModel: AUTO_SMALL_TARGET_MODELS.paid,
+        wireModel: AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
       });
 
       expect(result.type).toBe('success');
@@ -961,7 +962,7 @@ describe('upstream model catalog validation', () => {
       expect(upstreamRequest).toHaveBeenCalledWith(
         expect.objectContaining({
           request: expect.objectContaining({
-            body: expect.objectContaining({ model: AUTO_SMALL_TARGET_MODELS.paid }),
+            body: expect.objectContaining({ model: AUTO_SMALL_FREE_MODEL_UPSTREAM_ID }),
           }),
         })
       );

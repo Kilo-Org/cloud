@@ -1114,21 +1114,19 @@ export const byokRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, organizationId);
       }
       const { enabled } = await readKiloCreditsFallback(ctx.user.id, organizationId);
-      const preview = await previewByokRouting({
+      return previewByokRouting({
         fromDb: db,
         owner: byokOwner(ctx.user.id, organizationId),
         requestedModel: modelId.toLowerCase(),
         apiKind,
         kiloCreditsFallback: enabled,
+        canUseCustomLlm: async () => {
+          const customLlm = await findCustomLlm(modelId);
+          return Boolean(
+            customLlm && (await isEligibleForCustomLlm(customLlm, ctx.user, organizationId))
+          );
+        },
       });
-      if (preview.kind === 'custom-llm') {
-        // A private custom LLM must look like any unknown id to a caller without access to it.
-        const customLlm = await findCustomLlm(modelId);
-        if (!customLlm || !(await isEligibleForCustomLlm(customLlm, ctx.user, organizationId))) {
-          return { kind: 'not-catalog-model' as const };
-        }
-      }
-      return preview;
     }),
 
   /**

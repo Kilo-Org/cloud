@@ -1417,6 +1417,7 @@ export async function previewByokRouting({
   requestedModel,
   apiKind,
   kiloCreditsFallback,
+  canUseCustomLlm,
 }: {
   /** The settings page passes the primary, so the preview matches the key list it explains. */
   fromDb: ByokSourceDb;
@@ -1425,11 +1426,19 @@ export async function previewByokRouting({
   apiKind: GatewayChatApiKind;
   /** The owner's `resolveByokKiloCreditsFallback` setting. */
   kiloCreditsFallback: boolean;
+  /** When supplied, hides private custom LLMs the caller cannot use so preview matches unknown IDs. */
+  canUseCustomLlm?: () => Promise<boolean>;
 }): Promise<ByokRoutingPreview> {
   const loadKeys = () => getByokKeyStates(fromDb, owner);
   const model = await classifyRequestedModel(requestedModel, loadKeys);
-  if (model.kind === 'custom-llm') return { kind: 'custom-llm' };
-  if (model.kind !== 'catalog' || !(await isKiloCatalogModelId(requestedModel))) {
+  if (model.kind === 'custom-llm') {
+    if (!canUseCustomLlm || (await canUseCustomLlm())) {
+      return { kind: 'custom-llm' };
+    }
+    if (!(await isKiloCatalogModelId(requestedModel))) {
+      return { kind: 'not-catalog-model' };
+    }
+  } else if (model.kind !== 'catalog' || !(await isKiloCatalogModelId(requestedModel))) {
     return { kind: 'not-catalog-model' };
   }
 

@@ -4062,7 +4062,7 @@ describe('logMicrodollarUsage', () => {
           undefined
         ).usagePromise;
 
-        const authError = new Error('Responses API error: Incorrect API key provided');
+        const authError = new Error('Responses API error: invalid_api_key');
         const authErrorContext = expect.objectContaining({
           tags: { source: 'responses_sse_processing' },
         });
@@ -4071,7 +4071,7 @@ describe('logMicrodollarUsage', () => {
         } else {
           expect(captureException).not.toHaveBeenCalledWith(authError, authErrorContext);
           expect(warn).toHaveBeenCalledWith(
-            'Responses API error: Incorrect API key provided',
+            'Responses API error: invalid_api_key',
             expect.objectContaining({ uses_user_credentials: true })
           );
         }

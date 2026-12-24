@@ -153,7 +153,14 @@ public final class ReactNativeSshTerminalView: ExpoView, TerminalViewDelegate, T
   }
 
   func paste(text: String) {
-    terminalView.send(txt: text)
+    let encoded = TerminalPaste.encode(
+      text,
+      bracketed: terminalView.getTerminal().bracketedPasteMode
+    )
+    guard !encoded.isEmpty else {
+      return
+    }
+    terminalView.send(txt: encoded)
   }
 
   func pasteFromClipboard() {

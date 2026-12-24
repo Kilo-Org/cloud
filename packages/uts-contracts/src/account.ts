@@ -1,4 +1,12 @@
-import { BotKeyRecordSchema, PatRecordSchema } from '@kilocode/sts-contracts/service-names';
+import {
+  BotKeyRecordSchema,
+  BotKeyLookupResultSchema,
+  PatRecordSchema,
+  PatLookupResultSchema,
+  patRecordScopes,
+  type BotKeyLookupResult,
+  type PatLookupResult,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { ServiceAccountUserIdSchema, StoredServiceAccountUserIdSchema } from './bot-identities';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
@@ -225,16 +233,6 @@ export const PatHashSchema = z.string().regex(PAT_HASH_PATTERN);
 /** The hash-only lookup request both credential lookups take. */
 const HashLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
 
-/** The two lookup failures that carry a retry wait. */
-const RateLimitedLookupSchema = z.strictObject({
-  status: z.literal('rate_limited'),
-  retryAfterSeconds: z.number().int().positive(),
-});
-const UnavailableLookupSchema = z.strictObject({
-  status: z.literal('unavailable'),
-  retryAfterSeconds: z.number().int().positive(),
-});
-
 export const PatLookupRequestSchema = HashLookupRequestSchema;
 
 /**
@@ -244,21 +242,11 @@ export const PatLookupRequestSchema = HashLookupRequestSchema;
  */
 export const UtsPatRecordSchema = PatRecordSchema;
 
-/** Effective scopes of a PAT record, normalizing legacy single-scope records into an array. */
-export function utsPatRecordScopes(record: {
-  readonly scope: string;
-  readonly scopes?: readonly string[];
-}): readonly string[] {
-  return record.scopes ?? [record.scope];
-}
+/** Effective scopes of a PAT record; the canonical implementation from sts-contracts. */
+export { patRecordScopes as utsPatRecordScopes };
 
-export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('found'), record: UtsPatRecordSchema }),
-  z.strictObject({ status: z.literal('not_found') }),
-  RateLimitedLookupSchema,
-  UnavailableLookupSchema,
-]);
-export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
+export const UtsPatLookupResultSchema = PatLookupResultSchema;
+export type UtsPatLookupResult = PatLookupResult;
 
 /**
  * A verifier's PAT lookup: the lowercase-hex SHA-256 of the whole PAT in, an answer the caller
@@ -279,13 +267,8 @@ export const BotKeyLookupRequestSchema = HashLookupRequestSchema;
 /** What UTS holds for a live org bot key: one audience and one scope; `validUntil` in seconds. */
 export const UtsBotKeyRecordSchema = BotKeyRecordSchema;
 
-export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('found'), record: UtsBotKeyRecordSchema }),
-  z.strictObject({ status: z.literal('not_found') }),
-  RateLimitedLookupSchema,
-  UnavailableLookupSchema,
-]);
-export type UtsBotKeyLookupResult = z.infer<typeof UtsBotKeyLookupResultSchema>;
+export const UtsBotKeyLookupResultSchema = BotKeyLookupResultSchema;
+export type UtsBotKeyLookupResult = BotKeyLookupResult;
 
 /** A verifier's bot-key lookup, validated by the caller with `UtsBotKeyLookupResultSchema`. */
 export type BotKeyLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };

@@ -11,9 +11,6 @@ import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TextStyle;
 import com.termux.terminal.WcWidth;
 
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-
 /**
  * Renderer of a {@link TerminalEmulator} into a {@link Canvas}.
  * <p/>
@@ -40,19 +37,18 @@ public final class TerminalRenderer {
     private static final int GLYPH_WIDTH_CACHE_MAX_SIZE = 1024;
     /** Age after which a cached non-ASCII code point width is re-measured. */
     private static final long GLYPH_WIDTH_CACHE_TTL_NANOS = 30_000_000_000L;
+    /** Open-addressed cache table size. Must be a power of two and at least twice the max cache size. */
+    private static final int GLYPH_WIDTH_CACHE_TABLE_SIZE = 2048;
+    private static final int GLYPH_WIDTH_CACHE_TABLE_MASK = 2047;
 
-    private final LinkedHashMap<Integer, CachedGlyphWidth> mGlyphWidthCache =
-        new LinkedHashMap<>(16, 0.75f, true);
-
-    private static final class CachedGlyphWidth {
-        final float width;
-        final long timestampNanos;
-
-        CachedGlyphWidth(float width, long timestampNanos) {
-            this.width = width;
-            this.timestampNanos = timestampNanos;
-        }
-    }
+    // Primitive arrays keep cache hits allocation-free (code points >= 127 would box Integer keys).
+    // Key 0 marks an empty slot; cached code points are always >= 127.
+    private final int[] mGlyphWidthCacheKeys = new int[GLYPH_WIDTH_CACHE_TABLE_SIZE];
+    private final float[] mGlyphWidthCacheValues = new float[GLYPH_WIDTH_CACHE_TABLE_SIZE];
+    private final long[] mGlyphWidthCacheTimestamps = new long[GLYPH_WIDTH_CACHE_TABLE_SIZE];
+    private final long[] mGlyphWidthCacheAccess = new long[GLYPH_WIDTH_CACHE_TABLE_SIZE];
+    private int mGlyphWidthCacheSize;
+    private long mGlyphWidthCacheAccessClock;
 
     public TerminalRenderer(int textSize, Typeface typeface) {
         mTextSize = textSize;
@@ -86,6 +82,7 @@ public final class TerminalRenderer {
         final TerminalBuffer screen = mEmulator.getScreen();
         final int[] palette = mEmulator.mColors.mCurrentColors;
         final int cursorShape = mEmulator.getCursorStyle();
+        final long nowNanos = System.nanoTime();
 
         if (reverseVideo)
             canvas.drawColor(palette[TextStyle.COLOR_INDEX_FOREGROUND], PorterDuff.Mode.SRC);
@@ -128,7 +125,7 @@ public final class TerminalRenderer {
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
                 // smileys which android font renders as wide.
                 // If this is detected, we draw this code point scaled to match what wcwidth() expects.
-                final float measuredCodePointWidth = measureCodePointWidth(line, currentCharIndex, charsForCodePoint, codePoint);
+                final float measuredCodePointWidth = measureCodePointWidth(line, currentCharIndex, charsForCodePoint, codePoint, nowNanos);
                 final boolean fontWidthMismatch = Math.abs(measuredCodePointWidth / mFontWidth - codePointWcWidth) > 0.01;
 
                 if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection || fontWidthMismatch || lastRunFontWidthMismatch) {
@@ -178,27 +175,27 @@ public final class TerminalRenderer {
         }
     }
 
-    private float measureCodePointWidth(char[] line, int charIndex, int charsForCodePoint, int codePoint) {
+    private float measureCodePointWidth(char[] line, int charIndex, int charsForCodePoint, int codePoint, long nowNanos) {
         if (codePoint >= 0 && codePoint < asciiMeasures.length) {
             return asciiMeasures[codePoint];
         }
 
-        final long nowNanos = System.nanoTime();
-        final CachedGlyphWidth cached = mGlyphWidthCache.get(codePoint);
-        if (cached != null) {
-            if (isGlyphWidthCacheFresh(cached.timestampNanos, nowNanos)) {
-                return cached.width;
-            }
-            mGlyphWidthCache.remove(codePoint);
+        final int slot = findGlyphWidthSlot(codePoint);
+        if (slot >= 0 && isGlyphWidthCacheFresh(mGlyphWidthCacheTimestamps[slot], nowNanos)) {
+            mGlyphWidthCacheAccess[slot] = ++mGlyphWidthCacheAccessClock;
+            return mGlyphWidthCacheValues[slot];
         }
 
         // Widths are cached for base font metrics, independent of per-run styling.
         mTextPaint.setFakeBoldText(false);
         mTextPaint.setTextSkewX(0.f);
         final float width = mTextPaint.measureText(line, charIndex, charsForCodePoint);
-        mGlyphWidthCache.put(codePoint, new CachedGlyphWidth(width, nowNanos));
-        if (mGlyphWidthCache.size() > GLYPH_WIDTH_CACHE_MAX_SIZE) {
-            evictOldestGlyphWidth();
+        if (slot >= 0) {
+            mGlyphWidthCacheValues[slot] = width;
+            mGlyphWidthCacheTimestamps[slot] = nowNanos;
+            mGlyphWidthCacheAccess[slot] = ++mGlyphWidthCacheAccessClock;
+        } else {
+            putGlyphWidth(codePoint, width, nowNanos);
         }
         return width;
     }
@@ -208,16 +205,82 @@ public final class TerminalRenderer {
         return ageNanos >= 0 && ageNanos < GLYPH_WIDTH_CACHE_TTL_NANOS;
     }
 
-    private void evictOldestGlyphWidth() {
-        final Iterator<Integer> iterator = mGlyphWidthCache.keySet().iterator();
-        if (iterator.hasNext()) {
-            mGlyphWidthCache.remove(iterator.next());
+    private int findGlyphWidthSlot(int codePoint) {
+        int slot = glyphWidthCacheIndex(codePoint);
+        for (int probe = 0; probe < GLYPH_WIDTH_CACHE_TABLE_SIZE; probe++) {
+            final int key = mGlyphWidthCacheKeys[slot];
+            if (key == codePoint) {
+                return slot;
+            }
+            if (key == 0) {
+                return -1;
+            }
+            slot = (slot + 1) & GLYPH_WIDTH_CACHE_TABLE_MASK;
         }
+        return -1;
+    }
+
+    private static int glyphWidthCacheIndex(int codePoint) {
+        return (codePoint * 0x9E3779B9) & GLYPH_WIDTH_CACHE_TABLE_MASK;
+    }
+
+    private void putGlyphWidth(int codePoint, float width, long nowNanos) {
+        if (mGlyphWidthCacheSize >= GLYPH_WIDTH_CACHE_MAX_SIZE) {
+            evictLeastRecentlyUsedGlyphWidth();
+        }
+        int slot = glyphWidthCacheIndex(codePoint);
+        while (mGlyphWidthCacheKeys[slot] != 0) {
+            slot = (slot + 1) & GLYPH_WIDTH_CACHE_TABLE_MASK;
+        }
+        mGlyphWidthCacheKeys[slot] = codePoint;
+        mGlyphWidthCacheValues[slot] = width;
+        mGlyphWidthCacheTimestamps[slot] = nowNanos;
+        mGlyphWidthCacheAccess[slot] = ++mGlyphWidthCacheAccessClock;
+        mGlyphWidthCacheSize++;
+    }
+
+    private void evictLeastRecentlyUsedGlyphWidth() {
+        int oldestSlot = -1;
+        long oldestAccess = 0;
+        for (int slot = 0; slot < GLYPH_WIDTH_CACHE_TABLE_SIZE; slot++) {
+            if (mGlyphWidthCacheKeys[slot] != 0
+                && (oldestSlot < 0 || mGlyphWidthCacheAccess[slot] < oldestAccess)) {
+                oldestSlot = slot;
+                oldestAccess = mGlyphWidthCacheAccess[slot];
+            }
+        }
+        if (oldestSlot >= 0) {
+            removeGlyphWidthSlot(oldestSlot);
+            mGlyphWidthCacheSize--;
+        }
+    }
+
+    private void removeGlyphWidthSlot(int slot) {
+        int hole = slot;
+        int next = (hole + 1) & GLYPH_WIDTH_CACHE_TABLE_MASK;
+        while (mGlyphWidthCacheKeys[next] != 0) {
+            final int key = mGlyphWidthCacheKeys[next];
+            final int home = glyphWidthCacheIndex(key);
+            // Only shift an entry into the hole when the hole lies on its probe path.
+            if (((hole - home) & GLYPH_WIDTH_CACHE_TABLE_MASK) < ((next - home) & GLYPH_WIDTH_CACHE_TABLE_MASK)) {
+                mGlyphWidthCacheKeys[hole] = key;
+                mGlyphWidthCacheValues[hole] = mGlyphWidthCacheValues[next];
+                mGlyphWidthCacheTimestamps[hole] = mGlyphWidthCacheTimestamps[next];
+                mGlyphWidthCacheAccess[hole] = mGlyphWidthCacheAccess[next];
+                hole = next;
+            }
+            next = (next + 1) & GLYPH_WIDTH_CACHE_TABLE_MASK;
+        }
+        mGlyphWidthCacheKeys[hole] = 0;
     }
 
     /** Drop all cached non-ASCII code point widths. */
     public void clearGlyphWidthCache() {
-        mGlyphWidthCache.clear();
+        for (int slot = 0; slot < GLYPH_WIDTH_CACHE_TABLE_SIZE; slot++) {
+            mGlyphWidthCacheKeys[slot] = 0;
+        }
+        mGlyphWidthCacheSize = 0;
+        mGlyphWidthCacheAccessClock = 0;
     }
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,

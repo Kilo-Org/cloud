@@ -85,7 +85,7 @@ function findClosingBrace(source: string, openIndex: number): number {
 
 function extractMethod(source: string, name: string): string {
   const pattern = new RegExp(
-    `\\b(?:public|private|protected)\\s+(?:static\\s+)?[\\w<>\\[\\]]+\\s+${name}\\s*\\(`
+    `\\b(?:public|private|protected)\\s+(?:(?:static|final)\\s+)*[\\w<>\\[\\]]+\\s+${name}\\s*\\(`
   );
   const match = pattern.exec(source);
   if (!match) throw new Error(`Missing Java method: ${name}`);
@@ -141,65 +141,6 @@ function translateInstanceMethod(source: string, name: string): string {
   return `function ${header[1]}(${params}) ${translateJava(body)}`;
 }
 
-class MockLinkedHashMap {
-  private readonly entries = new Map<number, unknown>();
-  private readonly accessOrder: boolean;
-
-  constructor(_initialCapacity: number, _loadFactor: number, accessOrder: boolean) {
-    this.accessOrder = accessOrder;
-  }
-
-  get(key: number): unknown {
-    if (!this.entries.has(key)) return null;
-    const value = this.entries.get(key);
-    if (this.accessOrder) {
-      this.entries.delete(key);
-      this.entries.set(key, value);
-    }
-    return value;
-  }
-
-  put(key: number, value: unknown): void {
-    this.entries.delete(key);
-    this.entries.set(key, value);
-  }
-
-  remove(key: number): void {
-    this.entries.delete(key);
-  }
-
-  clear(): void {
-    this.entries.clear();
-  }
-
-  size(): number {
-    return this.entries.size;
-  }
-
-  keySet(): { iterator(): { hasNext(): boolean; next(): number } } {
-    return {
-      iterator: () => {
-        const keys = [...this.entries.keys()];
-        let index = 0;
-        return {
-          hasNext: () => index < keys.length,
-          next: () => keys[index++] ?? -1,
-        };
-      },
-    };
-  }
-}
-
-class MockCachedGlyphWidth {
-  readonly width: number;
-  readonly timestampNanos: number;
-
-  constructor(width: number, timestampNanos: number) {
-    this.width = width;
-    this.timestampNanos = timestampNanos;
-  }
-}
-
 function widthForText(text: string): number {
   return 7.5 + (text.codePointAt(0) ?? 0) * 0.01;
 }
@@ -237,7 +178,8 @@ type WidthCacheMethods = {
     line: number[],
     charIndex: number,
     charsForCodePoint: number,
-    codePoint: number
+    codePoint: number,
+    nowNanos: number
   ): number;
   isGlyphWidthCacheFresh(timestampNanos: number, nowNanos: number): boolean;
   clearGlyphWidthCache(): void;
@@ -245,7 +187,10 @@ type WidthCacheMethods = {
 
 type WidthCacheHarness = {
   paint: FakePaint;
-  cache: MockLinkedHashMap;
+  keys: number[];
+  values: number[];
+  timestamps: number[];
+  state: { size: number; accessClock: number };
   asciiMeasures: number[];
   clock: { nowNanos: number };
   measure(codePoint: number): number;
@@ -255,17 +200,30 @@ type WidthCacheHarness = {
 
 function createWidthCacheHarness(): WidthCacheHarness {
   const paint = createPaint();
-  const cache = new MockLinkedHashMap(16, 0.75, true);
-  const asciiMeasures = Array.from({ length: 127 }, (_value, index) => 4 + index / 100);
-  const clock = { nowNanos: 1_000_000_000 };
   const maxSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_MAX_SIZE');
   const ttlNanos = extractLongConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TTL_NANOS');
+  const tableSize = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TABLE_SIZE');
+  const tableMask = extractIntConstant(rendererSource, 'GLYPH_WIDTH_CACHE_TABLE_MASK');
+  const keys = Array.from({ length: tableSize }, () => 0);
+  const values = Array.from({ length: tableSize }, () => 0);
+  const timestamps = Array.from({ length: tableSize }, () => 0);
+  const access = Array.from({ length: tableSize }, () => 0);
+  const state = { size: 0, accessClock: 0 };
+  const asciiMeasures = Array.from({ length: 127 }, (_value, index) => 4 + index / 100);
+  const clock = { nowNanos: 1_000_000_000 };
   const program = [
     translateInstanceMethod(rendererSource, 'measureCodePointWidth'),
+    translateInstanceMethod(rendererSource, 'findGlyphWidthSlot'),
+    translateInstanceMethod(rendererSource, 'glyphWidthCacheIndex'),
     translateInstanceMethod(rendererSource, 'isGlyphWidthCacheFresh'),
-    translateInstanceMethod(rendererSource, 'evictOldestGlyphWidth'),
+    translateInstanceMethod(rendererSource, 'putGlyphWidth'),
+    translateInstanceMethod(rendererSource, 'evictLeastRecentlyUsedGlyphWidth'),
+    translateInstanceMethod(rendererSource, 'removeGlyphWidthSlot'),
     translateInstanceMethod(rendererSource, 'clearGlyphWidthCache'),
-  ].join('\n');
+  ]
+    .join('\n')
+    .replaceAll(/\bmGlyphWidthCacheSize\b/g, 'state.size')
+    .replaceAll(/\bmGlyphWidthCacheAccessClock\b/g, 'state.accessClock');
   const source = [
     `'use strict';`,
     program,
@@ -273,33 +231,54 @@ function createWidthCacheHarness(): WidthCacheHarness {
   ].join('\n');
   const factory = new Function(
     'mTextPaint',
-    'mGlyphWidthCache',
     'asciiMeasures',
+    'mGlyphWidthCacheKeys',
+    'mGlyphWidthCacheValues',
+    'mGlyphWidthCacheTimestamps',
+    'mGlyphWidthCacheAccess',
     'GLYPH_WIDTH_CACHE_MAX_SIZE',
     'GLYPH_WIDTH_CACHE_TTL_NANOS',
-    'CachedGlyphWidth',
-    'System',
+    'GLYPH_WIDTH_CACHE_TABLE_SIZE',
+    'GLYPH_WIDTH_CACHE_TABLE_MASK',
+    'state',
     source
   ) as (
     paintArg: FakePaint,
-    cacheArg: MockLinkedHashMap,
     asciiArg: number[],
+    keysArg: number[],
+    valuesArg: number[],
+    timestampsArg: number[],
+    accessArg: number[],
     maxArg: number,
     ttlArg: number,
-    entryCtor: typeof MockCachedGlyphWidth,
-    systemArg: { nanoTime(): number }
+    tableSizeArg: number,
+    tableMaskArg: number,
+    stateArg: { size: number; accessClock: number }
   ) => WidthCacheMethods;
-  const methods = factory(paint, cache, asciiMeasures, maxSize, ttlNanos, MockCachedGlyphWidth, {
-    nanoTime: () => clock.nowNanos,
-  });
+  const methods = factory(
+    paint,
+    asciiMeasures,
+    keys,
+    values,
+    timestamps,
+    access,
+    maxSize,
+    ttlNanos,
+    tableSize,
+    tableMask,
+    state
+  );
   const measure = (codePoint: number): number => {
     const text = String.fromCodePoint(codePoint);
     const line = Array.from({ length: text.length }, (_value, index) => text.charCodeAt(index));
-    return methods.measureCodePointWidth(line, 0, line.length, codePoint);
+    return methods.measureCodePointWidth(line, 0, line.length, codePoint, clock.nowNanos);
   };
   return {
     paint,
-    cache,
+    keys,
+    values,
+    timestamps,
+    state,
     asciiMeasures,
     clock,
     measure,
@@ -398,7 +377,7 @@ describe('Android TerminalRenderer glyph width cache', () => {
     expect(harness.measure('A'.codePointAt(0) ?? 0)).toBe(harness.asciiMeasures[65]);
     expect(harness.measure(127 - 1)).toBe(harness.asciiMeasures[126]);
     expect(harness.paint.calls).toHaveLength(0);
-    expect(harness.cache.size()).toBe(0);
+    expect(harness.state.size).toBe(0);
   });
 
   it('measures BMP and surrogate-pair widths once with clean base font metrics', () => {
@@ -418,7 +397,7 @@ describe('Android TerminalRenderer glyph width cache', () => {
     expect(harness.paint.calls.every(call => !call.fakeBoldText && call.textSkewX === 0)).toBe(
       true
     );
-    expect(harness.cache.size()).toBe(2);
+    expect(harness.state.size).toBe(2);
   });
 
   it('bounds cached widths with LRU eviction', () => {
@@ -430,12 +409,17 @@ describe('Android TerminalRenderer glyph width cache', () => {
     harness.measure(first);
     harness.measure(first + maxSize);
     expect(harness.paint.calls).toHaveLength(maxSize + 1);
-    expect(harness.cache.size()).toBe(maxSize);
+    expect(harness.state.size).toBe(maxSize);
+    for (let i = 0; i < maxSize; i++) {
+      if (i === 1) continue;
+      expect(harness.measure(first + i)).toBe(widthForText(String.fromCodePoint(first + i)));
+    }
+    expect(harness.paint.calls).toHaveLength(maxSize + 1);
     harness.measure(first);
     expect(harness.paint.calls).toHaveLength(maxSize + 1);
     harness.measure(first + 1);
     expect(harness.paint.calls).toHaveLength(maxSize + 2);
-    expect(harness.cache.size()).toBe(maxSize);
+    expect(harness.state.size).toBe(maxSize);
   });
 
   it('re-measures entries after the cache TTL and rejects timestamps in the future', () => {
@@ -461,9 +445,20 @@ describe('Android TerminalRenderer glyph width cache', () => {
     const codePoint = 0x2500;
     harness.measure(codePoint);
     harness.clear();
-    expect(harness.cache.size()).toBe(0);
+    expect(harness.state.size).toBe(0);
+    expect(harness.keys.every(key => key === 0)).toBe(true);
     harness.measure(codePoint);
     expect(harness.paint.calls).toHaveLength(2);
+  });
+
+  it('reads the clock once per render pass and passes it to width lookups', () => {
+    const render = extractMethod(rendererSource, 'render');
+    expect(render.match(/System\.nanoTime\(\)/g)).toHaveLength(1);
+    expect(render).toContain('final long nowNanos = System.nanoTime();');
+    expect(render).toContain(
+      'measureCodePointWidth(line, currentCharIndex, charsForCodePoint, codePoint, nowNanos)'
+    );
+    expect(rendererSource).not.toContain('LinkedHashMap');
   });
 
   it('clears the previous renderer cache before recreating it for font changes', () => {

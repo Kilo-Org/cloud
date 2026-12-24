@@ -1417,26 +1417,28 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      # Restrict executable host cache reads/writes to trusted canonical refs (merge_group and main)
+      # so untrusted PR code can never poison or consume an executable cache across jobs.
       - name: Probe warm oxfmt cache
         id: oxfmt_cache
-        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         run: node scripts/ci/oxfmt-cache.mjs probe --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
-        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' }}
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' }}
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         uses: ./.github/actions/pnpm-store
 
       # oxfmt is a root dev dependency; the workspace packages are not needed.
       - name: Install dependencies
-        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' }}
+        if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
       - name: Save warm oxfmt cache
-        if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.oxfmt_cache.outputs.key != '' && steps.oxfmt_cache.outputs.hit != 'true' }}
+        if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.oxfmt_cache.outputs.key != '' && steps.oxfmt_cache.outputs.hit != 'true' }}
         continue-on-error: true
         env:
           OXFMT_CACHE_KEY: ${{ steps.oxfmt_cache.outputs.key }}
@@ -1447,7 +1449,11 @@ jobs:
           OXFMT_CACHE_HIT: ${{ steps.oxfmt_cache.outputs.hit }}
           OXFMT_BIN: ${{ steps.oxfmt_cache.outputs.bin }}
         run: |
-          if [ "$OXFMT_CACHE_HIT" = 'true' ] && [ -n "$OXFMT_BIN" ] && [ -f "$OXFMT_BIN" ]; then
+          if [ "$OXFMT_CACHE_HIT" = 'true' ] && [ -n "$OXFMT_BIN" ]; then
+            if [ ! -f "$OXFMT_BIN" ]; then
+              echo "::error::Cached oxfmt binary vanished after probe: $OXFMT_BIN"
+              exit 1
+            fi
             node "$OXFMT_BIN" --list-different . || {
               echo "::error::oxfmt formatting check failed. Please run 'pnpm run format' locally and commit the changes before pushing."
               exit 1

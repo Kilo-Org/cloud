@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -41,6 +42,17 @@ function exactOxfmtVersion(workspace) {
   return typeof version === 'string' && EXACT_VERSION_RE.test(version) ? version : null;
 }
 
+function lockfileHash(workspace) {
+  const lockPath = join(workspace, 'pnpm-lock.yaml');
+  if (!existsSync(lockPath)) return null;
+  return createHash('sha256').update(readFileSync(lockPath)).digest('hex').slice(0, 16);
+}
+
+function computeCacheKey(workspace, version) {
+  const lockHash = lockfileHash(workspace);
+  return lockHash === null ? null : `${version}-${lockHash}-${process.platform}-${process.arch}`;
+}
+
 function isValidCacheEntry(dest, version) {
   const bin = join(dest, 'node_modules', 'oxfmt', 'bin', 'oxfmt');
   const bindingRoot = join(dest, 'node_modules', '@oxfmt');
@@ -73,11 +85,11 @@ function isValidCacheEntry(dest, version) {
 
 function probe({ 'cache-root': cacheRoot, workspace = process.cwd() }) {
   const version = exactOxfmtVersion(workspace);
-  if (version === null) {
-    process.stderr.write('oxfmt cache: no exact root oxfmt version; installing dependencies\n');
+  const key = version === null ? null : computeCacheKey(workspace, version);
+  if (version === null || key === null) {
+    process.stderr.write('oxfmt cache: no exact root oxfmt version or lockfile; installing dependencies\n');
     return { hit: false, key: '', bin: '' };
   }
-  const key = `${version}-${process.platform}-${process.arch}`;
   const dest = join(cacheRoot, key);
   if (!isValidCacheEntry(dest, version)) {
     return { hit: false, key, bin: '' };
@@ -88,8 +100,9 @@ function probe({ 'cache-root': cacheRoot, workspace = process.cwd() }) {
 
 function save({ 'cache-root': cacheRoot, workspace = process.cwd(), key }) {
   const version = exactOxfmtVersion(workspace);
-  if (!key || version === null || `${version}-${process.platform}-${process.arch}` !== key) {
-    process.stderr.write('oxfmt cache: key does not match the root oxfmt version; skipping\n');
+  const expectedKey = version === null ? null : computeCacheKey(workspace, version);
+  if (!key || version === null || expectedKey !== key) {
+    process.stderr.write('oxfmt cache: key does not match the root oxfmt version or lockfile; skipping\n');
     return { saved: false, reason: 'key-mismatch' };
   }
   const dest = join(cacheRoot, key);

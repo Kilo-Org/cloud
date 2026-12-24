@@ -394,6 +394,18 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Usage prompt cleanup progress is invalid',
     action: 'Inspect the task progress and repair it before retrying the cleanup.',
   },
+  api_request_log_blob_delete_failed: {
+    title: 'API request log body deletion failed',
+    action: 'Retry. If the objects are already gone, Mark done with evidence.',
+  },
+  api_request_log_delete_failed: {
+    title: 'API request log row deletion failed',
+    action: 'Retry. The next attempt will resume from the remaining rows.',
+  },
+  kfactory_data_delete_failed: {
+    title: 'Factory data erasure failed',
+    action: 'Retry. The next attempt will resume after the remaining records.',
+  },
 };
 
 export function deletionAttentionHint(

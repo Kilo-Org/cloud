@@ -1072,7 +1072,7 @@ describe('adminCodeReviewsRouter', () => {
 
       const { oldestPendingAgeSeconds: expectedOldestAge, ...expectedQueueHealth } = queueHealth;
       const { oldestPendingAgeSeconds: actualOldestAge, ...actualQueueHealth } =
-        dashboard.queueHealth;
+        dashboard.queueHealth!;
       expect(actualQueueHealth).toEqual(expectedQueueHealth);
       // Both procedures evaluate now() during separate concurrent queries, so
       // allow for scheduling jitter under CI load.
@@ -1105,6 +1105,32 @@ describe('adminCodeReviewsRouter', () => {
         sortRows(segmentation.topOrgs, row => row.orgId)
       );
     }
+  });
+
+  it('supports queue health stats with scope-only inputs', async () => {
+    await insertWaitMetricRows();
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const queueHealth = await caller.admin.codeReviews.getQueueHealthStats({
+      ownershipType: 'all',
+    });
+
+    expect(queueHealth.pendingReviewCount).toBe(2);
+  });
+
+  it('skips queue health aggregation when includeQueueHealth is false', async () => {
+    await insertWaitMetricRows();
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const dashboard = await caller.admin.codeReviews.getDashboardStats({
+      ...filterInput(),
+      includeQueueHealth: false,
+    });
+    const defaultDashboard = await caller.admin.codeReviews.getDashboardStats(filterInput());
+
+    expect(dashboard.queueHealth).toBeNull();
+    expect(defaultDashboard.queueHealth?.pendingReviewCount).toBe(2);
+    expect(dashboard.overview).toEqual(defaultDashboard.overview);
   });
 
   it('returns empty dashboard stats for intervals without reviews', async () => {

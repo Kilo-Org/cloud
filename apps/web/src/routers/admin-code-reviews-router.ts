@@ -269,8 +269,21 @@ const intervalLengthValidation = {
   path: ['endDate'],
 };
 
+const ScopeFilterSchema = z.object({
+  userId: z.string().min(1).optional(),
+  organizationId: z.string().uuid().optional(),
+  ownershipType: z.enum(['all', 'personal', 'organization']).optional().default('all'),
+});
+
 const FilterSchema = z
   .object(FilterSchemaShape)
+  .refine(hasAscendingDateInterval, intervalOrderValidation)
+  .refine(hasBoundedDateInterval, intervalLengthValidation);
+const DashboardFilterSchema = z
+  .object({
+    ...FilterSchemaShape,
+    includeQueueHealth: z.boolean().optional().default(true),
+  })
   .refine(hasAscendingDateInterval, intervalOrderValidation)
   .refine(hasBoundedDateInterval, intervalLengthValidation);
 const ErrorSessionsFilterSchema = z
@@ -279,6 +292,7 @@ const ErrorSessionsFilterSchema = z
   .refine(hasBoundedDateInterval, intervalLengthValidation);
 
 type FilterInput = z.infer<typeof FilterSchema>;
+type ScopeFilterInput = z.infer<typeof ScopeFilterSchema>;
 
 /**
  * Helper to build ownership filter conditions.
@@ -572,7 +586,7 @@ async function getDashboardAggregateData(input: FilterInput) {
   return { overview, daily, performance, waitTime, ownershipBreakdown };
 }
 
-async function getQueueHealthStatsData(input: FilterInput) {
+async function getQueueHealthStatsData(input: ScopeFilterInput) {
   const ownershipFilter = buildOwnershipFilter(
     input.userId,
     input.organizationId,
@@ -946,74 +960,8 @@ async function getTopOrgsData(input: FilterInput) {
 }
 
 export const adminCodeReviewsRouter = createTRPCRouter({
-  getQueueHealthStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const ownershipFilter = buildOwnershipFilter(
-      input.userId,
-      input.organizationId,
-      input.ownershipType
-    );
-    const staleQueuedCutoff = staleQueuedCodeReviewCutoffSql();
-    const staleRunningCutoff = staleRunningCodeReviewCutoffSql();
-    const waitingOwnerCondition = reconsiderableCodeReviewWorkCondition(staleQueuedCutoff);
-    const liveQueueCondition = sql`(
-      ${waitingOwnerCondition}
-      OR (
-        ${cloud_agent_code_reviews.status} = 'running'
-        AND COALESCE(
-          ${cloud_agent_code_reviews.started_at},
-          ${cloud_agent_code_reviews.updated_at},
-          ${cloud_agent_code_reviews.created_at}
-        ) < ${staleRunningCutoff}
-      )
-    )`;
-
-    const query = db
-      .select({
-        pending_review_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'pending')`,
-        pending_over_five_minutes_count: sql<number>`COUNT(*) FILTER (
-          WHERE ${cloud_agent_code_reviews.status} = 'pending'
-            AND ${cloud_agent_code_reviews.created_at} < ${staleQueuedCutoff}
-        )`,
-        oldest_pending_age_seconds: sql<number>`COALESCE(
-          MAX(EXTRACT(EPOCH FROM (now() - ${cloud_agent_code_reviews.created_at}))) FILTER (
-            WHERE ${cloud_agent_code_reviews.status} = 'pending'
-          ),
-          0
-        )`,
-        stale_queued_claim_count: sql<number>`COUNT(*) FILTER (
-          WHERE ${cloud_agent_code_reviews.status} = 'queued'
-            AND ${cloud_agent_code_reviews.updated_at} < ${staleQueuedCutoff}
-        )`,
-        running_over_ninety_minutes_count: sql<number>`COUNT(*) FILTER (
-          WHERE ${cloud_agent_code_reviews.status} = 'running'
-            AND COALESCE(
-              ${cloud_agent_code_reviews.started_at},
-              ${cloud_agent_code_reviews.updated_at},
-              ${cloud_agent_code_reviews.created_at}
-            ) < ${staleRunningCutoff}
-        )`,
-        owners_with_waiting_reviews_count: sql<number>`COUNT(DISTINCT CASE
-          WHEN ${cloud_agent_code_reviews.owned_by_organization_id} IS NOT NULL
-            THEN CONCAT('org:', ${cloud_agent_code_reviews.owned_by_organization_id}::text)
-          ELSE CONCAT('user:', ${cloud_agent_code_reviews.owned_by_user_id})
-        END) FILTER (WHERE ${waitingOwnerCondition})`,
-      })
-      .from(cloud_agent_code_reviews);
-
-    const queueHealthCondition = ownershipFilter
-      ? and(liveQueueCondition, ownershipFilter)
-      : liveQueueCondition;
-    const result = await query.where(queueHealthCondition);
-    const stats = result[0];
-
-    return {
-      pendingReviewCount: Number(stats?.pending_review_count) || 0,
-      pendingOverFiveMinutesCount: Number(stats?.pending_over_five_minutes_count) || 0,
-      oldestPendingAgeSeconds: Number(stats?.oldest_pending_age_seconds) || 0,
-      staleQueuedClaimCount: Number(stats?.stale_queued_claim_count) || 0,
-      runningOverNinetyMinutesCount: Number(stats?.running_over_ninety_minutes_count) || 0,
-      ownersWithWaitingReviewsCount: Number(stats?.owners_with_waiting_reviews_count) || 0,
-    };
+  getQueueHealthStats: adminProcedure.input(ScopeFilterSchema).query(async ({ input }) => {
+    return getQueueHealthStatsData(input);
   }),
 
   getOverviewStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
@@ -1824,10 +1772,10 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       .limit(10000);
   }),
 
-  getDashboardStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+  getDashboardStats: adminProcedure.input(DashboardFilterSchema).query(async ({ input }) => {
     const [aggregates, queueHealth, cancellations, errors, topUsers, topOrgs] = await Promise.all([
       getDashboardAggregateData(input),
-      getQueueHealthStatsData(input),
+      input.includeQueueHealth ? getQueueHealthStatsData(input) : Promise.resolve(null),
       getCancellationAnalysisData(input),
       getErrorAnalysisData(input),
       getTopUsersData(input),

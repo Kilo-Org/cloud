@@ -15,6 +15,7 @@ import * as ReactI18next from 'react-i18next';
 
 const layoutDirection = vi.hoisted(() => ({ isRTL: false }));
 const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
+const appUnlockedState = vi.hoisted(() => ({ value: true }));
 vi.mock('@/components/keyboard-motion-provider', () => ({
   useKeyboardMotionProgress: () => keyboardMotion,
 }));
@@ -152,6 +153,10 @@ vi.mock('@/components/voice-input-control', () => ({
 }));
 
 // ── hooks ──────────────────────────────────────────────────────────
+vi.mock('@/lib/app-unlock-status-context', () => ({
+  useAppUnlocked: () => appUnlockedState.value,
+}));
+
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
     card: '#fff',
@@ -367,6 +372,7 @@ describe('NewSessionPrompt initialPrompt seed', () => {
       dismiss: vi.fn<() => void>(),
     };
     voiceInputAvailable.current = false;
+    appUnlockedState.value = true;
     returnSendsMessage.current = false;
     layoutDirection.isRTL = false;
     dimensions.current = { fontScale: 1, height: 800, scale: 1, width: 400 };
@@ -484,6 +490,22 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     expect(textInputProps).not.toBeNull();
     // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
     expect(textInputProps!.defaultValue).toBeUndefined();
+  });
+
+  it('does not take focus on arrival while app lock is active', async () => {
+    appUnlockedState.value = false;
+    const { NewSessionPrompt } = await import('./new-session-prompt');
+
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const element = NewSessionPrompt({
+      ...defaultProps(),
+      autoFocusOnMount: true,
+    }) as Node;
+
+    const textInputProps = findElementByType(element, 'TextInput');
+    expect(textInputProps).not.toBeNull();
+    // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
+    expect(textInputProps!.autoFocus).toBe(false);
   });
 
   it.each([

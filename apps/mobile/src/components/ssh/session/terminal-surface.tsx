@@ -1,8 +1,10 @@
 import { TerminalView, type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
-import { type RefObject, useMemo } from 'react';
+import { type RefObject, useEffect, useMemo } from 'react';
 import { StyleSheet } from 'react-native';
 
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { TERMINAL_BACKGROUND, TERMINAL_THEME } from '@/lib/ssh/terminal-theme';
+import { blurShell } from '@/components/ssh/session/terminal-input';
 
 /**
  * DESIGN.md names Roboto Mono for terminal text. It is loaded beside JetBrains
@@ -66,6 +68,13 @@ export function TerminalSurface({
   onClosed,
 }: TerminalSurfaceProps) {
   const theme = useMemo(() => TERMINAL_THEME, []);
+  const appUnlocked = useAppUnlocked();
+
+  useEffect(() => {
+    if (!appUnlocked) {
+      void blurShell(handleRef.current);
+    }
+  }, [appUnlocked, handleRef]);
 
   return (
     <TerminalView
@@ -74,7 +83,7 @@ export function TerminalSurface({
         handleRef.current = instance;
       }}
       sourceId={sourceId}
-      autoFocus={autoFocus}
+      autoFocus={appUnlocked ? autoFocus : false}
       fontFamily={FONT_FAMILY}
       fontSize={fontSize}
       theme={theme}

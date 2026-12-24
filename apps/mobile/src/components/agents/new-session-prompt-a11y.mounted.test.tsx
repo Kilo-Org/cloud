@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { i18n } from '@/i18n';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 
@@ -145,11 +146,19 @@ function findPromptInput(renderer: ReactTestRenderer) {
   );
 }
 
-async function mountPrompt(overrides: Partial<PromptProps> = {}): Promise<ReactTestRenderer> {
+async function mountPrompt(
+  overrides: Partial<PromptProps> = {},
+  appLockStatus?: AppLockStatus
+): Promise<ReactTestRenderer> {
   const holder: { current?: ReactTestRenderer } = {};
   await act(async () => {
     await Promise.resolve();
-    holder.current = TestRenderer.create(createElement(NewSessionPrompt, makeProps(overrides)));
+    const prompt = createElement(NewSessionPrompt, makeProps(overrides));
+    holder.current = TestRenderer.create(
+      appLockStatus === undefined
+        ? prompt
+        : createElement(AppUnlockStatusContext.Provider, { value: appLockStatus }, prompt)
+    );
   });
   if (!holder.current) {
     throw new Error('prompt did not mount');
@@ -205,4 +214,16 @@ describe('NewSessionPrompt accessible name', () => {
 
     renderer.unmount();
   });
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'does not autofocus the prompt field while %s',
+    async status => {
+      const renderer = await mountPrompt({ autoFocusOnMount: true }, status);
+
+      const input = findPromptInput(renderer);
+      expect(input.props.autoFocus).toBe(false);
+
+      renderer.unmount();
+    }
+  );
 });

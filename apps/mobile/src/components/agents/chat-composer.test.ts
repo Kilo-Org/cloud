@@ -67,6 +67,10 @@ const toolbarShown = vi.hoisted(() => ({ value: true }));
 const insidePane = vi.hoisted(() => ({ value: false }));
 const returnSendsPref = vi.hoisted(() => ({ returnSendsMessage: false }));
 const reducedMotionOn = vi.hoisted(() => ({ value: false }));
+const appUnlockedState = vi.hoisted(() => ({ value: true }));
+const appStateListener = vi.hoisted(() => ({
+  handler: null as ((nextAppState: string) => void) | null,
+}));
 
 // The strip wire-lock test asserts the composer forwards the upload hook's
 // move/reorder callbacks by identity, so both mocks must be hoisted and shared.
@@ -114,7 +118,10 @@ vi.mock('react', async () => {
 vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility },
   AppState: {
-    addEventListener: () => ({ remove: vi.fn() }),
+    addEventListener: (_type: string, handler: (nextAppState: string) => void) => {
+      appStateListener.handler = handler;
+      return { remove: vi.fn() };
+    },
   },
   Keyboard: { dismiss: vi.fn() },
   I18nManager: layoutDirection,
@@ -334,6 +341,10 @@ vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'u1' }),
 }));
 
+vi.mock('@/lib/app-unlock-status-context', () => ({
+  useAppUnlocked: () => appUnlockedState.value,
+}));
+
 vi.mock('@/lib/agent-attachments/use-agent-attachment-upload', () => ({
   useAgentAttachmentUpload: () => ({
     attachments: [],
@@ -514,6 +525,15 @@ function requireInputRowOnChangeText(render: React.ReactElement): (text: string)
   return onChangeText;
 }
 
+function requireInputRowOnInputFocus(render: React.ReactElement): () => void {
+  const rowProps = findInputRowProps(render);
+  const onInputFocus = rowProps?.onInputFocus as (() => void) | undefined;
+  if (onInputFocus === undefined) {
+    throw new Error('ChatComposerInputRow element did not carry an onInputFocus handler');
+  }
+  return onInputFocus;
+}
+
 function collectNodes(
   node: Node,
   predicate: (type: unknown, props: Record<string, unknown>) => boolean,
@@ -618,6 +638,8 @@ beforeEach(() => {
   insidePane.value = false;
   toolbarShown.value = true;
   voiceStatus.value = 'idle';
+  appUnlockedState.value = true;
+  appStateListener.handler = null;
   safeAreaInsets.bottom = 0;
   safeAreaInsets.left = 0;
   safeAreaInsets.right = 0;
@@ -640,6 +662,61 @@ const RESTORE_CASES = [
     sent: null,
   },
 ] as const;
+
+describe('ChatComposer app lock focus', () => {
+  it('cancels a pending foreground focus restore and blurs the input when the app locks', async () => {
+    const render = await mount(makeProps({}));
+    const inputRefSlot = refSlots.slots[1];
+    if (inputRefSlot === undefined) {
+      throw new Error('TextInput ref slot was not mounted');
+    }
+    const focus = vi.fn();
+    const blur = vi.fn();
+    inputRefSlot.current = { blur, focus, setNativeProps: vi.fn() };
+    requireInputRowOnInputFocus(render)();
+
+    appStateListener.handler?.('background');
+    blur.mockClear();
+    focus.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      appStateListener.handler?.('active');
+      appUnlockedState.value = false;
+      await rerender(makeProps({}));
+
+      expect(blur).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(200);
+      expect(focus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores input focus on foreground while the app is unlocked', async () => {
+    const render = await mount(makeProps({}));
+    const inputRefSlot = refSlots.slots[1];
+    if (inputRefSlot === undefined) {
+      throw new Error('TextInput ref slot was not mounted');
+    }
+    const focus = vi.fn();
+    const blur = vi.fn();
+    inputRefSlot.current = { blur, focus, setNativeProps: vi.fn() };
+    requireInputRowOnInputFocus(render)();
+
+    appStateListener.handler?.('background');
+    focus.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      appStateListener.handler?.('active');
+      vi.advanceTimersByTime(200);
+      expect(focus).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('ChatComposer draft restore', () => {
   it.each(RESTORE_CASES)('$name', async ({ initialDraft, sent }) => {

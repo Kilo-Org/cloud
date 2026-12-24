@@ -430,7 +430,7 @@ export async function applyProviderSpecificLogic({
       payer === 'kilo' ? dataRegion : null
     );
     const vercelSessionId = requestToMutate.body.providerOptions?.gateway?.sessionId;
-    if (typeof vercelSessionId === 'string' && vercelSessionId.length > 0) {
+    if (typeof vercelSessionId === 'string' && /^[\x21-\x7e]+$/.test(vercelSessionId)) {
       extraHeaders['x-session-affinity'] = vercelSessionId;
     }
   }

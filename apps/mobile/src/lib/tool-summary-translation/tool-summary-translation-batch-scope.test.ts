@@ -79,6 +79,10 @@ async function dispatchBatch(): Promise<void> {
 async function settleBatch(): Promise<void> {
   await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(0);
+  // Each isolated request resumes through its own awaited steps before the
+  // runtime stores the result, so give every continuation a turn to settle.
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 beforeEach(() => {

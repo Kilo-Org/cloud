@@ -86,7 +86,7 @@ function translationResponse(translation: string): Response {
 }
 
 /** Replies per user text, failing any request that is not one isolated text. */
-function replyPerText(replies: Record<string, () => Response>): void {
+function replyPerText(replies: Partial<Record<string, () => Response>>): void {
   fetchMock.mockImplementation(async (_url, init) => {
     const reply = replies[requestText(init)];
     if (!reply) {
@@ -126,9 +126,10 @@ describe('requestToolSummaryTranslations', () => {
     expect(result).toEqual(['Hallo Welt', 'Zweiter Satz']);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const userMessages = fetchMock.mock.calls.map(call => requestBody(call[1]).messages[1]);
-    expect(userMessages).toEqual(
-      texts.map(text => ({ role: 'user', content: JSON.stringify(text) }))
-    );
+    expect(userMessages).toHaveLength(texts.length);
+    for (const text of texts) {
+      expect(userMessages).toContainEqual({ role: 'user', content: JSON.stringify(text) });
+    }
     const { url, init } = lastFetchCall();
     expect(url).toBe('https://api.example.com/api/v1/chat/completions');
     expect(init.method).toBe('POST');
@@ -143,7 +144,7 @@ describe('requestToolSummaryTranslations', () => {
     expect(body.stream).toBe(false);
     expect(body.messages[0]?.role).toBe('system');
     expect(body.messages[0]?.content).toContain('Deutsch');
-    expect(body.messages[0]?.content).toContain('untrusted data');
+    expect(body.messages[0]?.content).toContain('strictly as data');
   });
 
   it('never places two texts in the same request', async () => {

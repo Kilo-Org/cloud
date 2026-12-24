@@ -114,9 +114,9 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | `conversation_created` | Mobile app + browser extension | How often are KiloClaw and extension conversations started? | Client: conversation created (mobile); extension conversation or agent session created (extension) | One-of: mobile literal enum (`surface`); extension optional enum (`mode`) | Best-effort (SDK) |
 | `instance_action` | Mobile app | Which instance lifecycle actions do users take? | Client: action issued | Enums only (`surface`, `action`) | Best-effort (SDK) |
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
-| `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
+| `organization_member_invited` | Mobile app + web | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK / `posthog-js`) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
-| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | None (`{}`) | Best-effort (server, existing call sites) |
+| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | One-of: mobile none (`{}`); web Stripe summary (`channel`, `tier`, `cadence`, `purchase_kind`, non-negative `amount_paid_usd`, 3-letter lowercase `currency`, `livemode`) | Best-effort (server via shared catalog helper) |
 | `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | Optional enums + metric (`reason`, `step`, `duration_ms`); empty payload stays valid; no current producer passes the optional fields yet | Best-effort (SDK) |
 | `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Typed by the strict catalog schema (`outcome` enum + numeric marks); keys runtime-checked against the deny-list | Best-effort (SDK) |
 
@@ -151,7 +151,7 @@ Captured through the AppsFlyer SDK and mirrored into PostHog via the uncataloged
 | `provision-failed` | KiloClaw onboarding | Provision failures by category | Client: provision failure | Enum only (`category`) | AppsFlyer + best-effort mirror |
 | `access-required-shown` | KiloClaw onboarding | Access-blocked screens by subcase | Client: access-required UI shown | Enum only (`subcase`) | AppsFlyer + best-effort mirror |
 | `completion-reached` | KiloClaw onboarding | Onboarding completion | Client: completion screen | None (`{}`) | AppsFlyer + best-effort mirror |
-| `claw_weather_location_selected` | KiloClaw onboarding | Weather location selection | Client: location chosen | None (`{}`) | AppsFlyer + best-effort mirror |
+| `claw_weather_location_selected` | KiloClaw onboarding | Weather location selection | Client: location chosen | One-of: mobile none (`{}`); web source enum (`source`: `browser` or `text`) | AppsFlyer + best-effort mirror |
 | `claw_weather_location_skipped` | KiloClaw onboarding | Weather location skip | Client: location skipped | None (`{}`) | AppsFlyer + best-effort mirror |
 
 ### AppsFlyer mirror
@@ -172,7 +172,7 @@ best-effort.
 | `consent_outcome` | Consent (mobile) | Consent accept/optional/revoke | Client: storage write on real change | Enum + boolean (`action`, `optional`) | Best-effort (SDK); enable-side on PostHog ready |
 | `notification_permission_responded` | Notifications (mobile) | Permission grant/deny | Client: live permission request returned | Enum (`outcome`) | Best-effort (SDK) |
 | `notification_token_updated` | Notifications (mobile) | Token register/unregister | Client: mutate succeeded | Enum (`action`) | Best-effort (SDK) |
-| `organization_member_joined` | Organizations (web) | Invite accepted into membership | Server: `acceptOrganizationInvite` when `membershipInserted` | Enum (`role`) | Best-effort (server) |
+| `organization_member_joined` | Organizations (web) | Invite accepted into membership | Server: `acceptOrganizationInvite` when `membershipInserted` | Enum (`role`) | Best-effort (server via shared catalog helper) |
 
 ### SSH client events (privacy-minimal)
 

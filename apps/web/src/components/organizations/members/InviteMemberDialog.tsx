@@ -38,6 +38,10 @@ import {
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
 import { usePostHog } from 'posthog-js/react';
+import {
+  ORGANIZATION_MEMBER_INVITED_EVENT,
+  captureCatalogClientEvent,
+} from '@kilocode/app-shared/analytics';
 
 // The procedure's own address rule: syntax plus the 254-character maximum a
 // mail system delivers. Kept beside the field so an over-length address is
@@ -183,8 +187,9 @@ export function InviteMemberDialog({
           handleReset();
           // Compatibility: keep capture properties to `role` only. The old form
           // also sent the organization id and the email; do not restore it.
-          posthog?.capture(
-            'organization_member_invited',
+          captureCatalogClientEvent(
+            posthog,
+            ORGANIZATION_MEMBER_INVITED_EVENT,
             organizationMemberInvitedCaptureProperties(role)
           );
         },

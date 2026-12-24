@@ -75,6 +75,24 @@ describe('Kilo Pass PostHog tracking', () => {
     });
   });
 
+  it('drops invalid catalog payloads instead of capturing them', () => {
+    trackKiloPassPurchaseCompleted({
+      channel: 'stripe',
+      distinctId: 'user-456',
+      userId: 'user-456',
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Yearly,
+      purchaseKind: 'renewal',
+      stripeInvoiceId: 'in_invalid',
+      amountPaidUsd: 19,
+      currency: 'US',
+      livemode: true,
+    });
+
+    expect(mockCapture).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('does not leak PII canaries into analytics or error payloads', () => {
     const emailCanary = 'canary-email@example.test';
     const accountCanary = 'canary-account-123';

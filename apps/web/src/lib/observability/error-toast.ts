@@ -1,10 +1,10 @@
 import posthog from 'posthog-js';
 import { toast } from 'sonner';
 import {
-  ANALYTICS_EVENT_SCHEMAS,
   UX_FAILURE_EVENT,
   UX_FAILURE_FLOWS,
   UX_FAILURE_STEPS,
+  captureCatalogClientEvent,
   type UxFailureCode,
   type UxFailureFlow,
   type UxFailureStep,
@@ -36,8 +36,5 @@ export function showErrorToast(
     ...(flow ? { flow } : {}),
     ...(step ? { step } : {}),
   };
-  const parsed = ANALYTICS_EVENT_SCHEMAS[UX_FAILURE_EVENT].safeParse(payload);
-  if (parsed.success) {
-    posthog.capture(UX_FAILURE_EVENT, parsed.data);
-  }
+  captureCatalogClientEvent(posthog, UX_FAILURE_EVENT, payload);
 }

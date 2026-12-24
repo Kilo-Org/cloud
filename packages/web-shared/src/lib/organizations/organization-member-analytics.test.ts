@@ -45,6 +45,12 @@ describe('captureOrganizationMemberJoined', () => {
     expect(Object.keys(call.properties)).toEqual(['role']);
   });
 
+  it('drops an invalid role instead of capturing it', () => {
+    captureOrganizationMemberJoined('user@example.com', 'superadmin' as never);
+
+    expect(mockCapture).not.toHaveBeenCalled();
+  });
+
   it('swallows a capture failure', () => {
     mockCapture.mockImplementation(() => {
       throw new Error('capture failed');

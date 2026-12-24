@@ -10,6 +10,7 @@ import {
   APP_STARTUP_EVENT,
   CLAW_WEATHER_LOCATION_SELECTED_EVENT,
   CLAW_WEATHER_LOCATION_SKIPPED_EVENT,
+  CLAW_WEATHER_LOCATION_SOURCES,
   CODE_REVIEW_SETTLED_EVENT,
   CONSENT_OUTCOME_EVENT,
   CONVERSATION_CREATED_EVENT,
@@ -20,8 +21,11 @@ import {
   EXTENSION_SIGN_IN_SOURCES,
   EXTENSION_SIGN_OUT_REASONS,
   FEEDBACK_SUBMITTED_EVENT,
+  KILO_PASS_PURCHASE_CADENCES,
+  KILO_PASS_PURCHASE_CHANNELS,
   KILO_PASS_PURCHASE_COMPLETED_EVENT,
   KILO_PASS_PURCHASE_FAILED_EVENT,
+  KILO_PASS_PURCHASE_KINDS,
   KILO_PASS_PURCHASE_STARTED_EVENT,
   LEGACY_EVENT_NAMES,
   LOGIN_EVENT,
@@ -58,6 +62,8 @@ import {
   TERMINAL_PHASE_EVENTS,
   UX_FAILURE_EVENT,
   analyticsCarveOutKeys,
+  captureCatalogClientEvent,
+  captureCatalogServerEvent,
   deriveDenyListCarveOuts,
   type AcceptedPhaseEventName,
   type AnalyticsEventMap,
@@ -186,7 +192,7 @@ function sampleValue(schema: z.ZodType): unknown {
     case 'number':
       return 0;
     case 'string':
-      return 'x';
+      return 'usd';
     case 'optional': {
       const inner = (schema as unknown as { _def: { innerType: z.ZodType } })._def.innerType;
       return sampleValue(inner);
@@ -258,7 +264,9 @@ describe('message_sent dual-client payload contract', () => {
     expect(schema.safeParse({ surface: 'bogus' }).success).toBe(false);
     expect(schema.safeParse({ mode: 'bogus' }).success).toBe(false);
     expect(schema.safeParse({ mode: 'safe', unexpected_key: 'x' }).success).toBe(false);
-    expect(schema.safeParse({ surface: 'cloud-agent', email: 'a@b.co' }).success).toBe(false);
+    expect(schema.safeParse({ surface: 'cloud-agent', email: 'user@example.test' }).success).toBe(
+      false
+    );
   });
 
   it('models the payload as a one-of union at the type level', () => {
@@ -302,14 +310,16 @@ describe('browser extension event schemas', () => {
     const activeSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_ACTIVE_EVENT];
 
     expect(signedInSchema.safeParse({ source: 'bogus' }).success).toBe(false);
-    expect(signedInSchema.safeParse({ source: 'uts', email: 'a@b.co' }).success).toBe(false);
+    expect(signedInSchema.safeParse({ source: 'uts', email: 'user@example.test' }).success).toBe(
+      false
+    );
     expect(signedOutSchema.safeParse({ reason: 'bogus' }).success).toBe(false);
     expect(createdSchema.safeParse({ mode: 'bogus' }).success).toBe(false);
     expect(createdSchema.safeParse({ surface: 'bogus' }).success).toBe(false);
     expect(createdSchema.safeParse({ surface: 'remote-session' }).success).toBe(false);
     expect(createdSchema.safeParse({ surface: 'cloud-agent', mode: 'agents' }).success).toBe(false);
     expect(createdSchema.safeParse({ unexpected_key: 'x' }).success).toBe(false);
-    expect(activeSchema.safeParse({ email: 'a@b.co' }).success).toBe(false);
+    expect(activeSchema.safeParse({ email: 'user@example.test' }).success).toBe(false);
   });
 
   it('keeps conversation_created backward-compatible for both clients at the type level', () => {
@@ -376,7 +386,7 @@ describe('new accepted-phase privacy-minimal schemas', () => {
     const schema = ANALYTICS_EVENT_SCHEMAS[LOGOUT_EVENT];
     expect(schema.safeParse({}).success).toBe(true);
     expect(schema.safeParse({ unexpected_key: 'x' }).success).toBe(false);
-    expect(schema.safeParse({ email: 'a@b.co' }).success).toBe(false);
+    expect(schema.safeParse({ email: 'user@example.test' }).success).toBe(false);
     expect(schema.safeParse({ token: 'tok' }).success).toBe(false);
   });
 
@@ -388,9 +398,9 @@ describe('new accepted-phase privacy-minimal schemas', () => {
     expect(
       schema.safeParse({ action: 'accepted', optional: true, unexpected_key: 'x' }).success
     ).toBe(false);
-    expect(schema.safeParse({ action: 'accepted', optional: true, email: 'a@b.co' }).success).toBe(
-      false
-    );
+    expect(
+      schema.safeParse({ action: 'accepted', optional: true, email: 'user@example.test' }).success
+    ).toBe(false);
     expect(schema.safeParse({ action: 'accepted', optional: true, token: 'tok' }).success).toBe(
       false
     );
@@ -402,7 +412,9 @@ describe('new accepted-phase privacy-minimal schemas', () => {
     expect(schema.safeParse({ outcome: 'granted' }).success).toBe(true);
     expect(schema.safeParse({ outcome: 'denied' }).success).toBe(true);
     expect(schema.safeParse({ outcome: 'granted', unexpected_key: 'x' }).success).toBe(false);
-    expect(schema.safeParse({ outcome: 'granted', email: 'a@b.co' }).success).toBe(false);
+    expect(schema.safeParse({ outcome: 'granted', email: 'user@example.test' }).success).toBe(
+      false
+    );
     expect(schema.safeParse({ outcome: 'granted', token: 'tok' }).success).toBe(false);
     expect(schema.safeParse({ outcome: 'bogus' }).success).toBe(false);
   });
@@ -412,7 +424,9 @@ describe('new accepted-phase privacy-minimal schemas', () => {
     expect(schema.safeParse({ action: 'registered' }).success).toBe(true);
     expect(schema.safeParse({ action: 'unregistered' }).success).toBe(true);
     expect(schema.safeParse({ action: 'registered', unexpected_key: 'x' }).success).toBe(false);
-    expect(schema.safeParse({ action: 'registered', email: 'a@b.co' }).success).toBe(false);
+    expect(schema.safeParse({ action: 'registered', email: 'user@example.test' }).success).toBe(
+      false
+    );
     expect(schema.safeParse({ action: 'registered', token: 'tok' }).success).toBe(false);
     expect(schema.safeParse({ action: 'bogus' }).success).toBe(false);
   });
@@ -432,7 +446,9 @@ describe('organization_member_joined role schema', () => {
   });
 
   it('rejects privacy keys on the role payload', () => {
-    expect(joinedSchema.safeParse({ role: 'member', email: 'a@b.co' }).success).toBe(false);
+    expect(joinedSchema.safeParse({ role: 'member', email: 'user@example.test' }).success).toBe(
+      false
+    );
     expect(joinedSchema.safeParse({ role: 'member', token: 'tok' }).success).toBe(false);
     expect(joinedSchema.safeParse({ role: 'member', unexpected_key: 'x' }).success).toBe(false);
   });
@@ -826,7 +842,7 @@ describe('privacy deny-list', () => {
   it('drops prohibited keys from a runtime payload without mutating the input', () => {
     const input = {
       surface: 'cloud-agent',
-      email: 'a@b.co',
+      email: 'user@example.test',
       session_id: 'x',
       repository: 'acme/app',
       repo_name: 'acme/app',
@@ -870,5 +886,144 @@ describe('privacy deny-list', () => {
     expect(
       redactProhibitedProperties(payload, analyticsCarveOutKeys(SESSION_VIEWED_EVENT))
     ).toEqual({ category: 'none' });
+  });
+});
+
+describe('kilo_pass_purchase_completed dual-client schema', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[KILO_PASS_PURCHASE_COMPLETED_EVENT];
+  const stripePayload = {
+    channel: 'stripe' as const,
+    tier: 'tier_19' as const,
+    cadence: 'yearly' as const,
+    purchase_kind: 'renewal' as const,
+    amount_paid_usd: 19,
+    currency: 'usd',
+    livemode: true,
+  };
+
+  it('accepts the legacy empty payload and the bounded web Stripe payload', () => {
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse(stripePayload).success).toBe(true);
+  });
+
+  it('rejects partial, invalid, negative-amount, free-text-currency, unknown-key, and privacy payloads', () => {
+    expect(
+      schema.safeParse({
+        channel: stripePayload.channel,
+        tier: stripePayload.tier,
+        cadence: stripePayload.cadence,
+        purchase_kind: stripePayload.purchase_kind,
+        amount_paid_usd: stripePayload.amount_paid_usd,
+        livemode: stripePayload.livemode,
+      }).success
+    ).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, channel: 'app_store' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, tier: 'tier_1' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, cadence: 'weekly' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, purchase_kind: 'refund' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: -1 }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, currency: 'us dollars' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, currency: 'USD' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, unexpected_key: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, email: 'user@example.test' }).success).toBe(false);
+  });
+
+  it('keeps the web vocabulary tuples in non-empty closed form', () => {
+    expect(KILO_PASS_PURCHASE_CHANNELS).toEqual(['stripe']);
+    expect(KILO_PASS_PURCHASE_CADENCES).toEqual(['monthly', 'yearly']);
+    expect(KILO_PASS_PURCHASE_KINDS).toEqual(['initial', 'renewal', 'upgrade', 'unknown']);
+    expect(CLAW_WEATHER_LOCATION_SOURCES).toEqual(['browser', 'text']);
+  });
+});
+
+describe('claw_weather_location_selected dual-client schema', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[CLAW_WEATHER_LOCATION_SELECTED_EVENT];
+
+  it('accepts the legacy empty payload and bounded web sources', () => {
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ source: 'browser' }).success).toBe(true);
+    expect(schema.safeParse({ source: 'text' }).success).toBe(true);
+  });
+
+  it('rejects skip, unknown keys, and privacy keys', () => {
+    expect(schema.safeParse({ source: 'skip' }).success).toBe(false);
+    expect(schema.safeParse({ source: 'browser', unexpected_key: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ source: 'text', email: 'user@example.test' }).success).toBe(false);
+    expect(schema.safeParse({ source: 'text', token: 'tok' }).success).toBe(false);
+  });
+});
+
+describe('catalog capture helpers', () => {
+  function createClient() {
+    const calls: unknown[][] = [];
+    return {
+      calls,
+      client: {
+        capture: (...args: unknown[]) => {
+          calls.push(args);
+        },
+      },
+    };
+  }
+
+  it('forwards valid client payloads and omits empty property objects', () => {
+    const { calls, client } = createClient();
+
+    expect(
+      captureCatalogClientEvent(client, CLAW_WEATHER_LOCATION_SELECTED_EVENT, {
+        source: 'browser',
+      })
+    ).toBe(true);
+    expect(captureCatalogClientEvent(client, CLAW_WEATHER_LOCATION_SKIPPED_EVENT, {})).toBe(true);
+
+    expect(calls).toEqual([
+      [CLAW_WEATHER_LOCATION_SELECTED_EVENT, { source: 'browser' }],
+      [CLAW_WEATHER_LOCATION_SKIPPED_EVENT],
+    ]);
+  });
+
+  it('drops invalid client payloads without throwing or capturing', () => {
+    const { calls, client } = createClient();
+    type SelectedPayload = AnalyticsEventMap[typeof CLAW_WEATHER_LOCATION_SELECTED_EVENT];
+
+    const invalidSource = { source: 'skip' } as unknown as SelectedPayload;
+    expect(
+      captureCatalogClientEvent(client, CLAW_WEATHER_LOCATION_SELECTED_EVENT, invalidSource)
+    ).toBe(false);
+    expect(captureCatalogClientEvent(null, CLAW_WEATHER_LOCATION_SKIPPED_EVENT, {})).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('forwards valid server payloads and drops invalid ones', () => {
+    const { calls, client } = createClient();
+    type CompletedPayload = AnalyticsEventMap[typeof KILO_PASS_PURCHASE_COMPLETED_EVENT];
+    const valid = {
+      channel: 'stripe' as const,
+      tier: 'tier_19' as const,
+      cadence: 'monthly' as const,
+      purchase_kind: 'initial' as const,
+      amount_paid_usd: 19,
+      currency: 'usd',
+      livemode: false,
+    };
+
+    expect(
+      captureCatalogServerEvent(client, KILO_PASS_PURCHASE_COMPLETED_EVENT, 'user-1', valid)
+    ).toBe(true);
+    expect(calls).toEqual([
+      [
+        {
+          distinctId: 'user-1',
+          event: KILO_PASS_PURCHASE_COMPLETED_EVENT,
+          properties: valid,
+        },
+      ],
+    ]);
+
+    const invalid = { ...valid, currency: 'us dollars' } as unknown as CompletedPayload;
+    expect(
+      captureCatalogServerEvent(client, KILO_PASS_PURCHASE_COMPLETED_EVENT, 'user-2', invalid)
+    ).toBe(false);
+    expect(calls).toHaveLength(1);
   });
 });

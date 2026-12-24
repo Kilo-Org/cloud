@@ -1,5 +1,9 @@
 import 'server-only';
 
+import {
+  ORGANIZATION_MEMBER_JOINED_EVENT,
+  captureCatalogServerEvent,
+} from '@kilocode/app-shared/analytics';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 import type { OrganizationRole } from './organization-types';
@@ -13,10 +17,8 @@ const posthogClient = PostHogClient();
  */
 export function captureOrganizationMemberJoined(distinctId: string, role: OrganizationRole): void {
   try {
-    posthogClient.capture({
-      distinctId,
-      event: 'organization_member_joined',
-      properties: { role },
+    captureCatalogServerEvent(posthogClient, ORGANIZATION_MEMBER_JOINED_EVENT, distinctId, {
+      role,
     });
   } catch {
     // Best-effort: an analytics failure must never fail accept-invite.

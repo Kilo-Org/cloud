@@ -15,6 +15,7 @@ import { z } from 'zod';
 
 import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
 
+import { KILO_PASS_TIERS } from '../commerce/purchase-presentation';
 import { ORGANIZATION_ROLES } from '../organizations/roles';
 import { PR_INTENTS } from '../pr-review/intent-fingerprint';
 import { isProhibitedPropertyKey, normalizePropertyKey } from './privacy';
@@ -93,6 +94,16 @@ export const UX_FAILURE_STEPS = [
   'unknown',
 ] as const;
 export type UxFailureStep = (typeof UX_FAILURE_STEPS)[number];
+
+// Kilo Pass and KiloClaw web/mobile event vocabularies. Producers import these
+// tuples instead of re-declaring local string unions that drift from the schema.
+export const KILO_PASS_PURCHASE_CHANNELS = ['stripe'] as const;
+export const KILO_PASS_PURCHASE_CADENCES = ['monthly', 'yearly'] as const;
+export const KILO_PASS_PURCHASE_KINDS = ['initial', 'renewal', 'upgrade', 'unknown'] as const;
+export const CLAW_WEATHER_LOCATION_SOURCES = ['browser', 'text'] as const;
+
+export type KiloPassPurchaseKind = (typeof KILO_PASS_PURCHASE_KINDS)[number];
+export type ClawWeatherLocationSource = (typeof CLAW_WEATHER_LOCATION_SOURCES)[number];
 
 // Browser extension event vocabularies (shared by the extension producer and
 // the analytics catalog so payload drift fails schema validation).
@@ -336,7 +347,22 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
   [KILO_PASS_PURCHASE_STARTED_EVENT]: z.object({}).strict(),
-  [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.object({}).strict(),
+  // Dual-client shape: mobile sends the legacy empty payload; web sends the
+  // bounded post-commit Stripe summary. Both arms are strict.
+  [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.union([
+    z.object({}).strict(),
+    z
+      .object({
+        channel: z.enum(KILO_PASS_PURCHASE_CHANNELS),
+        tier: z.enum(KILO_PASS_TIERS),
+        cadence: z.enum(KILO_PASS_PURCHASE_CADENCES),
+        purchase_kind: z.enum(KILO_PASS_PURCHASE_KINDS),
+        amount_paid_usd: z.number().nonnegative(),
+        currency: z.string().regex(/^[a-z]{3}$/), // three-letter lowercase ISO 4217 currency code
+        livemode: z.boolean(),
+      })
+      .strict(),
+  ]),
   [KILO_PASS_PURCHASE_FAILED_EVENT]: z
     .object({
       reason: z.enum(PURCHASE_FAILURE_REASONS).optional(),
@@ -356,7 +382,12 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
 
-  [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z.object({}).strict(),
+  // Web sends the bounded selection source; mobile sends no properties.
+  [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z
+    .object({
+      source: z.enum(CLAW_WEATHER_LOCATION_SOURCES).optional(),
+    })
+    .strict(),
   [CLAW_WEATHER_LOCATION_SKIPPED_EVENT]: z.object({}).strict(),
 
   // --- browser extension events ---
@@ -603,3 +634,82 @@ export type TerminalOutcomeEventName = (typeof TERMINAL_PHASE_EVENTS)[number];
 
 /** Event names that deliver best-effort as accepted-phase metadata. */
 export type AcceptedPhaseEventName = Exclude<keyof AnalyticsEventMap, TerminalOutcomeEventName>;
+
+/** Minimal browser PostHog client shape used by the catalog capture helper. */
+export type CatalogClientCapture = {
+  capture(event: string, properties?: Record<string, unknown>): unknown;
+};
+
+/** Minimal server PostHog client shape used by the catalog capture helper. */
+export type CatalogServerCaptureClient = {
+  capture(input: {
+    distinctId: string;
+    event: string;
+    properties?: Record<string, unknown>;
+  }): unknown;
+};
+
+/**
+ * Validates `properties` against the catalog schema for `event`, then forwards
+ * to a browser PostHog client. Invalid payloads are dropped without throwing.
+ * Empty payloads keep the SDK's one-argument call shape.
+ */
+export function captureCatalogClientEvent<K extends keyof AnalyticsEventMap>(
+  client: CatalogClientCapture | null | undefined,
+  event: K,
+  properties?: AnalyticsEventMap[K]
+): boolean {
+  if (!client) {
+    return false;
+  }
+  const parsed = ANALYTICS_EVENT_SCHEMAS[event].safeParse(properties ?? {});
+  if (!parsed.success) {
+    return false;
+  }
+  const payload = parsed.data as Record<string, unknown>;
+  if (Object.keys(payload).length === 0) {
+    client.capture(event);
+  } else {
+    client.capture(event, payload);
+  }
+  return true;
+}
+
+/**
+ * Validates `properties` against the catalog schema for `event`, then forwards
+ * to a server PostHog client. Invalid payloads are dropped without throwing.
+ * Capture errors from the client propagate so callers keep their Sentry
+ * exception handling around the capture boundary.
+ */
+export function captureCatalogServerEvent<K extends keyof AnalyticsEventMap>(
+  client: CatalogServerCaptureClient,
+  event: K,
+  distinctId: string,
+  properties?: AnalyticsEventMap[K]
+): boolean;
+export function captureCatalogServerEvent<K extends keyof AnalyticsEventMap>(
+  client: CatalogServerCaptureClient,
+  event: K,
+  input: { distinctId: string; properties?: AnalyticsEventMap[K] }
+): boolean;
+export function captureCatalogServerEvent<K extends keyof AnalyticsEventMap>(
+  client: CatalogServerCaptureClient,
+  event: K,
+  distinctIdOrInput: string | { distinctId: string; properties?: AnalyticsEventMap[K] },
+  maybeProperties?: AnalyticsEventMap[K]
+): boolean {
+  const distinctId =
+    typeof distinctIdOrInput === 'string' ? distinctIdOrInput : distinctIdOrInput.distinctId;
+  const properties =
+    typeof distinctIdOrInput === 'string' ? maybeProperties : distinctIdOrInput.properties;
+  const parsed = ANALYTICS_EVENT_SCHEMAS[event].safeParse(properties ?? {});
+  if (!parsed.success) {
+    return false;
+  }
+  client.capture({
+    distinctId,
+    event,
+    properties: parsed.data,
+  });
+  return true;
+}

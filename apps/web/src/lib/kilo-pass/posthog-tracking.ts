@@ -8,8 +8,14 @@ import { captureException } from '@sentry/nextjs';
 
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KILO_PASS_PURCHASE_COMPLETED_EVENT,
+  captureCatalogServerEvent,
+  type AnalyticsEventMap,
+  type KiloPassPurchaseKind,
+} from '@kilocode/app-shared/analytics';
 
-export type KiloPassPurchaseKind = 'initial' | 'renewal' | 'upgrade' | 'unknown';
+export type { KiloPassPurchaseKind };
 
 export type TrackKiloPassPurchaseCompletedParams = {
   distinctId: string;
@@ -40,14 +46,15 @@ export function trackKiloPassPurchaseCompleted(params: TrackKiloPassPurchaseComp
     amount_paid_usd: params.amountPaidUsd,
     currency: params.currency,
     livemode: params.livemode,
-  };
+  } satisfies AnalyticsEventMap[typeof KILO_PASS_PURCHASE_COMPLETED_EVENT];
 
   try {
-    posthogClient.capture({
-      distinctId: params.userId,
-      event: 'kilo_pass_purchase_completed',
-      properties,
-    });
+    captureCatalogServerEvent(
+      posthogClient,
+      KILO_PASS_PURCHASE_COMPLETED_EVENT,
+      params.userId,
+      properties
+    );
   } catch (error) {
     captureException(error, {
       tags: { source: 'posthog_kilo_pass_purchase_completed' },

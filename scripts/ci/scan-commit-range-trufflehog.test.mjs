@@ -334,6 +334,82 @@ test('scanCommitRange stages all base paths for a single base scan', t => {
   assert.deepEqual(baseScans[0].files.toSorted(), ['src/one.ts', 'src/two.ts']);
 });
 
+test('scanCommitRange reuses base findings for copied and renamed paths', t => {
+  const repo = makeRepo(t);
+  const sourceContent = [
+    `export const provider = "${GL_KEYWORD}";`,
+    `export const table = ${SAMPLE_IDENT};`,
+    'export const version = 1;',
+  ].join('\n');
+  const base = commitFile(repo, 'generated/0001.json', `${sourceContent}\n`, 'add source');
+  const copyHead = commitFile(
+    repo,
+    'generated/0002.json',
+    `${sourceContent.replace('version = 1', 'version = 2')}\n`,
+    'copy source'
+  );
+  execFileSync('git', ['-C', repo, 'mv', 'generated/0001.json', 'generated/0003.json']);
+  execFileSync('git', ['-C', repo, 'commit', '-q', '-am', 'rename source']);
+  const renamed = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head: copyHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'a copied path inherits the base findings of its source'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: copyHead,
+      head: renamed,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'a renamed path inherits the base findings of its source'
+  );
+
+  const unrelatedHead = commitFile(
+    repo,
+    'src/unrelated.ts',
+    `const marker = '${SAMPLE_IDENT}';\nconst fresh = 'distinct-content';\nconst other = 42;\n`,
+    'add unrelated path'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: renamed,
+      head: unrelatedHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a new path without a base source must still fail the scan'
+  );
+});
+
 test('scanCommitRange keeps unverified findings absent from the base file', t => {
   const repo = makeRepo(t);
   const base = commitFile(repo, 'src/app.ts', 'export const current = 1;\n', 'init');
@@ -694,7 +770,45 @@ test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM,
     'pre-existing unverified GitLab match present in base must be suppressed'
   );
 
-  // 6. Multi-part AWS finding where only the key ID existed at base and the commit range
+  // 6. A newly added generated metadata path copied from a base snapshot must
+  // inherit the source snapshot's base findings without an explicit exclusion.
+  const snapshotLines = id =>
+    [
+      '{',
+      `  "provider": "${GL_KEYWORD}",`,
+      `  "table": "${SAMPLE_IDENT}",`,
+      `  "id": "${id}",`,
+      '  "version": 1',
+      '}',
+      '',
+    ].join('\n');
+  const snapshotSource = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0563_snapshot.json',
+    snapshotLines('source'),
+    'add generated metadata'
+  );
+  const snapshotHead = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0564_snapshot.json',
+    snapshotLines('copy'),
+    'copy generated metadata'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: snapshotSource,
+      head: snapshotHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'a new generated metadata path copied from a base path must reuse base findings'
+  );
+
+  // 7. Multi-part AWS finding where only the key ID existed at base and the commit range
   // introduces the accompanying value MUST NOT be suppressed.
   const awsKeyId = ['AKIA', 'Z7X9K2M4P6Q8R1S3'].join('');
   const awsKeyVal = ['aB3cD4eF5gH6iJ7kL8mN', '9oP0qR1sT2uV3wX4yZ5+'].join('');

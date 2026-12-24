@@ -160,10 +160,11 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
 /**
  * Legacy keyword-scoped detectors can report pre-existing identifiers again
  * when a commit touches lines in that file. An unverified finding is only
- * suppressed when scanning the base blob of the same path with TruffleHog
- * produces the exact same detector, decoder, Raw, and RawV2 tuple. Verified
- * results, commit metadata, multi-part findings whose RawV2 differs from base,
- * and paths absent (or non-blob) at base are never suppressed.
+ * suppressed when scanning the base blob of the same path, or of the base
+ * source path for a copied/renamed file, with TruffleHog produces the exact
+ * same detector, decoder, Raw, and RawV2 tuple. Verified results, commit
+ * metadata, multi-part findings whose RawV2 differs from base, and paths whose
+ * content has no base source are never suppressed.
  */
 function findingAlreadyInBase(finding, baseFindingsCache) {
   if (finding?.Verified === true) return false;
@@ -174,7 +175,56 @@ function findingAlreadyInBase(finding, baseFindingsCache) {
   return baseFindingsCache.get(relPath)?.has(key) === true;
 }
 
-function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
+function collectCopySources(repoDir, commits) {
+  const sources = new Map();
+  for (const commit of commits) {
+    const raw = git(repoDir, [
+      'diff-tree',
+      '--root',
+      '-M',
+      '-C',
+      '--find-copies-harder',
+      '--no-commit-id',
+      '--name-status',
+      '-r',
+      '-z',
+      '-m',
+      '--first-parent',
+      commit,
+    ]);
+    const tokens = raw.split('\0');
+    for (let i = 0; i < tokens.length;) {
+      const status = tokens[i++];
+      if (!status) continue;
+      const kind = status[0];
+      if (kind === 'R' || kind === 'C') {
+        const source = tokens[i++];
+        const destination = tokens[i++];
+        if (source && destination && !sources.has(destination)) {
+          sources.set(destination, source);
+        }
+      } else {
+        i++;
+      }
+    }
+  }
+  return sources;
+}
+
+function resolveBaseSourcePath(repoDir, baseSha, relPath, copySources) {
+  const seen = new Set();
+  let current = relPath;
+  while (!seen.has(current)) {
+    seen.add(current);
+    if (blobExistsAtCommit(repoDir, baseSha, current)) return current;
+    const source = copySources.get(current);
+    if (!source) return null;
+    current = source;
+  }
+  return null;
+}
+
+function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache, getCopySources) {
   const thArgs = ['filesystem', '.', '--no-update', '--fail', '--json'];
   if (args.noVerification) {
     thArgs.push('--no-verification');
@@ -207,14 +257,29 @@ function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
   });
   if (scanCompleted) {
     const neededPaths = new Set();
+    const aliases = new Map();
     for (const { finding } of entries) {
       if (finding === null || finding.Verified === true) continue;
       const relPath = normalizeFindingPath(finding);
       if (relPath === null || findingKey(finding) === null) continue;
-      if (!baseFindingsCache.has(relPath)) neededPaths.add(relPath);
+      if (baseFindingsCache.has(relPath)) continue;
+      if (blobExistsAtCommit(args.repoDir, baseSha, relPath)) {
+        neededPaths.add(relPath);
+        continue;
+      }
+      const sourcePath = resolveBaseSourcePath(args.repoDir, baseSha, relPath, getCopySources());
+      if (sourcePath === null) {
+        baseFindingsCache.set(relPath, new Set());
+        continue;
+      }
+      neededPaths.add(sourcePath);
+      aliases.set(relPath, sourcePath);
     }
     if (neededPaths.size > 0) {
       loadBaseFindings(args, baseSha, neededPaths, baseFindingsCache);
+    }
+    for (const [relPath, sourcePath] of aliases) {
+      baseFindingsCache.set(relPath, baseFindingsCache.get(sourcePath) ?? new Set());
     }
   }
   let unsuppressed = 0;
@@ -350,10 +415,17 @@ export function scanCommitRange(args) {
   let stagedCount = 0;
   const binaryPathsInBatch = new Set();
   const baseFindingsCache = new Map();
+  let copySources;
+  const getCopySources = () => {
+    if (copySources === undefined) copySources = collectCopySources(args.repoDir, commits);
+    return copySources;
+  };
 
   const flushBatch = () => {
     const status =
-      stagedCount === 0 ? 0 : runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache);
+      stagedCount === 0
+        ? 0
+        : runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache, getCopySources);
     rmSync(scanDir, { recursive: true, force: true });
     stagedCount = 0;
     binaryPathsInBatch.clear();

@@ -1,10 +1,11 @@
 name: Cancel destroyed merge-group runs
 
-# When a merge queue entry is invalidated (an earlier PR failed or jumped the
-# queue) or dequeued, GitHub destroys its temporary merge group but leaves its
-# in-flight `merge_group` workflow runs executing. Cancelling those dead runs
-# frees Blacksmith runners for the rebuilt wave. Merged groups are skipped so
-# main's push reuse check keeps its completed merge-group runs intact.
+# When a merge queue entry is invalidated, dequeued, or merged as part of a
+# HEADGREEN batch, GitHub destroys its temporary merge group but leaves any
+# still-in-flight `merge_group` workflow runs executing (including speculative
+# intermediate builds for entries behind the HEADGREEN batch head). Cancelling
+# only non-completed runs frees runners immediately while leaving completed
+# merge-group runs intact for main's push reuse check.
 on:
   merge_group:
     types: [destroyed]
@@ -14,7 +15,6 @@ permissions:
 
 jobs:
   cancel:
-    if: github.event.reason != 'merged'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:

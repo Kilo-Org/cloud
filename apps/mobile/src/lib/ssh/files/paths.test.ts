@@ -9,6 +9,7 @@ import {
   parentRemotePath,
   previewKindOf,
   resolveHomeDirectory,
+  sanitizeUploadFileName,
   sortEntries,
 } from './paths';
 
@@ -45,6 +46,36 @@ describe('remote paths', () => {
   it('reads the file name of a remote path', () => {
     expect(fileNameOf('/home/user/report.csv')).toBe('report.csv');
     expect(fileNameOf('/home/user/')).toBe('user');
+  });
+});
+
+describe('upload file names', () => {
+  it('keeps safe single-segment names unchanged', () => {
+    expect(sanitizeUploadFileName('notes.txt')).toBe('notes.txt');
+    expect(sanitizeUploadFileName('a..b.txt')).toBe('a..b.txt');
+    expect(sanitizeUploadFileName('.env')).toBe('.env');
+    expect(sanitizeUploadFileName('my report-é.txt')).toBe('my report-é.txt');
+  });
+
+  it('keeps only the final segment of POSIX and Windows paths', () => {
+    expect(sanitizeUploadFileName('../../.ssh/authorized_keys')).toBe('authorized_keys');
+    expect(sanitizeUploadFileName(String.raw`C:\Users\me\.ssh\config`)).toBe('config');
+    expect(sanitizeUploadFileName('/etc/passwd')).toBe('passwd');
+  });
+
+  it('falls back when the name is empty or a dot segment', () => {
+    expect(sanitizeUploadFileName('')).toBe('upload');
+    expect(sanitizeUploadFileName('  ')).toBe('upload');
+    expect(sanitizeUploadFileName('..')).toBe('upload');
+    expect(sanitizeUploadFileName('.')).toBe('upload');
+    expect(sanitizeUploadFileName('../')).toBe('upload');
+  });
+
+  it('strips control characters before rejecting dot names', () => {
+    expect(sanitizeUploadFileName('a\u0000b.txt')).toBe('ab.txt');
+    expect(sanitizeUploadFileName('.\u0000.')).toBe('upload');
+    expect(sanitizeUploadFileName(' .. ')).toBe('upload');
+    expect(sanitizeUploadFileName('..\u007F')).toBe('upload');
   });
 });
 

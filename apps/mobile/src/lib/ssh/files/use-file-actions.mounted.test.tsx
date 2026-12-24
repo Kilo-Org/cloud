@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { fakeFs } from './fake-file-system.test-helpers';
+import { startUpload } from './transfers';
+import { pickDocuments } from './uploads';
 import { useFileActions } from './use-file-actions';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 
@@ -47,11 +49,13 @@ let actions: {
   openPreview: (entry: typeof image) => Promise<void>;
   closePreview: () => void;
   showPreview: (preview: FilePreview) => void;
+  pick: (source: 'files' | 'photos') => Promise<void>;
 } = {
   preview: null,
   openPreview: () => Promise.resolve(),
   closePreview: vi.fn<() => void>(),
   showPreview: vi.fn<(preview: FilePreview) => void>(),
+  pick: () => Promise.resolve(),
 };
 let mounted: ReactTestRenderer[] = [];
 function Probe() {
@@ -270,4 +274,40 @@ it('keeps a preview another mounted screen still shows', async () => {
   await mountProbe();
 
   expect(fakeFs.files.has(uri)).toBe(true);
+});
+
+it('uploads picked files inside the open directory with safe names', async () => {
+  vi.mocked(pickDocuments).mockResolvedValueOnce([
+    { uri: 'file:///cache/a.txt', name: '../../.ssh/authorized_keys' },
+    { uri: 'file:///cache/b.txt', name: '..' },
+    { uri: 'file:///cache/c.txt', name: 'notes.txt' },
+  ]);
+  await mountProbe();
+
+  await act(async () => {
+    await actions.pick('files');
+  });
+
+  expect(startUpload).toHaveBeenCalledTimes(3);
+  expect(startUpload).toHaveBeenNthCalledWith(1, {
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file:///cache/a.txt',
+    remotePath: '/authorized_keys',
+    name: 'authorized_keys',
+  });
+  expect(startUpload).toHaveBeenNthCalledWith(2, {
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file:///cache/b.txt',
+    remotePath: '/upload',
+    name: 'upload',
+  });
+  expect(startUpload).toHaveBeenNthCalledWith(3, {
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file:///cache/c.txt',
+    remotePath: '/notes.txt',
+    name: 'notes.txt',
+  });
 });

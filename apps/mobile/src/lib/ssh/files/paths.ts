@@ -10,6 +10,27 @@ export function joinRemotePath(directory: string, name: string): string {
   return `${directory.replace(/\/+$/, '')}/${name}`;
 }
 
+/** Reduces a picked file name to one safe path segment. */
+export function sanitizeUploadFileName(
+  name: string | null | undefined,
+  fallback = 'upload'
+): string {
+  const value = name ?? '';
+  const cut = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+  let segment = '';
+  for (const char of value.slice(cut + 1)) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 32 && code !== 127) {
+      segment += char;
+    }
+  }
+  segment = segment.trim();
+  if (segment === '' || segment === '.' || segment === '..') {
+    return fallback;
+  }
+  return segment;
+}
+
 /** The directory above `path`; the filesystem root is its own parent. */
 export function parentRemotePath(path: string): string {
   if (path === '/') {

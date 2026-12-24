@@ -10,7 +10,7 @@ import { shareLocalFile } from '@/lib/share-remote-file';
 import { type FilePreview } from '@/components/ssh/files/file-preview-sheet';
 import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
-import { joinRemotePath, previewKindOf } from './paths';
+import { joinRemotePath, previewKindOf, sanitizeUploadFileName } from './paths';
 import { allocatePreviewCache, type PreviewCacheFile, sweepPreviewCache } from './preview-cache';
 import {
   downloadedFileUri,
@@ -202,12 +202,13 @@ export function useFileActions({
       return;
     }
     for (const asset of assets) {
+      const name = sanitizeUploadFileName(asset.name);
       startUpload({
         sessionId,
         sftpId,
         localUri: asset.uri,
-        remotePath: joinRemotePath(path ?? '/', asset.name),
-        name: asset.name,
+        remotePath: joinRemotePath(path ?? '/', name),
+        name,
       });
     }
   }

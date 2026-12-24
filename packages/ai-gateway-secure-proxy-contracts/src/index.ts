@@ -40,3 +40,4 @@ export {
 
 export { isIpAddress, isPublicIp } from './ip-address';
 export { normalizeUpstreamHostname } from './upstream-hostname';
+export { matchesCanonicalSecureProxyOrigin, parseCanonicalSecureProxyOrigin } from './origin';

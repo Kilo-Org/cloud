@@ -217,6 +217,412 @@ export async function recordExaUsage(
  * organization); otherwise the payer cannot be charged and nothing may be
  * recorded.
  */
+function batchArray(values: readonly unknown[], cast: string) {
+  return sql`${sql.param(values)}::${sql.raw(cast)}[]`;
+}
+
+function exaMonthOf(occurredAt: string): string {
+  const date = new Date(occurredAt);
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+function recordKey(record: Pick<ExaUsageRecord, 'id' | 'occurredAt'>): string {
+  return `${record.id}\u0000${Date.parse(record.occurredAt)}`;
+}
+
+/**
+ * Records a bounded batch of Exa usage in one transaction: payer resolution, one multi-row
+ * ledger insert, aggregated monthly counters, and aggregated balance deductions. Duplicate ids
+ * within the batch or a redelivery return `duplicate` without charging twice.
+ */
+export async function recordExaUsageBatch(
+  records: ExaUsageRecord[],
+  options: ExaUsageWriteOptions = {}
+): Promise<ExaUsageWriteResponse['status'][]> {
+  if (records.length === 0) return [];
+
+  const uniqueRecords: ExaUsageRecord[] = [];
+  const firstIndexByKey = new Map<string, number>();
+  for (let index = 0; index < records.length; index++) {
+    const key = recordKey(records[index]);
+    if (firstIndexByKey.has(key)) continue;
+    firstIndexByKey.set(key, index);
+    uniqueRecords.push(records[index]);
+  }
+
+  const outcomes = new Map<number, ExaUsageWriteResponse['status']>();
+  const rejectionReasons = new Map<number, 'user_not_found' | 'organization_membership_missing'>();
+  const organizationUsages = new Map<string, OrganizationUsageMutationResult>();
+
+  await (options.fromDb ?? db).transaction(async tx => {
+    if (options.deadlineMs !== undefined) {
+      const budgetMs = Math.max(1_000, Math.floor(options.deadlineMs));
+      const activeTimeoutMs = Math.min(budgetMs, WRITE_ACTIVE_TIMEOUT_MS);
+      const idleTimeoutMs = Math.min(budgetMs, WRITE_IDLE_TIMEOUT_MS);
+      await tx.execute(
+        sql.raw(
+          `SET LOCAL lock_timeout = '${activeTimeoutMs}'; SET LOCAL statement_timeout = '${activeTimeoutMs}'; SET LOCAL idle_in_transaction_session_timeout = '${idleTimeoutMs}'`
+        )
+      );
+    }
+
+    const payerCache = new Map<
+      string,
+      'user_not_found' | 'organization_membership_missing' | null
+    >();
+    const eligible: { index: number; record: ExaUsageRecord }[] = [];
+    for (const record of uniqueRecords) {
+      const index = records.indexOf(record);
+      const payerKey = `${record.organizationId ?? ''}\u0000${record.userId}`;
+      let rejectionReason = payerCache.get(payerKey);
+      if (rejectionReason === undefined) {
+        rejectionReason = await unresolvablePayer(tx, {
+          userId: record.userId,
+          organizationId: record.organizationId,
+        });
+        payerCache.set(payerKey, rejectionReason);
+      }
+      if (rejectionReason) {
+        const [committed] = await tx
+          .select({ id: exa_usage_log.id })
+          .from(exa_usage_log)
+          .where(
+            and(eq(exa_usage_log.id, record.id), eq(exa_usage_log.created_at, record.occurredAt))
+          )
+          .limit(1);
+        if (committed) {
+          outcomes.set(index, 'duplicate');
+        } else {
+          outcomes.set(index, 'rejected');
+          rejectionReasons.set(index, rejectionReason);
+        }
+        continue;
+      }
+      eligible.push({ index, record });
+    }
+
+    const insertedEligible: ExaUsageRecord[] = [];
+    if (eligible.length > 0) {
+      const insertResult = await tx.execute<{ ordinal: string; inserted: boolean }>(sql`
+        WITH incoming AS (
+          SELECT * FROM unnest(
+            ${batchArray(
+              eligible.map(each => each.record.id),
+              'uuid'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.userId),
+              'text'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.organizationId),
+              'uuid'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.path),
+              'text'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.costMicrodollars),
+              'bigint'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.chargedToBalance),
+              'boolean'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.featureId ?? null),
+              'text'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.type ?? null),
+              'text'
+            )},
+            ${batchArray(
+              eligible.map(each => each.record.occurredAt),
+              'timestamptz'
+            )}
+          ) WITH ORDINALITY AS input_rows(
+            id, kilo_user_id, organization_id, path, cost_microdollars, charged_to_balance,
+            feature_id, type, created_at, _ord
+          )
+        ),
+        inserted AS (
+          INSERT INTO exa_usage_log (
+            id, kilo_user_id, organization_id, path, cost_microdollars,
+            charged_to_balance, feature_id, type, created_at
+          )
+          SELECT
+            id, kilo_user_id, organization_id, path, cost_microdollars,
+            charged_to_balance, feature_id, type, created_at
+          FROM incoming
+          ORDER BY id, created_at
+          ON CONFLICT (id, created_at) DO NOTHING
+          RETURNING id, created_at
+        )
+        SELECT
+          incoming._ord AS ordinal,
+          (inserted.id IS NOT NULL) AS inserted
+        FROM incoming
+        LEFT JOIN inserted ON inserted.id = incoming.id AND inserted.created_at = incoming.created_at
+        ORDER BY incoming._ord
+      `);
+      for (const row of insertResult.rows) {
+        const position = Number(row.ordinal) - 1;
+        const entry = eligible[position];
+        if (!entry) continue;
+        if (row.inserted) {
+          outcomes.set(entry.index, 'recorded');
+          insertedEligible.push(entry.record);
+        } else {
+          outcomes.set(entry.index, 'duplicate');
+        }
+      }
+    }
+
+    if (insertedEligible.length > 0) {
+      type CounterGroup = {
+        userId: string;
+        organizationId: string | null;
+        month: string;
+        totalCost: number;
+        totalCharged: number;
+        requestCount: number;
+        freeAllowance: number;
+      };
+      const counterGroups = new Map<string, CounterGroup>();
+      for (const record of insertedEligible) {
+        const month = exaMonthOf(record.occurredAt);
+        const key = `${record.userId}\u0000${record.organizationId ?? ''}\u0000${month}`;
+        const existing = counterGroups.get(key);
+        if (existing) {
+          existing.totalCost += record.costMicrodollars;
+          existing.totalCharged += record.chargedToBalance ? record.costMicrodollars : 0;
+          existing.requestCount += 1;
+        } else {
+          counterGroups.set(key, {
+            userId: record.userId,
+            organizationId: record.organizationId,
+            month,
+            totalCost: record.costMicrodollars,
+            totalCharged: record.chargedToBalance ? record.costMicrodollars : 0,
+            requestCount: 1,
+            freeAllowance: record.freeAllowanceMicrodollars,
+          });
+        }
+      }
+      const orderedGroups = [...counterGroups.entries()]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([, group]) => group);
+      const personal = orderedGroups.filter(group => group.organizationId === null);
+      const organization = orderedGroups.filter(group => group.organizationId !== null);
+      const doUpdateSet = sql`
+        total_cost_microdollars = ${exa_monthly_usage.total_cost_microdollars} + EXCLUDED.total_cost_microdollars,
+        total_charged_microdollars = ${exa_monthly_usage.total_charged_microdollars} + EXCLUDED.total_charged_microdollars,
+        request_count = ${exa_monthly_usage.request_count} + EXCLUDED.request_count,
+        updated_at = now()
+      `;
+      if (personal.length > 0) {
+        await tx.execute(sql`
+          INSERT INTO ${exa_monthly_usage} (
+            kilo_user_id, month,
+            total_cost_microdollars, total_charged_microdollars, request_count,
+            free_allowance_microdollars
+          )
+          SELECT
+            kilo_user_id, month::date,
+            total_cost_microdollars, total_charged_microdollars, request_count,
+            free_allowance_microdollars
+          FROM unnest(
+            ${batchArray(
+              personal.map(group => group.userId),
+              'text'
+            )},
+            ${batchArray(
+              personal.map(group => group.month),
+              'text'
+            )},
+            ${batchArray(
+              personal.map(group => group.totalCost),
+              'bigint'
+            )},
+            ${batchArray(
+              personal.map(group => group.totalCharged),
+              'bigint'
+            )},
+            ${batchArray(
+              personal.map(group => group.requestCount),
+              'integer'
+            )},
+            ${batchArray(
+              personal.map(group => group.freeAllowance),
+              'bigint'
+            )}
+          ) AS g(
+            kilo_user_id, month,
+            total_cost_microdollars, total_charged_microdollars, request_count,
+            free_allowance_microdollars
+          )
+          ORDER BY g.kilo_user_id, g.month
+          ON CONFLICT (kilo_user_id, month)
+            WHERE organization_id IS NULL
+          DO UPDATE SET ${doUpdateSet}
+        `);
+      }
+      if (organization.length > 0) {
+        await tx.execute(sql`
+          INSERT INTO ${exa_monthly_usage} (
+            kilo_user_id, organization_id, month,
+            total_cost_microdollars, total_charged_microdollars, request_count,
+            free_allowance_microdollars
+          )
+          SELECT
+            kilo_user_id, organization_id::uuid, month::date,
+            total_cost_microdollars, total_charged_microdollars, request_count,
+            free_allowance_microdollars
+          FROM unnest(
+            ${batchArray(
+              organization.map(group => group.userId),
+              'text'
+            )},
+            ${batchArray(
+              organization.map(group => group.organizationId),
+              'uuid'
+            )},
+            ${batchArray(
+              organization.map(group => group.month),
+              'text'
+            )},
+            ${batchArray(
+              organization.map(group => group.totalCost),
+              'bigint'
+            )},
+            ${batchArray(
+              organization.map(group => group.totalCharged),
+              'bigint'
+            )},
+            ${batchArray(
+              organization.map(group => group.requestCount),
+              'integer'
+            )},
+            ${batchArray(
+              organization.map(group => group.freeAllowance),
+              'bigint'
+            )}
+          ) AS g(
+            kilo_user_id, organization_id, month,
+            total_cost_microdollars, total_charged_microdollars, request_count,
+            free_allowance_microdollars
+          )
+          ORDER BY g.organization_id, g.kilo_user_id, g.month
+          ON CONFLICT (kilo_user_id, organization_id, month)
+            WHERE organization_id IS NOT NULL
+          DO UPDATE SET ${doUpdateSet}
+        `);
+      }
+
+      const charged = insertedEligible.filter(
+        record => record.chargedToBalance && record.costMicrodollars > 0
+      );
+      const personalCharges = new Map<string, number>();
+      const organizationCharges = new Map<
+        string,
+        {
+          organizationId: string;
+          userId: string;
+          amount: number;
+          occurredAt: string;
+          sourceId: string;
+        }
+      >();
+      for (const record of charged) {
+        if (record.organizationId) {
+          const key = `${record.organizationId}\u0000${record.userId}`;
+          const existing = organizationCharges.get(key);
+          if (existing) {
+            existing.amount += record.costMicrodollars;
+            existing.occurredAt = record.occurredAt;
+          } else {
+            organizationCharges.set(key, {
+              organizationId: record.organizationId,
+              userId: record.userId,
+              amount: record.costMicrodollars,
+              occurredAt: record.occurredAt,
+              sourceId: record.id,
+            });
+          }
+        } else {
+          personalCharges.set(
+            record.userId,
+            (personalCharges.get(record.userId) ?? 0) + record.costMicrodollars
+          );
+        }
+      }
+      if (personalCharges.size > 0) {
+        const personalOrdered = [...personalCharges.entries()].sort(([left], [right]) =>
+          left < right ? -1 : left > right ? 1 : 0
+        );
+        const update = await tx.execute<{ id: string }>(sql`
+          UPDATE ${kilocode_users} AS k
+          SET microdollars_used = k.microdollars_used + g.amount
+          FROM (
+            SELECT id, amount
+            FROM unnest(
+              ${batchArray(
+                personalOrdered.map(([userId]) => userId),
+                'text'
+              )},
+              ${batchArray(
+                personalOrdered.map(([, amount]) => amount),
+                'bigint'
+              )}
+            ) AS ordered(id, amount)
+            ORDER BY id
+          ) AS g
+          WHERE k.id = g.id
+          RETURNING k.id
+        `);
+        if ((update.rowCount ?? 0) !== personalOrdered.length) {
+          throw new Error('user disappeared during Exa consumption');
+        }
+      }
+      for (const key of [...organizationCharges.keys()].sort()) {
+        const group = organizationCharges.get(key);
+        if (!group) continue;
+        const result = await recordOrganizationConsumption(tx, {
+          organizationId: group.organizationId,
+          kiloUserId: group.userId,
+          amountMicrodollars: group.amount,
+          occurredAt: group.occurredAt,
+          source: 'exa',
+          sourceId: group.sourceId,
+        });
+        organizationUsages.set(group.organizationId, result.organizationUsage);
+      }
+    }
+  });
+
+  for (const [index, reason] of rejectionReasons) {
+    const record = records[index];
+    sentryLogger('exa-usage', 'warning')('usage record rejected: payer could not be resolved', {
+      usage_id: record.id,
+      reason,
+    });
+  }
+  for (const [organizationId, organizationUsage] of organizationUsages) {
+    scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+  }
+
+  return records.map((record, index) => {
+    const direct = outcomes.get(index);
+    if (direct) return direct;
+    const firstIndex = firstIndexByKey.get(recordKey(record));
+    if (firstIndex === index) return outcomes.get(index) ?? 'duplicate';
+    const firstStatus = firstIndex === undefined ? undefined : outcomes.get(firstIndex);
+    return firstStatus === 'rejected' ? 'rejected' : 'duplicate';
+  });
+}
+
 async function unresolvablePayer(
   tx: DrizzleTransaction,
   params: { userId: string; organizationId: string | null }

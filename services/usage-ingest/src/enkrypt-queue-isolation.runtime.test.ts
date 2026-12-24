@@ -14,7 +14,14 @@ const ENKRYPT_PATH = '/api/internal/enkrypt-usage/record';
 const EXA_PATH = '/api/internal/exa-usage/record';
 const LLM_PATH = '/api/internal/usage/record';
 
-type WriterCall = { path: string | undefined; body: { id?: string; core?: { id: string } } };
+type WriterCall = {
+  path: string | undefined;
+  body: {
+    id?: string;
+    core?: { id: string };
+    records?: { id: string; occurredAt: string }[];
+  };
+};
 type Processing = {
   queue: string;
   batch_id: string;
@@ -153,6 +160,15 @@ function recordingWriter(calls: WriterCall[], taggedReply: TaggedReply): Request
       );
       return;
     }
+    if (Array.isArray(body.records)) {
+      const records: { id: string; occurredAt: string }[] = body.records;
+      const replies = records.map(record =>
+        taggedReply(String(request.url), record.id, record.occurredAt)
+      );
+      response.statusCode = replies.find(reply => reply.status !== 200)?.status ?? 200;
+      response.end(JSON.stringify({ results: replies.map(reply => reply.body) }));
+      return;
+    }
     const reply = taggedReply(String(request.url), body.id, body.occurredAt);
     response.statusCode = reply.status;
     response.end(JSON.stringify(reply.body));
@@ -160,7 +176,7 @@ function recordingWriter(calls: WriterCall[], taggedReply: TaggedReply): Request
 }
 
 function bodiesAt(calls: WriterCall[], path: string) {
-  return calls.filter(call => call.path === path).map(call => call.body);
+  return calls.filter(call => call.path === path).flatMap(call => call.body.records ?? [call.body]);
 }
 
 describe.each(['production'] as const)('%s queue routing', environment => {

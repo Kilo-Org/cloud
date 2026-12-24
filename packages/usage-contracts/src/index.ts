@@ -51,14 +51,20 @@ export {
   EXA_USAGE_FEATURE_ID_MAX_LENGTH,
   EXA_USAGE_TYPE_MAX_LENGTH,
   EXA_USAGE_WRITE_PATH,
+  ExaUsageBatchWriteResponseSchema,
+  ExaUsageBatchWriteSchema,
   ExaUsageQueueMessageSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
+  MAX_EXA_USAGE_BATCH_SIZE,
   createExaUsageQueueMessage,
   isExaAllowedPath,
 } from './exa';
 export type {
   ExaAllowedPath,
+  ExaUsageBatchWrite,
+  ExaUsageBatchWriteInput,
+  ExaUsageBatchWriteResponse,
   ExaUsageQueueMessage,
   ExaUsageRecord,
   ExaUsageWriteResponse,
@@ -238,6 +244,16 @@ export const UsageRecordRequestSchema = z.object({
 
 export type UsageRecordRequest = z.infer<typeof UsageRecordRequestSchema>;
 
+/** Most LLM usage records one batch write may carry. */
+export const MAX_LLM_USAGE_BATCH_SIZE = 32;
+
+/** Wire contract for a bounded batch of LLM usage requests written together. */
+export const UsageRecordBatchRequestSchema = z.strictObject({
+  records: z.array(UsageRecordRequestSchema).min(1).max(MAX_LLM_USAGE_BATCH_SIZE),
+});
+
+export type UsageRecordBatchRequest = z.infer<typeof UsageRecordBatchRequestSchema>;
+
 /** Keys retired from the schema that older receivers still require. */
 const RETIRED_USAGE_KEYS = {
   core: { cache_discount: null, abuse_classification: ABUSE_CLASSIFICATION.NOT_CLASSIFIED },
@@ -304,3 +320,22 @@ export const UsageRecordResponseSchema = z.discriminatedUnion('status', [
 ]);
 
 export type UsageRecordResponse = z.infer<typeof UsageRecordResponseSchema>;
+
+/** One response per batch record, in the request's record order. */
+export const UsageRecordBatchResponseSchema = z.strictObject({
+  results: z.array(UsageRecordResponseSchema).min(1).max(MAX_LLM_USAGE_BATCH_SIZE),
+});
+
+export type UsageRecordBatchResponse = z.infer<typeof UsageRecordBatchResponseSchema>;
+
+/** Wire contract for a bounded batch of LLM usage records written together. */
+export const LlmUsageBatchWriteSchema = UsageRecordBatchRequestSchema;
+
+export type LlmUsageBatchWrite = UsageRecordBatchRequest;
+
+export type LlmUsageBatchWriteInput = z.input<typeof LlmUsageBatchWriteSchema>;
+
+/** One status per LLM batch record, in the request's record order. */
+export const LlmUsageBatchWriteResponseSchema = UsageRecordBatchResponseSchema;
+
+export type LlmUsageBatchWriteResponse = UsageRecordBatchResponse;

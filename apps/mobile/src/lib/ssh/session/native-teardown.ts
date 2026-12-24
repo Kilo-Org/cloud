@@ -59,17 +59,17 @@ export function trackInFlightConnect<T>(promise: Promise<T>): Promise<T> {
  * settle, repeating while new connects are added. Any connect that outlives
  * this cap is still closed by `abandonOpened` when its attempt settles.
  */
-export function drainInFlightConnects(timeoutMs = 2000): Promise<void> {
+export function drainInFlightConnects(timeoutMs = 2000): Promise<boolean> {
   return drainInFlightRound(Date.now() + timeoutMs);
 }
 
-async function drainInFlightRound(deadline: number): Promise<void> {
+async function drainInFlightRound(deadline: number): Promise<boolean> {
   if (inFlightConnects.size === 0) {
-    return;
+    return true;
   }
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
-    return;
+    return false;
   }
   const pending = Promise.allSettled(inFlightConnects);
   const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
@@ -81,7 +81,7 @@ async function drainInFlightRound(deadline: number): Promise<void> {
   } finally {
     clearTimeout(timerId);
   }
-  await drainInFlightRound(deadline);
+  return drainInFlightRound(deadline);
 }
 
 /** Waits for any in-flight SSH teardown pass to finish before reading or opening native sessions. */

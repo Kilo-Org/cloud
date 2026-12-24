@@ -258,7 +258,16 @@ beforeEach(() => {
   vi.mocked(getWorkerDb).mockReturnValue({} as never);
   vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValue({
     transitioned: true,
-    command: {},
+    command: {
+      id: command.commandId,
+      command_type: 'start_analysis',
+      origin: 'manual',
+      owned_by_organization_id: command.owner.organizationId ?? null,
+      owned_by_user_id: null,
+      finding_id: command.findingId,
+      result_metadata: { actorUserId: command.actorUserId },
+      status: 'running',
+    },
   } as never);
   vi.mocked(markSecurityAgentCommandRetriesExhausted).mockResolvedValue({
     transitioned: true,
@@ -1728,6 +1737,58 @@ describe('consumeManualAnalysisBatch', () => {
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'mismatched finding_id',
+      { ...command, findingId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      {},
+    ],
+    [
+      'mismatched organization owner',
+      { ...command, owner: { organizationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' } },
+      {},
+    ],
+    ['mismatched actorUserId', { ...command, actorUserId: 'attacker-user' }, {}],
+    ['missing persisted actorUserId on org command', command, { result_metadata: null }],
+    ['wrong persisted command_type', command, { command_type: 'sync' }],
+  ])(
+    'rejects and acknowledges queue payload with %s without starting analysis',
+    async (_label, messageBody, persistedOverrides) => {
+      const message = queueMessage(1, messageBody);
+      const select = vi.fn(() => {
+        throw new Error('work must not run on mismatched command');
+      });
+      vi.mocked(getWorkerDb).mockReturnValue({ select } as never);
+      vi.mocked(transitionSecurityAgentCommandWithCurrentState).mockResolvedValueOnce({
+        transitioned: true,
+        command: {
+          id: command.commandId,
+          command_type: 'start_analysis',
+          origin: 'manual',
+          owned_by_organization_id: command.owner.organizationId,
+          owned_by_user_id: null,
+          finding_id: command.findingId,
+          result_metadata: { actorUserId: command.actorUserId },
+          status: 'running',
+          ...persistedOverrides,
+        },
+      } as never);
+
+      await consumeManualAnalysisBatch(
+        { messages: [message] } as never,
+        {
+          HYPERDRIVE: { connectionString: 'postgres://worker' },
+        } as CloudflareEnv
+      );
+
+      expect(select).not.toHaveBeenCalled();
+      expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenCalledTimes(1);
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(message.retry).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('ensureManualAnalysisQueueRow', () => {

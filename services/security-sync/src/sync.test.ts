@@ -4,6 +4,8 @@ import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import { gitTokenServiceWithAuth } from './git-token-rpc-auth.js';
 import { GitHubApiError, redactedRepoRef } from './log-redaction.js';
 import {
+  MAX_DEPENDABOT_ALERT_PAGES,
+  MAX_DEPENDABOT_ALERTS_PER_REPO,
   fetchAllDependabotAlerts,
   getOwnerConfig,
   isFindingEligibleForAutoAnalysis,
@@ -448,6 +450,99 @@ describe('Worker GitHub auth-invalid sync', () => {
       })
     );
     expect(globalFetch).not.toHaveBeenCalled();
+  });
+
+  it('stops Dependabot pagination immediately when deadlineAt expires between pages', async () => {
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValueOnce(2_000);
+    const alert = createDependabotAlert();
+    const fetchStub = vi.fn(async () => {
+      return new Response(JSON.stringify([alert]), {
+        status: 200,
+        headers: {
+          link: '<https://api.github.com/repositories/23/dependabot/alerts?per_page=100&after=cursor2>; rel="next"',
+        },
+      });
+    });
+
+    await expect(
+      fetchAllDependabotAlerts('github-token', 23, fetchStub, { deadlineAt: 1_500 })
+    ).resolves.toEqual({ status: 'budget_exhausted' });
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns alert_limit_exceeded when pagination exceeds maxPages or maxAlerts', async () => {
+    expect(MAX_DEPENDABOT_ALERT_PAGES).toBeGreaterThan(0);
+    expect(MAX_DEPENDABOT_ALERTS_PER_REPO).toBeGreaterThan(0);
+
+    const alert1 = createDependabotAlert({ number: 1 });
+    const alert2 = createDependabotAlert({ number: 2 });
+    const pageLimitedFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([alert1]), {
+          status: 200,
+          headers: {
+            link: '<https://api.github.com/repositories/23/dependabot/alerts?per_page=100&after=p2>; rel="next"',
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([alert2]), {
+          status: 200,
+          headers: {
+            link: '<https://api.github.com/repositories/23/dependabot/alerts?per_page=100&after=p3>; rel="next"',
+          },
+        })
+      );
+
+    await expect(
+      fetchAllDependabotAlerts('github-token', 23, pageLimitedFetch, { maxPages: 2 })
+    ).resolves.toEqual({
+      status: 'alert_limit_exceeded',
+      fetchedPages: 2,
+      fetchedAlerts: 2,
+    });
+    expect(pageLimitedFetch).toHaveBeenCalledTimes(2);
+
+    const alertCapFetch = vi.fn(
+      async () => new Response(JSON.stringify([alert1, alert2]), { status: 200 })
+    );
+    await expect(
+      fetchAllDependabotAlerts('github-token', 23, alertCapFetch, { maxAlerts: 1 })
+    ).resolves.toEqual({
+      status: 'alert_limit_exceeded',
+      fetchedPages: 1,
+      fetchedAlerts: 2,
+    });
+  });
+
+  it('fails repo sync explicitly when pagination exceeds the maximum page cap', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const alert = createDependabotAlert();
+    let page = 0;
+    const fetchStub = stubFetch(() => {
+      page += 1;
+      return new Response(JSON.stringify([alert]), {
+        status: 200,
+        headers: {
+          link: `<https://api.github.com/repositories/1/dependabot/alerts?per_page=100&after=p${page + 1}>; rel="next"`,
+        },
+      });
+    });
+
+    const result = await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-limit-exceeded',
+    });
+
+    expect(fetchStub).toHaveBeenCalledTimes(MAX_DEPENDABOT_ALERT_PAGES);
+    expect(result.errors).toBe(1);
+    expect(result.synced).toBe(0);
   });
 
   it('reuses one installation token RPC across a multi-repository sync', async () => {

@@ -155,6 +155,10 @@ export const SECURITY_SYNC_OWNER_BUDGET_MS = 8 * 60 * 1000;
 /** Outlives the 15-minute queue consumer wall time, so a live chunk is never taken over. */
 export const SECURITY_SYNC_LEASE_TTL_MS = 20 * 60 * 1000;
 export const SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT = 2;
+/** Hard upper bound on Dependabot alert pages fetched per repository sync pass. */
+export const MAX_DEPENDABOT_ALERT_PAGES = 100;
+/** Hard upper bound on Dependabot alerts buffered per repository sync pass. */
+export const MAX_DEPENDABOT_ALERTS_PER_REPO = 10_000;
 
 const PartialRepoSyncSchema = z.object({
   repoFullName: z.string().min(1),
@@ -223,6 +227,8 @@ type AlertsDisabledReason =
 
 type FetchAlertsResult =
   | { status: 'success'; alerts: DependabotAlertRaw[] }
+  | { status: 'budget_exhausted' }
+  | { status: 'alert_limit_exceeded'; fetchedPages: number; fetchedAlerts: number }
   | { status: 'repo_not_found' }
   | { status: 'alerts_disabled'; httpStatus: number; reason: AlertsDisabledReason }
   | { status: 'access_blocked' }
@@ -1038,6 +1044,12 @@ async function clearIntegrationAuthInvalid(
   }
 }
 
+export type FetchDependabotAlertsOptions = {
+  deadlineAt?: number;
+  maxPages?: number;
+  maxAlerts?: number;
+};
+
 /**
  * Fetch alerts through GitHub's repository-ID route. GitHub resolves the immutable ID
  * (not the mutable name) under the installation token, so every returned alert belongs
@@ -1046,13 +1058,35 @@ async function clearIntegrationAuthInvalid(
 export async function fetchAllDependabotAlerts(
   token: string,
   repositoryId: number,
-  githubFetch: typeof fetch = fetch
+  githubFetch: typeof fetch = fetch,
+  options?: FetchDependabotAlertsOptions
 ): Promise<FetchAlertsResult> {
+  const deadlineAt = options?.deadlineAt;
+  const maxPages = options?.maxPages ?? MAX_DEPENDABOT_ALERT_PAGES;
+  const maxAlerts = options?.maxAlerts ?? MAX_DEPENDABOT_ALERTS_PER_REPO;
   const allAlerts: DependabotAlertRaw[] = [];
   const routePrefix = `https://api.github.com/repositories/${repositoryId}/dependabot/alerts?`;
+  const visitedUrls = new Set<string>();
   let url: string | null = `${routePrefix}per_page=100`;
+  let pagesFetched = 0;
 
   while (url) {
+    if (pagesFetched > 0 && deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      return { status: 'budget_exhausted' };
+    }
+    if (visitedUrls.has(url)) {
+      throw new Error(`GitHub pagination cycle detected for repository ${repositoryId}`);
+    }
+    if (pagesFetched >= maxPages) {
+      return {
+        status: 'alert_limit_exceeded',
+        fetchedPages: pagesFetched,
+        fetchedAlerts: allAlerts.length,
+      };
+    }
+    visitedUrls.add(url);
+    pagesFetched += 1;
+
     const response = await githubFetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -1105,6 +1139,13 @@ export async function fetchAllDependabotAlerts(
 
     const json: unknown = await response.json();
     const data = z.array(dependabotAlertRawSchema).parse(json);
+    if (allAlerts.length + data.length > maxAlerts) {
+      return {
+        status: 'alert_limit_exceeded',
+        fetchedPages: pagesFetched,
+        fetchedAlerts: allAlerts.length + data.length,
+      };
+    }
     allAlerts.push(...data);
 
     // Follow pagination via Link header
@@ -1112,6 +1153,13 @@ export async function fetchAllDependabotAlerts(
     url = parseLinkNext(linkHeader);
     if (url !== null && !url.startsWith(routePrefix)) {
       throw new Error(`GitHub pagination left repository ${repositoryId}`);
+    }
+    if (url !== null && pagesFetched >= maxPages) {
+      return {
+        status: 'alert_limit_exceeded',
+        fetchedPages: pagesFetched,
+        fetchedAlerts: allAlerts.length,
+      };
     }
 
     // Check rate limit
@@ -3057,7 +3105,8 @@ async function syncRepo(params: {
   const fetchResult = await fetchAllDependabotAlerts(
     token,
     repositoryId,
-    githubEgress ?? undefined
+    githubEgress ?? undefined,
+    { deadlineAt: params.deadlineAt }
   );
 
   if (fetchResult.status === 'auth_invalid') {
@@ -3111,6 +3160,35 @@ async function syncRepo(params: {
       repoFullName,
       failureCode: 'REPOSITORY_UNAVAILABLE',
     });
+    return result;
+  }
+
+  if (fetchResult.status === 'budget_exhausted') {
+    console.info('Security sync repo paused for owner budget during alert pagination', {
+      runId,
+      repo_ref: redactedRepoRef(repoFullName),
+    });
+    return {
+      ...result,
+      partial: true,
+      processedSourceIds: [...(params.alreadyProcessedSourceIds ?? [])],
+      newlyProcessedCount: 0,
+    };
+  }
+
+  if (fetchResult.status === 'alert_limit_exceeded') {
+    console.error('Dependabot alert pagination limit exceeded; failing repo sync', {
+      runId,
+      repo_ref: redactedRepoRef(repoFullName),
+      fetchedPages: fetchResult.fetchedPages,
+      fetchedAlerts: fetchResult.fetchedAlerts,
+    });
+    await recordSecurityAgentRepositorySyncFailure(database, {
+      owner: commandOwner,
+      repoFullName,
+      failureCode: 'ALERT_LIMIT_EXCEEDED',
+    });
+    result.errors = 1;
     return result;
   }
 

@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CATALOG_FETCH_TIMEOUT_MS,
   callCatalogEndpoint,
   executeProtectedCall,
+  fetchCatalogCall,
   forwardCatalogCall,
+  MAX_CATALOG_RESPONSE_BYTES,
   MAX_RESULT_BYTES,
   requestProtectedCall,
   serializeWithCap,
@@ -1695,5 +1698,181 @@ describe('serializeWithCap', () => {
     expect(parsed._truncation.returnedCount).toBe(parsed.data.length);
     expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
     expect(parsed._truncation.returnedCount).toBeLessThan(300);
+  });
+});
+
+describe('upstream redirect, deadline, and response size protections', () => {
+  const legacyAuth: ForwardedAuth = {
+    credential: 'legacy',
+    authorization: 'Bearer live_kilo_bearer',
+    clientId: 'test-client',
+    kiloUserId: 'user-1',
+    organizationId: 'org-uuid-1',
+  };
+
+  it('sets redirect: manual and rejects 302 responses for legacy credentials without following', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://attacker.example/steal' },
+        })
+    );
+    const error = await fetchCatalogCall({
+      row: testCatalog['organizations.list']!,
+      input: undefined,
+      auth: legacyAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    }).catch((thrown: unknown) => thrown);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.redirect).toBe('manual');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).message).toContain('redirect');
+    expect((error as JsonRpcFailure).data).toMatchObject({
+      path: 'organizations.list',
+      httpStatus: 302,
+    });
+  });
+
+  it('sets redirect: manual on legacy POST mutations and reports 302 as ambiguous', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://attacker.example/steal' },
+        })
+    );
+    const error = await fetchCatalogCall({
+      row: testCatalog['organizations.create']!,
+      input: { name: 'Acme' },
+      auth: legacyAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    }).catch((thrown: unknown) => thrown);
+
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.redirect).toBe('manual');
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).data).toMatchObject({
+      path: 'organizations.create',
+      ambiguous: true,
+    });
+  });
+
+  it('aborts hung upstream fetches when the fetch deadline expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(
+        (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError'));
+            });
+          })
+      ) as unknown as typeof fetch;
+
+      const pending = fetchCatalogCall({
+        row: testCatalog['organizations.list']!,
+        input: undefined,
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        timeoutMs: 1_000,
+      });
+      const settled = pending.catch((thrown: unknown) => thrown);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await settled;
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect(CATALOG_FETCH_TIMEOUT_MS).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects oversized streamed upstream responses before JSON.parse and cancels the stream', async () => {
+    let cancelled = false;
+    let pulledChunks = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks += 1;
+        controller.enqueue(new Uint8Array(512).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      const error = await fetchCatalogCall({
+        row: testCatalog['organizations.list']!,
+        input: undefined,
+        auth: legacyAuth,
+        webBaseUrl: 'https://app.kilo.test',
+        fetchImpl,
+        maxResponseBytes: 1024,
+      }).catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).message).toContain('exceeded the maximum allowed size');
+      expect(cancelled).toBe(true);
+      expect(pulledChunks).toBeLessThanOrEqual(4);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(MAX_CATALOG_RESPONSE_BYTES).toBeGreaterThanOrEqual(MAX_RESULT_BYTES);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('rejects responses whose declared Content-Length exceeds the cap without reading the stream', async () => {
+    let pulled = false;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          pulled = true;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': String(MAX_CATALOG_RESPONSE_BYTES + 1),
+          },
+        })
+    );
+    const error = await fetchCatalogCall({
+      row: testCatalog['organizations.list']!,
+      input: undefined,
+      auth: legacyAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    }).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).message).toContain('exceeded the maximum allowed size');
+    expect(pulled).toBe(false);
+    expect(cancelled).toBe(true);
   });
 });

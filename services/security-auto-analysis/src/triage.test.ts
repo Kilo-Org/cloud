@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SecurityFindingRecord } from './db/queries.js';
-import { triageSecurityFinding } from './triage.js';
+import { logger } from './logger.js';
+import {
+  MAX_TRIAGE_ERROR_LOG_CHARS,
+  redactAndBoundErrorText,
+  triageSecurityFinding,
+} from './triage.js';
 
 const finding = {
   id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -405,5 +410,52 @@ describe('triageSecurityFinding', () => {
       suggestedAction: 'analyze_codebase',
       confidence: 'low',
     });
+  });
+
+  it('logs only a bounded, redacted preview of upstream error bodies', async () => {
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      const fakeBearer = ['tok', 'synthetic', 'secret', '999'].join('_');
+      const fakeApiKey = ['sk', 'live', '1234567890abcdef'].join('-');
+      const fakeJwt = [
+        'eyJ' + 'hbGciOiJIUzI1NiJ9',
+        'eyJ' + 'zdWIiOiIxMjM0NTY3ODkwIn0',
+        'sig1234567890',
+      ].join('.');
+      const secretBody = [
+        `Upstream error: Authorization: Bearer ${fakeBearer}`,
+        `api_key=${fakeApiKey}`,
+        'https://user:pass@api.example.test/v1/chat?token=query_secret',
+        `jwt=${fakeJwt}`,
+        'x'.repeat(500),
+      ].join(' ');
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(secretBody, { status: 502 })));
+
+      const result = await triageSecurityFinding({
+        finding,
+        authToken: 'test-token',
+        model: 'kilo-auto/balanced',
+        backendBaseUrl: 'https://example.test',
+      });
+
+      expect(result).toMatchObject({
+        needsSandboxAnalysis: true,
+        suggestedAction: 'analyze_codebase',
+        confidence: 'low',
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const [, loggedMeta] = errorSpy.mock.calls[0] as [string, { status: number; error: string }];
+      expect(loggedMeta.status).toBe(502);
+      expect(loggedMeta.error.length).toBeLessThanOrEqual(MAX_TRIAGE_ERROR_LOG_CHARS + 3);
+      expect(loggedMeta.error.endsWith('...')).toBe(true);
+      expect(loggedMeta.error).not.toContain(fakeBearer);
+      expect(loggedMeta.error).not.toContain(fakeApiKey);
+      expect(loggedMeta.error).not.toContain('user:pass');
+      expect(loggedMeta.error).not.toContain('query_secret');
+      expect(loggedMeta.error).not.toContain(fakeJwt);
+      expect(redactAndBoundErrorText('token=abc123')).toBe('token=[REDACTED]');
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

@@ -591,6 +591,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
   it('forwards AbortSignal through fetchChildProcedure to the underlying fetch call', async () => {
     const controller = new AbortController();
     const seenSignals: Array<AbortSignal | null | undefined> = [];
+    let abortedWhileInFlight = false;
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       seenSignals.push(init?.signal);
       const url = new URL(
@@ -608,6 +609,10 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      // Verify that aborting the caller's AbortController immediately aborts
+      // the signal forwarded to fetch while the request is in flight.
+      controller.abort();
+      abortedWhileInFlight = init?.signal?.aborted === true;
       return new Response(
         JSON.stringify({
           result: {
@@ -629,7 +634,8 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       CHILD_ID_1
     );
     expect(seenSignals.length).toBeGreaterThanOrEqual(2);
-    expect(seenSignals.every(sig => sig === controller.signal)).toBe(true);
+    expect(seenSignals.every(sig => sig instanceof AbortSignal)).toBe(true);
+    expect(abortedWhileInFlight).toBe(true);
   });
 
   it('returns working before first dispatch when initialMessageId is absent, execution is null, and message history is empty', async () => {

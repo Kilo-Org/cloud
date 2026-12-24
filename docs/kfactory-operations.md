@@ -49,7 +49,9 @@ same split: `documents` may update only its version, current revision, retiremen
 rows or revisions. Artifact publications, acceptance decisions, consumption pin and acknowledgment
 receipts, handoff revisions and outputs, and context links are append-only; `handoffs` may update
 only its version, current revision and `updated_at`, and the runtime role may not delete any of
-them. Configuration workflow
+them. Task messages are append-only communication records: the runtime role may select and insert
+`messages` rows (including `USAGE, SELECT` on `factory.messages_sequence_seq` for its default
+creation sequence) and may not update or delete them. Configuration workflow
 defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
 table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
 additive migration. Profile bindings and publications are separate mutable projection state: the
@@ -86,6 +88,8 @@ GRANT SELECT, INSERT ON factory.task_revision_unit_checklist TO factory_app;
 GRANT SELECT, INSERT ON factory.documents TO factory_app;
 GRANT UPDATE (version, current_revision_id, retired_at, updated_at) ON factory.documents TO factory_app;
 GRANT SELECT, INSERT ON factory.document_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.messages TO factory_app;
+GRANT USAGE, SELECT ON SEQUENCE factory.messages_sequence_seq TO factory_app;
 GRANT SELECT, INSERT ON factory.artifact_publications TO factory_app;
 GRANT SELECT, INSERT ON factory.artifact_acceptances TO factory_app;
 GRANT SELECT, INSERT ON factory.artifact_consumptions TO factory_app;
@@ -160,7 +164,8 @@ idempotency keys and credentials are never logged or returned. Configuration rou
 limits for task and profile consumers are documented in
 [kfactory-configurations-api.md](kfactory-configurations-api.md); task routes are documented in
 [kfactory-tasks-api.md](kfactory-tasks-api.md), task/unit document routes in
-[kfactory-documents-api.md](kfactory-documents-api.md), and artifact, handoff, discovery and
+[kfactory-documents-api.md](kfactory-documents-api.md), task message routes in
+[kfactory-messages-api.md](kfactory-messages-api.md), and artifact, handoff, discovery and
 context-link routes in [kfactory-handoffs-api.md](kfactory-handoffs-api.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
@@ -176,7 +181,7 @@ curl --fail --silent --show-error \
 
 If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
 and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
-Keep the additive migration and both stores intact. The workflow-defaults migration only adds the
+Keep the additive migrations and stores intact. The workflow-defaults migration only adds the
 nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
 rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
 The profile-publication migration only adds separate profile binding, managed-identity and
@@ -184,7 +189,8 @@ publication tables without changing existing configuration revisions or Cloud pr
 releases ignore those tables. The task-documents migration only adds separate `documents` and
 `document_revisions` tables plus nullable `journal.document_id` / `journal.document_revision_id`
 attribution columns without changing existing task rows or revisions; old releases ignore those
-tables and columns. Rolling back to an older release keeps the column and its metadata;
+tables and columns. The task-messages migration only adds a separate append-only `messages` table
+without changing existing task, document or journal rows; old releases ignore the table. Rolling back to an older release keeps the column and its metadata;
 revisions created with workflow defaults then behave as the legacy minimal default until the newer
 release is deployed again. Never drop the column, profile tables or rewrite revision history as part
 of rollback. Clear test permissions via **Manage** on the new release before reverting; an older
@@ -197,8 +203,9 @@ storage failure). Check Web STS, the dedicated role and the private store bindin
 to shared storage. Remove test access after verification. For failed instruction, content or
 document uploads, the `cleanAbandonedKFactoryInstructions` and `cleanAbandonedKFactoryContent` helpers
 process up to 25 pending or abandoned versions older than one hour per call. Retry failed cleanup;
-never delete ready or pinned objects (including any `document_revisions.content_id` target), the
-journal, the migration ledger or historical enrollment data as part of rollback.
+never delete ready or pinned objects (including any `document_revisions.content_id` or
+`messages.body_content_id` target), the journal, the migration ledger or historical enrollment data
+as part of rollback.
 
 ## Retention, legacy data and account cleanup
 
@@ -216,7 +223,8 @@ journal, the migration ledger or historical enrollment data as part of rollback.
   unreferenced pending uploads, then in one transaction removes the owner's profile publication
   state (`configuration_profile_publications`), managed profile identities
   (`configuration_profile_managed_items`) and profile bindings (`configuration_profile_bindings`),
-  then the owner's document history in dependency order—`document_revisions` first, then
+  then the owner's message rows in dependency order—replies before their thread roots—then the
+  owner's document history in dependency order—`document_revisions` first, then
   `documents`—in the same transaction as the task rows below so the deferred current-revision
   constraints are checked at commit, then the owner's task rows in dependency order—
   `task_revision_unit_checklist` and
@@ -240,8 +248,8 @@ journal, the migration ledger or historical enrollment data as part of rollback.
   `task_revision_milestones.exit_criteria_content_id`,
   `task_revision_units.description_content_id`,
   `task_revision_unit_checklist.label_content_id`,
-  `document_revisions.content_id`, or `attempt_instructions` row references the
-  content or instruction version before deleting a ready row or Blob object. For
+  `document_revisions.content_id`, `messages.body_content_id`, or `attempt_instructions` row
+  references the content or instruction version before deleting a ready row or Blob object. For
   `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
   Preserve journal audit rows (metadata only, no payload text, workflow content or provider URLs)
   and pinned instruction history. Re-run cleanup and verify remaining references. Never infer

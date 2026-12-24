@@ -387,6 +387,18 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'sensitive_native_only',
     rationale: 'Mints signed Impact Advocate referral widget token for browser UI.',
   },
+  '/api/kfactory/tasks/[taskId]/messages': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task message create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/messages/[messageId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task message read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/integrations/[platform]/callback': {
     status: 'excluded',
     reason: 'oauth_redirect',

@@ -191,7 +191,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 9 }]);
+    expect(result.rows).toEqual([{ count: 10 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -211,6 +211,8 @@ describe('KFactory storage with real PostgreSQL', () => {
       { table_name: 'instruction_versions', column_name: 'owner_id' },
       { table_name: 'journal', column_name: 'actor_kind' },
       { table_name: 'journal', column_name: 'owner_id' },
+      { table_name: 'messages', column_name: 'actor_kind' },
+      { table_name: 'messages', column_name: 'owner_id' },
       { table_name: 'tasks', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
@@ -5782,6 +5784,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       }
     } finally {
       await client!.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM ${role}`);
+      await client!.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM ${role}`);
       await client!.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM ${role}`);
       await client!.query(`DROP ROLE ${role}`);
     }

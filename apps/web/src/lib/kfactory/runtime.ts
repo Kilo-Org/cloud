@@ -9,6 +9,7 @@ import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
 import { kfactoryBlobStore } from './blob';
 import * as kfactoryConfigurations from './configurations';
 import * as kfactoryDocuments from './documents';
+import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
@@ -42,6 +43,7 @@ import {
   documentRevisions,
   documents,
   kfactoryJournal,
+  kfactoryMessages as kfactoryMessagesTable,
   idempotencyRecords,
   instructionVersions,
   taskRevisionMilestones,
@@ -126,6 +128,7 @@ export async function getKFactoryAccess(
         union all select 1 from ${taskRevisionUnitChecklist} where false
         union all select 1 from ${documents} where false
         union all select 1 from ${documentRevisions} where false
+        union all select 1 from ${kfactoryMessagesTable} where false
         union all select 1 from ${artifactPublications} where false
         union all select 1 from ${artifactAcceptances} where false
         union all select 1 from ${artifactConsumptions} where false
@@ -458,6 +461,44 @@ export function retireKFactoryDocumentForOwner(
       ownerId,
       taskId,
       documentId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function listKFactoryMessagesForOwner(
+  ownerId: string,
+  taskId: string,
+  input: kfactoryMessagesModule.ListKFactoryMessagesInput
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryMessagesModule.listKFactoryMessages(db, ownerId, taskId, input)
+  );
+}
+
+export function getKFactoryMessageForOwner(ownerId: string, taskId: string, messageId: string) {
+  return withKFactoryDatabase(async db =>
+    kfactoryMessagesModule.getKFactoryMessage(
+      db,
+      await kfactoryBlobStore(),
+      ownerId,
+      taskId,
+      messageId
+    )
+  );
+}
+
+export function createKFactoryMessageForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: kfactoryMessagesModule.CreateKFactoryMessageInput
+) {
+  return withKFactoryDatabase(async db =>
+    kfactoryMessagesModule.createKFactoryMessage(db, await kfactoryBlobStore(), {
+      ownerId,
+      taskId,
       idempotencyKey,
       input,
     })

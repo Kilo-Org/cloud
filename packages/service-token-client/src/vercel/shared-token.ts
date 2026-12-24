@@ -100,7 +100,7 @@ export type Exchange = (
 export type ExchangeAttempt =
   | { kind: 'token'; token: string }
   | { kind: 'rate_limited' }
-  | { kind: 'failed'; detail: string };
+  | { kind: 'failed'; detail: string; status?: number };
 
 export type SharedTokenSettings = {
   jitterMs: number;

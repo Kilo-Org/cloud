@@ -20,6 +20,8 @@ import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
 import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/runtime-profile';
 export type { RuntimeAgentInput, RuntimeSkillInput };
+import type { TerminalPty } from '@cloud-agent-shared/sandbox-control-protocol';
+export type { TerminalPty };
 import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
@@ -345,16 +347,6 @@ export type SendMessageInput = {
   appendSystemPrompt?: string;
   /** Message ID for correlating the request */
   messageId?: string | null;
-};
-
-export type TerminalPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
 };
 
 export type CreateTerminalInput = {

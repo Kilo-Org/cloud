@@ -3,9 +3,10 @@
  * See `docs/analytics-event-catalog.md` for the operational contract.
  *
  * One `.strict()` Zod schema per event name, so unknown keys fail and property
- * values stay enum strings, numbers, and booleans. `AnalyticsEventMap` is
- * inferred from the schemas and drives the typed capture helpers in the web and
- * mobile apps and the durable-outbox insert validation (packages/db).
+ * values stay enum strings, bounded currency codes, non-negative numbers, and
+ * booleans. `AnalyticsEventMap` is inferred from the schemas and drives the
+ * typed capture helpers in the web and mobile apps and the durable-outbox
+ * insert validation (packages/db).
  *
  * New event names are snake_case; `LEGACY_EVENT_NAMES` is the frozen exemption
  * set. Legacy payloads keep their exact current shapes. New terminal outcome
@@ -15,7 +16,7 @@ import { z } from 'zod';
 
 import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
 
-import { KILO_PASS_TIERS } from '../commerce/purchase-presentation';
+import { KILO_PASS_TIERS } from '../commerce/kilo-pass-tier-values';
 import { ORGANIZATION_ROLES } from '../organizations/roles';
 import { PR_INTENTS } from '../pr-review/intent-fingerprint';
 import { isProhibitedPropertyKey, normalizePropertyKey } from './privacy';

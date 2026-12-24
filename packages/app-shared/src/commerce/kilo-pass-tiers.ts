@@ -1,4 +1,4 @@
-import { KiloPassTier } from './purchase-presentation';
+import { KiloPassTier } from './kilo-pass-tier-values';
 
 export type KiloPassTierConfig = {
   monthlyPriceUsd: number;

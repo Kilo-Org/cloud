@@ -16,15 +16,20 @@ the recorded exclusions.
   (`packages/db/src/operation-ledger.ts`, Wave 2).
 - Every object schema (including each arm of a dual-client union) is
   `.strict()`; values are restricted to stable enum strings, integer counts,
-  `duration_ms` integers, and booleans. The `app_startup` payloads are typed by
-  their strict catalog schema; its metric keys are still checked against the
-  deny-list at runtime capture.
-- Dual-client events (`message_sent`, `conversation_created`) accept one of two
-  strict payload arms — the existing mobile shape or the browser extension
-  shape — and reject mixed and unknown-key payloads. `message_sent` requires
-  one of `surface` or `mode`, so it rejects an empty payload;
-  `conversation_created` accepts `{}` on its extension arm because `mode` is
-  optional.
+  `duration_ms` integers, booleans, bounded 3-letter lowercase currency codes,
+  and non-negative numeric amounts (`amount_paid_usd` is not restricted to
+  integers). The `app_startup` payloads are typed by their strict catalog
+  schema; its metric keys are still checked against the deny-list at runtime
+  capture.
+- Dual-client events (`message_sent`, `conversation_created`,
+  `kilo_pass_purchase_completed`) accept one of two strict payload arms — the
+  existing mobile shape or the browser/web shape — and reject mixed and
+  unknown-key payloads. `message_sent` requires one of `surface` or `mode`, so
+  it rejects an empty payload; `conversation_created` accepts `{}` on its
+  extension arm because `mode` is optional; `kilo_pass_purchase_completed`
+  accepts `{}` on its mobile arm and the bounded Stripe summary on its web arm.
+  `claw_weather_location_selected` uses one strict object with optional
+  `source`, so both the mobile `{}` and web `{ source }` payloads are valid.
 - New event names are snake_case. Existing names are grandfathered verbatim in
   `LEGACY_EVENT_NAMES` (frozen, no additions) — the kebab-case KiloClaw
   onboarding names are locked to AppsFlyer dashboards.
@@ -55,7 +60,8 @@ segment named `email`, `url`, `repo`, `prompt`, `content`, `token`, `secret`,
 `password`, `passwd`, `auth`, `key`, `credential`, `transaction`, `comment`, or
 `message` (with optional letter suffix), and any key ending in `_id`. The
 `repo_count` and `auth_ready` metrics are explicit carve-outs. Allowed: stable
-enum strings, integer counts, `duration_ms` integers, and booleans.
+enum strings, integer counts, `duration_ms` integers, booleans, bounded
+3-letter lowercase currency codes, and non-negative numeric amounts.
 
 A cataloged event's own schema may declare a denied term as a closed enum, and
 runtime redaction reads those carve-outs from the schema: `auth_method` on

@@ -4,7 +4,8 @@
  * Prohibited: raw prompts, message content, URLs, repository names, comments,
  * emails, tokens, secrets, transaction IDs, and resource IDs (any key ending in
  * `_id`). Allowed: stable enum strings, integer counts, `duration_ms`
- * integers, booleans.
+ * integers, booleans, bounded 3-letter lowercase currency codes, and
+ * non-negative numeric amounts.
  *
  * Matching is case-, separator-, and acronym-insensitive and covers letter
  * suffixes, so `Repository`, `raw_prompt`, `APIToken`, `repo_name`, and

@@ -37,7 +37,8 @@ const mocks = vi.hoisted(() => {
     readWaitingAsk: vi.fn<() => Promise<WaitingAsk | null>>(),
     recordWaitingAsk: vi.fn<(ask: WaitingAsk | null) => void>(),
     restorePersistedGlanceable: vi.fn<() => Promise<void>>(),
-    runGlanceableApprove: vi.fn<() => Promise<GlanceableApproveResult>>(),
+    runGlanceableApprove:
+      vi.fn<(options?: { onAggregateMismatch?: () => void }) => Promise<GlanceableApproveResult>>(),
     refreshGlanceableSnapshot: vi.fn<() => Promise<void>>(),
     setGlanceableActionNotice: vi.fn<(notice: string | null) => void>(),
     setGlanceableActionApproving: vi.fn<(approving: boolean) => void>(),
@@ -195,6 +196,11 @@ describe('handleApproveTask', () => {
     await handleApproveTask(AGGREGATE_INPUT);
 
     expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).toHaveBeenCalledWith({
+      now: expect.any(Function),
+      aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      onAggregateMismatch: expect.any(Function),
+    });
     // s3 clears the record inside the shared approve flow; the task must not
     // clear it again, and an approval is not a failure to report.
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
@@ -221,7 +227,7 @@ describe('handleApproveTask', () => {
       return { kind: 'locked' };
     });
 
-    await handleApproveTask();
+    await handleApproveTask(AGGREGATE_INPUT);
 
     expect(approvingDuringAnswer).toBe(true);
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
@@ -411,6 +417,7 @@ describe('handleApproveTask', () => {
     ['no input', undefined],
     ['missing permission', { action: AGGREGATE_INPUT.action, session_id: 'ses_1' }],
     ['missing session', { action: AGGREGATE_INPUT.action, permission_id: 'perm_1' }],
+    ['empty session', { action: AGGREGATE_INPUT.action, session_id: '', permission_id: 'perm_1' }],
     [
       'empty permission',
       { action: AGGREGATE_INPUT.action, session_id: 'ses_1', permission_id: '' },
@@ -431,6 +438,40 @@ describe('handleApproveTask', () => {
     await handleApproveTask({ ...AGGREGATE_INPUT, permission_id: 'perm_2' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u1',
+      organizationId: 'org_1',
+      answeredKiloSessionId: 'ses_1',
+      askEnded: false,
+    });
+  });
+
+  it('refuses a tap whose recorded ask names a different session and redraws it', async () => {
+    await handleApproveTask({ ...AGGREGATE_INPUT, session_id: 'ses_2' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u1',
+      organizationId: 'org_1',
+      answeredKiloSessionId: 'ses_1',
+      askEnded: false,
+    });
+  });
+
+  it('keeps the record when the shared flow reports the request was replaced mid-flight', async () => {
+    mocks.runGlanceableApprove.mockImplementation(options => {
+      options?.onAggregateMismatch?.();
+      return Promise.resolve({ kind: 'gone', replaced: true });
+    });
+
+    await handleApproveTask(AGGREGATE_INPUT);
+
+    // The mismatch proves a newer request holds the session, so this task must
+    // not clear the record another reader may already have replaced.
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
@@ -511,7 +552,7 @@ describe('handleApproveTask', () => {
   it('refuses to approve when Biometric App Lock is enabled', async () => {
     mocks.readStoredValue.mockResolvedValueOnce('enabled');
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.readStoredValue).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
@@ -526,7 +567,7 @@ describe('handleApproveTask', () => {
     const error = new Error('keychain locked');
     mocks.readStoredValue.mockRejectedValueOnce(error);
 
-    await expect(handleApproveTask()).resolves.toBeUndefined();
+    await expect(handleApproveTask(AGGREGATE_INPUT)).resolves.toBeUndefined();
 
     expect(mocks.reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();

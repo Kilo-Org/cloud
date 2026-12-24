@@ -176,6 +176,7 @@ import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import {
   hasWebSessionSignOutAttempt,
+  readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
@@ -1005,59 +1006,84 @@ export const adminRouter = createTRPCRouter({
           attemptKey === undefined ||
           !(await hasWebSessionSignOutAttempt(input.userId, attemptKey))
         ) {
+          // UTS ends the account's browser sessions before the pepper rotates and before the
+          // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
+          // Keep the outbound UTS HTTP call outside `revokeWebSessions` (which acquires the global
+          // `web-uts-authority-sender` advisory lock); for ordinary admins, hold only the target
+          // user's row lock `FOR UPDATE` while checking `is_super_admin` and calling UTS so a
+          // concurrent promotion to superadmin cannot have its UTS sessions revoked.
+          if (requiresUtsSignOutConfirmation()) {
+            const environment = utsBrowserSessionServingEnvironment();
+            const endUtsForTarget = async (pepper: string | null) => {
+              const endedSession = attemptKey ?? `staff:${ctx.user.id}:pepper:${pepper ?? 'none'}`;
+              if (
+                environment === null ||
+                !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+                  actor: `admin:${ctx.user.id}`,
+                  reason: 'staff_signout',
+                }))
+              ) {
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message:
+                    'Could not confirm browser sign-out with the token service. Please try again.',
+                });
+              }
+            };
+            if (ctx.user.is_super_admin) {
+              const pepper =
+                attemptKey === undefined ? await readWebSessionPepper(input.userId) : null;
+              await endUtsForTarget(pepper);
+            } else {
+              await db.transaction(async tx => {
+                const [lockedTarget] = await tx
+                  .select({
+                    is_super_admin: kilocode_users.is_super_admin,
+                    web_session_pepper: kilocode_users.web_session_pepper,
+                  })
+                  .from(kilocode_users)
+                  .where(eq(kilocode_users.id, input.userId))
+                  .for('update')
+                  .limit(1);
+                if (lockedTarget?.is_super_admin) {
+                  throw new TRPCError({
+                    code: 'FORBIDDEN',
+                    message:
+                      'Only a superadmin can sign out browser sessions for a superadmin account',
+                  });
+                }
+                if (
+                  attemptKey !== undefined &&
+                  (await hasWebSessionSignOutAttempt(input.userId, attemptKey, tx))
+                ) {
+                  return;
+                }
+                await endUtsForTarget(lockedTarget?.web_session_pepper ?? null);
+              });
+            }
+          }
           // The recipient comes from the revoking update itself, so no read
           // after the rotation can fail the action or skip the audit write. A
-          // retried attempt resolves null: it already rotated and noticed. Lock
-          // the target account FOR UPDATE and re-verify superadmin status before
-          // ending UTS sessions or rotating the pepper so a concurrent promotion
-          // cannot have its UTS or local sessions revoked by an ordinary admin.
+          // retried attempt resolves null: it already rotated and noticed. Keep
+          // a fast SQL-only superadmin re-check under row lock inside the
+          // revocation transaction as well so local pepper rotation cannot race
+          // with a promotion either.
           const revocation = await revokeWebSessions(input.userId, undefined, {
             ...(attemptKey === undefined ? {} : { attemptKey }),
             beforeRevoke: async tx => {
+              if (ctx.user.is_super_admin) return;
               const [lockedTarget] = await tx
-                .select({
-                  is_super_admin: kilocode_users.is_super_admin,
-                  web_session_pepper: kilocode_users.web_session_pepper,
-                })
+                .select({ is_super_admin: kilocode_users.is_super_admin })
                 .from(kilocode_users)
                 .where(eq(kilocode_users.id, input.userId))
                 .for('update')
                 .limit(1);
-              if (lockedTarget?.is_super_admin && !ctx.user.is_super_admin) {
+              if (lockedTarget?.is_super_admin) {
                 throw new TRPCError({
                   code: 'FORBIDDEN',
                   message:
                     'Only a superadmin can sign out browser sessions for a superadmin account',
                 });
-              }
-              if (
-                attemptKey !== undefined &&
-                (await hasWebSessionSignOutAttempt(input.userId, attemptKey, tx))
-              ) {
-                return;
-              }
-              // UTS ends the account's browser sessions before the pepper rotates and before the
-              // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
-              // A copy, an authority or any registered deployment this sign-out can reach still holds
-              // UTS sessions to end, so only a deployment with none skips the confirmation.
-              if (requiresUtsSignOutConfirmation()) {
-                const environment = utsBrowserSessionServingEnvironment();
-                const endedSession =
-                  attemptKey ??
-                  `staff:${ctx.user.id}:pepper:${lockedTarget?.web_session_pepper ?? 'none'}`;
-                if (
-                  environment === null ||
-                  !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
-                    actor: `admin:${ctx.user.id}`,
-                    reason: 'staff_signout',
-                  }))
-                ) {
-                  throw new TRPCError({
-                    code: 'SERVICE_UNAVAILABLE',
-                    message:
-                      'Could not confirm browser sign-out with the token service. Please try again.',
-                  });
-                }
               }
             },
           });

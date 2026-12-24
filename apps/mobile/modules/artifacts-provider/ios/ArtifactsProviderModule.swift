@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import FileProvider
+import Darwin
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -36,6 +37,25 @@ public final class ArtifactsProviderModule: Module {
   private static let lockBackgroundedAtKey = "artifacts-provider-backgrounded-at"
   private static let lockVisibleKey = "artifacts-provider-lock-visible"
 
+  /**
+   The file this process holds an exclusive file lock on while it is in the
+   foreground. The extension asks whether that lock is held when no background
+   window is recorded, so a visibility value left by a previous foreground
+   launch cannot answer for a process that is gone. The lock is released when
+   the app moves to the background, so a suspended process never keeps it.
+   */
+  private static let hostSessionLockFileName = "artifacts-provider-host-session.lock"
+
+  /** Serializes lock-key mutations and the host session descriptor. */
+  private let stateLock = NSLock()
+  private var hostSessionDescriptor: Int32?
+  /** Whether the app is in the background, not merely transiently inactive. */
+  private var isAppBackgrounded = false
+  /**
+   Advanced by every lifecycle observation, so a startup snapshot taken before
+   a newer transition cannot overwrite that transition's state.
+   */
+  private var lifecycleRevision: UInt64 = 0
   private var observers: [NSObjectProtocol] = []
 
   private static var sharedDefaults: UserDefaults? {
@@ -65,28 +85,167 @@ public final class ArtifactsProviderModule: Module {
     }
 
     OnCreate {
-      self.installLifecycleObservers()
       // A fresh process does not know it is showing unlocked content until the
-      // app says so, matching the extension's fail-closed cold start.
-      self.setVisible(false)
+      // app says so, matching the extension's cold start.
+      self.installLifecycleObservers()
+      self.startHostSession()
+      self.syncApplicationState()
     }
 
     OnDestroy {
       let center = NotificationCenter.default
       self.observers.forEach { center.removeObserver($0) }
       self.observers.removeAll()
+      self.endHostSession()
     }
   }
 
   // MARK: - Biometric App Lock state
 
   /**
+   Starts this launch's lock state: clears visibility from any previous process
+   and takes the foreground file lock the extension probes for liveness while
+   no background window is open. Visibility is written first so an extension
+   that observes the new lock never sees the old process's value as unlocked.
+   */
+  private func startHostSession() {
+    let revision = lifecycleSnapshot()
+    let backgrounded = Self.applicationIsBackgrounded()
+    let now = Date()
+    stateLock.lock()
+    let snapshotIsCurrent = lifecycleRevision == revision
+    if snapshotIsCurrent {
+      isAppBackgrounded = backgrounded
+    }
+    var changed = false
+    if let defaults = Self.sharedDefaults {
+      let previous = defaults.object(forKey: Self.lockVisibleKey) as? Bool
+      defaults.set(false, forKey: Self.lockVisibleKey)
+      changed = previous != false
+      if isAppBackgrounded {
+        ensureBackgroundedAt(defaults: defaults, now: now)
+      } else if snapshotIsCurrent {
+        defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+      }
+    }
+    if isAppBackgrounded {
+      releaseHostSessionLock()
+    } else {
+      acquireHostSessionLock()
+    }
+    stateLock.unlock()
+    if changed {
+      notifyArtifactsChanged()
+    }
+  }
+
+  /** Clears this launch's visibility and releases the host session lock. */
+  private func endHostSession() {
+    stateLock.lock()
+    let changed = applyVisibility(false)
+    releaseHostSessionLock()
+    stateLock.unlock()
+    if changed {
+      notifyArtifactsChanged()
+    }
+  }
+
+  /**
+   Reconciles either transition that landed while the module was starting. The
+   revision captured before the snapshot query makes a stale observation a
+   no-op when a newer lifecycle notification has already been applied.
+   */
+  private func syncApplicationState() {
+    let revision = lifecycleSnapshot()
+    let backgrounded = Self.applicationIsBackgrounded()
+    if backgrounded {
+      recordBackgroundedAt(expectedRevision: revision)
+    } else {
+      handleDidBecomeActive(expectedRevision: revision)
+    }
+  }
+
+  /** Caller does not hold `stateLock`. */
+  private func lifecycleSnapshot() -> UInt64 {
+    stateLock.lock()
+    let revision = lifecycleRevision
+    stateLock.unlock()
+    return revision
+  }
+
+  private static func applicationIsBackgrounded() -> Bool {
+    #if canImport(UIKit)
+    if Thread.isMainThread {
+      return UIApplication.shared.applicationState == .background
+    }
+    return DispatchQueue.main.sync {
+      UIApplication.shared.applicationState == .background
+    }
+    #else
+    return true
+    #endif
+  }
+
+  private func acquireHostSessionLock() {
+    guard hostSessionDescriptor == nil,
+      let container = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier
+      )
+    else {
+      return
+    }
+    let url = container.appendingPathComponent(Self.hostSessionLockFileName, isDirectory: false)
+    let descriptor = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else {
+      return
+    }
+    // An extension probe takes a brief shared lock on this file, so retry a
+    // few times instead of leaving a foreground launch without its lock.
+    var acquired = false
+    for _ in 0..<20 {
+      if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+        acquired = true
+        break
+      }
+      let error = errno
+      if error != EWOULDBLOCK && error != EINTR {
+        break
+      }
+      usleep(1000)
+    }
+    guard acquired else {
+      close(descriptor)
+      return
+    }
+    hostSessionDescriptor = descriptor
+  }
+
+  private func releaseHostSessionLock() {
+    guard let descriptor = hostSessionDescriptor else {
+      return
+    }
+    hostSessionDescriptor = nil
+    _ = flock(descriptor, LOCK_UN)
+    close(descriptor)
+  }
+
+  /**
    Mirrors the app lock's switch and background interval into the shared app
    group so the extension can withhold the mirror without JavaScript running.
    */
   private func setLock(enabled: Bool, intervalMs: Double) {
+    stateLock.lock()
+    let changed = applyLock(enabled: enabled, intervalMs: intervalMs, now: Date())
+    stateLock.unlock()
+    if changed {
+      notifyArtifactsChanged()
+    }
+  }
+
+  /** Caller holds `stateLock`. */
+  private func applyLock(enabled: Bool, intervalMs: Double, now: Date) -> Bool {
     guard let defaults = Self.sharedDefaults else {
-      return
+      return false
     }
     let previousEnabled = defaults.bool(forKey: Self.lockEnabledKey)
     let previousInterval = defaults.object(forKey: Self.lockIntervalKey) as? Double
@@ -95,29 +254,57 @@ public final class ArtifactsProviderModule: Module {
     defaults.set(interval, forKey: Self.lockIntervalKey)
     if !enabled {
       defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+    } else if isAppBackgrounded {
+      ensureBackgroundedAt(defaults: defaults, now: now)
     }
-    if previousEnabled != enabled || previousInterval != interval {
-      notifyArtifactsChanged()
-    }
+    return previousEnabled != enabled || previousInterval != interval
   }
 
   /**
    Records whether this launch is showing unlocked content. The persisted value
-   starts closed on each process, and a true visibility clears any background
-   window because the app is back in use.
+   starts closed on each process; a true visibility clears any background window
+   only while the app is active, because clearing it while away would serve the
+   mirror past the interval.
    */
   private func setVisible(_ visible: Bool) {
+    stateLock.lock()
+    let changed = applyVisibility(visible, now: Date())
+    stateLock.unlock()
+    if changed {
+      notifyArtifactsChanged()
+    }
+  }
+
+  /** Caller holds `stateLock`. */
+  private func applyVisibility(_ visible: Bool, now: Date = Date()) -> Bool {
     guard let defaults = Self.sharedDefaults else {
-      return
+      return false
     }
     let previous = defaults.object(forKey: Self.lockVisibleKey) as? Bool
     defaults.set(visible, forKey: Self.lockVisibleKey)
     if visible {
-      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+      if isAppBackgrounded {
+        ensureBackgroundedAt(defaults: defaults, now: now)
+      } else {
+        defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+      }
+    } else if isAppBackgrounded {
+      ensureBackgroundedAt(defaults: defaults, now: now)
     }
-    if previous != visible {
-      notifyArtifactsChanged()
+    return previous != visible
+  }
+
+  /**
+   Starts or keeps the background window while the lock is on and the app is
+   not active. Caller holds `stateLock`.
+   */
+  private func ensureBackgroundedAt(defaults: UserDefaults, now: Date) {
+    guard defaults.bool(forKey: Self.lockEnabledKey),
+      defaults.object(forKey: Self.lockBackgroundedAtKey) == nil
+    else {
+      return
     }
+    defaults.set(now.timeIntervalSince1970, forKey: Self.lockBackgroundedAtKey)
   }
 
   /** Starts following the app lifecycle once this module is created. */
@@ -147,20 +334,31 @@ public final class ArtifactsProviderModule: Module {
         object: nil,
         queue: nil
       ) { [weak self] _ in
-        self?.setVisible(false)
+        self?.handleWillTerminate()
       },
     ]
     #endif
   }
 
-  /** Writes the instant the app left the foreground while the lock is on. */
-  private func recordBackgroundedAt(now: Date = Date()) {
-    guard let defaults = Self.sharedDefaults,
-      defaults.bool(forKey: Self.lockEnabledKey)
-    else {
+  /**
+   Writes the instant the app left the foreground while the lock is on, then
+   releases the foreground file lock so suspension never holds it.
+   */
+  private func recordBackgroundedAt(now: Date = Date(), expectedRevision: UInt64? = nil) {
+    stateLock.lock()
+    if let expectedRevision, lifecycleRevision != expectedRevision {
+      stateLock.unlock()
       return
     }
-    defaults.set(now.timeIntervalSince1970, forKey: Self.lockBackgroundedAtKey)
+    lifecycleRevision &+= 1
+    isAppBackgrounded = true
+    if let defaults = Self.sharedDefaults,
+      defaults.bool(forKey: Self.lockEnabledKey)
+    {
+      defaults.set(now.timeIntervalSince1970, forKey: Self.lockBackgroundedAtKey)
+    }
+    releaseHostSessionLock()
+    stateLock.unlock()
   }
 
   /**
@@ -168,27 +366,49 @@ public final class ArtifactsProviderModule: Module {
    staying in the foreground does not later expire; an expired or backwards
    window closes visibility until the app confirms it is unlocked.
    */
-  private func handleDidBecomeActive(now: Date = Date()) {
-    guard let defaults = Self.sharedDefaults else {
+  private func handleDidBecomeActive(now: Date = Date(), expectedRevision: UInt64? = nil) {
+    stateLock.lock()
+    if let expectedRevision, lifecycleRevision != expectedRevision {
+      stateLock.unlock()
       return
     }
-    guard defaults.bool(forKey: Self.lockEnabledKey) else {
-      if defaults.object(forKey: Self.lockBackgroundedAtKey) != nil {
-        defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
-        notifyArtifactsChanged()
+    lifecycleRevision &+= 1
+    isAppBackgrounded = false
+    acquireHostSessionLock()
+    var changed = false
+    if let defaults = Self.sharedDefaults {
+      if !defaults.bool(forKey: Self.lockEnabledKey) {
+        if defaults.object(forKey: Self.lockBackgroundedAtKey) != nil {
+          defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+          changed = true
+        }
+      } else if let backgroundedAt = defaults.object(forKey: Self.lockBackgroundedAtKey) as? Double {
+        let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
+        let elapsed = now.timeIntervalSince1970 - backgroundedAt
+        if elapsed >= 0 && elapsed < interval {
+          defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+          changed = true
+        } else if defaults.bool(forKey: Self.lockVisibleKey) {
+          defaults.set(false, forKey: Self.lockVisibleKey)
+          changed = true
+        }
       }
-      return
     }
-    guard let backgroundedAt = defaults.object(forKey: Self.lockBackgroundedAtKey) as? Double else {
-      return
-    }
-    let interval = defaults.object(forKey: Self.lockIntervalKey) as? Double ?? 0
-    let elapsed = now.timeIntervalSince1970 - backgroundedAt
-    if elapsed >= 0 && elapsed < interval {
-      defaults.removeObject(forKey: Self.lockBackgroundedAtKey)
+    stateLock.unlock()
+    if changed {
       notifyArtifactsChanged()
-    } else if defaults.bool(forKey: Self.lockVisibleKey) {
-      defaults.set(false, forKey: Self.lockVisibleKey)
+    }
+  }
+
+  /** Closes visibility before the process's host session lock is released. */
+  private func handleWillTerminate() {
+    stateLock.lock()
+    lifecycleRevision &+= 1
+    isAppBackgrounded = true
+    let changed = applyVisibility(false)
+    releaseHostSessionLock()
+    stateLock.unlock()
+    if changed {
       notifyArtifactsChanged()
     }
   }

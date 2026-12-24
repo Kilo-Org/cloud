@@ -340,16 +340,36 @@ describe('artifacts File Provider extension contract', () => {
     expect(lockBranch).toContain('cachedManifest = nil');
     expect(lockBranch).toContain('cachedStamp = nil');
     expect(lockBranch).toContain('return nil');
-    expect(extensionSource).toContain(
+    const lockBody = swiftFunctionBody(
       'private static func isAppLocked(now: Date = Date()) -> Bool {'
     );
     expect(extensionSource).toContain('UserDefaults(suiteName: appGroupIdentifier)');
-    expect(extensionSource).toContain('guard defaults.bool(forKey: lockEnabledKey) else');
-    expect(extensionSource).toContain('guard defaults.bool(forKey: lockVisibleKey) else');
-    expect(extensionSource).toContain(
+    expect(lockBody).toContain('guard defaults.bool(forKey: lockEnabledKey) else');
+    expect(lockBody).toContain('guard defaults.bool(forKey: lockVisibleKey) else');
+    expect(lockBody).toContain(
       'let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0'
     );
-    expect(extensionSource).toContain('return elapsed < 0 || elapsed >= interval');
+    expect(lockBody).toContain('return elapsed < 0 || elapsed >= interval');
+    const unreadableDefaults = lockBody.indexOf(
+      'guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {'
+    );
+    const enabledGuard = lockBody.indexOf('guard defaults.bool(forKey: lockEnabledKey) else');
+    expect(unreadableDefaults).toBeGreaterThan(-1);
+    expect(enabledGuard).toBeGreaterThan(unreadableDefaults);
+    expect(lockBody.slice(unreadableDefaults, enabledGuard)).toContain('return true');
+    const visibleGuard = lockBody.indexOf('guard defaults.bool(forKey: lockVisibleKey) else');
+    const backgroundedGuard = lockBody.indexOf(
+      'if let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double {'
+    );
+    const liveProbe = lockBody.indexOf('return !hostSessionIsLive()');
+    expect(backgroundedGuard).toBeGreaterThan(visibleGuard);
+    expect(liveProbe).toBeGreaterThan(backgroundedGuard);
+    expect(lockBody.slice(visibleGuard, backgroundedGuard)).not.toContain('hostSessionIsLive()');
+    const liveBody = swiftFunctionBody('private static func hostSessionIsLive() -> Bool {');
+    expect(liveBody).toContain('flock(descriptor, LOCK_SH | LOCK_NB)');
+    expect(liveBody).toContain('flock(descriptor, LOCK_UN)');
+    expect(liveBody).toContain('return errno == EWOULDBLOCK');
+    expect(liveBody).not.toContain('fcntl(');
   });
 
   it('shares the app lock keys and lifecycle with the app-side module', () => {
@@ -362,6 +382,12 @@ describe('artifacts File Provider extension contract', () => {
       expect(extensionSource).toContain(`"${key}"`);
       expect(providerModuleSource).toContain(`"${key}"`);
     }
+    expect(extensionSource).toContain(
+      'hostSessionLockFileName = "artifacts-provider-host-session.lock"'
+    );
+    expect(providerModuleSource).toContain(
+      'hostSessionLockFileName = "artifacts-provider-host-session.lock"'
+    );
     expect(providerModuleSource).toContain(
       'private static let appGroupIdentifier = "group.com.kilocode.kiloapp"'
     );
@@ -369,11 +395,100 @@ describe('artifacts File Provider extension contract', () => {
     expect(providerModuleSource).toContain('UIApplication.didEnterBackgroundNotification');
     expect(providerModuleSource).toContain('UIApplication.didBecomeActiveNotification');
     expect(providerModuleSource).toContain('UIApplication.willTerminateNotification');
+    expect(providerModuleSource).not.toContain('UIApplication.willResignActiveNotification');
     expect(providerModuleSource).toContain('Function("setArtifactsLock")');
     expect(providerModuleSource).toContain('Function("setArtifactsVisible")');
     expect(providerModuleSource).toContain('notifyArtifactsChanged()');
     expect(providerBridgeSource).toContain('setArtifactsProviderLock');
     expect(providerBridgeSource).toContain('setArtifactsProviderVisible');
+  });
+
+  it('serializes app lock mutations and releases the host session lock while away', () => {
+    for (const signature of [
+      'private func setLock(enabled: Bool, intervalMs: Double) {',
+      'private func setVisible(_ visible: Bool) {',
+      'private func recordBackgroundedAt(now: Date = Date(), expectedRevision: UInt64? = nil) {',
+      'private func handleDidBecomeActive(now: Date = Date(), expectedRevision: UInt64? = nil) {',
+      'private func handleWillTerminate() {',
+      'private func startHostSession() {',
+      'private func endHostSession() {',
+    ]) {
+      const body = swiftFunctionBodyIn(providerModuleSource, signature);
+      expect(body).toContain('stateLock.lock()');
+      expect(body).toContain('stateLock.unlock()');
+    }
+    const lockBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func applyLock(enabled: Bool, intervalMs: Double, now: Date) -> Bool {'
+    );
+    expect(lockBody).toContain('} else if isAppBackgrounded {');
+    expect(lockBody).toContain('ensureBackgroundedAt(defaults: defaults, now: now)');
+    const visibleBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func applyVisibility(_ visible: Bool, now: Date = Date()) -> Bool {'
+    );
+    expect(visibleBody).toContain('if isAppBackgrounded {');
+    expect(visibleBody).toContain('defaults.removeObject(forKey: Self.lockBackgroundedAtKey)');
+    expect(visibleBody).toContain('ensureBackgroundedAt(defaults: defaults, now: now)');
+    const startBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func startHostSession() {'
+    );
+    expect(startBody).toContain('defaults.set(false, forKey: Self.lockVisibleKey)');
+    expect(startBody.indexOf('defaults.set(false, forKey: Self.lockVisibleKey)')).toBeLessThan(
+      startBody.indexOf('acquireHostSessionLock()')
+    );
+    expect(startBody).toContain('let snapshotIsCurrent = lifecycleRevision == revision');
+    expect(startBody).toContain('if snapshotIsCurrent {');
+    expect(startBody).toContain('isAppBackgrounded = backgrounded');
+    expect(startBody).toContain('if isAppBackgrounded {');
+    expect(startBody).toContain('releaseHostSessionLock()');
+    const syncBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func syncApplicationState() {'
+    );
+    expect(syncBody).toContain('if backgrounded {');
+    expect(syncBody).toContain('recordBackgroundedAt(expectedRevision: revision)');
+    expect(syncBody).toContain('handleDidBecomeActive(expectedRevision: revision)');
+    const backgroundedBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func recordBackgroundedAt(now: Date = Date(), expectedRevision: UInt64? = nil) {'
+    );
+    expect(backgroundedBody).toContain(
+      'if let expectedRevision, lifecycleRevision != expectedRevision {'
+    );
+    expect(backgroundedBody).toContain('lifecycleRevision &+= 1');
+    expect(backgroundedBody).toContain('isAppBackgrounded = true');
+    expect(backgroundedBody.indexOf('defaults.set(now.timeIntervalSince1970')).toBeLessThan(
+      backgroundedBody.indexOf('releaseHostSessionLock()')
+    );
+    const activeBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func handleDidBecomeActive(now: Date = Date(), expectedRevision: UInt64? = nil) {'
+    );
+    expect(activeBody).toContain(
+      'if let expectedRevision, lifecycleRevision != expectedRevision {'
+    );
+    expect(activeBody).toContain('lifecycleRevision &+= 1');
+    expect(activeBody).toContain('isAppBackgrounded = false');
+    expect(activeBody).toContain('acquireHostSessionLock()');
+    const terminateBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func handleWillTerminate() {'
+    );
+    expect(terminateBody).toContain('let changed = applyVisibility(false)');
+    expect(terminateBody).toContain('releaseHostSessionLock()');
+    expect(terminateBody).toContain('notifyArtifactsChanged()');
+    const endBody = swiftFunctionBodyIn(providerModuleSource, 'private func endHostSession() {');
+    expect(endBody).toContain('let changed = applyVisibility(false)');
+    expect(endBody).toContain('releaseHostSessionLock()');
+    expect(endBody).toContain('notifyArtifactsChanged()');
+    const sessionBody = swiftFunctionBodyIn(
+      providerModuleSource,
+      'private func acquireHostSessionLock() {'
+    );
+    expect(sessionBody).toContain('flock(descriptor, LOCK_EX | LOCK_NB)');
+    expect(sessionBody).not.toContain('fcntl(');
   });
 });
 
@@ -544,24 +659,28 @@ describe('artifacts provider iOS module contract', () => {
 // algorithm is exercised in JS.
 
 /** One `... {` header's body, matched by brace depth so a clause is read from the function it belongs to. */
-function swiftFunctionBody(signature: string): string {
-  const start = extensionSource.indexOf(signature);
+function swiftFunctionBodyIn(source: string, signature: string): string {
+  const start = source.indexOf(signature);
   if (start === -1) {
-    throw new Error(`${TARGET_NAME}Extension.swift declares no "${signature}"`);
+    throw new Error(`Swift source declares no "${signature}"`);
   }
   let depth = 0;
-  for (let index = start + signature.length - 1; index < extensionSource.length; index += 1) {
-    const character = extensionSource[index];
+  for (let index = start + signature.length - 1; index < source.length; index += 1) {
+    const character = source[index];
     if (character === '{') {
       depth += 1;
     } else if (character === '}') {
       depth -= 1;
       if (depth === 0) {
-        return extensionSource.slice(start + signature.length, index);
+        return source.slice(start + signature.length, index);
       }
     }
   }
   throw new Error(`unterminated ${signature}`);
+}
+
+function swiftFunctionBody(signature: string): string {
+  return swiftFunctionBodyIn(extensionSource, signature);
 }
 
 const manifestBody = swiftFunctionBody('func manifest() -> ArtifactManifest? {');

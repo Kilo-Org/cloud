@@ -1,3 +1,4 @@
+import Darwin
 import FileProvider
 import UniformTypeIdentifiers
 
@@ -493,6 +494,15 @@ final class ArtifactMirror: @unchecked Sendable {
   static let lockIntervalKey = "artifacts-provider-lock-interval"
   static let lockBackgroundedAtKey = "artifacts-provider-backgrounded-at"
   static let lockVisibleKey = "artifacts-provider-lock-visible"
+  /**
+   The file the app process holds an exclusive file lock on while it is in the
+   foreground (`ArtifactsProviderModule.swift`). The extension probes the same
+   file when no background window is recorded, so a visibility value left behind
+   by a process that exited in the foreground cannot answer for this launch. The
+   app releases the lock on entering the background, so suspension never keeps
+   it.
+   */
+  static let hostSessionLockFileName = "artifacts-provider-host-session.lock"
   static let directoryName = "artifacts"
   static let sessionsDirectoryName = "sessions"
   static let manifestFileName = "manifest.json"
@@ -629,14 +639,15 @@ final class ArtifactMirror: @unchecked Sendable {
    Whether Biometric App Lock keeps the mirror from this extension.
 
    With the lock off nothing is withheld. With it on, the mirror is served only
-   while this launch has been told it is unlocked and the app has not sat in
-   the background past the lock's interval (a backwards clock counts as
-   elapsed). A missing visibility value reads as closed, so a cold start is
+   while this launch has been told it is unlocked and either a background window
+   is still open or a live foreground app process holds the session file lock.
+   A backwards clock counts as elapsed. An unreadable lock state reads as
+   locked, and a missing visibility value reads as closed, so a cold start is
    locked until the app says it is showing unlocked content.
    */
   private static func isAppLocked(now: Date = Date()) -> Bool {
     guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else {
-      return false
+      return true
     }
     guard defaults.bool(forKey: lockEnabledKey) else {
       return false
@@ -644,12 +655,40 @@ final class ArtifactMirror: @unchecked Sendable {
     guard defaults.bool(forKey: lockVisibleKey) else {
       return true
     }
-    guard let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double else {
+    if let backgroundedAt = defaults.object(forKey: lockBackgroundedAtKey) as? Double {
+      let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
+      let elapsed = now.timeIntervalSince1970 - backgroundedAt
+      return elapsed < 0 || elapsed >= interval
+    }
+    return !hostSessionIsLive()
+  }
+
+  /**
+   Whether the app process that wrote visibility still holds its exclusive file
+   lock on the shared session file. The kernel releases that lock when the
+   process exits, however it exits, so a visibility value from a dead launch
+   cannot answer for this one. It also releases a probe immediately, and shared
+   probes never block one another.
+   */
+  private static func hostSessionIsLive() -> Bool {
+    guard
+      let container = FileManager.default.containerURL(
+        forSecurityApplicationGroupIdentifier: appGroupIdentifier
+      )
+    else {
       return false
     }
-    let interval = defaults.object(forKey: lockIntervalKey) as? Double ?? 0
-    let elapsed = now.timeIntervalSince1970 - backgroundedAt
-    return elapsed < 0 || elapsed >= interval
+    let url = container.appendingPathComponent(hostSessionLockFileName, isDirectory: false)
+    let descriptor = open(url.path, O_RDONLY)
+    guard descriptor >= 0 else {
+      return false
+    }
+    defer { close(descriptor) }
+    if flock(descriptor, LOCK_SH | LOCK_NB) == 0 {
+      _ = flock(descriptor, LOCK_UN)
+      return false
+    }
+    return errno == EWOULDBLOCK
   }
 
   private static func rootURL() -> URL? {

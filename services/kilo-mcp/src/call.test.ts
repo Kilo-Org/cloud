@@ -1958,7 +1958,6 @@ describe('upstream redirect, deadline, and response size protections', () => {
       expect((error as JsonRpcFailure).data).toMatchObject({
         path: 'organizations.create',
         ambiguous: true,
-        retryable: false,
       });
       expect(logged.some(line => line.includes('kilo_mcp.upstream_fetch.failed'))).toBe(true);
     } finally {

@@ -1046,6 +1046,9 @@ async function fetchCatalogCallAfterAuthority(options: {
 
   if (!bodyRead.ok) {
     if (bodyRead.reason === 'read_error') {
+      if (options.signal?.aborted) {
+        throw bodyRead.error;
+      }
       logUpstreamFetchFailure({
         path,
         kind: row.kind,

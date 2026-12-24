@@ -1492,10 +1492,10 @@ describe('remediation queued lifecycle emit sites', () => {
   ])('admits applyAutoRemediationCommand for %s', async (_label, resultMetadata, orgRoleRows) => {
     const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     vi.mocked(getSecurityFindingById).mockResolvedValue({
-      ...eligiblePersonalFinding(),
+      ...(eligiblePersonalFinding() as Record<string, unknown>),
       owned_by_user_id: null,
       owned_by_organization_id: orgId,
-    });
+    } as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({

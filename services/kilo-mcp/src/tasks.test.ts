@@ -623,16 +623,18 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       );
     }) as unknown as typeof fetch;
 
-    await getMcpTask(
-      {
-        auth: CHILD_AUTH,
-        catalog: CATALOG,
-        webBaseUrl: 'https://app.kilo.ai',
-        fetchImpl,
-        signal: controller.signal,
-      },
-      CHILD_ID_1
-    );
+    await expect(
+      getMcpTask(
+        {
+          auth: CHILD_AUTH,
+          catalog: CATALOG,
+          webBaseUrl: 'https://app.kilo.ai',
+          fetchImpl,
+          signal: controller.signal,
+        },
+        CHILD_ID_1
+      )
+    ).rejects.toThrow();
     expect(seenSignals.length).toBeGreaterThanOrEqual(2);
     expect(seenSignals.every(sig => sig instanceof AbortSignal)).toBe(true);
     expect(abortedWhileInFlight).toBe(true);

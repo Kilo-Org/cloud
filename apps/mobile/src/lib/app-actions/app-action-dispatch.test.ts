@@ -257,6 +257,60 @@ describe('dispatchAppActionRequest', () => {
     expect(startAgent).not.toHaveBeenCalled();
   });
 
+  it('cancels a StartAgent when the app locks as the activation gate resolves', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const waitUntilActiveAndUnlocked = vi.fn(() => ready.promise);
+    const resolveRepository = vi.fn();
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      { waitUntilActiveAndUnlocked, resolveRepository, confirmStart, startAgent }
+    );
+    setAppLockStatus('locked');
+    ready.resolve(true);
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('cancels a StartAgent when the app locks during a failed repository lookup', async () => {
+    const resolveRepository = vi.fn(() => {
+      setAppLockStatus('locked');
+      throw new Error('repository lookup failed');
+    });
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      { resolveRepository, confirmStart, startAgent }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled', retryable: false });
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('cancels a StartAgent when the app locks during a failed confirmation', async () => {
+    const confirmStart = vi.fn(() => {
+      setAppLockStatus('locked');
+      throw new Error('confirmation failed');
+    });
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      { confirmStart, startAgent }
+    );
+    expect(result).toMatchObject({ ok: false, code: 'start-cancelled', retryable: false });
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+  });
+
   it('asks for confirmation of the StartAgent it is about to run', async () => {
     const confirmStart = vi.fn().mockReturnValue(CONFIRMED);
     const startAgent = vi.fn().mockResolvedValue({

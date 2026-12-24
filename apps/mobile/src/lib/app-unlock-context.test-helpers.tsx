@@ -117,6 +117,10 @@ export async function transition(next: string, elapsed = 0) {
     transitionNow(next, elapsed);
   });
 }
+export function unmount(): void {
+  view?.unmount();
+  view = undefined;
+}
 export async function finish<T>(pending: PromiseWithResolvers<T>, result: T | Error) {
   await flush(() => {
     if (result instanceof Error) {

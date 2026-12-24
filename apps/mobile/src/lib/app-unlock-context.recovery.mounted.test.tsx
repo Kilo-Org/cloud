@@ -19,6 +19,7 @@ import {
   SUCCESS,
   transition,
   transitionNow,
+  unmount,
 } from '@/lib/app-unlock-context.test-helpers';
 
 it('re-arms an exhausted-budget preference read on foreground recovery', async () => {
@@ -118,4 +119,14 @@ it('publishes the foreground background-timeout lock synchronously to non-React 
   await flush();
   await finish(auth, SUCCESS);
   expect(getAppLockStatus()).toBe('unlocked');
+});
+
+it('clears the published lock status when the provider unmounts', async () => {
+  await mount('disabled');
+  await action(true);
+  expect(getAppLockStatus()).toBe('unlocked');
+  act(() => {
+    unmount();
+  });
+  expect(getAppLockStatus()).toBe('preference-loading');
 });

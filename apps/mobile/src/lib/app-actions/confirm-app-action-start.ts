@@ -13,8 +13,6 @@ import { isAppUnlocked, subscribeAppLockStatus } from '@/lib/app-lock-state';
 
 import { requestAppActionStartConfirm, type StartConfirmationInput } from './start-confirm';
 
-export type { StartConfirmationInput } from './start-confirm';
-
 /** How long a backgrounded or locked request waits to become actionable. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
 

@@ -1,6 +1,7 @@
 import { createElement, Fragment } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { confirmAppActionStart } from '@/lib/app-actions/confirm-app-action-start';
 import {
   getAppActionStartConfirmRequest,
   requestAppActionStartConfirm,
@@ -19,6 +20,10 @@ import { PortalHost } from '@rn-primitives/portal';
 import { AppActionStartConfirmHost } from './app-action-start-confirm-host';
 
 vi.mock('react-native', () => ({
+  AppState: {
+    currentState: 'active',
+    addEventListener: () => ({ remove: () => undefined }),
+  },
   BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   I18nManager: { isRTL: false },
   Platform: { OS: 'ios' },
@@ -104,10 +109,12 @@ describe('AppActionStartConfirmHost', () => {
   it('resolves true when the person continues', async () => {
     const view = await mountHost();
     const answer = Promise.withResolvers<boolean>();
-    requestAppActionStartConfirm(
-      { prompt: 'fix the build', repository: 'owner/repo', sessionId: 'ses_original' },
-      answer.resolve
-    );
+    act(() => {
+      requestAppActionStartConfirm(
+        { prompt: 'fix the build', repository: 'owner/repo', sessionId: 'ses_original' },
+        answer.resolve
+      );
+    });
 
     await waitFor(() => textNodes(view.renderer, 'fix the build').length === 1);
     expect(textNodes(view.renderer, 'owner/repo')).toHaveLength(1);
@@ -130,9 +137,11 @@ describe('AppActionStartConfirmHost', () => {
   it('resolves false and clears the request when the person cancels', async () => {
     const view = await mountHost();
     const answer = Promise.withResolvers<boolean>();
-    requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    });
 
-    await waitFor(() => getAppActionStartConfirmRequest() !== undefined);
+    await waitFor(() => textNodes(view.renderer, 'fix the build').length === 1);
     act(() => {
       const onPress = pressableWith(view.renderer, 'border-input').props.onPress as
         | (() => void)
@@ -151,10 +160,12 @@ describe('AppActionStartConfirmHost', () => {
   it('dismisses the confirmation and answers false when the app relocks', async () => {
     const view = await mountHost();
     const answer = Promise.withResolvers<boolean>();
-    requestAppActionStartConfirm(
-      { prompt: 'fix the build', repository: 'owner/repo', sessionId: 'ses_original' },
-      answer.resolve
-    );
+    act(() => {
+      requestAppActionStartConfirm(
+        { prompt: 'fix the build', repository: 'owner/repo', sessionId: 'ses_original' },
+        answer.resolve
+      );
+    });
 
     await waitFor(() => textNodes(view.renderer, 'fix the build').length === 1);
     expect(bottomSheet(view.renderer).props.index).toBe(0);
@@ -175,10 +186,32 @@ describe('AppActionStartConfirmHost', () => {
     expect(view.renderer.toJSON()).toBeNull();
   });
 
+  it('dismisses a confirmation that arrives while the app is locked', async () => {
+    const view = await mountHost();
+    await act(async () => {
+      setAppLockStatus('locked');
+      await Promise.resolve();
+    });
+    const answer = Promise.withResolvers<boolean>();
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    });
+
+    await waitFor(() => bottomSheet(view.renderer).props.index === -1);
+    act(() => {
+      (bottomSheet(view.renderer).props.onDismiss as (() => void) | undefined)?.();
+    });
+    await expect(answer.promise).resolves.toBe(false);
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+    expect(view.renderer.toJSON()).toBeNull();
+  });
+
   it('answers false when Continue is pressed after the app locks before the effect dismisses', async () => {
     const view = await mountHost();
     const answer = Promise.withResolvers<boolean>();
-    requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    });
 
     await waitFor(() => textNodes(view.renderer, 'fix the build').length === 1);
     act(() => {
@@ -195,10 +228,96 @@ describe('AppActionStartConfirmHost', () => {
     expect(view.renderer.toJSON()).toBeNull();
   });
 
+  it('settles every queued confirmation false when the app relocks', async () => {
+    const view = await mountHost();
+    const first = Promise.withResolvers<boolean>();
+    const second = Promise.withResolvers<boolean>();
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'first request' }, first.resolve);
+      requestAppActionStartConfirm({ prompt: 'second request' }, second.resolve);
+    });
+
+    await waitFor(() => textNodes(view.renderer, 'first request').length === 1);
+    await act(async () => {
+      setAppLockStatus('locked');
+      await Promise.resolve();
+    });
+
+    await expect(first.promise).resolves.toBe(false);
+    await expect(second.promise).resolves.toBe(false);
+    expect(getAppActionStartConfirmRequest()).toMatchObject({ dismissed: true });
+
+    act(() => {
+      (bottomSheet(view.renderer).props.onDismiss as (() => void) | undefined)?.();
+    });
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+    expect(view.renderer.toJSON()).toBeNull();
+  });
+
+  it('dismisses a confirmation that arrives while the privacy lock is still loading', async () => {
+    const view = await mountHost();
+    await act(async () => {
+      setAppLockStatus('preference-loading');
+      await Promise.resolve();
+    });
+    const answer = Promise.withResolvers<boolean>();
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    });
+
+    await waitFor(() => bottomSheet(view.renderer).props.index === -1);
+    act(() => {
+      (bottomSheet(view.renderer).props.onDismiss as (() => void) | undefined)?.();
+    });
+    await expect(answer.promise).resolves.toBe(false);
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+    expect(view.renderer.toJSON()).toBeNull();
+  });
+
+  it('answers false when Continue is pressed while the privacy lock is still loading', async () => {
+    const view = await mountHost();
+    const answer = Promise.withResolvers<boolean>();
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    });
+
+    await waitFor(() => textNodes(view.renderer, 'fix the build').length === 1);
+    act(() => {
+      setAppLockStatus('preference-loading');
+      const onPress = pressableWith(view.renderer, 'bg-primary').props.onPress as
+        | (() => void)
+        | undefined;
+      onPress?.();
+      (bottomSheet(view.renderer).props.onDismiss as (() => void) | undefined)?.();
+    });
+
+    await expect(answer.promise).resolves.toBe(false);
+    await waitFor(() => getAppActionStartConfirmRequest() === undefined);
+    expect(view.renderer.toJSON()).toBeNull();
+  });
+
+  it('settles false without showing a confirmation when the app locks before the gate continuation runs', async () => {
+    const view = await mountHost();
+    let pending: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      pending = confirmAppActionStart({ prompt: 'fix the build' });
+      setAppLockStatus('locked');
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+    expect(view.renderer.toJSON()).toBeNull();
+    await expect(pending).resolves.toBe(false);
+  });
+
   it('settles a pending request false when the host unmounts', async () => {
     const view = await mountHost();
     const answer = Promise.withResolvers<boolean>();
-    requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    act(() => {
+      requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    });
 
     await waitFor(() => getAppActionStartConfirmRequest() !== undefined);
     view.unmount();

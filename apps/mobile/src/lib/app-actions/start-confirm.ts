@@ -18,7 +18,7 @@ export type StartConfirmationInput = {
 };
 
 /** One confirmation the mounted host has still to show. */
-export type AppActionStartConfirmRequest = {
+type AppActionStartConfirmRequest = {
   id: number;
   input: StartConfirmationInput;
   /** The request was cancelled by a relock and its surface is dismissing. */
@@ -43,7 +43,7 @@ function displayRepository(repository: string | undefined): string {
 }
 
 /** The localized title and body the confirmation surface shows. */
-export type StartConfirmationCopy = { title: string; message: string };
+type StartConfirmationCopy = { title: string; message: string };
 
 export function startConfirmationCopy(input: StartConfirmationInput): StartConfirmationCopy {
   const message = i18n.t('appActions.start.confirmMessage', {

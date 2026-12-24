@@ -288,6 +288,14 @@ describe('usePendingAppAction', () => {
     expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
   });
 
+  it('leaves an unsettled OpenNeedsInput parked at consume time', () => {
+    setPendingAppAction({ action: 'OpenNeedsInput' });
+
+    expect(takeReadyPendingAppAction(false)).toBeNull();
+    expect(getPendingAppAction()).toEqual({ action: 'OpenNeedsInput' });
+    expect(takeReadyPendingAppAction(true)).toEqual({ action: 'OpenNeedsInput' });
+  });
+
   it('holds a parked StartAgent while the app is locked and resumes after unlock', async () => {
     mocks.dispatch.mockResolvedValue({
       ok: false,

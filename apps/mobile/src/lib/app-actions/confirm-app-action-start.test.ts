@@ -5,10 +5,13 @@ import { setAppLockStatus } from '@/lib/app-lock-state';
 import { confirmAppActionStart, waitUntilActiveAndUnlocked } from './confirm-app-action-start';
 import {
   answerAppActionStartConfirm,
+  cancelPendingAppActionStartConfirms,
   getAppActionStartConfirmRequest,
+  requestAppActionStartConfirm,
   setAppActionStartConfirmHostMounted,
   settleAllAppActionStartConfirms,
   startConfirmationCopy,
+  subscribeAppActionStartConfirm,
 } from './start-confirm';
 
 const mocks = vi.hoisted(() => ({
@@ -175,6 +178,95 @@ describe('confirmAppActionStart', () => {
   it('refuses without a mounted confirmation surface', async () => {
     await expect(confirmAppActionStart({ prompt: 'fix the build' })).resolves.toBe(false);
     expect(getAppActionStartConfirmRequest()).toBeUndefined();
+  });
+
+  it('registers the waiting answer before publishing the request', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const seen: number[] = [];
+    const unsubscribe = subscribeAppActionStartConfirm(() => {
+      const request = getAppActionStartConfirmRequest();
+      if (request !== undefined) {
+        seen.push(request.id);
+        answerAppActionStartConfirm(request.id, true);
+      }
+    });
+    try {
+      await expect(confirmAppActionStart({ prompt: 'fix the build' })).resolves.toBe(true);
+      expect(seen).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('answers only the confirmation whose id was reported', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const first = Promise.withResolvers<boolean>();
+    const second = Promise.withResolvers<boolean>();
+    const firstId = requestAppActionStartConfirm({ prompt: 'first request' }, first.resolve);
+    const secondId = requestAppActionStartConfirm({ prompt: 'second request' }, second.resolve);
+    if (firstId === null || secondId === null) {
+      throw new Error('the confirmations were not published');
+    }
+
+    answerAppActionStartConfirm(secondId, true);
+    await expect(second.promise).resolves.toBe(true);
+    expect(getAppActionStartConfirmRequest()?.id).toBe(firstId);
+
+    answerAppActionStartConfirm(firstId, false);
+    await expect(first.promise).resolves.toBe(false);
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+  });
+
+  it('notifies subscribers when a dismissed request is removed', () => {
+    setAppActionStartConfirmHostMounted(true);
+    const answer = Promise.withResolvers<boolean>();
+    const id = requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    if (id === null) {
+      throw new Error('the confirmation was not published');
+    }
+    cancelPendingAppActionStartConfirms();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeAppActionStartConfirm(listener);
+    try {
+      answerAppActionStartConfirm(id, false);
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('notifies subscribers when every pending confirmation settles', () => {
+    setAppActionStartConfirmHostMounted(true);
+    const answer = Promise.withResolvers<boolean>();
+    requestAppActionStartConfirm({ prompt: 'fix the build' }, answer.resolve);
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeAppActionStartConfirm(listener);
+    try {
+      settleAllAppActionStartConfirms(false);
+      expect(listener).toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('refuses when the app locks between the activation gate and the confirmation opening', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const pending = confirmAppActionStart({ prompt: 'fix the build' });
+    setAppLockStatus('locked');
+
+    await Promise.resolve();
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+    await expect(pending).resolves.toBe(false);
+  });
+
+  it('refuses when the app leaves the foreground between the activation gate and the confirmation opening', async () => {
+    setAppActionStartConfirmHostMounted(true);
+    const pending = confirmAppActionStart({ prompt: 'fix the build' });
+    mocks.state = 'background';
+
+    await Promise.resolve();
+    expect(getAppActionStartConfirmRequest()).toBeUndefined();
+    await expect(pending).resolves.toBe(false);
   });
 
   it('publishes the request to the mounted host and resolves its answer', async () => {

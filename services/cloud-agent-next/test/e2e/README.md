@@ -146,7 +146,7 @@ For a repository without `README`, pass an existing file path to the containment
 Run the local Workers checks without starting a sandbox or shared services:
 
 ```bash
-KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/sandbox-control-v2-credentials-*.test.ts
+KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/sandbox-control-v2-credentials-grants.test.ts test/integration/sandbox-control-v2-credentials-diagnostics.test.ts test/integration/sandbox-control-v2-credentials-delivery.test.ts
 ```
 
 The parity suite calls the Containers outbound handler, alias resolution, and real token-service redemption.

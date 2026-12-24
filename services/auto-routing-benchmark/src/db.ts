@@ -445,8 +445,7 @@ export function queueRunAdmissionBlocked(
   purpose: BenchmarkRunPurpose = 'platform'
 ): boolean {
   return (
-    occupancy.startingRunId !== null ||
-    occupancy.activeRuns >= maxRunningRunsForQueue(purpose)
+    occupancy.startingRunId !== null || occupancy.activeRuns >= maxRunningRunsForQueue(purpose)
   );
 }
 

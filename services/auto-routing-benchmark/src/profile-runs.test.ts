@@ -2014,6 +2014,7 @@ describe('drainQueue', () => {
     await expect(
       drainQueue(env, 'platform', 'frontier', { skipPlatformSync: true, skipped })
     ).resolves.toBeNull();
+    const events = log.mock.calls.map(([line]) => JSON.parse(String(line)));
     log.mockRestore();
 
     expect(skipped).toEqual(['publish_held']);
@@ -2024,7 +2025,7 @@ describe('drainQueue', () => {
     );
     expect(insertRun).not.toHaveBeenCalled();
     expect(markProfilesRunningForRun).not.toHaveBeenCalled();
-    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+    expect(events).toContainEqual(
       expect.objectContaining({
         event: 'benchmark_queue_drain_skipped_publish_held',
         router: 'frontier',

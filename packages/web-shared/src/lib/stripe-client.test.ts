@@ -217,6 +217,43 @@ describe('hasPaymentMethodInStripe', () => {
   });
 });
 
+describe('isMissingStripeCustomerError', () => {
+  it('matches a resource_missing error code even without the standard message', () => {
+    expect(
+      client.isMissingStripeCustomerError(
+        Object.assign(new Error('Customer does not exist'), {
+          type: 'StripeInvalidRequestError',
+          code: 'resource_missing',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('matches a StripeInvalidRequestError mentioning no such customer case-insensitively', () => {
+    expect(
+      client.isMissingStripeCustomerError(
+        Object.assign(new Error('NO SUCH CUSTOMER: cus_123'), {
+          type: 'StripeInvalidRequestError',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('rejects null, primitives, and unrelated errors', () => {
+    expect(client.isMissingStripeCustomerError(null)).toBe(false);
+    expect(client.isMissingStripeCustomerError('No such customer')).toBe(false);
+    expect(client.isMissingStripeCustomerError(new Error('Invalid API Key provided'))).toBe(false);
+    expect(
+      client.isMissingStripeCustomerError(
+        Object.assign(new Error('No such customer: cus_123'), {
+          type: 'StripeAPIError',
+          code: 'api_error',
+        })
+      )
+    ).toBe(false);
+  });
+});
+
 describe('safeDeleteStripeCustomer', () => {
   it('continues when the customer is already gone', async () => {
     mockDel.mockRejectedValue(noSuchCustomer('cus_gone'));

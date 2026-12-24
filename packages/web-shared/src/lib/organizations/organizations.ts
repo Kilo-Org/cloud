@@ -60,7 +60,7 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { auto_deleted_at, db, sql } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, desc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
 import { randomUUID, createHash } from 'crypto';
 import {
@@ -77,6 +77,7 @@ import {
 } from './organization-sso-policy';
 import { isSeatConsumingRoleSql } from './seat-roles';
 import { loadEffectiveMembershipRows } from './effective-membership';
+import { defaultOrganizationOrderBy, isSalesDemoSettings } from './sales-demo-query';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
   classifyOrganizationEntitlement,
@@ -218,7 +219,7 @@ export async function getUserOrganizationsWithSeats(
             AND ${isSeatConsumingRoleSql(sql`oi.role`)}
         ) combined_count
       )`,
-      isSalesDemo: sql<boolean>`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`,
+      isSalesDemo: isSalesDemoSettings(sql`${organizations.settings}`),
     })
     .from(organizations)
     .innerJoin(
@@ -377,18 +378,6 @@ export type GetProfileOrganizationsOptions = {
   excludeAccessBlocked?: boolean;
 };
 
-function profileOrganizationOrderBy() {
-  return [
-    // Deterministic order so callers can treat the first element as a stable
-    // default selection (e.g. profile `selectedOrganizationId`). Old form was
-    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
-    // the demo org.
-    desc(sql`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`),
-    asc(organizations.created_at),
-    asc(organizations.id),
-  ];
-}
-
 function hideParentsWithChildMemberships<T>(
   rows: T[],
   organization: (row: T) => Pick<Organization, 'id' | 'parent_organization_id'>
@@ -426,7 +415,11 @@ export async function getProfileOrganizations(
       eq(organization_memberships.organization_id, organizations.id)
     )
     .where(userMembershipInLiveOrganization(userId))
-    .orderBy(...profileOrganizationOrderBy());
+    // Deterministic order so callers can treat the first element as a stable
+    // default selection (e.g. profile `selectedOrganizationId`). Old form was
+    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
+    // the demo org.
+    .orderBy(...defaultOrganizationOrderBy());
 
   return hideParentsWithChildMemberships(rows, row => row).map(row => ({
     id: row.id,
@@ -486,7 +479,8 @@ export async function readProfileOrganizationRows(
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
-    .orderBy(...profileOrganizationOrderBy());
+    // Deterministic default order: sales-demo orgs win, then created_at, id.
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export type ClientProfileAttachedPolicy = Pick<
@@ -608,7 +602,8 @@ export async function readClientProfileOrganizationRows(
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
-    .orderBy(...profileOrganizationOrderBy());
+    // Deterministic default order: sales-demo orgs win, then created_at, id.
+    .orderBy(...defaultOrganizationOrderBy());
 }
 
 export function isProfileOrganizationAccessBlocked(

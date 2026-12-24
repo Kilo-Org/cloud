@@ -5,7 +5,7 @@ import { organization_seats_purchases, organizations } from '@kilocode/db/schema
 import type { Organization, User } from '@kilocode/db/schema';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 async function getRedirectAndSelectCount(user: User) {
   const selectSpy = jest.spyOn(db, 'select');
@@ -108,6 +108,28 @@ describe('getProfileRedirectPath', () => {
     const { path, selectCalls } = await getRedirectAndSelectCount(user);
     expect(path).toBe(`/organizations/${demoOrg.id}`);
     expect(selectCalls).toBe(1);
+  });
+
+  test('does not treat a non-boolean sales demo setting as a sales demo', async () => {
+    const user = await insertTestUser({
+      google_user_name: 'Non-Boolean Sales Demo Redirect User',
+    });
+    const olderOrg = await createTestOrganization('Older Plain Org', user.id, 100_000);
+    await db
+      .update(organizations)
+      .set({ created_at: '2020-01-01T00:00:00.000Z' })
+      .where(eq(organizations.id, olderOrg.id));
+    const newerOrg = await createTestOrganization('Newer Yes Org', user.id, 100_000);
+    await db
+      .update(organizations)
+      .set({
+        created_at: '2021-01-01T00:00:00.000Z',
+        settings: sql`jsonb_set(COALESCE(${organizations.settings}, '{}'::jsonb), '{is_sales_demo}', '"yes"'::jsonb, true)`,
+      })
+      .where(eq(organizations.id, newerOrg.id));
+
+    const { path } = await getRedirectAndSelectCount(user);
+    expect(path).toBe('/profile');
   });
 
   describe('child organizations billed through a parent', () => {
@@ -227,6 +249,37 @@ describe('getProfileRedirectPath', () => {
       const { path, selectCalls } = await getRedirectAndSelectCount(invitedUser);
       expect(path).toBe(`/organizations/${demoOrg.id}`);
       expect(selectCalls).toBe(1);
+    });
+
+    test('does not treat a non-boolean sales demo setting as a sales demo', async () => {
+      const invitedUser = await insertTestUser({
+        google_user_name: 'Invited Non-Boolean Sales Demo User',
+        personal_account_disabled: true,
+      });
+      const olderOrg = await createTestOrganization(
+        'Invited Older Plain Org',
+        invitedUser.id,
+        100_000
+      );
+      await db
+        .update(organizations)
+        .set({ created_at: '2020-01-01T00:00:00.000Z' })
+        .where(eq(organizations.id, olderOrg.id));
+      const newerOrg = await createTestOrganization(
+        'Invited Newer Yes Org',
+        invitedUser.id,
+        100_000
+      );
+      await db
+        .update(organizations)
+        .set({
+          created_at: '2021-01-01T00:00:00.000Z',
+          settings: sql`jsonb_set(COALESCE(${organizations.settings}, '{}'::jsonb), '{is_sales_demo}', '"yes"'::jsonb, true)`,
+        })
+        .where(eq(organizations.id, newerOrg.id));
+
+      const { path } = await getRedirectAndSelectCount(invitedUser);
+      expect(path).toBe(`/organizations/${olderOrg.id}`);
     });
 
     test('falls back to connected accounts when the user has no organizations', async () => {

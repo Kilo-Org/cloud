@@ -8,19 +8,11 @@ import {
 } from '@kilocode/db/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
-
-function isSalesDemoExpression() {
-  return sql<boolean>`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`;
-}
-
-function defaultOrganizationOrderBy() {
-  return [
-    desc(isSalesDemoExpression()),
-    asc(organizations.created_at),
-    asc(organizations.id),
-  ] as const;
-}
+import {
+  defaultOrganizationOrderBy,
+  isSalesDemoSettings,
+} from '@kilocode/web-shared/lib/organizations/sales-demo-query';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 function liveMembershipCondition(userId: User['id']) {
   return and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at));
@@ -58,7 +50,7 @@ export async function getProfileRedirectPath(user: User) {
   const candidates = await db
     .select({
       id: organizations.id,
-      isSalesDemo: isSalesDemoExpression(),
+      isSalesDemo: isSalesDemoSettings(sql`${organizations.settings}`),
       billingEntitlement: billingOrganizationEntitlementFields(),
       latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
     })

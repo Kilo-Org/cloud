@@ -123,6 +123,71 @@ describe('identity rejection suspension', () => {
     await expect(secrets.get('FOO')).resolves.toBe('one');
   });
 
+  it('keeps a newer running fetch slot when an older attempt disputes an ETag', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const oldAttempt = Promise.withResolvers<BundleResult>();
+    const newerAttempt = Promise.withResolvers<BundleResult>();
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    let calls = 0;
+    const transport = vi.fn<BundleTransport>(async () => {
+      calls += 1;
+      if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+      if (calls === 2) return await oldAttempt.promise;
+      if (calls === 3) {
+        return {
+          status: 'not_modified',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-12-13T00:00:00.000Z',
+        } as BundleResult;
+      }
+      if (calls === 4) return await newerAttempt.promise;
+      return okBundle('"0011223344556677"', 'duplicate');
+    });
+    const secrets = createSecrets(transport, { notifyWaiters: true });
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+
+    // Start the older attempt (id=2), let it time out, then confirm the held ETag with a
+    // newer not_modified attempt (id=3).
+    vi.setSystemTime(Date.now() + 241_000);
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+    vi.setSystemTime(Date.now() + 5_000);
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+    vi.setSystemTime(Date.now() + 10_000);
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+    await flush();
+
+    // Past the revalidate age, a newer revalidation (id=4) is in flight while the held copy
+    // serves this read.
+    vi.setSystemTime(Date.now() + 241_000);
+    await expect(secrets.get('FOO')).resolves.toBe('one');
+    expect(calls).toBe(4);
+
+    let pendingRead: Promise<string> | undefined;
+    try {
+      // The stale attempt (id=2) lands with a different ETag while attempt 4 is still running.
+      oldAttempt.resolve(okBundle('"fedcba9876543210"', 'two'));
+      await flush();
+
+      // A read after the dispute must coalesce on the running revalidation (attempt 4) rather
+      // than clobbering its fetch slot and starting a duplicate transport call.
+      pendingRead = secrets.get('FOO');
+      await flush();
+      expect(calls).toBe(4);
+
+      newerAttempt.resolve(okBundle('"0011223344556677"', 'three'));
+      await expect(pendingRead).resolves.toBe('three');
+      expect(calls).toBe(4);
+    } finally {
+      oldAttempt.resolve(okBundle('"fedcba9876543210"', 'two'));
+      newerAttempt.resolve(okBundle('"0011223344556677"', 'three'));
+      await pendingRead?.catch(() => undefined);
+    }
+  });
+
   it.each(['ok', 'not_modified'] as const)(
     'drops a higher-id overlapping %s answer started before identity rejection, while letting the retry recover',
     async overlapKind => {

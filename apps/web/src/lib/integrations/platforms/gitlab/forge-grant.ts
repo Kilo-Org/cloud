@@ -381,7 +381,10 @@ export async function enrollGitLabForgeGrant(
     projectId: string,
     actor: GitLabCredentialActor,
     signal?: AbortSignal
-  ) => Promise<{ token: string; credentialId: string; credentialVersion: number }>,
+  ) => Promise<
+    | { token: string; credentialId: string; credentialVersion: number }
+    | { tokenDigest: string; credentialId: string; credentialVersion: number }
+  >,
   /**
    * Runs inside the final fenced transaction, after every enrolment check passes and before
    * the binding write, so a caller's companion write commits atomically with the binding.
@@ -578,7 +581,7 @@ export async function enrollGitLabForgeGrant(
           return;
         }
         try {
-          const { token, credentialId, credentialVersion } = await prepareProject(
+          const preparedCredential = await prepareProject(
             snapshot.integration,
             projectId,
             actor,
@@ -587,9 +590,12 @@ export async function enrollGitLabForgeGrant(
           outcomes[index] = {
             kind: 'prepared',
             value: {
-              digest: createHash('sha256').update(token).digest('hex'),
-              credentialId,
-              credentialVersion,
+              digest:
+                'token' in preparedCredential
+                  ? createHash('sha256').update(preparedCredential.token).digest('hex')
+                  : preparedCredential.tokenDigest,
+              credentialId: preparedCredential.credentialId,
+              credentialVersion: preparedCredential.credentialVersion,
             },
           };
         } catch (error) {

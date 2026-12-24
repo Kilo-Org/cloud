@@ -66,6 +66,14 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('expo-secure-store', () => ({}));
+vi.mock('@/lib/hooks/use-organizations-list', () => ({
+  useOrganizationsList: () => ({
+    data: [{ organizationId: 'test-organization', organizationName: 'Test Organization' }],
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+}));
 vi.mock('@/lib/hooks/use-available-models', async importOriginal => {
   const actual = await importOriginal<typeof AvailableModels>();
   return {

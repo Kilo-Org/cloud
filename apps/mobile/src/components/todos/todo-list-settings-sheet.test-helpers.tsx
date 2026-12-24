@@ -113,6 +113,14 @@ vi.mock('@/components/agents/repo-selector', () => ({ RepoSelector: 'RepoSelecto
 vi.mock('@/lib/use-new-session-repos', () => ({
   useNewSessionRepos: () => ({ repositories: [], recents: [], groups: [] }),
 }));
+vi.mock('@/lib/hooks/use-organizations-list', () => ({
+  useOrganizationsList: () => ({
+    data: [{ organizationId: 'test-organization', organizationName: 'Test Organization' }],
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ models: [], isLoading: false }),
 }));

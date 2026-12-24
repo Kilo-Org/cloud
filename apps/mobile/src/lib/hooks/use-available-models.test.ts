@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the model-catalog failure suites and organization endpoint encoding suites share one fetch harness */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
@@ -333,5 +334,43 @@ describe('model-catalog read failures', () => {
       level: 'error',
       fingerprint: ['models-fetch', 'org-defaults', 'http.503'],
     });
+  });
+});
+
+describe('organization endpoint path encoding', () => {
+  it('encodes the organization id as one segment in models and defaults paths', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [] }));
+    await fetchModels('org/../x?y#z', 'shared_services');
+    const modelsUrl = new URL(fetchMock.mock.calls[0]?.[0] as string);
+    expect(modelsUrl.pathname).toBe('/api/organizations/org%2F..%2Fx%3Fy%23z/models');
+    expect(modelsUrl.search).toBe('?audience=shared_services');
+    expect(modelsUrl.hash).toBe('');
+
+    fetchMock.mockResolvedValueOnce(Response.json({ defaultModel: 'a/b' }));
+    await fetchOrgDefaults('org/../x?y#z');
+    const defaultsUrl = new URL(fetchMock.mock.calls[1]?.[0] as string);
+    expect(defaultsUrl.pathname).toBe('/api/organizations/org%2F..%2Fx%3Fy%23z/defaults');
+    expect(defaultsUrl.search).toBe('');
+    expect(defaultsUrl.hash).toBe('');
+  });
+
+  it('rejects dot-segment ids in the models path without issuing a request', async () => {
+    const attempts = ['.', '..'].map(organizationId => fetchModels(organizationId, 'member'));
+    await Promise.all(attempts.map(attempt => expect(attempt).rejects.toThrow()));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty and dot-segment ids in the defaults path without issuing a request', async () => {
+    const attempts = ['', '.', '..'].map(organizationId => fetchOrgDefaults(organizationId));
+    await Promise.all(attempts.map(attempt => expect(attempt).rejects.toThrow()));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('encodes a lone surrogate in defaults without throwing', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ defaultModel: 'a/b' }));
+    await fetchOrgDefaults('org\uD800');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.example.com/api/organizations/org%EF%BF%BD/defaults'
+    );
   });
 });

@@ -261,6 +261,11 @@ export function WebhookRequestsContent({
   const [detailsRequestId, setDetailsRequestId] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
+  const closeRequestDialog = useCallback(() => {
+    setSelectedRequestId(null);
+    setDetailsRequestId(null);
+  }, []);
+
   // Build URLs based on context
   const routes = getWebhookRoutes(organizationId);
   const isAdminView = !!adminPathBase;
@@ -669,8 +674,8 @@ export function WebhookRequestsContent({
                       <Dialog
                         open={selectedRequestId === request.id}
                         onOpenChange={open => {
-                          setSelectedRequestId(open ? request.id : null);
-                          if (!open) setDetailsRequestId(null);
+                          if (open) setSelectedRequestId(request.id);
+                          else closeRequestDialog();
                         }}
                       >
                         <DialogTrigger asChild>
@@ -701,7 +706,7 @@ export function WebhookRequestsContent({
                               variant="ghost"
                               size="icon"
                               aria-label="Close execution logs"
-                              onClick={() => setSelectedRequestId(null)}
+                              onClick={closeRequestDialog}
                             >
                               <X className="h-4 w-4" />
                             </Button>
@@ -736,8 +741,8 @@ export function WebhookRequestsContent({
                               detailsQuery.isError
                             }
                             onOpenChange={open => {
-                              if (open && !isAdminView && request.triggerSource !== 'scheduled') {
-                                setDetailsRequestId(request.id);
+                              if (!isAdminView && request.triggerSource !== 'scheduled') {
+                                setDetailsRequestId(open ? request.id : null);
                               }
                             }}
                           />

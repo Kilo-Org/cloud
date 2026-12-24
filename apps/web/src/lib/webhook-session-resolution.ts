@@ -7,7 +7,6 @@ const SESSION_ID_CACHE_TTL_MS = 5 * 60 * 1000;
 
 type CachedSessionResolution = {
   sessionId: string;
-  legacy: boolean;
   expiresAt: number;
 };
 
@@ -25,30 +24,19 @@ export function invalidateCloudAgentSessionIdCache(cloudAgentSessionId?: string)
   sessionIdCache.delete(cloudAgentSessionId);
 }
 
-function readCachedSessionId(
-  cloudAgentSessionId: string,
-  includeLegacyV1: boolean,
-  now: number
-): string | null {
+function readCachedSessionId(cloudAgentSessionId: string, now: number): string | null {
   const entry = sessionIdCache.get(cloudAgentSessionId);
   if (!entry) return null;
   if (entry.expiresAt <= now) {
     sessionIdCache.delete(cloudAgentSessionId);
     return null;
   }
-  // A legacy-only resolution must never be returned to a v2-only viewer.
-  if (entry.legacy && !includeLegacyV1) return null;
   sessionIdCache.delete(cloudAgentSessionId);
   sessionIdCache.set(cloudAgentSessionId, entry);
   return entry.sessionId;
 }
 
-function writeCachedSessionId(
-  cloudAgentSessionId: string,
-  sessionId: string,
-  legacy: boolean,
-  now: number
-): void {
+function writeCachedSessionId(cloudAgentSessionId: string, sessionId: string, now: number): void {
   sessionIdCache.delete(cloudAgentSessionId);
   while (sessionIdCache.size >= SESSION_ID_CACHE_MAX_ENTRIES) {
     const oldestKey = sessionIdCache.keys().next().value;
@@ -57,7 +45,6 @@ function writeCachedSessionId(
   }
   sessionIdCache.set(cloudAgentSessionId, {
     sessionId,
-    legacy,
     expiresAt: now + SESSION_ID_CACHE_TTL_MS,
   });
 }
@@ -72,6 +59,8 @@ function writeCachedSessionId(
  * Pass `includeLegacyV1` for viewers that can still open legacy sessions (the
  * admin session viewer): cli_sessions_v2 resolves first and v1 cliSessions
  * resolves the remaining ids, so a legacy v1 row can never shadow a v2 session.
+ * Only v2 resolutions are cached; a legacy-only match is re-read every time so
+ * a later v2 row is visible immediately instead of being shadowed by the cache.
  */
 export async function resolveCloudAgentSessionIds(
   cloudAgentSessionIds: string[],
@@ -83,7 +72,7 @@ export async function resolveCloudAgentSessionIds(
   const sessionIdMap = new Map<string, string>();
   const pendingIds: string[] = [];
   for (const id of new Set(cloudAgentSessionIds)) {
-    const cached = readCachedSessionId(id, !!options.includeLegacyV1, now);
+    const cached = readCachedSessionId(id, now);
     if (cached !== null) sessionIdMap.set(id, cached);
     else pendingIds.push(id);
   }
@@ -100,7 +89,7 @@ export async function resolveCloudAgentSessionIds(
   for (const s of v2Sessions) {
     if (s.cloudAgentSessionId === null) continue;
     sessionIdMap.set(s.cloudAgentSessionId, s.sessionId);
-    writeCachedSessionId(s.cloudAgentSessionId, s.sessionId, false, now);
+    writeCachedSessionId(s.cloudAgentSessionId, s.sessionId, now);
   }
 
   if (!options.includeLegacyV1) return sessionIdMap;
@@ -118,7 +107,6 @@ export async function resolveCloudAgentSessionIds(
     for (const s of v1Sessions) {
       if (s.cloudAgentSessionId === null) continue;
       sessionIdMap.set(s.cloudAgentSessionId, s.sessionId);
-      writeCachedSessionId(s.cloudAgentSessionId, s.sessionId, true, now);
     }
   }
 

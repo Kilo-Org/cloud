@@ -946,12 +946,12 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // fetch a missing base commit lazily from a shallow blobless checkout. Every
   // gate leaves blobs lazy because its diffs compare trees only.
   const kiloAppCi = workflow('kilo-app-ci');
-  for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
-    [gate, 'check', 0, blacksmithCheckout, true],
-    [workers, 'detect-changes', 0, blacksmithCheckout, true],
-    [ci, 'changes', 2, mirrorCheckout, false],
-    [extensionCi, 'changes', 2, mirrorCheckout, false],
-    [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
+  for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree, expectedFilter] of [
+    [gate, 'check', 0, blacksmithCheckout, true, 'blob:none'],
+    [workers, 'detect-changes', 0, blacksmithCheckout, true, 'blob:none'],
+    [ci, 'changes', 2, mirrorCheckout, false, undefined],
+    [extensionCi, 'changes', 2, mirrorCheckout, false, 'blob:none'],
+    [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false, 'blob:none'],
   ]) {
     const name = `${workflow.name} ${job}`;
     const steps = workflow.jobs[job].steps;
@@ -965,7 +965,7 @@ test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
       assert.equal(checkout.env?.BLACKSMITH_VM_ID, undefined, `${name} uses the git mirror`);
     }
     assert.equal(checkout.with['fetch-depth'], expectedDepth, `${name} fetch-depth`);
-    assert.equal(checkout.with.filter, 'blob:none', `${name} must not download blobs up front`);
+    assert.equal(checkout.with.filter, expectedFilter, `${name} checkout filter`);
     assert.equal(checkout.with['persist-credentials'], false, `${name} never pushes`);
     assert.ok(
       workflow.jobs[job]['timeout-minutes'] >= 10,

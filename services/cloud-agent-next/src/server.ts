@@ -6,6 +6,7 @@ import {
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { decodeJwt } from 'jose';
 import { billingSubjectSchema, type BillingPolicyAdmission } from '@kilocode/container-usage';
 import { captureCloudAgentException, instrumentCloudAgentWorker } from './sentry.js';
@@ -33,8 +34,8 @@ import {
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { reportTrpcFailure } from './trpc-failure-report.js';
+import { buildTrpcErrorResponse } from './trpc-error.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
-import type { CallbackQueueJob } from './callbacks/types.js';
 import {
   CLOUD_AGENT_REPORT_QUEUE_NAMES,
   consumeCloudAgentReportBatch,
@@ -153,6 +154,9 @@ import {
 import { isReviewByocAllocationAvailable } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
+/** Above any valid request: prompts, commands and catalogs carry their own smaller limits. */
+export const TRPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
 const app = new Hono<HonoContext>();
 
 function createTerminalForwardRequest(
@@ -506,6 +510,25 @@ app.get('/sandbox-terminal/:ownerId/:sessionId/:ptyId', async (c: Context<HonoCo
   if (!authorization || parseBearerCredential(authorization) === null) {
     return c.text('Invalid or missing Authorization header', 401);
   }
+
+  // The session checks the wrapper capability, so an unknown session must be refused here:
+  // addressing one would create a Durable Object for any caller.
+  let known: { id: string }[];
+  try {
+    known = await getPgDb(c.env)
+      .select({ id: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, ownerId),
+          eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
+        )
+      )
+      .limit(1);
+  } catch {
+    return c.text('Terminal temporarily unavailable', 503);
+  }
+  if (known.length === 0) return c.text('Unauthorized', 401);
 
   const stub = getSandboxSessionStub(c.env, ownerId, sessionId);
   return stub.fetch(
@@ -1093,6 +1116,7 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
   const authResult = await validateKiloToken(c.req.header('Authorization') ?? null, {
     secret: nextAuthSecret,
     connectionString: env.HYPERDRIVE.connectionString,
+    workerEnv: env.ENVIRONMENT,
   });
   if (!authResult.success) {
     return c.text(authResult.error, authResult.unavailable ? 503 : 401);
@@ -1127,6 +1151,7 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
         const revalidated = await validateKiloToken(bearer, {
           secret: liveSecret,
           connectionString,
+          workerEnv: env.ENVIRONMENT,
         });
         return revalidated.success && !revalidated.cloudAgentAuthority;
       } catch {
@@ -1447,6 +1472,13 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
 });
 
 app.use('/trpc/*', authMiddleware);
+app.use(
+  '/trpc/*',
+  bodyLimit({
+    maxSize: TRPC_MAX_BODY_BYTES,
+    onError: () => buildTrpcErrorResponse(413, 'Request body is too large'),
+  })
+);
 app.use('/trpc/*', balanceMiddleware);
 
 app.use(
@@ -1520,7 +1552,7 @@ const worker = {
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);
-      return consumer(batch as MessageBatch<CallbackQueueJob>);
+      return consumer(batch);
     }
     if (CLOUD_AGENT_REPORT_QUEUE_NAMES.has(batch.queue)) {
       return consumeCloudAgentReportBatch(batch, env);

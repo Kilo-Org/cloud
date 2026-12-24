@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import migrations from './drizzle/migrations.js';
-import { createCloudWakeups } from './wakeups.js';
+import { CLOUD_WAKEUP_HISTORY_LIMIT, createCloudWakeups } from './wakeups.js';
 
 const now = 60_000;
 const schedule = {
@@ -73,6 +73,37 @@ function expectPartialIndex(plan: string[]) {
   expect(plan.some(detail => detail.includes('cloud_wakeups_one_pending'))).toBe(true);
   expect(plan.some(detail => /^SCAN cloud_wakeups\b/.test(detail))).toBe(false);
 }
+
+describe('cloud wakeup history', () => {
+  it('keeps a bounded number of rows across schedule and cancel cycles', async () => {
+    const { sqlite, wakeups } = await fixture();
+    const cycles = CLOUD_WAKEUP_HISTORY_LIMIT + 10;
+    for (let index = 0; index < cycles; index += 1) {
+      const scheduled = wakeups.schedule(
+        { ...schedule, callId: `call-${index}` },
+        now,
+        now + 600_000,
+        'snapshot'
+      );
+      if (!scheduled.ok) throw new Error(scheduled.error);
+      if (index < cycles - 1) wakeups.cancel(scheduled.wakeup.id);
+      expect(wakeups.latest()?.id).toBe(scheduled.wakeup.id);
+    }
+    expect(sqlite.prepare('SELECT count(*) AS rows FROM cloud_wakeups').get()).toEqual({
+      rows: CLOUD_WAKEUP_HISTORY_LIMIT,
+    });
+    // The pending wakeup survives, and a replayed recent call still answers its own row.
+    expect(wakeups.nextAt()).toBe(now + 20_000);
+    expect(
+      wakeups.schedule(
+        { ...schedule, callId: `call-${cycles - 2}` },
+        now,
+        now + 600_000,
+        'snapshot'
+      )
+    ).toMatchObject({ ok: true, wakeup: { state: 'cancelled' } });
+  });
+});
 
 describe('cloud wakeup pending lookup', () => {
   it('uses the one-pending partial index when no wakeup exists', async () => {

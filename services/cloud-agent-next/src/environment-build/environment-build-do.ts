@@ -13,6 +13,8 @@ import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
+import { eq, sql } from 'drizzle-orm';
+import { cloud_agent_environments } from '@kilocode/db/schema';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
@@ -62,7 +64,7 @@ import { mintRunnerCredential } from './runner-credential.js';
 import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
 import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
-import { BuildStore, parseBuildInput } from './store.js';
+import { BuildStore } from './store.js';
 import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
 import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
@@ -230,6 +232,15 @@ export class EnvironmentBuild extends DurableObject<Env> {
       armAlarm: at => this.armAlarm(at),
       environment: {
         reference: id => readEnvironmentReference(getPgDb(env), id),
+        exists: async id => {
+          // NOW() keeps Hyperdrive from answering with a miss cached before the row existed.
+          const rows = await getPgDb(env)
+            .select({ id: cloud_agent_environments.id, readAt: sql<string>`NOW()` })
+            .from(cloud_agent_environments)
+            .where(eq(cloud_agent_environments.id, id))
+            .limit(1);
+          return rows.length > 0;
+        },
         buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
         actorAccess: (owner, userId) => this.actorAccess(owner, userId),
         gitSource: input => resolveBuilderGitSource(env, input),
@@ -266,12 +277,10 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
-      sandboxV1Admission: async ({ build, target, recordedAdmission }) => {
-        const reference = parseBuildInput(build).reference;
-        const owner = reference.owner;
+      sandboxV1Admission: async ({ owner, actorUserId, target, recordedAdmission }) => {
         const principal =
           owner.type === 'organization'
-            ? { userId: build.actor_user_id, orgId: owner.id }
+            ? { userId: actorUserId, orgId: owner.id }
             : { userId: owner.id, orgId: null };
         if (!sandboxV1Enabled(env, principal)) {
           return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
@@ -411,6 +420,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     reference: EnvironmentScope;
     actorUserId: string;
     provider: PublishedSnapshot['provider'];
+    admission?: BuildAdmission;
   }): Promise<SnapshotResolution> {
     return (await this.coordinatorFor(input.reference.environmentId)).resolveSnapshot(input);
   }

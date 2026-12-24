@@ -192,19 +192,24 @@ export const PromptSendPayload = z.object({
  * present; the empty-prompt refine runs on the input, not on this field.
  * Used only by `SendMessageV2FlatInput`.
  */
-export const FollowUpPromptPayload = PromptPayload.extend({ prompt: z.string() });
+export const FollowUpPromptPayload = PromptPayload.extend({
+  prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
+});
 
 /**
  * Send-only discriminated prompt payload clone. Allows an empty prompt when
  * attachments are present. Used only by `SendMessageV2PromptPayloadInput`.
  */
-export const FollowUpPromptSendPayload = PromptSendPayload.extend({ prompt: z.string() });
+export const FollowUpPromptSendPayload = PromptSendPayload.extend({
+  prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
+});
 
 export const CommandSendPayload = z.object({
   type: z.literal('command'),
-  command: z.string().min(1, 'Command name is required'),
+  /** The control-plane turn accepts no longer name. */
+  command: z.string().min(1, 'Command name is required').max(256),
   /** Verbatim args. Kilo expands $1/$2/$ARGUMENTS server-side. */
-  arguments: z.string().default(''),
+  arguments: z.string().max(Limits.MAX_PROMPT_LENGTH).default(''),
   mode: ModeSlugSchema.optional(),
   model: modelIdSchema.optional(),
   variant: AgentVariantSchema.optional(),
@@ -1136,7 +1141,7 @@ export const SendMessageInput = z.object({
   cloudAgentSessionId: sessionIdSchema,
   message: z
     .object({
-      prompt: z.string(),
+      prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
       ...AttachmentFieldsSchema,
       id: MessageIdSchema.nullish(),
     })

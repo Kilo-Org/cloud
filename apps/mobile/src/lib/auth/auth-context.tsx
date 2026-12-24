@@ -131,6 +131,27 @@ function clearAccountPreferences(): void {
   clearToolSummaryTranslationPreference();
 }
 
+/**
+ * Clears the leaving account's telemetry identity, consent gate, and
+ * best-effort analytics clients at every account boundary.
+ */
+async function clearAccountTelemetry(): Promise<void> {
+  clearTelemetryDecision();
+  clearPendingConsentOutcome();
+  clearSentryUser();
+  resetAppsFlyerState();
+  try {
+    await discardPostHog();
+  } catch {
+    // Optional analytics teardown is best effort.
+  }
+  try {
+    purgePostHogPersistence();
+  } catch {
+    // Optional telemetry storage purge is best effort.
+  }
+}
+
 /** The longest an account boundary waits for the device-wide clears it started. */
 const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
 
@@ -353,6 +374,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // and before the active user id goes: the token cleanup this starts
           // reads it to name the account whose registrations it retires.
           writeSignedOutSnapshotAndEnd();
+          // Revoke the leaving account's ownership and clear its account-bound
+          // deep link before any credential persist or clear can observe it.
+          beginAuthenticatedOwner();
+          clearAccountBoundPendingDeepLink();
+          setCurrentDeepLinkUserId(null);
+          setActiveSshAccountUserId(null);
           // Fence the leaving account's queued writes before any account-metadata
           // or session-scoped clears, so none of them can put a cleared value back.
           bumpAuthEpoch();
@@ -370,6 +397,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           clearAccountPreferences();
           await Promise.allSettled([
             clearToolSummaryTranslations(),
+            clearSessionAttentionForSignOut(),
+            clearCacheScopeForSignOut(readCachedUserId(queryClient)),
+            clearAccountTelemetry(),
             clearSessionScopedStateBounded(),
           ]);
         });
@@ -489,20 +519,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           reportAuthBranch({ cause });
           captureEvent(LOGOUT_EVENT);
           await flushLastPostHogEvent();
-          clearTelemetryDecision();
-          clearPendingConsentOutcome();
-          clearSentryUser();
-          resetAppsFlyerState();
-          try {
-            await discardPostHog();
-          } catch {
-            // Optional analytics teardown is best effort.
-          }
-          try {
-            purgePostHogPersistence();
-          } catch {
-            // Optional telemetry storage purge is best effort.
-          }
+          await clearAccountTelemetry();
         } finally {
           bumpAuthEpoch();
           beginAuthenticatedOwner();

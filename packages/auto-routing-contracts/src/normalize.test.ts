@@ -3,6 +3,8 @@ import {
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
   estimateJsonLength,
+  foldInputModalities,
+  INPUT_MODALITY_VOCABULARY,
   estimateRoutingTokens,
   type ClassifierApiKind,
   normalizeClassifierInput,
@@ -1318,5 +1320,25 @@ describe('normalizeRoutingRequest', () => {
 describe('ENFORCED_INPUT_MODALITIES', () => {
   it('is the canonical enforced modality vocabulary shared with the worker', () => {
     expect(ENFORCED_INPUT_MODALITIES).toEqual(['image', 'file']);
+  });
+});
+
+describe('modality vocabulary', () => {
+  it('keeps the canonical vocabulary order and enforced subset', () => {
+    expect(INPUT_MODALITY_VOCABULARY).toEqual(['text', 'image', 'file', 'audio', 'video']);
+    for (const modality of ENFORCED_INPUT_MODALITIES) {
+      expect(INPUT_MODALITY_VOCABULARY).toContain(modality);
+    }
+    expect(INPUT_MODALITY_VOCABULARY).toContain('audio');
+  });
+
+  it('folds provider synonyms through the shared map and ignores unknown/empty input', () => {
+    expect(
+      [...foldInputModalities(['image_url', 'input_image', 'image', 'file', 'document'])].sort()
+    ).toEqual(['file', 'image']);
+    expect([...foldInputModalities(['text', 'audio', 'video', 'unknown'])]).toEqual([]);
+    expect([...foldInputModalities(null)]).toEqual([]);
+    expect([...foldInputModalities(undefined)]).toEqual([]);
+    expect([...foldInputModalities([])]).toEqual([]);
   });
 });

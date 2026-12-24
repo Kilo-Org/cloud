@@ -63,6 +63,36 @@ import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
 
+const feedEntryKey = (entry: FeedEntry) => `${entry.kind}\0${entry.id}`;
+
+/**
+ * Keeps only entries not yet recorded in a batched transaction: `now()` is fixed for a
+ * transaction, so a batch would otherwise repeat every earlier entry in each later operation's
+ * receipt and result. Outside a batch every entry is returned as before.
+ */
+function freshFeedEntries(
+  recordedFeedEntries: Set<string> | undefined,
+  entries: readonly FeedEntry[]
+): FeedEntry[] {
+  if (recordedFeedEntries === undefined) return [...entries];
+  const fresh: FeedEntry[] = [];
+  for (const entry of entries) {
+    const key = feedEntryKey(entry);
+    if (recordedFeedEntries.has(key)) continue;
+    recordedFeedEntries.add(key);
+    fresh.push(entry);
+  }
+  return fresh;
+}
+
+/** Reads the entries written in this transaction, excluding entries earlier batch operations recorded. */
+async function newFeedEntriesOfTransaction(
+  tx: UtsDb,
+  recordedFeedEntries?: Set<string>
+): Promise<FeedEntry[]> {
+  return freshFeedEntries(recordedFeedEntries, await feedEntriesOfTransaction(tx));
+}
+
 /**
  * The OpenID Shared Signals receiver (src/ssf/) ends a subject's sessions under its own workload
  * and reason. The `/internal/` routes admit the `web` workload alone, so no HTTPS caller can name
@@ -743,7 +773,8 @@ async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
   operationId: string,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  recordedFeedEntries?: Set<string>
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -764,7 +795,10 @@ async function applyUnheld(
     // Do not republish a historical block entry after the account was later unblocked: once the
     // feed's shorter unblock marker expires, replaying the old block would re-block an active
     // account.
-    const feedEntries = await replayFeedEntries(tx, subject, repeated);
+    const feedEntries = freshFeedEntries(
+      recordedFeedEntries,
+      await replayFeedEntries(tx, subject, repeated)
+    );
     return { outcome: 'already_applied', feedEntries };
   }
   const [account] = await tx
@@ -858,7 +892,7 @@ async function applyUnheld(
                 revokedConsents: creds.consentIds.length,
               }),
         });
-        const feedEntries = await feedEntriesOfTransaction(tx);
+        const feedEntries = await newFeedEntriesOfTransaction(tx, recordedFeedEntries);
         await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
         return { outcome: 'applied', feedEntries };
       }
@@ -1035,11 +1069,15 @@ async function applyUnheld(
       .set({ statusVersion: version })
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
-  const feedEntries = await feedEntriesOfTransaction(tx);
+  const feedEntries = await newFeedEntriesOfTransaction(tx, recordedFeedEntries);
   if (operation === 'end-browser-sessions') {
-    const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
+    // A single operation has no batch set, so deduplicate live entries against its own writes.
+    const seen = recordedFeedEntries ?? new Set(feedEntries.map(feedEntryKey));
     for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
-      if (!seen.has(`${entry.kind}\0${entry.id}`)) feedEntries.push(entry);
+      const key = feedEntryKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      feedEntries.push(entry);
     }
   }
   if (reason === 'account_deleted') {
@@ -1061,7 +1099,9 @@ async function applyUnheld(
 export async function applySubjectOperation(
   tx: UtsDb,
   input: OperationInput,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  recordedFeedEntries?: Set<string>,
+  subjectLocked = false
 ): Promise<OperationRow> {
   if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
@@ -1073,7 +1113,7 @@ export async function applySubjectOperation(
     rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
   const operationId = input.operationId.toLowerCase();
-  await lockSubject(tx, subject);
+  if (!subjectLocked) await lockSubject(tx, subject);
   const effect = await beginAuthorityEffect(tx, {
     operationId,
     subject,
@@ -1093,10 +1133,19 @@ export async function applySubjectOperation(
         }
       : {
           outcome: effect.outcome,
-          feedEntries: await replayFeedEntries(tx, subject, effect.feedEntries),
+          feedEntries: freshFeedEntries(
+            recordedFeedEntries,
+            await replayFeedEntries(tx, subject, effect.feedEntries)
+          ),
         };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
+  const result = await applyUnheld(
+    tx,
+    { ...input, operationId },
+    operationId,
+    feedMode,
+    recordedFeedEntries
+  );
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
     await settleAuthorityEffect(tx, {

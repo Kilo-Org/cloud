@@ -66,8 +66,13 @@ export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string 
 export type SsfStore = {
   /** The accounts behind the transmitter's own sign-in methods that `lookup` names. */
   accounts(transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]>;
-  /** Applies each subject operation in order, over one identity-store connection. */
+  /** Applies an ordered subject operation batch in bounded transactions, isolating subjects. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
+  /**
+   * Runs sequential store work over one shared connection inside the request's reuse scope,
+   * ending the held connection when the scope settles. Optional for callers that open their own.
+   */
+  scope?<Result>(work: () => Promise<Result>): Promise<Result>;
   publish: FeedPublish;
 };
 
@@ -295,23 +300,28 @@ async function applyEvent(
   const store = deps.store;
   if (store === null) return unavailable();
   try {
-    const accounts = await store.accounts(transmitter, lookup);
-    const inputs: OperationInput[] = [];
-    for (const account of accounts) {
-      for (const operation of operations) {
-        inputs.push({
-          environment: deps.environment,
-          workload: SSF_SIGNAL.workload,
-          operation,
-          operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
-          subject: account,
-          reason: SSF_SIGNAL.reason,
-          actor: SSF_SIGNAL.actor,
-          sourceVersion: 0,
-        });
+    const apply = async () => {
+      const accounts = await store.accounts(transmitter, lookup);
+      const inputs: OperationInput[] = [];
+      for (const account of accounts) {
+        for (const operation of operations) {
+          inputs.push({
+            environment: deps.environment,
+            workload: SSF_SIGNAL.workload,
+            operation,
+            operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
+            subject: account,
+            reason: SSF_SIGNAL.reason,
+            actor: SSF_SIGNAL.actor,
+            sourceVersion: 0,
+          });
+        }
       }
-    }
-    const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      return { accounts, rows };
+    };
+    // The scope ends the shared connection when it settles, before any feed Durable Object call.
+    const { accounts, rows } = store.scope === undefined ? await apply() : await store.scope(apply);
     const entries = rows.flatMap(row => ('feedEntries' in row ? row.feedEntries : []));
     if ((await store.publish(entries)) === 'unpublished') return unavailable();
     log({

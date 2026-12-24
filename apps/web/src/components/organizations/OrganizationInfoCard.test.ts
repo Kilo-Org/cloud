@@ -8,11 +8,10 @@ import type { useExpiringCredits as UseExpiringCreditsHook } from './useExpiring
 const mockUseOrganizationWithMembers = jest.fn();
 const mockUseIsKiloAdmin = jest.fn();
 const mockUseUserOrganizationRole = jest.fn();
-const mockGetCreditBlocksQueryOptions = jest.fn(
+const mockGetExpiringCreditsQueryOptions = jest.fn(
   (input: unknown, options?: { enabled?: boolean }) => ({ input, ...options })
 );
 const mockUseQuery = jest.fn();
-const mockGetExpiringCreditGroups = jest.fn();
 
 let mockIsKiloAdmin = false;
 let mockRole = 'member';
@@ -51,9 +50,9 @@ jest.mock('@/app/admin/api/organizations/hooks', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
-      getCreditBlocks: {
+      getExpiringCredits: {
         queryOptions: (input: unknown, options?: { enabled?: boolean }) =>
-          mockGetCreditBlocksQueryOptions(input, options),
+          mockGetExpiringCreditsQueryOptions(input, options),
       },
     },
   }),
@@ -61,10 +60,6 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
-}));
-
-jest.mock('@/lib/getExpiringCreditGroups', () => ({
-  getExpiringCreditGroups: (...args: unknown[]) => mockGetExpiringCreditGroups(...args),
 }));
 
 jest.mock('./AnimatedDollars', () => ({
@@ -111,9 +106,9 @@ const mockOrganization = {
   settings: {},
 } as unknown as OrganizationWithMembersResponse;
 
-const mockCreditBlocks = {
+const mockExpiringCredits = {
   data: {
-    creditBlocks: [{ expiry_date: '2027-01-01T00:00:00.000Z', balance_mUsd: 5_000_000 }],
+    expiringCreditGroups: [{ expiry_date: '2027-01-01T00:00:00.000Z', balance_mUsd: 5_000_000 }],
   },
 };
 
@@ -139,10 +134,7 @@ beforeEach(() => {
   mockUseIsKiloAdmin.mockImplementation(() => mockIsKiloAdmin);
   mockUseUserOrganizationRole.mockImplementation(() => mockRole);
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
-  mockUseQuery.mockReturnValue(mockCreditBlocks);
-  mockGetExpiringCreditGroups.mockReturnValue([
-    { expiry_date: '2027-01-01T00:00:00.000Z', balance_mUsd: 5_000_000 },
-  ]);
+  mockUseQuery.mockReturnValue(mockExpiringCredits);
 });
 
 function renderInfoCard() {
@@ -160,11 +152,10 @@ describe('useExpiringCredits', () => {
   it('defaults to enabled so existing callers keep fetching expiring credits', () => {
     const html = renderToStaticMarkup(createElement(CreditsProbe));
 
-    expect(mockGetCreditBlocksQueryOptions).toHaveBeenCalledWith(
+    expect(mockGetExpiringCreditsQueryOptions).toHaveBeenCalledWith(
       { organizationId: 'org_123' },
       { enabled: true }
     );
-    expect(mockGetExpiringCreditGroups).toHaveBeenCalled();
     expect(html).toContain('groups:1');
   });
 });
@@ -175,14 +166,13 @@ describe('OrganizationInfoCard billing capability gating', () => {
 
     const html = renderInfoCard();
 
-    expect(mockGetCreditBlocksQueryOptions).toHaveBeenCalledWith(
+    expect(mockGetExpiringCreditsQueryOptions).toHaveBeenCalledWith(
       { organizationId: 'org_123' },
       { enabled: false }
     );
     expect(mockUseQuery).toHaveBeenCalledWith(
       expect.objectContaining({ input: { organizationId: 'org_123' }, enabled: false })
     );
-    expect(mockGetExpiringCreditGroups).not.toHaveBeenCalled();
     expect(html).not.toContain('Balance');
   });
 
@@ -191,11 +181,10 @@ describe('OrganizationInfoCard billing capability gating', () => {
 
     const html = renderInfoCard();
 
-    expect(mockGetCreditBlocksQueryOptions).toHaveBeenCalledWith(
+    expect(mockGetExpiringCreditsQueryOptions).toHaveBeenCalledWith(
       { organizationId: 'org_123' },
       { enabled: true }
     );
-    expect(mockGetExpiringCreditGroups).toHaveBeenCalled();
     expect(html).toContain('Balance');
     expect(html).toContain('expiring at');
   });
@@ -206,11 +195,10 @@ describe('OrganizationInfoCard billing capability gating', () => {
 
     const html = renderInfoCard();
 
-    expect(mockGetCreditBlocksQueryOptions).toHaveBeenCalledWith(
+    expect(mockGetExpiringCreditsQueryOptions).toHaveBeenCalledWith(
       { organizationId: 'org_123' },
       { enabled: true }
     );
-    expect(mockGetExpiringCreditGroups).toHaveBeenCalled();
     expect(html).toContain('Balance');
     expect(html).toContain('expiring at');
   });

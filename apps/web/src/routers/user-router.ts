@@ -193,10 +193,12 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   getCreditBlocks,
+  computeExpiringCreditGroups,
   creditGrantReasonOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
@@ -473,6 +475,18 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+const ExpiringCreditGroupSchema = z.object({
+  expiry_date: z.string(),
+  balance_mUsd: z.number(),
+});
+
+const GetCreditSummaryInputSchema = z.object({});
+
+const GetCreditSummaryOutputSchema = z.object({
+  totalBalance_mUsd: z.number(),
+  expiringCreditGroups: z.array(ExpiringCreditGroupSchema),
 });
 
 const CreditGrantHistoryOutputSchema = z.object({
@@ -1859,6 +1873,22 @@ export const userRouter = createTRPCRouter({
         ...result,
         deductions: enrichedDeductions,
         autoTopUpEnabled: ctx.user.auto_top_up_enabled,
+      };
+    }),
+
+  getCreditSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(GetCreditSummaryInputSchema)
+    .output(GetCreditSummaryOutputSchema)
+    .query(async ({ ctx }) => {
+      const now = new Date();
+      const transactions = await loadOpenExpiringCreditTransactions({
+        type: 'user',
+        id: ctx.user.id,
+      });
+      return {
+        totalBalance_mUsd: ctx.user.total_microdollars_acquired - ctx.user.microdollars_used,
+        expiringCreditGroups: computeExpiringCreditGroups(transactions, ctx.user, now),
       };
     }),
 

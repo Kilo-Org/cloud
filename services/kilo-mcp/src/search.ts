@@ -452,7 +452,20 @@ function recordMatchedPathStems(
   }
 }
 
-function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: IndexedRow): number {
+/**
+ * `path` scores only path identifiers (and their abbreviations), which is what
+ * unknown-path recovery needs: a guessed path's tokens describe the procedure
+ * name, not prose. Summary/tag/blob matches are skipped there so a row whose
+ * summary happens to mention the guessed words cannot outrank the procedure
+ * actually named by the path.
+ */
+function lexicalScore(
+  prepared: PreparedQuery,
+  row: CatalogRow,
+  indexed: IndexedRow,
+  mode: 'search' | 'path' = 'search'
+): number {
+  const proseMatches = mode === 'search';
   let matchedWeight = 0;
   const matchedBasePathStems = new Set<string>();
   let anyMatch = false;
@@ -465,7 +478,10 @@ function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: Indexed
       anyMatch = true;
       matchedWeight += unit.weight * PATH_EXACT_WEIGHT;
       recordMatchedPathStems(unit.stem, indexed, matchedBasePathStems);
-    } else if (indexed.tagStems.has(unit.stem) || indexed.summaryExact.has(unit.raw)) {
+    } else if (
+      proseMatches &&
+      (indexed.tagStems.has(unit.stem) || indexed.summaryExact.has(unit.raw))
+    ) {
       anyMatch = true;
       matchedWeight += unit.weight * SUMMARY_EXACT_WEIGHT;
     } else if (unit.synonyms.length > 0) {
@@ -477,15 +493,16 @@ function lexicalScore(prepared: PreparedQuery, row: CatalogRow, indexed: Indexed
           recordMatchedPathStems(syn, indexed, matchedBasePathStems);
         }
       } else if (
+        proseMatches &&
         unit.synonyms.some(syn => indexed.tagStems.has(syn) || indexed.summaryExact.has(syn))
       ) {
         anyMatch = true;
         matchedWeight += unit.weight * SYNONYM_SUMMARY_WEIGHT;
-      } else if (indexed.blobExact.has(unit.raw)) {
+      } else if (proseMatches && indexed.blobExact.has(unit.raw)) {
         anyMatch = true;
         matchedWeight += unit.weight * BLOB_FALLBACK_WEIGHT;
       }
-    } else if (indexed.blobExact.has(unit.raw)) {
+    } else if (proseMatches && indexed.blobExact.has(unit.raw)) {
       anyMatch = true;
       matchedWeight += unit.weight * BLOB_FALLBACK_WEIGHT;
     }
@@ -600,7 +617,7 @@ export function suggestSimilarPaths(
     if (guarded && !includeGuarded) continue;
     const indexed = index.rows.get(row.path);
     if (!indexed) continue;
-    const score = lexicalScore(prepared, row, indexed);
+    const score = lexicalScore(prepared, row, indexed, 'path');
     if (score > 0) {
       scored.push({ path: row.path, kind: row.kind, score });
     }

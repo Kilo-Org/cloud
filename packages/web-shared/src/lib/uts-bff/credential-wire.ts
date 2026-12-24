@@ -1,10 +1,10 @@
 import {
+  CreateBotKeyRequestSchema,
+  CreatePatRequestSchema,
   CreatedPatSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPES,
-  ServiceAccountUserIdSchema,
   StoredServiceAccountUserIdSchema,
-  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
@@ -30,14 +30,32 @@ export type SandboxCredentialAccess = {
   organizationsUnavailable?: true;
 };
 
+const CredentialScopeSchema = z.enum(CREDENTIAL_SCOPE_OPTIONS);
+
 export const CreateCredentialSchema = z.strictObject({
-  name: z.string().trim().min(1).max(100),
-  expires_in_days: z.int().min(1).max(UTS_CREDENTIAL_MAX_LIFETIME_DAYS).optional(),
-  scope: z.enum(CREDENTIAL_SCOPE_OPTIONS).optional(),
-  scopes: z.array(z.enum(CREDENTIAL_SCOPE_OPTIONS)).min(1).optional(),
-  org: z.uuid().optional(),
-  bot_user_id: ServiceAccountUserIdSchema.optional(),
+  name: CreatePatRequestSchema.shape.name,
+  expires_in_days: CreatePatRequestSchema.shape.expires_in_days,
+  scope: z
+    .intersection(CreatePatRequestSchema.shape.scope.unwrap(), CredentialScopeSchema)
+    .optional(),
+  scopes: z
+    .intersection(CreatePatRequestSchema.shape.scopes.unwrap(), z.array(CredentialScopeSchema))
+    .optional(),
+  org: CreatePatRequestSchema.shape.org,
+  bot_user_id: CreateBotKeyRequestSchema.shape.bot_user_id,
 });
+
+/** Whether a creation failure is solely the canonical control-character name refusal. */
+export function isControlCharacterNameError(error: z.ZodError): boolean {
+  const [issue] = error.issues;
+  return (
+    error.issues.length === 1 &&
+    issue !== undefined &&
+    issue.path.length === 1 &&
+    issue.path[0] === 'name' &&
+    issue.message === 'no control characters'
+  );
+}
 
 export const CredentialSecretSchema = z.object({ token: CreatedPatSchema.shape.token });
 

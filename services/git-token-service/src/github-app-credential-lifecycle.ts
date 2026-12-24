@@ -60,6 +60,13 @@ export type GitHubKmsDekCache = {
  * needs no timers and runs unchanged in Cloudflare Workers. Keys are cryptographic
  * identities supplied by the KMS decrypter; entries carry the authorization that
  * populated them so refresh, revocation, and deletion can clear them.
+ *
+ * Revocation window: a warm hit skips Cloud KMS entirely, so disabling or
+ * destroying a CryptoKeyVersion, or revoking the Worker's decrypt permission,
+ * takes effect in a given isolate only once the cached entry expires (at most
+ * `ttlMs`, 5 minutes by default) or is evicted. Row-level revocation, refresh,
+ * and deletion invalidate the matching authorization's entries immediately;
+ * recycling the isolate or deploying new code clears the whole cache.
  */
 export function createGitHubKmsDekCache(options: GitHubKmsDekCacheOptions = {}): GitHubKmsDekCache {
   const maxEntries = Math.max(
@@ -132,6 +139,7 @@ export function invalidateGitHubKmsDekCacheForAuthorization(authorizationId: str
   defaultGitHubKmsDekCache.invalidateAuthorization(authorizationId);
 }
 
+/** Operational kill switch for the per-isolate cache; tests also call it between cases. */
 export function clearGitHubKmsDekCache(): void {
   defaultGitHubKmsDekCache.clear();
 }

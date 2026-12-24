@@ -128,7 +128,7 @@ describe('GitHub App credential reads', () => {
 
   it('bounds the per-isolate KMS DEK cache by TTL and LRU without exposing stored buffers', () => {
     let clock = 1_000;
-    const cache = createGitHubKmsDekCache({ maxEntries: 1, ttlMs: 1_000, now: () => clock });
+    const cache = createGitHubKmsDekCache({ maxEntries: 2, ttlMs: 1_000, now: () => clock });
     const dek = new Uint8Array(32).fill(7);
 
     cache.set('first', dek, 'authorization_1');
@@ -140,11 +140,19 @@ describe('GitHub App credential reads', () => {
     expect(Array.from(cache.get('first') ?? [])).toEqual(Array.from({ length: 32 }, () => 7));
 
     cache.set('second', new Uint8Array(32).fill(9), 'authorization_2');
+    // Touch the older entry so the second becomes the least recently used one.
+    expect(cache.get('first')).toBeDefined();
+    cache.set('third', new Uint8Array(32).fill(11), 'authorization_3');
+    expect(cache.get('second')).toBeUndefined();
+    expect(cache.get('first')).toBeDefined();
+    expect(cache.get('third')).toBeDefined();
+
+    cache.invalidateAuthorization('authorization_1');
     expect(cache.get('first')).toBeUndefined();
-    expect(cache.get('second')).toBeDefined();
+    expect(cache.get('third')).toBeDefined();
 
     clock += 1_001;
-    expect(cache.get('second')).toBeUndefined();
+    expect(cache.get('third')).toBeUndefined();
   });
 
   it('opens access, refresh, and signing-key KMS rows without loading an RSA key', async () => {

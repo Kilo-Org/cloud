@@ -865,8 +865,14 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
           await aadFingerprint(boundAad)
         );
         dek = cache.get(cacheKey);
-        if (dek !== undefined && dek.length !== DEK_BYTES) {
-          throw new GcpKmsFormatError('DEK cache returned a DEK of the wrong length');
+        if (dek !== undefined) {
+          if (!(dek instanceof Uint8Array)) {
+            throw new GcpKmsFormatError('DEK cache returned a non-Uint8Array DEK');
+          }
+          if (dek.length !== DEK_BYTES) {
+            dek.fill(0);
+            throw new GcpKmsFormatError('DEK cache returned a DEK of the wrong length');
+          }
         }
       }
       const fromCache = dek !== undefined;
@@ -913,7 +919,14 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
         );
         // Cache only after local AES-GCM authentication succeeds, so a tampered
         // envelope can never poison the cache with a DEK it did not authenticate.
-        if (!fromCache && cacheKey) cache?.set(cacheKey, dek);
+        // The cache is an optimization: a failed write must not fail a valid decrypt.
+        if (!fromCache && cacheKey) {
+          try {
+            cache?.set(cacheKey, dek);
+          } catch {
+            // Best-effort: the next decrypt simply unwraps through Cloud KMS again.
+          }
+        }
         return plaintext;
       } finally {
         dek.fill(0);

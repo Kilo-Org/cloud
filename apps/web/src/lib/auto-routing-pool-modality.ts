@@ -1,10 +1,10 @@
-import { ENFORCED_INPUT_MODALITIES } from '@kilocode/auto-routing-contracts';
+import {
+  ENFORCED_INPUT_MODALITIES,
+  INPUT_MODALITY_VOCABULARY,
+  type InputModality,
+} from '@kilocode/auto-routing-contracts';
 
-export { ENFORCED_INPUT_MODALITIES };
-
-export const INPUT_MODALITY_VOCABULARY = ['text', 'image', 'file', 'audio', 'video'] as const;
-
-export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
+export { ENFORCED_INPUT_MODALITIES, INPUT_MODALITY_VOCABULARY, type InputModality };
 
 // The auto-routing worker fails closed on these only
 // (`ENFORCED_INPUT_MODALITIES` from @kilocode/auto-routing-contracts). A

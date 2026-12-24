@@ -150,6 +150,13 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       return;
     }
 
+    if (isClose && depth <= 0) {
+      structureInvalid = true;
+      itemParser = null;
+      setParseError(`Unexpected JSON closing token ${TokenType[token]}`);
+      return;
+    }
+
     if (
       !structureInvalid &&
       (options.validateStructure || options.observeStructure) &&

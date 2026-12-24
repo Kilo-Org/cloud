@@ -448,6 +448,65 @@ describe('hosted share transcript', () => {
     expect(requests).toBe(MAX_TRANSCRIPT_SUBREQUESTS);
   });
 
+  it('bounds peak aggregate buffering across concurrent JSON entity blob reads', async () => {
+    const chunkBytes = 256 * 1024;
+    const chunksPerBlob = 12; // 3 MiB per blob, 4 concurrent blobs = 12 MiB > 8 MiB total cap.
+    const hashes = ['1', '2', '3', '4'].map(char => char.repeat(64));
+    const blobEntities = hashes.map((hash, index) => ({
+      kind: 'message',
+      id: `msg_blob_${index}`,
+      revision: 4,
+      blob: { hash, bytes: chunkBytes * chunksPerBlob },
+    }));
+    const chunk = new Uint8Array(chunkBytes).fill(0x78); // 'x'
+    let totalPulledBytes = 0;
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          return Response.json(page([sessionEntity, ...blobEntities], 6, 2));
+        }
+        if (url.pathname.startsWith(`/v1/sessions/${SESSION_ID}/blobs/`)) {
+          let emitted = 0;
+          const stream = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (emitted >= chunksPerBlob) {
+                  controller.close();
+                  return;
+                }
+                emitted += 1;
+                totalPulledBytes += chunk.byteLength;
+                controller.enqueue(chunk);
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          return new Response(stream);
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    // Cumulative chunks pulled across all 4 concurrent readers stay bounded near the aggregate cap
+    // (at most the cap plus one already-pulled chunk per concurrent reader, never 4x the cap).
+    expect(totalPulledBytes).toBeLessThanOrEqual(MAX_TRANSCRIPT_TOTAL_BYTES + chunkBytes * 4);
+  });
+
   it('cancels a public read when the viewer disconnects before it starts', async () => {
     const { binding, paths } = sessionSyncBinding({ withLateBatch: true });
     const controller = new AbortController();

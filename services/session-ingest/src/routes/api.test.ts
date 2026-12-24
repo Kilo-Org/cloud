@@ -152,6 +152,7 @@ function makeApiApp(options?: {
   internalAssertion?: boolean;
   userBearer?: 'uts';
   deviceSessionId?: string;
+  runtimeSession?: { rootSessionId: string; organizationId: string | null };
   reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
@@ -162,6 +163,7 @@ function makeApiApp(options?: {
       internalAssertion?: boolean;
       userBearer?: 'uts';
       device_session_id?: string;
+      runtimeSession?: { rootSessionId: string; organizationId: string | null };
     };
   }>();
   app.use('*', async (c, next) => {
@@ -170,6 +172,7 @@ function makeApiApp(options?: {
     c.set('deletionAudience', options?.deletionAudience === true);
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
+    if (options?.runtimeSession) c.set('runtimeSession', options.runtimeSession);
     await next();
   });
   app.route('/', api);
@@ -1232,6 +1235,96 @@ describe('api routes', () => {
     expect(putValidated).toHaveBeenCalled();
     consoleWarn.mockRestore();
     consoleError.mockRestore();
+  });
+
+  it('POST /session fences org-scoped cache warm-up with pre-create invalidation epoch and skips on epoch read failure', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const created = {
+      session_id: sessionId,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      title: null,
+      created_on_platform: null,
+      organization_id: organizationId,
+      git_url: null,
+      git_branch: null,
+      parent_session_id: null,
+      status: null,
+      status_updated_at: null,
+    };
+
+    const runCreate = async (cacheStub: {
+      getInvalidationEpoch: () => Promise<number>;
+      putValidated: ReturnType<typeof vi.fn>;
+    }) => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([created]);
+      fns.executeResult.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+        rows: [
+          {
+            revision: 'rev-1',
+            organizationId,
+            cloudAgentSessionId: null,
+            cloudAgentSessionScopeId: null,
+            cloudAgentWorktreeId: null,
+            authorized: true,
+          },
+        ],
+      });
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue(cacheStub as never);
+      const pending: Promise<unknown>[] = [];
+      const res = await makeApiApp({
+        runtimeSession: { rootSessionId: sessionId, organizationId },
+      }).fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        }),
+        makeTestEnv(),
+        { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+      );
+      await Promise.all(pending);
+      return { res, transactionOrder: fns.transaction.mock.invocationCallOrder[0] };
+    };
+
+    // Revocation between create and warm-up bumps epoch so stale warm-up is rejected.
+    let liveEpoch = 4;
+    const stored = new Map<string, unknown>();
+    const getInvalidationEpoch = vi.fn(async () => liveEpoch);
+    const putValidated = vi.fn(async (entry: { sessionId: string }, expectedEpoch?: number) => {
+      if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+      stored.set(entry.sessionId, entry);
+    });
+    const first = await runCreate({
+      getInvalidationEpoch: async () => {
+        const epoch = await getInvalidationEpoch();
+        liveEpoch += 1;
+        return epoch;
+      },
+      putValidated,
+    });
+    expect(first.res.status).toBe(200);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(first.transactionOrder);
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      4
+    );
+    expect(stored.has(sessionId)).toBe(false);
+
+    // If reading the epoch fails, org-scoped warm-up is skipped completely.
+    const skippedPut = vi.fn(async () => undefined);
+    const second = await runCreate({
+      getInvalidationEpoch: async () => {
+        throw new Error('cache DO unavailable');
+      },
+      putValidated: skippedPut,
+    });
+    expect(second.res.status).toBe(200);
+    expect(skippedPut).not.toHaveBeenCalled();
   });
 
   it('POST /session returns 403 and does not insert when blocked_reason is set', async () => {

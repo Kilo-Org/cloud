@@ -1803,6 +1803,48 @@ describe('queue', () => {
       kiloUserId: 'usr_attacker',
       sessionId: 'ses_attacker',
     },
+    {
+      label: 'dot-dot traversal inside slash user id',
+      r2Key: 'ingest/oauth/../usr_victim/ses_attacker/req_1',
+      kiloUserId: 'oauth/../usr_victim',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'leading slash in user id',
+      r2Key: 'ingest//oauth/google:1/ses_attacker/req_1',
+      kiloUserId: '/oauth/google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'trailing slash in user id',
+      r2Key: 'ingest/oauth/google:1//ses_attacker/req_1',
+      kiloUserId: 'oauth/google:1/',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'double slash in user id',
+      r2Key: 'ingest/oauth//google:1/ses_attacker/req_1',
+      kiloUserId: 'oauth//google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'backslash in user id',
+      r2Key: 'ingest/oauth\\google:1/ses_attacker/req_1',
+      kiloUserId: 'oauth\\google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'control char in request id',
+      r2Key: 'ingest/oauth/google:1/ses_attacker/req\u0001',
+      kiloUserId: 'oauth/google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'oauth user key pointing to another session',
+      r2Key: 'ingest/oauth/google:100000000000000000003/other-session/req_1',
+      kiloUserId: 'oauth/google:100000000000000000003',
+      sessionId: 'ses_oauth',
+    },
   ])('rejects a queue message whose r2Key does not bind to its identity ($label)', async sample => {
     const getObject = vi.fn();
     const deleteObject = vi.fn();
@@ -1855,6 +1897,75 @@ describe('queue', () => {
     expect(getObject).not.toHaveBeenCalled();
     expect(deleteObject).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { label: 'legacy envelope', expectedOrganizationId: undefined },
+    { label: 'scoped envelope', expectedOrganizationId: null },
+  ])(
+    'accepts slash-containing OAuth user IDs in staged ingest keys ($label)',
+    async ({ expectedOrganizationId }) => {
+      const kiloUserId = 'oauth/google:100000000000000000003';
+      const sessionId = 'ses_oauth_slash_user';
+      const r2Key = `ingest/${kiloUserId}/${sessionId}/req_oauth_1`;
+      const ingest = vi.fn(async () => ({ accepted: true, changes: [] }));
+      mockIngestWithR2(ingest);
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        ingest,
+        ingestScoped: ingest,
+        stageR2Object: async () => true,
+        abandonPendingPersonalDiff: async () => {},
+        releaseReplayableDiffObjects: async () => {},
+      } as never);
+      const limit = vi.fn(async () => [{ session_id: sessionId }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      if (expectedOrganizationId !== undefined) {
+        sessionAccess.resolve.mockResolvedValueOnce({ kiloSessionId: sessionId } as never);
+      }
+
+      const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_oauth' } }] });
+      const getObject = vi.fn(async () => new Response(body));
+      const deleteObject = vi.fn(async () => undefined);
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: getObject,
+          put: vi.fn(async () => undefined),
+          delete: deleteObject,
+        },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+
+      await queue(
+        {
+          messages: [
+            {
+              body: encodeIngestQueueMessage({
+                r2Key,
+                kiloUserId,
+                sessionId,
+                ingestVersion: 1,
+                ingestedAt: 123,
+                ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+              }),
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+      expect(getObject).toHaveBeenCalledExactlyOnceWith(r2Key);
+      expect(ingest).toHaveBeenCalledTimes(1);
+      expect(deleteObject).toHaveBeenCalledExactlyOnceWith(r2Key);
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(retry).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('computeSessionMetadataUpdates', () => {

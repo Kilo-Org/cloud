@@ -47,6 +47,7 @@ const TRANSCRIPT_SNAPSHOT_DEADLINE_MS = 45_000;
 class TranscriptReadBudget {
   private remainingBytes: number;
   private remainingRequests: number;
+  private tripped = false;
 
   constructor(
     private readonly onExceeded: () => void,
@@ -57,8 +58,13 @@ class TranscriptReadBudget {
     this.remainingRequests = maxSubrequests;
   }
 
+  isExceeded(): boolean {
+    return this.tripped;
+  }
+
   consumeSubrequest(): void {
-    if (this.remainingRequests <= 0) {
+    if (this.tripped || this.remainingRequests <= 0) {
+      this.tripped = true;
       this.onExceeded();
       throw Object.assign(new Error('The Session Sync transcript exceeded the subrequest limit'), {
         code: 'response_too_large',
@@ -67,12 +73,10 @@ class TranscriptReadBudget {
     this.remainingRequests -= 1;
   }
 
-  availableBytes(): number {
-    return this.remainingBytes;
-  }
-
   reserveBytes(bytes: number): void {
-    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > this.remainingBytes) {
+    if (this.tripped || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > this.remainingBytes) {
+      this.tripped = true;
+      this.remainingBytes = 0;
       this.onExceeded();
       throw Object.assign(
         new Error('The Session Sync transcript exceeded the aggregate size cap'),
@@ -85,10 +89,12 @@ class TranscriptReadBudget {
   }
 
   releaseBytes(bytes: number): void {
-    if (bytes > 0) this.remainingBytes += bytes;
+    if (!this.tripped && bytes > 0) this.remainingBytes += bytes;
   }
 
   exceeded(): never {
+    this.tripped = true;
+    this.remainingBytes = 0;
     this.onExceeded();
     throw Object.assign(new Error('The Session Sync transcript exceeded the aggregate size cap'), {
       code: 'response_too_large',
@@ -205,6 +211,48 @@ function transcriptFetch(
   };
 }
 
+async function readBudgetedStream(
+  stream: ReadableStream<Uint8Array>,
+  maxSingleBytes: number,
+  budget: TranscriptReadBudget
+): Promise<Uint8Array<ArrayBuffer>> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      if (budget.isExceeded()) {
+        budget.exceeded();
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        throw new Error('Unexpected non-byte chunk in Session Sync transcript response');
+      }
+      total += value.byteLength;
+      if (total > maxSingleBytes) {
+        budget.exceeded();
+      }
+      // Charge every chunk against the shared aggregate budget before buffering so concurrent
+      // JSON blob reads cannot collectively buffer multiples of MAX_TRANSCRIPT_TOTAL_BYTES.
+      budget.reserveBytes(value.byteLength);
+      chunks.push(value);
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 function transcriptRequest(
   fetch: TranscriptFetch,
   budget?: TranscriptReadBudget
@@ -215,19 +263,23 @@ function transcriptRequest(
     if (response.body === null) {
       text = '';
     } else {
-      const cap =
-        budget === undefined
-          ? MAX_TRANSCRIPT_RESPONSE_BYTES
-          : Math.min(MAX_TRANSCRIPT_RESPONSE_BYTES, budget.availableBytes());
-      const read = await readBoundedStream(response.body, cap);
-      if (!read.ok) {
-        budget?.exceeded();
-        throw Object.assign(new Error('The Session Sync transcript response is too large'), {
-          code: 'response_too_large',
-        });
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (budget === undefined) {
+        const read = await readBoundedStream(response.body, MAX_TRANSCRIPT_RESPONSE_BYTES);
+        if (!read.ok) {
+          throw Object.assign(new Error('The Session Sync transcript response is too large'), {
+            code: 'response_too_large',
+          });
+        }
+        bytes = read.bytes;
+      } else {
+        bytes = await readBudgetedStream(
+          response.body as ReadableStream<Uint8Array>,
+          MAX_TRANSCRIPT_RESPONSE_BYTES,
+          budget
+        );
       }
-      budget?.reserveBytes(read.bytes.byteLength);
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     }
     const body: unknown = text === '' ? null : JSON.parse(text);
     if (!response.ok) {

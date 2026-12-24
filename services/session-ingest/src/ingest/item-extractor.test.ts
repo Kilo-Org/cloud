@@ -117,4 +117,12 @@ describe('createItemExtractor nesting depth limit', () => {
     expect(skipped.getParseError()).toBeInstanceOf(Error);
     expect(skipped.isComplete()).toBe(false);
   });
+
+  it('rejects unbalanced closing delimiters before they can drive depth negative', () => {
+    const prefix = '}'.repeat(MAX_JSON_NESTING_DEPTH + 10);
+    const ext = createItemExtractor('test-key', { logErrors: false });
+    writePayload(ext, `${prefix}${nestedArrays(MAX_JSON_NESTING_DEPTH + 5)}`);
+    expect(ext.getParseError()).toBeInstanceOf(Error);
+    expect(ext.isComplete()).toBe(false);
+  });
 });

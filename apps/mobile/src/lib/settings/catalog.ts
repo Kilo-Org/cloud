@@ -176,7 +176,6 @@ export const ENTRIES: readonly AppSettingEntry[] = [
       }),
   },
   languageEntry,
-  ...stringSettingEntries,
   {
     name: 'notifications.previews',
     description: 'Whether notification previews show their content or stay generic.',
@@ -226,6 +225,7 @@ export const ENTRIES: readonly AppSettingEntry[] = [
       },
     }),
   },
+  ...stringSettingEntries,
   {
     name: 'trustedHosts',
     description: 'Hosts whose links open without a confirmation prompt. Replaces the whole list.',

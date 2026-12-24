@@ -47,6 +47,10 @@ const EXTENSION_SUBTAG = /^[A-Za-z0-9]{2,8}$/;
 const PRIVATE_USE_TAG = /^[xX]$/;
 const PRIVATE_USE_SUBTAG = /^[A-Za-z0-9]{1,8}$/;
 
+/** Folds ASCII letters to a comparison key; BCP-47 subtags are ASCII-only. */
+const asciiComparisonKey = (value: string): string =>
+  value.replaceAll(/[A-Z]/g, letter => String.fromCodePoint((letter.codePointAt(0) ?? 0) + 32));
+
 /** Whether a tag follows the BCP-47 well-formed language tag grammar. */
 function isLanguageTag(value: string): boolean {
   const subtags = value.replaceAll('_', '-').split('-');
@@ -82,7 +86,7 @@ function isLanguageTag(value: string): boolean {
 
   const usedSingletons = new Set<string>();
   while (take(EXTENSION_SINGLETON)) {
-    const singleton = (subtags[index - 1] ?? '').toLowerCase();
+    const singleton = asciiComparisonKey(subtags[index - 1] ?? '');
     if (usedSingletons.has(singleton)) {
       return false;
     }

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { confirmSettingChange, resetSettingsTestMocks } from './settings-test-helpers';
 import { i18n } from '@/i18n';
 
-import { settingsService } from './registry';
+import { APP_SETTINGS, settingsService } from './registry';
 
 beforeEach(resetSettingsTestMocks);
 
@@ -17,6 +17,23 @@ describe('agent writes to model and string settings', () => {
   const read = (name: string) => Effect.runSync(settingsService().read(name));
   const writeResult = (name: string, value: unknown) =>
     Effect.runSync(Effect.result(settingsService().write(name, value)));
+
+  it('lists the model and string settings between notification previews and trusted hosts', () => {
+    const names = APP_SETTINGS.map(setting => setting.name);
+    const previews = names.indexOf('notifications.previews');
+    const trustedHosts = names.indexOf('trustedHosts');
+
+    for (const name of [
+      'defaultModel',
+      'defaultVariant',
+      'transcriptionModel',
+      'toolSummaryTranslationModel',
+      'voiceInputLanguage',
+    ]) {
+      expect(names.indexOf(name)).toBeGreaterThan(previews);
+      expect(names.indexOf(name)).toBeLessThan(trustedHosts);
+    }
+  });
 
   it.each([
     ['defaultModel', 'anthropic/claude-sonnet-4', 'openai/gpt-4o', 'common.model'],
@@ -66,6 +83,14 @@ describe('agent writes to model and string settings', () => {
     ['voiceInputLanguage', 'not a tag'],
     ['voiceInputLanguage', 'en-12'],
     ['voiceInputLanguage', 'en-AB-abc'],
+    ['voiceInputLanguage', 'en-u-ca-U-nu'],
+    ['voiceInputLanguage', 'en-u'],
+    ['voiceInputLanguage', 'en-u-a'],
+    ['voiceInputLanguage', 'en-u-abcdefghi'],
+    ['voiceInputLanguage', 'en-x'],
+    ['voiceInputLanguage', 'en-x-123456789'],
+    ['voiceInputLanguage', 'abcd-efg'],
+    ['voiceInputLanguage', 'en-US-u-ca-gregory-nu-latn-t-fonipa-abc'],
     ['voiceInputLanguage', 'en-'],
     ['voiceInputLanguage', 'a'.repeat(36)],
   ] as const)('rejects %s = %j before asking for confirmation', (name, value) => {
@@ -95,8 +120,14 @@ describe('agent writes to model and string settings', () => {
       'zh-Hans-CN',
       'es-419',
       'en_US',
+      'zh-cmn-Hans',
+      'de-CH-1901',
+      'sl-rozaj-biske',
       'en-US-u-ca-gregory',
+      'en-U-ca-gregory',
+      'en-X-private',
       'en-x-private',
+      'en-US-u-ca-gregory-nu-latn-t-fonipa',
     ]) {
       expect(Result.isSuccess(writeResult('voiceInputLanguage', tag))).toBe(true);
       expect(read('voiceInputLanguage')).toBe(tag);

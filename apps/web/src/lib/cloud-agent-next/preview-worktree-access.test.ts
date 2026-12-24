@@ -52,6 +52,7 @@ describe('personal preview worktree access', () => {
     ]);
 
     await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(true);
+    expect(fake.limit).toHaveBeenCalledTimes(1);
     expect(fake.limit).toHaveBeenCalledWith(1);
 
     const { sql, params } = compileCondition(fake.wheres[0]);
@@ -61,21 +62,21 @@ describe('personal preview worktree access', () => {
     expect(params).toContain(USER_ID);
   });
 
-  it('denies a workspace that is being deleted instead of falling back to its legacy rows', async () => {
-    const fake = fakeDb([
-      [
-        {
-          sessionManifest: manifest,
-          deletionStartedAt: '2026-08-26T00:00:00.000Z',
-          deletionCompletedAt: null,
-        },
-      ],
-    ]);
+  it.each([
+    ['started', { deletionStartedAt: '2026-08-26T00:00:00.000Z', deletionCompletedAt: null }],
+    ['completed', { deletionStartedAt: null, deletionCompletedAt: '2026-08-26T00:00:00.000Z' }],
+  ] as const)(
+    'denies a workspace whose deletion %s instead of falling back to its legacy rows',
+    async (_stage, deletion) => {
+      const fake = fakeDb([[{ sessionManifest: manifest, ...deletion }]]);
 
-    await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(false);
-    // The registry row decides: no legacy proof runs for a workspace the registry denies.
-    expect(fake.limit).toHaveBeenCalledTimes(1);
-  });
+      await expect(verifyUserOwnsPreviewWorktree(fake.db, USER_ID, WORKTREE_ID)).resolves.toBe(
+        false
+      );
+      // The registry row decides: no legacy proof runs for a workspace the registry denies.
+      expect(fake.limit).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('denies a workspace whose manifest has no chat left', async () => {
     const fake = fakeDb([

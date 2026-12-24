@@ -170,6 +170,26 @@ describe('readSessionComputeCharges', () => {
     ).resolves.toMatchObject({ amountMicrodollars: 3000, seconds: 120, scope: 'workspace' });
   });
 
+  it('does not fall back to a legacy session row when a non-empty manifest owns the workspace', async () => {
+    const legacySession = 'ses_cccccccccccccccccccccccccc';
+    await db.insert(cli_sessions_v2).values({
+      session_id: legacySession,
+      cloud_agent_session_id: 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      cloud_agent_worktree_id: WORKTREE_ID,
+      kilo_user_id: USER_ID,
+      organization_id: null,
+      created_on_platform: 'cloud-agent-web',
+    });
+
+    await expect(
+      readSessionComputeCharges(db, {
+        kiloSessionId: legacySession,
+        userId: USER_ID,
+        organizationId: null,
+      })
+    ).resolves.toBeNull();
+  });
+
   it('charges a workspace whose chat has no legacy session row', async () => {
     await expect(
       readSessionComputeCharges(db, {

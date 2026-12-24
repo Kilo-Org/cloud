@@ -65,6 +65,22 @@ async function workspace(count = 4, organizationId: string | null = null) {
   return { worktreeId, sessionIds };
 }
 
+async function manifestWorkspace(count = 4, organizationId: string | null = null) {
+  const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+  const sessionIds = Array.from({ length: count }, () => `ses_${randomUUID()}`);
+  await db.insert(cloud_agent_worktrees).values({
+    worktree_id: worktreeId,
+    kilo_user_id: scope.userId,
+    organization_id: organizationId,
+    session_manifest: sessionIds.map((sessionId, index) => ({
+      sessionId,
+      cloudAgentSessionId: `workspace_${randomUUID()}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    })),
+  });
+  return { worktreeId, sessionIds };
+}
+
 async function state(worktreeId: string) {
   const [row] = await db
     .select({
@@ -285,6 +301,74 @@ describe('workspace tab persistence', () => {
     await deletion;
     expect(await closing).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
     expect((await state(worktreeId)).closed).toEqual([]);
+  });
+});
+
+describe('manifest-backed workspace tabs', () => {
+  it('closes, reorders, reopens, and replaces tabs without legacy session rows', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b, c, d],
+    } = await manifestWorkspace(4);
+    await closeWorkspaceTab(scope, input(worktreeId, b));
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [] });
+    await reorderWorkspaceTab(scope, { ...input(worktreeId, b), beforeSessionId: a });
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [] });
+    await reopenWorkspaceTab(scope, input(worktreeId, b));
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [a, c, d, b] });
+    await replaceWorkspaceTab(scope, {
+      organizationId: null,
+      worktreeId,
+      oldSessionId: d,
+      newSessionId: c,
+    });
+    expect(await state(worktreeId)).toEqual({ closed: [d], order: [a, c, b] });
+  });
+
+  it('preserves manifest tab order across reorder, close, and reopen', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b, c],
+    } = await manifestWorkspace(3);
+    await reorderWorkspaceTab(scope, { ...input(worktreeId, c), beforeSessionId: a });
+    expect((await state(worktreeId)).order).toEqual([c, a, b]);
+    await closeWorkspaceTab(scope, input(worktreeId, a));
+    expect((await state(worktreeId)).order).toEqual([c, b]);
+    await reopenWorkspaceTab(scope, input(worktreeId, a));
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [c, b, a] });
+  });
+
+  it('imports manifest-backed tabs without legacy session rows', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b, c],
+    } = await manifestWorkspace(3);
+    await importWorkspaceTabs(scope, {
+      organizationId: null,
+      closedSessionIds: [b],
+      sessionOrderByWorktree: { [worktreeId]: [c, a] },
+    });
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [c, a] });
+    await reopenWorkspaceTab(scope, input(worktreeId, b));
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [c, a, b] });
+  });
+
+  it('treats a non-empty manifest as sole membership authority over legacy rows', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a],
+    } = await manifestWorkspace(1);
+    const legacyOnly = `ses_${randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: legacyOnly,
+      kilo_user_id: scope.userId,
+      cloud_agent_worktree_id: worktreeId,
+    });
+    await expect(closeWorkspaceTab(scope, input(worktreeId, legacyOnly))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await closeWorkspaceTab(scope, input(worktreeId, a));
+    expect((await state(worktreeId)).closed).toEqual([a]);
   });
 });
 

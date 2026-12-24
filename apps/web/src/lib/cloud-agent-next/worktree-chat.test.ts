@@ -23,18 +23,12 @@ type SourceSession = {
 
 const mockLimit = jest.fn<(limit: number) => Promise<SourceSession[]>>();
 const mockWhere = jest.fn((condition: SQL | undefined) => ({ limit: mockLimit, condition }));
-const mockLeftJoin = jest.fn((_table: unknown, condition: SQL | undefined) => ({
-  leftJoin: mockLeftJoin,
-  where: mockWhere,
-  condition,
-}));
 /** The workspace-manifest reads answer no workspace by default, so the legacy source query runs. */
-const mockManifestLimit = jest.fn(async (_limit: number) => [] as SourceSession[]);
+const mockManifestLimit = jest.fn(async (_limit: number) => [] as unknown[]);
 const mockSelect = jest.fn(() => ({
   from: (table?: unknown) => {
     const workspaceRead = table === cloud_agent_worktrees;
     return {
-      leftJoin: mockLeftJoin,
       where: (condition: SQL | undefined) => {
         if (workspaceRead) return { limit: mockManifestLimit };
         return mockWhere(condition);
@@ -122,8 +116,50 @@ describe('createWorktreeChat', () => {
     ).resolves.toEqual(result);
 
     const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
-    expect(where.sql).toContain('"organization_id" is null');
-    expect(where.params).toEqual([SOURCE_KILO_SESSION_ID, user.id]);
+    expect(where.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(where.sql).toContain('"cli_sessions_v2"."session_id" =');
+    expect(where.sql).toContain('jsonb_array_length');
+    expect(where.sql).toContain(
+      '"cloud_agent_worktrees"."worktree_id" = "cli_sessions_v2"."cloud_agent_worktree_id"'
+    );
+    expect(where.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is not null');
+    expect(where.params).toContain(SOURCE_KILO_SESSION_ID);
+    expect(where.params).toContain(user.id);
+    expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({
+      sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+      sourceCloudAgentSessionId: SOURCE_WORKSPACE_ID,
+      operationKey: UUID,
+      clientProvenance: 'browser',
+    });
+  });
+
+  it('authorizes a manifest member without reading the legacy session row', async () => {
+    mockManifestLimit.mockResolvedValueOnce([
+      {
+        worktreeId: WORKTREE_ID,
+        gitUrl: null,
+        gitBranch: null,
+        baseBranch: null,
+        baseSha: null,
+        sessionManifest: [
+          {
+            sessionId: SOURCE_KILO_SESSION_ID,
+            cloudAgentSessionId: SOURCE_WORKSPACE_ID,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+    ]);
+
+    await expect(
+      createWorktreeChat({
+        user,
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        operationKey: UUID,
+      })
+    ).resolves.toEqual(result);
+
+    expect(mockLimit).not.toHaveBeenCalled();
     expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({
       sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
       sourceCloudAgentSessionId: SOURCE_WORKSPACE_ID,
@@ -142,17 +178,12 @@ describe('createWorktreeChat', () => {
       })
     ).resolves.toEqual(result);
 
-    const membership = compileCondition(mockLeftJoin.mock.calls[0]?.[1]);
-    const organization = compileCondition(mockLeftJoin.mock.calls[1]?.[1]);
     const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
-    expect(mockLeftJoin).toHaveBeenCalledTimes(2);
-    expect(membership.sql).toContain('"organization_memberships"."organization_id"');
-    expect(membership.params).toEqual([user.id]);
-    expect(organization.sql).toContain('"organizations"."deleted_at" is null');
-    expect(where.sql).toContain('"organization_memberships"."id" is not null');
-    expect(where.sql).toContain('"organizations"."id" is not null');
-    expect(where.sql).not.toContain('parent_organization');
-    expect(where.params).toEqual([SOURCE_KILO_SESSION_ID, user.id, ORGANIZATION_ID]);
+    expect(where.sql).toContain('"cli_sessions_v2"."organization_id" =');
+    expect(where.sql).toContain('"active_member_membership"."organization_id"');
+    expect(where.params).toContain(SOURCE_KILO_SESSION_ID);
+    expect(where.params).toContain(user.id);
+    expect(where.params).toContain(ORGANIZATION_ID);
     expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({
       sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
       sourceCloudAgentSessionId: SOURCE_WORKSPACE_ID,
@@ -258,7 +289,7 @@ describe('createWorktreeChat', () => {
     expect(where.params).toContain(userId);
     if (organizationId) {
       expect(where.params).toContain(organizationId);
-      expect(where.sql).toContain('"organization_memberships"."id" is not null');
+      expect(where.sql).toContain('"active_member_membership"."organization_id"');
     }
     expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
     expect(mockWorkerCreateWorktreeChat).not.toHaveBeenCalled();

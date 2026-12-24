@@ -977,6 +977,34 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
 
     expect(botResponse.status).toBe(200);
 
+    const botCredentialUser = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: botCredentialUser.id,
+      role: 'member',
+    });
+    const botCredentialSession = await insertSession(botCredentialUser.id, organization.id);
+    mockedGetUserFromAuth.mockResolvedValueOnce({
+      user: botCredentialUser,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+      botId: 'organization-bot',
+    });
+    mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${botCredentialSession.session_id}/task_metadata.json`,
+    });
+
+    const botCredentialResponse = await POST(
+      makeRequest({
+        session_id: botCredentialSession.session_id,
+        blob_type: 'task_metadata',
+        content_length: 1024,
+      })
+    );
+
+    expect(botCredentialResponse.status).toBe(200);
+
     const workloadUser = await insertTestUser();
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
@@ -989,6 +1017,14 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       authFailedResponse: null,
       credential: 'delegated_workload',
       tokenSource: 'cloud-agent',
+      cloudAgentAuthority: {
+        version: 1 as const,
+        ownerId: workloadUser.id,
+        parentSessionId: 'session-1',
+        organizationId: organization.id,
+        authorizationId: crypto.randomUUID(),
+        expiresAt: Date.now() + 60_000,
+      },
     });
     mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
       signedUrl: 'https://r2.example.com/signed-upload-url',

@@ -674,8 +674,9 @@ export type OrganizationSsoCredentialAdmission =
   | { kind: 'proof'; proof: ReturnType<typeof browserSsoProof> };
 
 function isNonInteractiveServiceCredential(ctx: InteractiveOrganizationSsoContext): boolean {
+  // A derived `delegated_workload` kind can come from a legacy token's token source, so only
+  // explicit bot, service-assertion, and scoped-authority provenance qualifies here.
   return (
-    ctx.credential === 'delegated_workload' ||
     ctx.credential === 'service_assertion' ||
     ctx.internalApiUse === true ||
     ctx.delegatedWorkload === true ||
@@ -690,9 +691,11 @@ function isNonInteractiveServiceCredential(ctx: InteractiveOrganizationSsoContex
  * batched assertions so both enforce the same admission rules:
  *
  * - An interactive UTS bearer answers with its interactive SSO proof.
- * - An org-bound non-interactive UTS bearer keeps grant-based admission.
+ * - An organization-bound UTS credential, or any credential with explicit non-interactive
+ *   provenance, keeps grant-based admission.
  * - A browser session answers with its verified browser SSO provenance.
- * - Non-UTS workload, service, and bot credentials keep grant-based admission.
+ * - Non-UTS credentials with explicit workload, service-assertion, or bot provenance keep
+ *   grant-based admission.
  * - Every other credential (legacy human bearers, unwrapped personal non-interactive UTS
  *   bearers, non-UTS sessions without browser provenance) answers with no SSO proof, failing
  *   closed on SSO-required or misconfigured organizations and admitting non-SSO organizations.

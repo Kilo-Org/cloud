@@ -1,4 +1,4 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -2250,7 +2250,9 @@ describe('organizations settings trpc router', () => {
         minimum_balance: 5,
         minimum_balance_alert_email: ['saved@outside.test'],
       }));
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createSessionCallerForUser(owner.id, {
+        ssoSourceOrganizationId: testOrganization.id,
+      });
       const save = (recipients: string[]) =>
         caller.organizations.settings.updateMinimumBalanceAlert({
           organizationId: testOrganization.id,

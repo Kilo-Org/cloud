@@ -2618,7 +2618,7 @@ describe('organization credential binding', () => {
 
     for (const extra of [
       { signedOrganizationId: organization.id },
-      { credential: 'delegated_workload' as const },
+      { credential: 'delegated_workload' as const, delegatedWorkload: true },
       { credential: 'service_assertion' as const },
       { internalApiUse: true },
       { delegatedWorkload: true },
@@ -2633,6 +2633,7 @@ describe('organization credential binding', () => {
         },
       },
       { user: { ...user, is_bot: true } },
+      { botId: 'organization-bot' },
     ]) {
       await expect(
         ensureOrganizationsAccess(utsCtx(user, extra), [organization.id])
@@ -2967,6 +2968,12 @@ describe('organizationRestAccessContext browser SSO provenance', () => {
       const ctx = organizationRestAccessContext(restAuth(user, extra), request);
       expect(ctx.browserSso).toBeUndefined();
     }
+  });
+
+  test('carries a verified bot identifier for admission', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const ctx = organizationRestAccessContext(restAuth(user, { botId: 'bot-1' }), request);
+    expect(ctx.botId).toBe('bot-1');
   });
 
   test('derives browserSso from browser-session provenance when credential is omitted', async () => {

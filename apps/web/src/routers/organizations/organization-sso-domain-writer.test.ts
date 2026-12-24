@@ -199,13 +199,15 @@ describe('SSO domain authority writer contract', () => {
   }
 
   test('queues a removal behind the domain key it releases', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
     const releasedDomain = `released-${suffix}.test`;
     const organization = await seedOrganization('Release', releasedDomain);
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
       kilo_user_id: admin.id,
       role: 'owner',
+    });
+    const caller = await createSessionCallerForUser(admin.id, {
+      ssoSourceOrganizationId: organization.id,
     });
 
     const blocker = await holdSsoDomainLocks([releasedDomain]);
@@ -270,7 +272,6 @@ describe('SSO domain authority writer contract', () => {
   });
 
   test('keeps every claimed domain and treats a repeated add as a no-op', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
     const first = `first-${suffix}.test`;
     const second = `second-${suffix}.test`;
     const organization = await seedOrganization('Multiple domains', first);
@@ -278,6 +279,9 @@ describe('SSO domain authority writer contract', () => {
       organization_id: organization.id,
       kilo_user_id: admin.id,
       role: 'owner',
+    });
+    const caller = await createSessionCallerForUser(admin.id, {
+      ssoSourceOrganizationId: organization.id,
     });
 
     await caller.organizations.sso.addSsoDomain({
@@ -907,7 +911,6 @@ describe('SSO domain authority writer contract', () => {
   });
 
   test('a refused add leaves the existing domains and audit trail unchanged', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
     const retainedDomain = `retained-${suffix}.test`;
     const takenDomain = `taken-${suffix}.test`;
     const organization = await seedOrganization('Refused Add', retainedDomain);
@@ -916,6 +919,9 @@ describe('SSO domain authority writer contract', () => {
       organization_id: organization.id,
       kilo_user_id: admin.id,
       role: 'owner',
+    });
+    const caller = await createSessionCallerForUser(admin.id, {
+      ssoSourceOrganizationId: organization.id,
     });
 
     await expect(

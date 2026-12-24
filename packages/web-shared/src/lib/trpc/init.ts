@@ -151,6 +151,8 @@ export type TRPCContext = {
    */
   credential?: PrivilegedCredentialKind;
   internalApiUse?: boolean;
+  /** A verified bot credential's identifier from the token claim, when present. */
+  botId?: string;
   /**
    * Server-only identifiers for the browser session that authenticated this
    * request. Absent for bearer credentials and for legacy session cookies that
@@ -488,6 +490,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     tokenSource,
     cloudAgentAuthority,
     internalApiUse,
+    botId,
     webSessionId,
     webSessionPepper,
     refusalReason,
@@ -557,6 +560,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
       browserSessionFamily,
     }),
     internalApiUse,
+    ...(botId !== undefined && { botId }),
     tokenSource: tokenSource ?? null,
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,

@@ -209,6 +209,7 @@ describe('organization SSO policy', () => {
     for (const ctx of [
       {},
       { credential: 'human_bearer' as const },
+      { credential: 'delegated_workload' as const },
       { userBearerFamily: 'uts' },
       { userBearerFamily: 'uts', signedOrganizationId: null },
     ]) {
@@ -240,7 +241,7 @@ describe('organization SSO policy', () => {
 
     for (const ctx of [
       { userBearerFamily: 'uts', signedOrganizationId: organization.id },
-      { credential: 'delegated_workload' as const },
+      { credential: 'delegated_workload' as const, delegatedWorkload: true },
       { credential: 'service_assertion' as const },
       { internalApiUse: true },
       { delegatedWorkload: true },

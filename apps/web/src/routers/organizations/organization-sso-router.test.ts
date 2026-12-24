@@ -565,8 +565,10 @@ describe('organization SSO router', () => {
     });
 
     test('releases the SSO domain together with the WorkOS configuration', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Deleted SSO Organization', 'deleted-sso.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_deleted',
         externalId: target.id,
@@ -630,8 +632,10 @@ describe('organization SSO router', () => {
     });
 
     test('lets another organization claim the released domain', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const released = await createSsoOrganization('Released Domain Organization', 'released.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: released.id,
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_released',
         externalId: released.id,
@@ -662,11 +666,13 @@ describe('organization SSO router', () => {
     });
 
     test('leaves the SSO state unchanged when the WorkOS deletion fails', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization(
         'WorkOS Failure Organization',
         'workos-failure.test'
       );
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_failure',
         externalId: target.id,
@@ -684,8 +690,10 @@ describe('organization SSO router', () => {
     });
 
     test('records the WorkOS deletion when a later step fails, and names it in the failure row', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Partial Delete Organization', 'partial.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
       getOrganizationByExternalId.mockResolvedValue({
         id: 'workos_org_partial',
         externalId: target.id,
@@ -834,8 +842,10 @@ describe('organization SSO router', () => {
     });
 
     test('releases a leftover SSO domain when the WorkOS configuration is already gone', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Leftover Domain Organization', 'leftover.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
 
       await caller.organizations.sso.deleteConfig({ organizationId: target.id });
 
@@ -984,7 +994,9 @@ describe('organization SSO router', () => {
           kilo_user_id: manager.id,
           role,
         });
-        const caller = await createSessionCallerForUser(manager.id);
+        const caller = await createSessionCallerForUser(manager.id, {
+          ssoSourceOrganizationId: target.id,
+        });
 
         await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
         await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
@@ -1043,8 +1055,10 @@ describe('organization SSO router', () => {
     });
 
     test('refuses a domain beyond the UTS cap of 100', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Capped Domain Organization', null);
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
       const suffix = crypto.randomUUID();
       await db.insert(organization_sso_domains).values(
         Array.from({ length: 100 }, (_, index) => ({
@@ -1152,7 +1166,9 @@ describe('organization SSO router', () => {
         kilo_user_id: owner.id,
         role: 'owner',
       });
-      const caller = await createSessionCallerForUser(owner.id);
+      const caller = await createSessionCallerForUser(owner.id, {
+        ssoSourceOrganizationId: target.id,
+      });
       await expect(readOrganizationAuthorityVersion(target.id)).resolves.toBeNull();
 
       await caller.organizations.sso.addSsoDomain({
@@ -1171,8 +1187,10 @@ describe('organization SSO router', () => {
     });
 
     test('releases the recorded domain and lets another organization claim it', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Cleared Domain Organization', 'cleared.test');
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
 
       await caller.organizations.sso.removeSsoDomain({
         organizationId: target.id,
@@ -1207,12 +1225,19 @@ describe('organization SSO router', () => {
     });
 
     test('removes a backfilled value that fails domain validation', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
-      const target = await createSsoOrganization('Legacy Domain Organization', null);
+      const botAdmin = await insertTestUser({ is_admin: true, is_bot: true });
+      createdUserIds.push(botAdmin.id);
+      const target = await createSsoOrganization('Legacy Domain Organization', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: botAdmin.id,
+        role: 'owner',
+      });
       await db.insert(organization_sso_domains).values({
         organization_id: target.id,
         domain: 'not a domain',
       });
+      const caller = await createSessionCallerForUser(botAdmin.id);
 
       await caller.organizations.sso.removeSsoDomain({
         organizationId: target.id,
@@ -1223,15 +1248,17 @@ describe('organization SSO router', () => {
       await expect(readDomainAudits(target.id)).resolves.toEqual([
         {
           action: 'organization.sso.remove_domain',
-          actor_id: admin.id,
+          actor_id: botAdmin.id,
           message: 'Removed SSO domain not a domain',
         },
       ]);
     });
 
     test('rejects enabling SSO when an existing non-bot member is outside the new domain, while allowing widening an already-enforced org', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Domain Closed SSO Org', null);
+      const caller = await createSessionCallerForUser(admin.id, {
+        ssoSourceOrganizationId: target.id,
+      });
       const externalUser = await insertTestUser({
         google_user_email: 'contractor@external.test',
         is_bot: false,

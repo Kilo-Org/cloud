@@ -56,6 +56,21 @@ describe('createTRPCContext resolvedAuth', () => {
     expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
   });
 
+  test('carries a verified bot identifier into the context', async () => {
+    const user = defineTestUser({ id: 'user-bot' });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      botId: 'bot-1',
+    });
+
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/user.getMe'),
+    });
+
+    expect(context.botId).toBe('bot-1');
+  });
+
   test('ignores resolved auth when a UTS scope is set', async () => {
     const resolvedUser = defineTestUser({ id: 'user-resolved' });
     const verifiedUser = defineTestUser({ id: 'user-verified' });

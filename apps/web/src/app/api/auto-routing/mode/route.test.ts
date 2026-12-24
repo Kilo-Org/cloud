@@ -553,12 +553,16 @@ describe('/api/auto-routing/mode', () => {
         botUser?: boolean;
         botId?: string;
         internalApiUse?: boolean;
+        cloudAgentAuthority?: unknown;
       },
     ]
   >([
     ['a bot account', { credential: 'human_bearer', botUser: true }],
     ['a bot credential', { credential: 'human_bearer', botId: 'bot-1' }],
-    ['a delegated workload', { credential: 'delegated_workload' }],
+    [
+      'a delegated workload',
+      { credential: 'delegated_workload', cloudAgentAuthority: { ownerId: 'user-1' } },
+    ],
     ['a service assertion', { credential: 'service_assertion' }],
     ['an internal API assertion', { credential: 'human_bearer', internalApiUse: true }],
   ])('keeps %s exempt from legacy-bearer SSO enforcement', async (_label, fields) => {

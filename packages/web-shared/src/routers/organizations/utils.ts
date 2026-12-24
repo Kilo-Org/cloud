@@ -149,6 +149,7 @@ export type OrganizationAccessContext = Pick<
   | 'tokenSource'
   | 'credential'
   | 'internalApiUse'
+  | 'botId'
   | 'ip'
   | 'headersList'
   | 'trpcPath'
@@ -205,6 +206,7 @@ export function organizationRestAccessContext(
     user: auth.user,
     tokenSource: auth.tokenSource,
     internalApiUse: auth.internalApiUse,
+    ...(auth.botId !== undefined && { botId: auth.botId }),
     credential: auth.credential,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,

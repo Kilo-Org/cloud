@@ -952,7 +952,11 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', internalApiUse: true }),
         bearerAuth(user, { credential: 'human_bearer', botId: 'bot-123' }),
         bearerAuth({ ...user, is_bot: true }, { credential: 'human_bearer' }),
-        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
+        bearerAuth(user, {
+          credential: 'delegated_workload',
+          cloudAgentAuthority: { ownerId: user.id } as AuthSuccess['cloudAgentAuthority'],
+          userBearerFamily: 'uts',
+        }),
         bearerAuth(user, {
           credential: 'service_assertion',
           userBearerFamily: 'uts',

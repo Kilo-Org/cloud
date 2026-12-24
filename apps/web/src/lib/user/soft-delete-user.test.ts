@@ -199,7 +199,7 @@ import {
   linkAccountToExistingUser,
   linkAuthProviderToUser,
 } from '@/lib/user';
-import * as impactReferral from '@/lib/impact/referral';
+import type * as impactReferral from '@/lib/impact/referral';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';

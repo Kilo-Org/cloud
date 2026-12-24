@@ -1,11 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { eq, SQL, sql } from 'drizzle-orm';
 
-import {
-  microdollar_usage,
-  microdollar_usage_metadata,
-  session_closed_turns,
-} from '@kilocode/db/schema';
+import { microdollar_usage_metadata } from '@kilocode/db/schema';
 import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';

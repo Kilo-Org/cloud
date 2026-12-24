@@ -75,7 +75,7 @@ type Fixture = {
     verifiedEmail?: string | null;
   }[];
   deletedKeys?: Buffer[];
-  remaining?: { passkey: boolean; method: boolean };
+  remaining?: { passkey: boolean; method: boolean; sso?: boolean; ssoRequired?: boolean };
 };
 
 const compactSql = (value: string) => value.replace(/\s+/g, ' ').trim();
@@ -195,7 +195,10 @@ function fixture(options: Fixture) {
       }
       if (/AS\s+"?passkey"?/.test(text)) {
         const remaining = options.remaining ?? { passkey: false, method: true };
-        return { rows: [remaining], rowCount: 1 };
+        const sso = remaining.sso ?? false;
+        const ssoRequired = remaining.ssoRequired ?? false;
+        const usable = sso || (!ssoRequired && (remaining.passkey || remaining.method));
+        return { rows: [{ ...remaining, sso, ssoRequired, usable }], rowCount: 1 };
       }
       if (/^DELETE FROM/i.test(text) && text.includes('passkey_credentials')) {
         // node-postgres decodes a built-in bytea to Buffer, but a custom domain such as
@@ -555,7 +558,7 @@ describe('web account mirror batching', () => {
           verifiedEmail: EMAIL,
         },
       ],
-      remaining: { passkey: false, method: false },
+      remaining: { passkey: false, method: false, ssoRequired: true },
     });
     const recovery = await removeMirroredCredentials(result.tx, {
       environment: 'development',

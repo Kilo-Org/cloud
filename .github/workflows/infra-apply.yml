@@ -1,7 +1,7 @@
 name: Infra Apply
 
-# Scoped to manual workflow_dispatch (defaulting to plan-only) until STS Cloudflare
-# and Vercel OIDC token minting is wired and a live zero-diff plan is proven.
+# Scoped to manual workflow_dispatch (defaulting to plan-only) until a live
+# zero-diff plan is proven for each root.
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +13,7 @@ on:
         options:
           - infra
           - infra/gcp
+          - infra/vercel
       mode:
         description: 'Run plan-only or apply'
         required: true
@@ -79,16 +80,29 @@ jobs:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # Only the plan step receives this token; apply gets its own. Vercel documents no
+      # revoke call for it, so it expires by itself (10 minutes by default).
+      - name: Exchange the GitHub OIDC token for a Vercel token
+        id: vercel_oidc
+        if: inputs.root == 'infra/vercel'
+        uses: ./.github/actions/vercel-oidc-token
+        with:
+          policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
+
       - name: Plan and report
         id: plan
         env:
           TF_ROOT: ${{ inputs.root }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          VERCEL_API_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
+          fi
+          if [ "$TF_ROOT" = "infra/vercel" ]; then
+            : "${VERCEL_API_TOKEN:?VERCEL_API_TOKEN must come from the Vercel OIDC exchange before running infra-apply}"
           fi
           plan_dir="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/infra-plan-XXXXXX")"
           chmod 700 "$plan_dir"
@@ -121,17 +135,29 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json" --import-only
 
+      # A slow plan can outlive the first token, so apply starts with a fresh one.
+      - name: Exchange the GitHub OIDC token for a Vercel apply token
+        id: vercel_oidc_apply
+        if: inputs.mode == 'apply' && inputs.root == 'infra/vercel'
+        uses: ./.github/actions/vercel-oidc-token
+        with:
+          policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
+
       - name: Apply plan
         if: inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
           PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          VERCEL_API_TOKEN: ${{ steps.vercel_oidc_apply.outputs.token }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ "$TF_ROOT" = "infra" ]; then
             : "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be minted via STS ci-infra-cloud-apply before running infra-apply}"
+          fi
+          if [ "$TF_ROOT" = "infra/vercel" ]; then
+            : "${VERCEL_API_TOKEN:?VERCEL_API_TOKEN must come from the Vercel OIDC exchange before running infra-apply}"
           fi
           node infra/scripts/plan-report.mjs apply --root "$TF_ROOT" --plan-dir "$PLAN_DIR"
 

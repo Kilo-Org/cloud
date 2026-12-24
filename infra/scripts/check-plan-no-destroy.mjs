@@ -45,7 +45,8 @@ export function collectHclKeys(root) {
 
 export function sanitizeAddress(address, allowedKeys = new Set()) {
   // A quoted key can contain `]`, so match the whole quoted string before any other bracket text.
-  const segment = /\[("(?:\\.|[^"\\])*"|[^\]"]*)\]/g;
+  // Other bracket text stops at the next `[`, so many unmatched brackets take linear time.
+  const segment = /\[("(?:\\.|[^"\\])*"|[^[\]"]*)\]/g;
   const text = String(address);
   if (/[[\]"]/.test(text.replace(segment, ''))) return '<redacted address>';
   return text.replace(segment, (whole, raw) => {
@@ -65,7 +66,9 @@ const ACTIONS = new Set(['no-op', 'read', 'create', 'update', 'delete', 'forget'
 
 /** Unknown actions are never printed, so a malformed plan cannot place text in the log. */
 export function areKnownActions(actions) {
-  return Array.isArray(actions) && actions.every(action => ACTIONS.has(action));
+  return (
+    Array.isArray(actions) && actions.length > 0 && actions.every(action => ACTIONS.has(action))
+  );
 }
 
 export function checkPlanNoDestroy(plan, { importOnly = false } = {}) {

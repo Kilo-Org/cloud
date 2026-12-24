@@ -2,24 +2,25 @@
 # Manual edits may be lost in future updates.
 
 provider "registry.opentofu.org/vercel/vercel" {
-  version     = "2.15.1"
-  constraints = "~> 2.0"
+  version     = "5.34.0"
+  constraints = "~> 5.34"
   hashes = [
-    "h1:lXB7voApLLs8TVyxjlvj0bK6hSE12S3BEHYgaAwEEDE=",
-    "zh:03948804f2458bbdf32a80061597b5d11ccb84527e5839d30c03f737a5b079e1",
-    "zh:193306ddf78c1b327d8350903a3f4173dbb7a74aa9a3dd2d1e3acc43eca6c07f",
-    "zh:315f8ef973f8adaeb5a94987c2967b38b7d45b2f471187941280a6af6b038b58",
-    "zh:400bec35fd88dddc277abc0be973491323e2dcadfc0a7112bed6f251b473f55f",
-    "zh:447a2634a48986928a609e2e58038a0ff4ac793ba0fac25cfb9e8a659b44d71e",
-    "zh:66a45294e088c54ef206ab03e992c76f7f3665750b3c72e48f0ea917b665fdd3",
-    "zh:a2dd769c4fe351a0b0b1a383cecebded77c3be44b9f1f7ad4254bf4274aeba7c",
-    "zh:ac85faacd4184c5202c23e53eba32f38dd81d3e3e1b0083c5aa685f989bf868f",
-    "zh:bc94afd35f7013c9cc2e9c4b31d36ada5f001e5bdd383f88c76e646170778ae6",
-    "zh:cf37848b0d3f4142506e6cc1d80ecf5ac12bb43865af6c1480f24fdad474a53a",
-    "zh:d5ec53bd3f9b5acfc11a0b962d482fb6331ff0208f5b779ecb5c8f19cc2ea5db",
-    "zh:d6c1c2b14b46a1f529b4236f0d359b1cbbbaefdc7d8d319dded9fc34a05fce72",
-    "zh:d92cadd54255640cdd5df3a357d4d1b063fa4fb77120fc42600e8c3f31cc37ac",
+    "h1:62jhARTmPEOC222QjkMo1U+g/5LlQNn3f67YVGxjrWs=",
+    "h1:77R8X9VCc7A9Lx1XCkHx1/iAZKo7up6AbWMmOvrCueM=",
+    "h1:lIph84E4as/TdT/aY6GYJIU4g4lFHji5cpwnPpfWbTg=",
+    "zh:03625321a5ff02ab069174a222c787d1b6d4809e7a9082ba74495aae64f0f1d4",
+    "zh:0ef72902c1013f10844bd9a10acf05c248e56bdca50bb7a1b3bfc6434805dfd6",
+    "zh:1d34248a0d67748f4d8099296df9103031196ac99c38aa971a406d1f1014443f",
+    "zh:41573a16c8325a6d0aeb4b07cb5114aeafe52faefbca27ade8cd86ea8f81d923",
+    "zh:75fc96cc17b47867bdcd560980da6174a1ef6538005012507fb8b7024c786cc3",
+    "zh:85550f88505022a5ffaef2603ce765a3f8d7f9467fb1d2d59952039c50e80534",
+    "zh:a7021788bcf4310e41a51c4c93c488ce776aa4a62b110137cd73a885b87eed15",
+    "zh:a814ec12cba1469c2a4885454d8700d9117f563666d4e298b91b656a2dfb95d4",
+    "zh:aec3eee7c568da1033da764213185399a2a33f163ae11e207bdb62f69a744d68",
+    "zh:c8bd2b5d93d7f1830ac6614c8601e8b82a12994bc7901cade81f65dacddb3a27",
+    "zh:df7ac1cc56114d18c62bab26c76ac127eb4eebc2ae37a99a4defb1c39777c099",
+    "zh:f20810c1623b83928eb4fb9b14b7347d5fb1c44cfd26ed6b529b237fe9c29fc5",
     "zh:f26e0763dbe6a6b2195c94b44696f2110f7f55433dc142839be16b9697fa5597",
-    "zh:f9cf6f8651ccc1096342e664d13774937e7badf7bb1bb90173cc96cebc1f5e49",
+    "zh:faccb3fe9ea19b68b493cfe4a812559bee7ed83a5c126e077408ec1507cdf003",
   ]
 }

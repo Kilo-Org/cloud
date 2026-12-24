@@ -158,6 +158,11 @@ function save({ 'cache-root': cacheRoot, workspace = process.cwd(), key }) {
     } catch {
       return { saved: false, reason: 'raced' };
     }
+    for (const entry of readdirSync(cacheRoot)) {
+      if (entry !== key && !entry.startsWith('.tmp-')) {
+        rmSync(join(cacheRoot, entry), { recursive: true, force: true });
+      }
+    }
     return { saved: true, reason: 'populated' };
   } finally {
     rmSync(tmp, { recursive: true, force: true });

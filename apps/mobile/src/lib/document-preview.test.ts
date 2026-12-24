@@ -116,6 +116,7 @@ vi.mock('@/lib/auth/auth-epoch', () => ({
   bumpAuthEpoch: () => {
     authEpoch.value += 1;
   },
+  subscribeAuthEpoch: () => () => undefined,
 }));
 
 function filesFor(uri: string): FileInstance[] {

@@ -4,6 +4,7 @@
 // all skip work scheduled before a sign-out or sign-in.
 
 let refreshSessionVersion = 0;
+const listeners = new Set<() => void>();
 
 export function currentAuthEpoch(): number {
   return refreshSessionVersion;
@@ -11,8 +12,23 @@ export function currentAuthEpoch(): number {
 
 export function bumpAuthEpoch(): void {
   refreshSessionVersion += 1;
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {
+      // A failing fence must not stop the remaining subscribers from reacting.
+    }
+  }
 }
 
 export function isCurrentAuthEpoch(epoch: number): boolean {
   return epoch === refreshSessionVersion;
+}
+
+/** Subscribe to auth-epoch advances; returns the unsubscribe function. */
+export function subscribeAuthEpoch(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

@@ -11,6 +11,8 @@ import {
   shareRemoteFile,
   ShareRemoteFileError,
 } from '@/lib/share-remote-file';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { utf8ByteLength } from '@/lib/utf8-utils';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
@@ -143,6 +145,31 @@ function okResponse(bytes: Uint8Array<ArrayBuffer>): {
   return { ok: true, status: 200, body: new Blob([bytes]).stream() };
 }
 
+function controlledResponse(first: Uint8Array) {
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined = undefined;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(source) {
+      controller = source;
+      source.enqueue(first);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    response: { ok: true, status: 200, body },
+    wasCancelled: () => cancelled,
+    finish: () => {
+      try {
+        controller?.close();
+      } catch {
+        // The stream was already cancelled by the abort.
+      }
+    },
+  };
+}
+
 function downloadInput(cacheFilename = 'shared-a.pdf') {
   return {
     url: 'https://example.com/a.pdf',
@@ -184,6 +211,7 @@ function survivingRecords(): FileRecord[] {
 beforeEach(() => {
   vi.clearAllMocks();
   fileSystem.reset();
+  setSignOutActive(false);
   expoSharingMock.isAvailableAsync.mockResolvedValue(true);
   expoSharingMock.shareAsync.mockResolvedValue(undefined);
 });
@@ -230,6 +258,28 @@ describe('shareLocalFile', () => {
     await shareLocalFile('file:///tmp/b.png');
     expect(expoSharingMock.shareAsync).toHaveBeenCalledWith('file:///tmp/b.png', undefined);
   });
+
+  it('skips the share sheet when the auth scope changes while checking availability', async () => {
+    expoSharingMock.isAvailableAsync.mockImplementation(() => {
+      bumpAuthEpoch();
+      return Promise.resolve(true);
+    });
+
+    await shareLocalFile('file:///tmp/a.pdf');
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+  });
+
+  it('skips the share sheet when sign-out starts while checking availability', async () => {
+    expoSharingMock.isAvailableAsync.mockImplementation(() => {
+      setSignOutActive(true);
+      return Promise.resolve(true);
+    });
+
+    await shareLocalFile('file:///tmp/a.pdf');
+
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+  });
 });
 
 describe('shareMaterializedRemoteFile', () => {
@@ -268,6 +318,50 @@ describe('shareMaterializedRemoteFile', () => {
         }
       )
     ).rejects.toThrow('share failed');
+    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('drops the copy and resolves cleanly when the account changes during the share', async () => {
+    const deleted: string[] = [];
+    const shareFile = vi.fn(async () => {
+      bumpAuthEpoch();
+      await Promise.resolve();
+    });
+
+    await expect(
+      shareMaterializedRemoteFile(
+        {
+          uri: 'file:///cache/org-invoices/a.pdf',
+          delete: () => {
+            deleted.push('file:///cache/org-invoices/a.pdf');
+          },
+        },
+        shareFile
+      )
+    ).resolves.toBeUndefined();
+
+    expect(shareFile).toHaveBeenCalledTimes(1);
+    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('drops the copy without sharing when sign-out is already active', async () => {
+    setSignOutActive(true);
+    const deleted: string[] = [];
+    const shareFile = vi.fn(() => Promise.resolve());
+
+    await shareMaterializedRemoteFile(
+      {
+        uri: 'file:///cache/org-invoices/a.pdf',
+        delete: () => {
+          deleted.push('file:///cache/org-invoices/a.pdf');
+        },
+      },
+      shareFile
+    );
+
+    expect(shareFile).not.toHaveBeenCalled();
     expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
     expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
   });
@@ -731,6 +825,82 @@ describe('shareRemoteFile', () => {
     const name = sharedUri.slice('file:///cache/invoices/'.length);
     expect(utf8ByteLength(name)).toBeLessThanOrEqual(255);
     expect(name.endsWith('.pdf')).toBe(true);
+  });
+
+  it('aborts an in-flight download and resolves cleanly when the auth epoch advances', async () => {
+    const stream = controlledResponse(new Uint8Array([1, 2]));
+    expoFetchMock.mockResolvedValue(stream.response);
+
+    const sharing = shareRemoteFile(shareInput());
+    await vi.waitFor(() => {
+      const attempt = [...fileSystem.records.values()].find(record =>
+        record.uri.includes('.part-')
+      );
+      expect(attempt?.bytes).toEqual([1, 2]);
+    });
+
+    bumpAuthEpoch();
+    await Promise.resolve();
+    stream.finish();
+
+    await expect(sharing).resolves.toBeUndefined();
+    expect(stream.wasCancelled()).toBe(true);
+    const [, init] = expoFetchMock.mock.calls[0] as [string, { signal: AbortSignal }];
+    expect(init.signal.aborted).toBe(true);
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(survivingRecords()).toEqual([]);
+    const completedRegistrations = tempFileRegistryMock.registerTempFile.mock.calls
+      .map(([uri]) => uri as string)
+      .filter(uri => !uri.includes('.part-'));
+    expect(completedRegistrations).toEqual([]);
+  });
+
+  it('aborts an in-flight download and resolves cleanly when sign-out starts', async () => {
+    const stream = controlledResponse(new Uint8Array([1, 2]));
+    expoFetchMock.mockResolvedValue(stream.response);
+
+    const sharing = shareRemoteFile(shareInput());
+    await vi.waitFor(() => {
+      const attempt = [...fileSystem.records.values()].find(record =>
+        record.uri.includes('.part-')
+      );
+      expect(attempt?.bytes).toEqual([1, 2]);
+    });
+
+    setSignOutActive(true);
+    await Promise.resolve();
+    stream.finish();
+
+    await expect(sharing).resolves.toBeUndefined();
+    expect(stream.wasCancelled()).toBe(true);
+    const [, init] = expoFetchMock.mock.calls[0] as [string, { signal: AbortSignal }];
+    expect(init.signal.aborted).toBe(true);
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('keeps a caller abort while signed in as an error and cleans up', async () => {
+    const stream = controlledResponse(new Uint8Array([1, 2]));
+    expoFetchMock.mockResolvedValue(stream.response);
+    const controller = new AbortController();
+    const reason = new Error('the caller gave up');
+
+    const sharing = shareRemoteFile({ ...shareInput(), signal: controller.signal });
+    await vi.waitFor(() => {
+      const attempt = [...fileSystem.records.values()].find(record =>
+        record.uri.includes('.part-')
+      );
+      expect(attempt?.bytes).toEqual([1, 2]);
+    });
+
+    controller.abort(reason);
+    await Promise.resolve();
+    stream.finish();
+
+    await expect(sharing).rejects.toBe(reason);
+    expect(stream.wasCancelled()).toBe(true);
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(survivingRecords()).toEqual([]);
   });
 });
 

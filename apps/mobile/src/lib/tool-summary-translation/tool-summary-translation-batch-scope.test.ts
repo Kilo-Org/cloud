@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as authEpochModule from '@/lib/auth/auth-epoch';
 
-import './tool-summary-translation-client';
+import { requestToolSummaryTranslations } from './tool-summary-translation-client';
 import type * as runtimeModule from './tool-summary-translation-runtime';
 
 /**
@@ -40,6 +40,12 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
 const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 
 const MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };
+const INPUT = {
+  texts: ['Hello world'],
+  targetLanguage: 'de',
+  model: MODEL.id,
+  scope: { signal: new AbortController().signal, isCurrent: () => true },
+};
 const SUMMARY = 'ran pnpm test in /srv/private-project';
 
 /** A gateway reply whose single message content is `content`. */
@@ -86,7 +92,7 @@ beforeEach(() => {
   readMock.mockResolvedValue([]);
   writeMock.mockResolvedValue(undefined);
   getItemAsync.mockResolvedValue('org-1');
-  fetchMock.mockResolvedValue(contentResponse('["Prüfung ausgeführt"]'));
+  fetchMock.mockResolvedValue(contentResponse('{"translation":"Prüfung ausgeführt"}'));
 });
 
 afterEach(() => {
@@ -173,5 +179,102 @@ describe('tool summary translation batch scope', () => {
     await settleBatch();
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the batch was fenced before it dispatched', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await requestToolSummaryTranslations({
+      ...INPUT,
+      texts: ['a', 'b'],
+      scope: { signal: controller.signal, isCurrent: () => false },
+    });
+
+    expect(result).toEqual([null, null]);
+    expect(gatewayAccessToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the account changed while the token was read', async () => {
+    const gate = Promise.withResolvers<string>();
+    gatewayAccessToken.mockReturnValue(gate.promise);
+    let current = true;
+    const scope = { signal: new AbortController().signal, isCurrent: () => current };
+
+    const pending = requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'], scope });
+    // A sign-out or profile switch lands while the store read is pending.
+    current = false;
+    gate.resolve('token-of-the-next-account');
+
+    expect(await pending).toEqual([null, null]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the account changed while the organization was read', async () => {
+    gatewayAccessToken.mockResolvedValue('token-1');
+    const gate = Promise.withResolvers<string | null>();
+    getItemAsync.mockReturnValue(gate.promise);
+    let current = true;
+    const scope = { signal: new AbortController().signal, isCurrent: () => current };
+
+    const pending = requestToolSummaryTranslations({ ...INPUT, scope });
+    current = false;
+    gate.resolve('org-of-the-next-account');
+
+    expect(await pending).toEqual([null]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels every request in flight when the batch is fenced', async () => {
+    vi.useRealTimers();
+    gatewayAccessToken.mockResolvedValue('token-1');
+    const controller = new AbortController();
+    fetchMock.mockImplementation((_url, init) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      init.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+      return promise;
+    });
+
+    const pending = requestToolSummaryTranslations({
+      ...INPUT,
+      texts: ['a', 'b'],
+      scope: { signal: controller.signal, isCurrent: () => !controller.signal.aborted },
+    });
+    // The token and organization reads settle first; then both requests are out.
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    controller.abort();
+    expect(await pending).toEqual([null, null]);
+  });
+
+  it('stops dispatching queued items and aborts in-flight ones when the batch is fenced', async () => {
+    vi.useRealTimers();
+    gatewayAccessToken.mockResolvedValue('token-1');
+    const controller = new AbortController();
+    fetchMock.mockImplementation((_url, init) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      init.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'));
+      });
+      return promise;
+    });
+    const texts = ['a', 'b', 'c', 'd', 'e', 'f'];
+
+    const pending = requestToolSummaryTranslations({
+      ...INPUT,
+      texts,
+      scope: { signal: controller.signal, isCurrent: () => !controller.signal.aborted },
+    });
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+    controller.abort();
+
+    expect(await pending).toEqual(texts.map(() => null));
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 });

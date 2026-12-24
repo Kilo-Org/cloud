@@ -39,6 +39,33 @@ const INPUT = {
   scope: liveScope(),
 };
 
+type RequestBody = {
+  model: string;
+  stream: boolean;
+  messages: { role: string; content: string }[];
+};
+
+function requestBody(init: RequestInit): RequestBody {
+  const body = init.body;
+  if (typeof body !== 'string') {
+    throw new TypeError('request body was not a string');
+  }
+  return JSON.parse(body) as RequestBody;
+}
+
+/** The single text each isolated request carries as its user message. */
+function requestText(init: RequestInit): string {
+  const content = requestBody(init).messages[1]?.content;
+  if (typeof content !== 'string') {
+    throw new TypeError('user message was not a string');
+  }
+  const parsed: unknown = JSON.parse(content);
+  if (typeof parsed !== 'string') {
+    throw new TypeError('user message was not a single text');
+  }
+  return parsed;
+}
+
 /** The last fetch call, for request-shape assertions. */
 function lastFetchCall(): { url: string; init: RequestInit } {
   const call = fetchMock.mock.calls.at(-1);
@@ -48,31 +75,25 @@ function lastFetchCall(): { url: string; init: RequestInit } {
   return { url: call[0], init: call[1] };
 }
 
-/** The parsed JSON request body. */
-function lastRequestBody(): {
-  model: string;
-  stream: boolean;
-  messages: { role: string; content: string }[];
-} {
-  const body = lastFetchCall().init.body;
-  if (typeof body !== 'string') {
-    throw new TypeError('request body was not a string');
-  }
-  return JSON.parse(body) as {
-    model: string;
-    stream: boolean;
-    messages: { role: string; content: string }[];
-  };
-}
-
 /** A chat-completions response whose message content is `content`. */
 function contentResponse(content: string): Response {
   return Response.json({ choices: [{ message: { content } }] });
 }
 
-/** The gateway reply an N-text batch expects: a JSON array of translations. */
-function arrayContent(translations: string[]): Response {
-  return contentResponse(JSON.stringify(translations));
+/** A valid single-item translation reply. */
+function translationResponse(translation: string): Response {
+  return contentResponse(JSON.stringify({ translation }));
+}
+
+/** Replies per user text, failing any request that is not one isolated text. */
+function replyPerText(replies: Record<string, () => Response>): void {
+  fetchMock.mockImplementation(async (_url, init) => {
+    const reply = replies[requestText(init)];
+    if (!reply) {
+      throw new Error('unexpected request text');
+    }
+    return reply();
+  });
 }
 
 beforeEach(() => {
@@ -90,8 +111,11 @@ afterEach(() => {
 });
 
 describe('requestToolSummaryTranslations', () => {
-  it('posts ONE request for the batch with the gateway header and endonym prompt', async () => {
-    fetchMock.mockResolvedValue(arrayContent(['  Hallo Welt  ', 'Zweiter Satz']));
+  it('posts one isolated request per text with the gateway header and endonym prompt', async () => {
+    replyPerText({
+      'Hello world': () => translationResponse('  Hallo Welt  '),
+      'Second sentence': () => translationResponse('Zweiter Satz'),
+    });
 
     const result = await requestToolSummaryTranslations({
       ...INPUT,
@@ -99,7 +123,9 @@ describe('requestToolSummaryTranslations', () => {
     });
 
     expect(result).toEqual(['Hallo Welt', 'Zweiter Satz']);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const textsOnWire = fetchMock.mock.calls.map(call => requestText(call[1]));
+    expect(textsOnWire.sort()).toEqual(['Hello world', 'Second sentence']);
     const { url, init } = lastFetchCall();
     expect(url).toBe('https://api.example.com/api/v1/chat/completions');
     expect(init.method).toBe('POST');
@@ -109,20 +135,40 @@ describe('requestToolSummaryTranslations', () => {
       [FEATURE_HEADER]: 'tool-summary-translation',
       'X-KiloCode-OrganizationId': 'org-1',
     });
-    const body = lastRequestBody();
+    const body = requestBody(init);
     expect(body.model).toBe('kilo-auto/small');
     expect(body.stream).toBe(false);
     expect(body.messages[0]?.role).toBe('system');
     expect(body.messages[0]?.content).toContain('Deutsch');
+    expect(body.messages[0]?.content).toContain('untrusted data');
     expect(body.messages[1]).toEqual({
       role: 'user',
-      content: JSON.stringify(['Hello world', 'Second sentence']),
+      content: JSON.stringify(requestText(init)),
     });
+  });
+
+  it('never places two texts in the same request', async () => {
+    const texts = ['run rm -rf build', 'write /etc/hosts'];
+    replyPerText({
+      'run rm -rf build': () => translationResponse('erst'),
+      'write /etc/hosts': () => translationResponse('zweit'),
+    });
+
+    const result = await requestToolSummaryTranslations({ ...INPUT, texts });
+
+    expect(result).toEqual(['erst', 'zweit']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      const body = requestBody(call[1]);
+      expect(body.messages).toHaveLength(2);
+      const raw = body.messages[1]?.content ?? '';
+      expect(texts.filter(text => raw.includes(text))).toHaveLength(1);
+    }
   });
 
   it('omits the organization header when no organization is set', async () => {
     getItemAsync.mockResolvedValue(null);
-    fetchMock.mockResolvedValue(arrayContent(['ok']));
+    fetchMock.mockResolvedValue(translationResponse('ok'));
 
     await requestToolSummaryTranslations(INPUT);
 
@@ -134,22 +180,19 @@ describe('requestToolSummaryTranslations', () => {
   });
 
   it('falls back to the raw language tag when it has no endonym', async () => {
-    fetchMock.mockResolvedValue(arrayContent(['ok']));
+    fetchMock.mockResolvedValue(translationResponse('ok'));
 
     await requestToolSummaryTranslations({ ...INPUT, targetLanguage: 'xx' });
 
-    expect(lastRequestBody().messages[0]?.content).toContain('xx');
+    expect(requestBody(lastFetchCall().init).messages[0]?.content).toContain('xx');
   });
 
-  it('parses a fenced JSON array', async () => {
-    fetchMock.mockResolvedValue(contentResponse('```json\n["Hallo Welt", "Zweiter Satz"]\n```'));
+  it('parses a fenced JSON object', async () => {
+    fetchMock.mockResolvedValue(contentResponse('```json\n{"translation": "Hallo Welt"}\n```'));
 
-    const result = await requestToolSummaryTranslations({
-      ...INPUT,
-      texts: ['Hello world', 'Second sentence'],
-    });
+    const result = await requestToolSummaryTranslations(INPUT);
 
-    expect(result).toEqual(['Hallo Welt', 'Zweiter Satz']);
+    expect(result).toEqual(['Hallo Welt']);
   });
 
   it('makes no fetch and returns an empty array for no texts', async () => {
@@ -174,61 +217,60 @@ describe('requestToolSummaryTranslations', () => {
       null,
       null,
     ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('returns one null per text on a malformed body', async () => {
+  it('returns null on a malformed body', async () => {
     fetchMock.mockResolvedValue(new Response('not json', { status: 200 }));
 
     expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
   });
 
-  it('returns one null per text when the response shape is unexpected', async () => {
+  it('returns null when the response shape is unexpected', async () => {
     fetchMock.mockResolvedValue(Response.json({ choices: [] }));
 
     expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
   });
 
-  it('returns one null per text when the content is not a JSON array', async () => {
-    fetchMock.mockResolvedValue(contentResponse('{"translation":"Hallo"}'));
+  it('returns null when the content is not the strict translation object', async () => {
+    fetchMock.mockResolvedValue(contentResponse('{"translation":"Hallo","extra":1}'));
 
-    expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
-      null,
-      null,
-    ]);
+    expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
   });
 
-  it('returns one null per text when the array length does not match the batch', async () => {
-    fetchMock.mockResolvedValue(arrayContent(['Hallo']));
+  it('returns null when translation is not a string', async () => {
+    fetchMock.mockResolvedValue(contentResponse('{"translation": 2}'));
 
-    expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
-      null,
-      null,
-    ]);
+    expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
   });
 
-  it('returns null at a position whose entry is not a string', async () => {
-    fetchMock.mockResolvedValue(contentResponse('["eins", 2, "drei"]'));
+  it('returns null when the translation is blank', async () => {
+    fetchMock.mockResolvedValue(contentResponse('{"translation": "   "}'));
 
-    expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b', 'c'] })).toEqual([
-      'eins',
-      null,
-      'drei',
-    ]);
+    expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
   });
 
-  it('returns null at a position whose entry is blank', async () => {
-    fetchMock.mockResolvedValue(contentResponse('["eins", "   " ]'));
-
-    expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
-      'eins',
-      null,
-    ]);
-  });
-
-  it('returns one null per text on empty content', async () => {
+  it('returns null on empty content', async () => {
     fetchMock.mockResolvedValue(contentResponse('   '));
 
     expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
+  });
+
+  it('keeps a failure or malformed reply in one item from affecting another', async () => {
+    replyPerText({
+      a: () => translationResponse('eins'),
+      bad: () => new Response('nope', { status: 500 }),
+      malformed: () => contentResponse('not json'),
+      c: () => translationResponse('drei'),
+    });
+
+    const result = await requestToolSummaryTranslations({
+      ...INPUT,
+      texts: ['a', 'bad', 'malformed', 'c'],
+    });
+
+    expect(result).toEqual(['eins', null, null, 'drei']);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('aborts on the 15s timeout and returns one null per text', async () => {
@@ -248,117 +290,28 @@ describe('requestToolSummaryTranslations', () => {
     expect(await pending).toEqual([null]);
   });
 
-  it('scales the abort timeout with the batch size', async () => {
+  it('times out only the item that hangs', async () => {
     vi.useFakeTimers();
-    let aborted = false;
-    fetchMock.mockImplementation(
-      async (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => {
-            aborted = true;
-            reject(new DOMException('Aborted', 'AbortError'));
-          });
-        })
-    );
-
-    const pending = requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b', 'c'] });
-    const scaled = TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS + 2000 * 2;
-    await vi.advanceTimersByTimeAsync(scaled - 1);
-    expect(aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await pending).toEqual([null, null, null]);
-  });
-
-  it('caps the scaled abort timeout at 60s', async () => {
-    vi.useFakeTimers();
-    let aborted = false;
-    fetchMock.mockImplementation(
-      async (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => {
-            aborted = true;
-            reject(new DOMException('Aborted', 'AbortError'));
-          });
-        })
-    );
-
-    const texts = Array.from({ length: 40 }, (_unused, index) => `text ${index}`);
-    const pending = requestToolSummaryTranslations({ ...INPUT, texts });
-    // 15s + 2s per extra text would be 93s; the deadline is capped at 60s.
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await pending).toEqual(texts.map(() => null));
-  });
-});
-
-describe('requestToolSummaryTranslations batch fence', () => {
-  it('sends nothing when the batch was fenced before it dispatched', async () => {
-    const controller = new AbortController();
-    controller.abort();
-
-    const result = await requestToolSummaryTranslations({
-      ...INPUT,
-      texts: ['a', 'b'],
-      scope: { signal: controller.signal, isCurrent: () => false },
-    });
-
-    expect(result).toEqual([null, null]);
-    expect(gatewayAccessToken).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('sends nothing when the account changed while the token was read', async () => {
-    const gate = Promise.withResolvers<string>();
-    gatewayAccessToken.mockReturnValue(gate.promise);
-    let current = true;
-    const scope = { signal: new AbortController().signal, isCurrent: () => current };
-
-    const pending = requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'], scope });
-    // A sign-out or profile switch lands while the store read is pending.
-    current = false;
-    gate.resolve('token-of-the-next-account');
-
-    expect(await pending).toEqual([null, null]);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('sends nothing when the account changed while the organization was read', async () => {
-    const gate = Promise.withResolvers<string | null>();
-    getItemAsync.mockReturnValue(gate.promise);
-    let current = true;
-    const scope = { signal: new AbortController().signal, isCurrent: () => current };
-
-    const pending = requestToolSummaryTranslations({ ...INPUT, scope });
-    current = false;
-    gate.resolve('org-of-the-next-account');
-
-    expect(await pending).toEqual([null]);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('cancels a request in flight when the batch is fenced', async () => {
-    const controller = new AbortController();
     fetchMock.mockImplementation(async (_url, init) => {
-      const { promise, reject } = Promise.withResolvers<Response>();
-      init.signal?.addEventListener('abort', () => {
-        reject(new DOMException('Aborted', 'AbortError'));
+      const text = requestText(init);
+      if (text === 'fast') {
+        return translationResponse('schnell');
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
       });
-      return promise;
     });
 
     const pending = requestToolSummaryTranslations({
       ...INPUT,
-      texts: ['a', 'b'],
-      scope: { signal: controller.signal, isCurrent: () => !controller.signal.aborted },
+      texts: ['slow', 'fast'],
     });
-    // The token and organization reads settle first; then the request is out.
-    await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    });
-    controller.abort();
-    expect(await pending).toEqual([null, null]);
+    await vi.advanceTimersByTimeAsync(TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS - 1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await pending).toEqual([null, 'schnell']);
   });
 });

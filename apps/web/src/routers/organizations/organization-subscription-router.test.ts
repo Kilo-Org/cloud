@@ -989,6 +989,24 @@ describe('seat count updates', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(retrieveSubscription).not.toHaveBeenCalled();
   });
+
+  it('maps seat update lock contention to a conflict response', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 10 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest.mocked(handleUpdateSeatCount).mockRejectedValueOnce(
+      new TRPCError({
+        code: 'CONFLICT',
+        message: 'A seat update is already in progress. Please try again.',
+      })
+    );
+
+    await expect(
+      caller().updateSeatCount({ organizationId, newSeatCount: 4 })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A seat update is already in progress. Please try again.',
+    });
+  });
 });
 
 describe('billing history of an organization', () => {

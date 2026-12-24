@@ -1,6 +1,7 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only'; // This file imports the database and can therefore only be used on the server side.
 import Stripe from 'stripe';
+import { TRPCError } from '@trpc/server';
 import {
   getStripeClient,
   invalidateStripePaymentMethodCache,
@@ -2935,10 +2936,11 @@ const SEAT_UPDATE_LOCK_TTL_MS = 900_000;
 const SEAT_UPDATE_LOCK_WAIT_TIMEOUT_MS = 30_000;
 const SEAT_UPDATE_LOCK_RETRY_INTERVAL_MS = 50;
 
-function seatUpdateLockContentionError(subscriptionStripeId: string): Error {
-  return new Error(
-    `Seat update for subscription ${subscriptionStripeId} is already in progress. Please try again.`
-  );
+function seatUpdateLockContentionError(): TRPCError {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message: 'A seat update is already in progress. Please try again.',
+  });
 }
 
 // Takes the lock, or confirms this request already holds it. The Upstash client retries a
@@ -2987,14 +2989,14 @@ async function withProcessSeatUpdateLock<T>(
   try {
     if (previous) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) throw seatUpdateLockContentionError(subscriptionStripeId);
+      if (remaining <= 0) throw seatUpdateLockContentionError();
       const waited = await Promise.race([
         previous.then(() => true),
         new Promise<false>(resolve => {
           timer = setTimeout(() => resolve(false), remaining);
         }),
       ]);
-      if (!waited) throw seatUpdateLockContentionError(subscriptionStripeId);
+      if (!waited) throw seatUpdateLockContentionError();
     }
     return await run();
   } finally {
@@ -3011,14 +3013,13 @@ async function withSeatUpdateLock<T>(
   return withProcessSeatUpdateLock(subscriptionStripeId, deadline, async () => {
     const redis = await getRedisClient().catch(() => null);
     if (!redis) {
-      // Redis is unavailable: the in-process queue still serializes updates on this instance.
-      return run();
+      // Cross-instance serialization depends on Redis; fail closed rather than run unlocked.
+      throw seatUpdateLockContentionError();
     }
 
     const key = stripeSeatUpdateLockRedisKey(subscriptionStripeId);
     const token = randomUUID();
     let lockMayBeHeld = false;
-    let observedHolder = false;
     try {
       for (;;) {
         let acquired: number;
@@ -3032,18 +3033,16 @@ async function withSeatUpdateLock<T>(
           );
         } catch {
           // The SET may have been applied before the failure, so try to release our token later.
+          // Redis may be unreachable while another instance holds the lock; fail closed.
           lockMayBeHeld = true;
-          if (!observedHolder) return await run();
-          // A known holder owns the lock and Redis is unreachable; do not run concurrently.
-          throw seatUpdateLockContentionError(subscriptionStripeId);
+          throw seatUpdateLockContentionError();
         }
         if (acquired === 1) {
           lockMayBeHeld = true;
-          if (Date.now() > deadline) throw seatUpdateLockContentionError(subscriptionStripeId);
+          if (Date.now() > deadline) throw seatUpdateLockContentionError();
           break;
         }
-        observedHolder = true;
-        if (Date.now() >= deadline) throw seatUpdateLockContentionError(subscriptionStripeId);
+        if (Date.now() >= deadline) throw seatUpdateLockContentionError();
         await sleep(Math.min(SEAT_UPDATE_LOCK_RETRY_INTERVAL_MS, deadline - Date.now()));
       }
       return await run();

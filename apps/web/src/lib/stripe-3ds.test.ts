@@ -2,6 +2,10 @@ import Stripe from 'stripe';
 import { randomUUID } from 'crypto';
 
 // Mock stripe-client before importing handleUpdateSeatCount
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(async () => ({ eval: jest.fn(async () => 1) })),
+}));
+
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
     subscriptions: {

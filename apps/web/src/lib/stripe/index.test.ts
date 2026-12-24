@@ -16,6 +16,7 @@ const CURRENT_KILO_PASS_TIER_19_MONTHLY_PRICE_ID =
   process.env.STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID ?? 'price_test_kilo_pass_tier_19_monthly';
 
 import { describe, test, expect, beforeAll, beforeEach, afterEach } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import type * as creditsModule from '@kilocode/web-shared/lib/credits';
 import type * as organizationBillingModule from '@/lib/organizations/organization-billing';
 import type * as bouncerClientModule from '@kilocode/web-shared/lib/bouncer/client';
@@ -6643,15 +6644,40 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     await expect(first).resolves.toEqual(expect.objectContaining({ success: true }));
   });
 
-  test('degrades to in-process serialization when Redis is unavailable on acquire', async () => {
+  test('fails closed with a conflict when Redis is unavailable on acquire', async () => {
     redisMock.getRedisClient.mockRejectedValueOnce(new Error('redis unavailable'));
     jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatOnlySubscription() as never);
-    jest.spyOn(client.subscriptions, 'update').mockResolvedValue(seatOnlySubscription() as never);
+    const update = jest
+      .spyOn(client.subscriptions, 'update')
+      .mockResolvedValue(seatOnlySubscription() as never);
 
-    await expect(handleUpdateSeatCount(subscriptionId, 3, 5, { now })).resolves.toEqual(
-      expect.objectContaining({ success: true })
-    );
+    const error = await handleUpdateSeatCount(subscriptionId, 3, 5, { now }).catch(e => e);
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(error).toMatchObject({
+      code: 'CONFLICT',
+      message: 'A seat update is already in progress. Please try again.',
+    });
+    expect(String(error)).not.toContain(subscriptionId);
+    expect(update).not.toHaveBeenCalled();
     expect(redisMock.evalMock).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with a conflict when the Redis acquire call throws', async () => {
+    redisMock.evalMock.mockRejectedValueOnce(new Error('redis timeout'));
+    jest.spyOn(client.subscriptions, 'retrieve').mockResolvedValue(seatOnlySubscription() as never);
+    const update = jest
+      .spyOn(client.subscriptions, 'update')
+      .mockResolvedValue(seatOnlySubscription() as never);
+
+    const error = await handleUpdateSeatCount(subscriptionId, 3, 5, { now }).catch(e => e);
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(error).toMatchObject({
+      code: 'CONFLICT',
+      message: 'A seat update is already in progress. Please try again.',
+    });
+    expect(update).not.toHaveBeenCalled();
   });
 
   test('fails with a contention error when a Redis lock holder does not release in time', async () => {
@@ -6664,7 +6690,10 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
     redisMock.evalMock.mockImplementation(async () => 0);
     jest.useFakeTimers();
     const promise = handleUpdateSeatCount(subscriptionId, 3, 5, { now });
-    const assertion = expect(promise).rejects.toThrow('already in progress');
+    const assertion = expect(promise).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A seat update is already in progress. Please try again.',
+    });
     try {
       await jest.advanceTimersByTimeAsync(1);
       await jest.advanceTimersByTimeAsync(30_000);

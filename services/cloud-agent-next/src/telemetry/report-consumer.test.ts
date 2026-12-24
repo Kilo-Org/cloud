@@ -16,6 +16,7 @@ import {
   CLOUD_AGENT_REPORT_QUEUE_NAMES,
   GLANCEABLE_REFRESH_TIMEOUT_MS,
   consumeCloudAgentReportBatch,
+  removeExpiredCloudAgentReportData,
 } from './report-consumer.js';
 
 const report = {
@@ -1018,6 +1019,45 @@ describe('Cloud Agent report consumer', () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('warns when retention cleanup pauses at its invocation budget', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const removeExpiredData = vi.fn(async () => ({
+      completed: false,
+      batchesExecuted: 100,
+      stopReason: 'batch_limit' as const,
+    }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ removeExpiredData } as never);
+
+    try {
+      await removeExpiredCloudAgentReportData(env);
+      expect(removeExpiredData).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'Cloud Agent report retention cleanup paused at invocation budget',
+        { batchesExecuted: 100, stopReason: 'batch_limit' }
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('completes retention cleanup without warning when the budget is not reached', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const removeExpiredData = vi.fn(async () => ({
+      completed: true,
+      batchesExecuted: 3,
+      stopReason: 'completed' as const,
+    }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ removeExpiredData } as never);
+
+    try {
+      await removeExpiredCloudAgentReportData(env);
+      expect(removeExpiredData).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
     }
   });
 });

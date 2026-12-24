@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -17,6 +17,8 @@ import { SESSION_ID_RE } from '../shared/protocol.js';
 
 export const CLOUD_AGENT_REPORT_RETENTION_DAYS = 90;
 export const CLOUD_AGENT_RETENTION_BATCH_SIZE = 500;
+export const CLOUD_AGENT_RETENTION_MAX_BATCHES = 100;
+export const CLOUD_AGENT_RETENTION_MAX_DURATION_MS = 20_000;
 const DIAGNOSTIC_RETENTION_DAYS = DIAGNOSTIC_RETENTION_MS / (24 * 60 * 60 * 1000);
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
@@ -54,6 +56,15 @@ const recordSessionFailureSchema = z
 
 type DatabaseTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type MutationResult = { applied?: boolean };
+type StopReason = 'batch_limit' | 'duration_limit';
+type BatchExecution =
+  | { stopped: true; stopReason: StopReason }
+  | { stopped: false; result: unknown };
+export type CloudAgentReportRetentionResult = {
+  completed: boolean;
+  batchesExecuted: number;
+  stopReason: 'completed' | StopReason;
+};
 type SaveReportResult =
   | { outcome: 'applied'; kiloSessionId: string | null }
   | { outcome: 'expired' | 'missing_parent' | 'conflict' };
@@ -568,15 +579,52 @@ export function createCloudAgentReportStore(db: WorkerDb) {
 
     async removeExpiredData(
       now = new Date().toISOString(),
-      options?: { batchSize?: number }
-    ): Promise<void> {
+      options?: {
+        batchSize?: number;
+        maxBatches?: number;
+        maxDurationMs?: number;
+        nowMs?: () => number;
+      }
+    ): Promise<CloudAgentReportRetentionResult> {
       const batchSize = options?.batchSize ?? CLOUD_AGENT_RETENTION_BATCH_SIZE;
       if (!Number.isInteger(batchSize) || batchSize <= 0) {
         throw new RangeError('batchSize must be a positive integer');
       }
+      const maxBatches = options?.maxBatches ?? CLOUD_AGENT_RETENTION_MAX_BATCHES;
+      if (!Number.isInteger(maxBatches) || maxBatches <= 0) {
+        throw new RangeError('maxBatches must be a positive integer');
+      }
+      const maxDurationMs = options?.maxDurationMs ?? CLOUD_AGENT_RETENTION_MAX_DURATION_MS;
+      if (
+        typeof maxDurationMs !== 'number' ||
+        !Number.isFinite(maxDurationMs) ||
+        maxDurationMs <= 0
+      ) {
+        throw new RangeError('maxDurationMs must be a positive finite number');
+      }
+      const nowMs = options?.nowMs ?? (() => Date.now());
+      const deadlineMs = nowMs() + maxDurationMs;
+
+      let batchesExecuted = 0;
+      const stoppedReason = (): StopReason | undefined => {
+        if (batchesExecuted >= maxBatches) return 'batch_limit';
+        if (nowMs() >= deadlineMs) return 'duration_limit';
+        return undefined;
+      };
+      const runBatch = async (query: SQL): Promise<BatchExecution> => {
+        const stopReason = stoppedReason();
+        if (stopReason) return { stopped: true, stopReason };
+        batchesExecuted += 1;
+        return { stopped: false, result: await db.execute(query) };
+      };
+      const paused = (stopReason: StopReason): CloudAgentReportRetentionResult => ({
+        completed: false,
+        batchesExecuted,
+        stopReason,
+      });
 
       while (true) {
-        const result = await db.execute(sql`
+        const execution = await runBatch(sql`
           WITH batch AS (
             SELECT "cloud_agent_session_id"
             FROM "cloud_agent_sessions"
@@ -593,11 +641,12 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           )
           RETURNING "cloud_agent_session_id"
         `);
-        if (executeRows(result).length < batchSize) break;
+        if (execution.stopped) return paused(execution.stopReason);
+        if (executeRows(execution.result).length < batchSize) break;
       }
 
       while (true) {
-        const result = await db.execute(sql`
+        const execution = await runBatch(sql`
           WITH batch AS (
             SELECT "cloud_agent_session_id", "message_id"
             FROM "cloud_agent_session_runs"
@@ -614,7 +663,8 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           )
           RETURNING "cloud_agent_session_id", "message_id"
         `);
-        if (executeRows(result).length < batchSize) break;
+        if (execution.stopped) return paused(execution.stopReason);
+        if (executeRows(execution.result).length < batchSize) break;
       }
 
       const cutoff = retentionCutoff(now);
@@ -624,7 +674,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           cursor === null
             ? sql``
             : sql`AND ("created_at", "cloud_agent_session_id") > (${cursor.createdAt}::timestamptz, ${cursor.cloudAgentSessionId})`;
-        const result = await db.execute(sql`
+        const selection = await runBatch(sql`
           SELECT "cloud_agent_session_id", "created_at"::text AS "created_at"
           FROM "cloud_agent_sessions"
           WHERE "created_at" <= ${cutoff}
@@ -632,7 +682,8 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           ORDER BY "created_at" ASC, "cloud_agent_session_id" ASC
           LIMIT ${batchSize}
         `);
-        const rows = executeRows(result);
+        if (selection.stopped) return paused(selection.stopReason);
+        const rows = executeRows(selection.result);
         if (rows.length === 0) break;
 
         const sessionIds = rows.map(row => String(row.cloud_agent_session_id));
@@ -642,7 +693,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         );
 
         while (true) {
-          const childResult = await db.execute(sql`
+          const childExecution = await runBatch(sql`
             WITH batch AS (
               SELECT "cloud_agent_session_id", "message_id"
               FROM "cloud_agent_session_runs"
@@ -657,10 +708,11 @@ export function createCloudAgentReportStore(db: WorkerDb) {
             )
             RETURNING "cloud_agent_session_id", "message_id"
           `);
-          if (executeRows(childResult).length < batchSize) break;
+          if (childExecution.stopped) return paused(childExecution.stopReason);
+          if (executeRows(childExecution.result).length < batchSize) break;
         }
 
-        await db.execute(sql`
+        const parentExecution = await runBatch(sql`
           WITH batch AS (
             SELECT "cloud_agent_session_id"
             FROM "cloud_agent_sessions"
@@ -675,6 +727,7 @@ export function createCloudAgentReportStore(db: WorkerDb) {
           )
           RETURNING "cloud_agent_session_id"
         `);
+        if (parentExecution.stopped) return paused(parentExecution.stopReason);
 
         const last = rows.at(-1);
         if (!last) break;
@@ -684,6 +737,8 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         };
         if (rows.length < batchSize) break;
       }
+
+      return { completed: true, batchesExecuted, stopReason: 'completed' };
     },
 
     async createSessionReport(rawInput: z.input<typeof createSessionReportSchema>): Promise<void> {

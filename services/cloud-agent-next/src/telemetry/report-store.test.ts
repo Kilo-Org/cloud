@@ -6,6 +6,8 @@ import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/sch
 import type { CloudAgentRunStateReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
   CLOUD_AGENT_RETENTION_BATCH_SIZE,
+  CLOUD_AGENT_RETENTION_MAX_BATCHES,
+  CLOUD_AGENT_RETENTION_MAX_DURATION_MS,
   createCloudAgentReportStore,
   retentionCutoff,
 } from './report-store.js';
@@ -1610,8 +1612,9 @@ describe('cloud agent reporting store', () => {
     ];
     const fake = makeDb([], [], [], [], executeResults);
     const store = createCloudAgentReportStore(fake.db as never);
-    await store.removeExpiredData(occurredAt, { batchSize: 2 });
+    const result = await store.removeExpiredData(occurredAt, { batchSize: 2 });
 
+    expect(result).toEqual({ completed: true, batchesExecuted: 8, stopReason: 'completed' });
     expect(fake.executedQueries).toHaveLength(8);
     const queries = fake.executedQueries.map(renderQuery);
     expect(queries[0]?.sql).toMatch(/UPDATE "cloud_agent_sessions"/);
@@ -1650,5 +1653,104 @@ describe('cloud agent reporting store', () => {
       expect(mutation.params.at(-1)).toBe(2);
     }
     expect(fake.db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('pauses cleanup when the per-invocation batch budget is exhausted', async () => {
+    const fake = makeDb(
+      [],
+      [],
+      [],
+      [],
+      [{ rows: [{ cloud_agent_session_id: 's1' }] }, { rows: [{ cloud_agent_session_id: 's2' }] }]
+    );
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    const result = await store.removeExpiredData(occurredAt, { batchSize: 1, maxBatches: 2 });
+
+    expect(result).toEqual({
+      completed: false,
+      batchesExecuted: 2,
+      stopReason: 'batch_limit',
+    });
+    expect(fake.executedQueries).toHaveLength(2);
+  });
+
+  it('pauses cleanup when the per-invocation duration budget is exhausted', async () => {
+    const clockValues = [0, 0, 50, 100];
+    const nowMs = vi.fn(() => clockValues.shift() ?? 100);
+    const fake = makeDb(
+      [],
+      [],
+      [],
+      [],
+      [{ rows: [{ cloud_agent_session_id: 's1' }] }, { rows: [{ cloud_agent_session_id: 's2' }] }]
+    );
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    const result = await store.removeExpiredData(occurredAt, {
+      batchSize: 1,
+      maxDurationMs: 100,
+      nowMs,
+    });
+
+    expect(result).toEqual({
+      completed: false,
+      batchesExecuted: 2,
+      stopReason: 'duration_limit',
+    });
+    expect(fake.executedQueries).toHaveLength(2);
+  });
+
+  it('does not delete parent sessions when the budget stops Phase 3 child cleanup', async () => {
+    const fake = makeDb(
+      [],
+      [],
+      [],
+      [],
+      [
+        { rows: [] },
+        { rows: [] },
+        {
+          rows: [
+            { cloud_agent_session_id: 's1', created_at: occurredAt },
+            { cloud_agent_session_id: 's2', created_at: occurredAt },
+          ],
+        },
+        { rows: [{ cloud_agent_session_id: 's1', message_id: 'm1' }] },
+      ]
+    );
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    const result = await store.removeExpiredData(occurredAt, { batchSize: 2, maxBatches: 4 });
+
+    expect(result).toEqual({
+      completed: false,
+      batchesExecuted: 4,
+      stopReason: 'batch_limit',
+    });
+    const queries = fake.executedQueries.map(query => renderQuery(query).sql.replace(/\s+/g, ' '));
+    expect(queries).toHaveLength(4);
+    expect(queries[3]).toMatch(/DELETE FROM "cloud_agent_session_runs"/);
+    expect(queries.some(query => /DELETE FROM "cloud_agent_sessions"/.test(query))).toBe(false);
+  });
+
+  it('validates retention maxBatches and maxDurationMs before running cleanup', async () => {
+    const fake = makeDb();
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    for (const maxBatches of [0, -1, 1.5, Number.NaN]) {
+      await expect(store.removeExpiredData(occurredAt, { maxBatches })).rejects.toThrow(RangeError);
+    }
+    for (const maxDurationMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(store.removeExpiredData(occurredAt, { maxDurationMs })).rejects.toThrow(
+        RangeError
+      );
+    }
+    expect(fake.execute).not.toHaveBeenCalled();
+  });
+
+  it('uses documented default retention budgets', () => {
+    expect(CLOUD_AGENT_RETENTION_MAX_BATCHES).toBe(100);
+    expect(CLOUD_AGENT_RETENTION_MAX_DURATION_MS).toBe(20_000);
   });
 });

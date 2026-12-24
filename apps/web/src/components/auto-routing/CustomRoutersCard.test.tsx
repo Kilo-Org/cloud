@@ -1,0 +1,197 @@
+import { describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import type { Root } from 'react-dom/client';
+import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
+
+// Jest compiles JSX with the classic runtime, so component modules loaded after this point need
+// a global React binding even though Next.js compiles them with the automatic runtime.
+globalThis.React = React;
+
+const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
+const mockQueries: Array<{ queryKey?: unknown }> = [];
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (options: { queryKey?: unknown }) => {
+    mockQueries.push(options);
+    return {
+      data: { routers: mockListState.routers, canCreate: true },
+      isLoading: false,
+      isError: false,
+      isRefetchError: false,
+      error: null,
+      refetch: async () => undefined,
+    };
+  },
+  useMutation: () => ({
+    mutateAsync: async () => undefined,
+    isPending: false,
+    variables: undefined,
+  }),
+  useQueryClient: () => ({
+    setQueryData: jest.fn(),
+    invalidateQueries: jest.fn(),
+  }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    customRouterBenchmarks: {
+      progress: {
+        queryOptions: (input: unknown) => ({ queryKey: ['progress', input] }),
+        queryKey: (input: unknown) => ['progress', input],
+      },
+    },
+  }),
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false, error: null }),
+}));
+
+jest.mock('./PoolBenchmarkButton', () => ({
+  PoolBenchmarkButton: () => null,
+}));
+
+jest.mock('./PoolBenchmarkWarnings', () => ({
+  PoolBenchmarkWarnings: () => null,
+}));
+
+jest.mock('./CustomRouterDialog', () => ({
+  CustomRouterDialog: () => null,
+}));
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'Element',
+    'Node',
+    'Event',
+    'ResizeObserver',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ]) {
+    previous.set(name, globals[name]);
+  }
+  class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.assign(globals, {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    ResizeObserver,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  return {
+    container,
+    cleanup: () => {
+      for (const [name, value] of previous) {
+        if (value === undefined) Reflect.deleteProperty(globals, name);
+        else globals[name] = value;
+      }
+    },
+  };
+}
+
+function routerWith(pausedBenchmark?: CustomRouterSummary['pausedBenchmark']): CustomRouterSummary {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    scope: 'user',
+    slug: 'my-router',
+    name: 'My Router',
+    modelId: 'kilo-auto/custom/user/my-router',
+    baseRouter: 'efficient',
+    mode: 'cost_per_accuracy',
+    defaultEntryKey: 'gateway:vendor/a',
+    canEdit: true,
+    entries: [
+      {
+        key: 'gateway:vendor/a',
+        entry: { kind: 'gateway', model: 'vendor/a' },
+        needsClientEval: false,
+        variants: [{ variant: null, status: 'missing', failureReason: null, linked: false }],
+      },
+    ],
+    ...(pausedBenchmark === undefined ? {} : { pausedBenchmark }),
+  };
+}
+
+describe('CustomRoutersCard paused benchmark status', () => {
+  it('renders a paused entry from the list response with a single list query', async () => {
+    mockListState.routers = [
+      routerWith({ reason: 'insufficient funds', pausedModels: ['vendor/a'] }),
+    ];
+    mockQueries.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      expect(dom.container.textContent).toContain('Paused');
+      expect(dom.container.textContent).toContain('insufficient funds');
+      // Only the list query, never a per-router progress query with its own poll timer.
+      expect(mockQueries).toHaveLength(1);
+      expect(mockQueries[0]?.queryKey).toEqual(['auto-routing-custom-routers', 'personal']);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('stays neutral when an older Worker response omits the paused summary', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueries.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      expect(dom.container.textContent).toContain('Not benchmarked yet');
+      expect(dom.container.textContent).not.toContain('Paused');
+      expect(mockQueries).toHaveLength(1);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+});

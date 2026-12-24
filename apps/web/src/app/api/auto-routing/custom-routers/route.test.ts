@@ -1802,6 +1802,7 @@ describe('/api/auto-routing/custom-routers', () => {
         baseRouter: 'efficient',
         entries,
         clientEvalEntryKeys: [gateway(BYOK), ready, stale, partial].map(customRouterEntryKey),
+        routerId: listed.body.routers[0]?.id,
       });
       expect(
         listed.body.routers[0]?.entries.map(entry => [

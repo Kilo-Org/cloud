@@ -39,6 +39,7 @@ import {
   getLatestSummariesByModel,
   laneCancelledCaseCounts,
   listPaidRequestedPairs,
+  listPausedBenchmarksForRouters,
   listPendingCurrentProfiles,
   listRuns,
   markProfilesFailedForEntries,
@@ -2540,5 +2541,47 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
       /SEARCH req USING (?:COVERING )?INDEX IX_paid_benchmark_requests_owner_router_engine_status \(owner_type=\? AND owner_id=\? AND router=\? AND engine_identity=\? AND status=\?\)/
     );
     expect(detail).not.toMatch(/\bSCAN (?:req|paid_benchmark_requests)\b/);
+  });
+
+  it('seeks latest paid requests on the owner index and paused cases on the status index', async () => {
+    insertRequest('old-pause', { status: 'paused', planCases: 1, routerId: 'router-a' });
+    sqlite
+      .prepare(
+        "UPDATE paid_benchmark_requests SET created_at = ?, pause_reason = 'no_funds' WHERE id = 'old-pause'"
+      )
+      .run('2026-12-01T00:00:00.000Z');
+    insertRequestCase('old-pause', { model: 'vendor/alpha', caseId: 'case-a', status: 'paused' });
+    insertRequest('new-done', { status: 'completed', planCases: 1, routerId: 'router-a' });
+    sqlite
+      .prepare("UPDATE paid_benchmark_requests SET created_at = ? WHERE id = 'new-done'")
+      .run('2026-12-02T00:00:00.000Z');
+    insertRequest('paused-b', { status: 'paused', planCases: 1, routerId: 'router-b' });
+    insertRequestCase('paused-b', { model: 'vendor/beta', caseId: 'case-b', status: 'paused' });
+
+    const captured: string[] = [];
+    const paused = await listPausedBenchmarksForRouters(capturingD1(captured), {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      routerIds: ['router-a', 'router-b'],
+    });
+    expect(paused.get('router-a')).toBeUndefined();
+    expect(paused.get('router-b')).toEqual({ reason: null, pausedModels: ['vendor/beta'] });
+
+    const latestSql = captured.find(statement =>
+      statement.includes('FROM json_each(?) AS requested')
+    );
+    expect(latestSql).toBeDefined();
+    const latestDetail = plan(latestSql as string);
+    expect(latestDetail).toContain('IX_paid_benchmark_requests_owner');
+    expect(latestDetail).not.toMatch(/\bSCAN (?:req|latest|paid_benchmark_requests)\b/);
+    expect(latestDetail).not.toContain('TEMP B-TREE');
+
+    const casesSql = captured.find(statement =>
+      statement.includes('SELECT DISTINCT request_id, model')
+    );
+    expect(casesSql).toBeDefined();
+    const casesDetail = plan(casesSql as string);
+    expect(casesDetail).toContain('IX_paid_benchmark_request_cases_status');
+    expect(casesDetail).not.toMatch(/\bSCAN (?:rc|paid_benchmark_request_cases)\b/);
   });
 });

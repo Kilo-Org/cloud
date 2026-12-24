@@ -61,6 +61,7 @@ import {
   type CustomRouterBenchmarkContext,
   type CustomRouterBlockedModelsRequest,
   type CustomRouterBlockedModelsResponse,
+  type CustomRouterStatusRequest,
   type OwnerType,
   type PaidBenchmarkAdminRequestStatus,
   type PaidBenchmarkWorkerRequest,
@@ -327,7 +328,7 @@ export async function registerOwnerBenchmarkProfiles(
   };
 }
 
-export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {
+export function getCustomRouterStatus(request: CustomRouterStatusRequest) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
     CUSTOM_ROUTER_STATUS_PATH,
@@ -340,7 +341,7 @@ export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {
   );
 }
 
-export function getCustomRouterStatusesBatch(requests: readonly CustomRouterBenchmarkContext[]) {
+export function getCustomRouterStatusesBatch(requests: readonly CustomRouterStatusRequest[]) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
     CUSTOM_ROUTER_STATUS_BATCH_PATH,

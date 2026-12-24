@@ -386,6 +386,31 @@ describe('sanitizePostHogEvent', () => {
     expect(event.properties['attr__aria-label']).toBe('Email: [redacted-email]');
   });
 
+  it('redacts encoded non-ASCII and special-character local parts', () => {
+    const encodedNonAsciiEmail = 'jos%C3%A9@example.test';
+    const encodedBangEmail = 'canary.bang%21local@example.test';
+    const doubleEncodedBangEmail = 'canary.double%2521local@example.test';
+    const encodedPunctuationEmail = 'canary.punct%2C%27%7C%5E%60local@example.test';
+    const nestedEncodedNonAsciiEmail = `/redirect?to=${encodeURIComponent('jos%C3%A9@example.test')}`;
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact ${encodedNonAsciiEmail} ${encodedBangEmail} ${doubleEncodedBangEmail} ${encodedPunctuationEmail} ${nestedEncodedNonAsciiEmail}`,
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('jos%C3%A9');
+    expect(serialized).not.toContain('canary.bang%21');
+    expect(serialized).not.toContain('canary.double%2521');
+    expect(serialized).not.toContain('canary.punct');
+    expect(event.properties.$el_text).toBe(
+      'Contact [redacted-email] [redacted-email] [redacted-email] [redacted-email] /redirect?to=[redacted-email]'
+    );
+  });
+
   it('preserves encoded URL delimiters when redacting encoded email addresses', () => {
     const encodedPath = '%2Fusers%2Fcanary.path.marker%40example.test';
     const multiLayerPath = '%252Fusers%252Fcanary.multi.marker%2540example.test';

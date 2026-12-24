@@ -657,6 +657,27 @@ function isEmailLocalChar(charCode: number): boolean {
   );
 }
 
+// URL delimiters that separate an encoded email from a path or query prefix.
+// Other encoded bytes (non-ASCII, punctuation, etc.) stay percent-encoded so
+// they remain valid local-part characters and cannot truncate redaction.
+const DECODABLE_EMAIL_DELIMITERS = new Set([
+  9,
+  10,
+  13,
+  32, // whitespace
+  47, // /
+  61, // =
+  63, // ?
+]);
+
+function isDecodableEmailCharCode(charCode: number): boolean {
+  return (
+    charCode === 64 || // @
+    isEmailLocalChar(charCode) ||
+    DECODABLE_EMAIL_DELIMITERS.has(charCode)
+  );
+}
+
 interface DecodedEmailLayer {
   text: string;
   // `boundaries[i]` is the original string offset where decoded character `i` starts.
@@ -676,11 +697,14 @@ function decodeEmailLayer(text: string, boundaries: number[] | null): DecodedEma
       const high = hexDigitValue(text.charCodeAt(index + 1));
       const low = hexDigitValue(text.charCodeAt(index + 2));
       if (high !== -1 && low !== -1) {
-        output.push(String.fromCharCode(high * 16 + low));
-        nextBoundaries.push(boundary);
-        changed = true;
-        index += 3;
-        continue;
+        const decodedCharCode = high * 16 + low;
+        if (isDecodableEmailCharCode(decodedCharCode)) {
+          output.push(String.fromCharCode(decodedCharCode));
+          nextBoundaries.push(boundary);
+          changed = true;
+          index += 3;
+          continue;
+        }
       }
     }
     output.push(text[index]);

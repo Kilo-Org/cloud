@@ -1382,19 +1382,19 @@ export function packageTypecheckGroupsForRepository() {
 
 // The lint groups that partition every workspace. apps/extension and
 // apps/mobile belong to trpc on a full lint; their own CI lints them on pull
-// requests, so a partial selection starts no row for them. The packages and
-// services groups split the remaining workspaces: services covers services/*
-// and packages covers every other workspace.
-export const LINT_GROUPS = ['trpc', 'web', 'packages', 'services'];
+// requests, so a partial selection starts no row for them. The remaining
+// workspaces split into packages (non-services/*), services-1 (services/* <
+// services/h), and services-2 (services/* >= services/h).
+export const LINT_GROUPS = ['trpc', 'web', 'packages', 'services-1', 'services-2'];
 
 const LINT_TRPC_ONLY_DIRS = ['apps/extension', 'apps/mobile'];
 
-// The lint group a workspace belongs to on a full lint. The four groups cover
-// every workspace exactly once.
+// The lint group a workspace belongs to on a full lint. The five groups cover
+// every workspace exactly once, splitting services/* roughly 50/50 by file count.
 export function lintGroupForWorkspace(dir) {
   if (LINT_TRPC_ONLY_DIRS.includes(dir)) return 'trpc';
   if (dir === 'apps/web') return 'web';
-  if (dir.startsWith('services/')) return 'services';
+  if (dir.startsWith('services/')) return dir < 'services/h' ? 'services-1' : 'services-2';
   return 'packages';
 }
 
@@ -1443,8 +1443,10 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   const lintableDirs = dirs.filter(dir => !LINT_TRPC_ONLY_DIRS.includes(dir) && dir !== 'apps/web');
   if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'packages'))
     lint_groups.push('packages');
-  if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'services'))
-    lint_groups.push('services');
+  if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'services-1'))
+    lint_groups.push('services-1');
+  if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'services-2'))
+    lint_groups.push('services-2');
   return { typecheck_groups, lint_groups };
 }
 

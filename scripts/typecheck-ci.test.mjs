@@ -3535,12 +3535,12 @@ test('the lint groups cover every workspace exactly once', () => {
     assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
   }
   assert.deepEqual(
-    [...byGroup.get('services')].sort(),
+    [...byGroup.get('services-1'), ...byGroup.get('services-2')].sort(),
     workspaces
       .map(({ dir }) => dir)
       .filter(dir => dir.startsWith('services/'))
       .sort(),
-    'the services group covers every workspace under services/'
+    'the services-1 and services-2 groups cover every workspace under services/'
   );
   assert.ok(
     byGroup

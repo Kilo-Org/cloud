@@ -232,7 +232,7 @@ function groupTarget(kind, target, workspaces) {
       const roots = dirsWhere(info => info.dir === 'apps/web');
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
-    if (target === 'packages' || target === 'services') {
+    if (target === 'packages' || target === 'services-1' || target === 'services-2') {
       const roots = dirsWhere(
         info =>
           lintGroupForWorkspace(info.dir) === target &&

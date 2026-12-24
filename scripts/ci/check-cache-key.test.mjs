@@ -201,7 +201,7 @@ test('group targets hash every workspace in the group', t => {
   const packagesThreeArgs = argsFor('packages-3', 'typecheck');
   const packagesFourArgs = argsFor('packages-4', 'typecheck');
   const packagesLintArgs = argsFor('packages', 'lint');
-  const servicesLintArgs = argsFor('services', 'lint');
+  const servicesLintArgs = argsFor('services-2', 'lint');
   const webLintArgs = argsFor('web', 'lint');
   const trpcLintArgs = argsFor('trpc', 'lint');
   const webBase = run(repo.root, webArgs).key;
@@ -287,7 +287,7 @@ test('group targets hash every workspace in the group', t => {
   assert.notEqual(
     run(repo.root, servicesLintArgs).key,
     servicesAfterWeb,
-    'services lint hashes service workspace edits'
+    'services-2 lint hashes services/reader edits'
   );
   assert.equal(
     run(repo.root, packagesLintArgs).key,
@@ -303,9 +303,9 @@ test('group targets hash every workspace in the group', t => {
     'packages lint excludes service workspaces'
   );
   assert.equal(
-    run(repo.root, argsFor('services', 'lint', ['--dirs', '["packages/peer"]'])).cacheable,
+    run(repo.root, argsFor('services-2', 'lint', ['--dirs', '["packages/peer"]'])).cacheable,
     'false',
-    'services lint excludes package workspaces'
+    'services-2 lint excludes package workspaces'
   );
 
   repo.write('packages/peer/src/shared.ts', 'export const peer = 5;\n');
@@ -324,6 +324,34 @@ test('group targets hash every workspace in the group', t => {
     run(repo.root, packagesFourArgs).key,
     packagesFourAfterUnrelated,
     'packages-4 leaves packages-3 workspaces out'
+  );
+});
+
+test('services-1 and services-2 lint keys isolate edits across the services/h boundary', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write('services/alpha/package.json', JSON.stringify({ name: 'alpha' }) + '\n');
+  repo.write('services/alpha/src/index.ts', 'export const alpha = 1;\n');
+  repo.commit('initial');
+
+  const s1Args = argsFor('services-1', 'lint');
+  const s2Args = argsFor('services-2', 'lint');
+  const s1Base = run(repo.root, s1Args).key;
+  const s2Base = run(repo.root, s2Args).key;
+
+  repo.write('services/alpha/src/index.ts', 'export const alpha = 2;\n');
+  repo.commit('services-1 edit');
+  assert.notEqual(run(repo.root, s1Args).key, s1Base, 'services-1 hashes services/alpha edits');
+  assert.equal(run(repo.root, s2Args).key, s2Base, 'services-2 excludes services/alpha edits');
+  assert.equal(
+    run(repo.root, argsFor('services-1', 'lint', ['--dirs', '["services/reader"]'])).cacheable,
+    'false',
+    'services-1 excludes services-2 dirs'
+  );
+  assert.equal(
+    run(repo.root, argsFor('services-2', 'lint', ['--dirs', '["services/alpha"]'])).cacheable,
+    'false',
+    'services-2 excludes services-1 dirs'
   );
 });
 

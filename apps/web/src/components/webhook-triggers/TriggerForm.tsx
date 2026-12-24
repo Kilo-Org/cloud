@@ -404,8 +404,7 @@ export function TriggerForm({
     ? null
     : !initialWebhookAuthConfigured && !trimmedWebhookAuthSecret
       ? 'Webhook auth secret is required when enabling authentication'
-      : trimmedWebhookAuthSecret &&
-          trimmedWebhookAuthSecret.length < MIN_WEBHOOK_SECRET_LENGTH
+      : trimmedWebhookAuthSecret && trimmedWebhookAuthSecret.length < MIN_WEBHOOK_SECRET_LENGTH
         ? WEBHOOK_SECRET_LENGTH_MESSAGE
         : null;
 

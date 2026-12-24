@@ -120,7 +120,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     classificationKey: string,
     capability?: string
   ): Promise<StoredConversationState> {
-    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'readConversationState', this.ctx, capability);
+    await assertDoCapability(
+      this.env,
+      'AutoRoutingDecisionCacheDO',
+      'readConversationState',
+      this.ctx,
+      capability
+    );
     const entries = await this.ctx.storage.get<StoredEntry>([
       classificationKey,
       STICKY_DECISION_KEY,
@@ -137,7 +143,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   }
 
   async recordClassifierUsage(input: UsageRecordRequest, capability?: string): Promise<void> {
-    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'recordClassifierUsage', this.ctx, capability);
+    await assertDoCapability(
+      this.env,
+      'AutoRoutingDecisionCacheDO',
+      'recordClassifierUsage',
+      this.ctx,
+      capability
+    );
     const usage = UsageRecordRequestSchema.parse(input);
     const key = `${USAGE_PREFIX}${usage.core.id}`;
     if (await this.ctx.storage.get(key)) return;
@@ -266,7 +278,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     generation: number,
     capability?: string
   ): Promise<void> {
-    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'putStickyDecision', this.ctx, capability);
+    await assertDoCapability(
+      this.env,
+      'AutoRoutingDecisionCacheDO',
+      'putStickyDecision',
+      this.ctx,
+      capability
+    );
     const now = Date.now();
     const current = await this.getStickyEntry();
     const plan = this.planStickyWrite(current, value, generation, now);
@@ -288,7 +306,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     generation: number,
     capability?: string
   ): Promise<void> {
-    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'putConversationState', this.ctx, capability);
+    await assertDoCapability(
+      this.env,
+      'AutoRoutingDecisionCacheDO',
+      'putConversationState',
+      this.ctx,
+      capability
+    );
     const now = Date.now();
     const classificationEntry = { value: classification, storedAt: now } satisfies StoredEntry;
     let stickyToWrite: StoredEntry | null = null;
@@ -311,7 +335,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   }
 
   async putEntry(key: string, value: StoredValue, capability?: string): Promise<void> {
-    await assertDoCapability(this.env, 'AutoRoutingDecisionCacheDO', 'putEntry', this.ctx, capability);
+    await assertDoCapability(
+      this.env,
+      'AutoRoutingDecisionCacheDO',
+      'putEntry',
+      this.ctx,
+      capability
+    );
     const storedAt = Date.now();
     const entry = { value, storedAt } satisfies StoredEntry;
     try {

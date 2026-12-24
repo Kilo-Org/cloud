@@ -1125,11 +1125,19 @@ describe('audit-relay direct hot path', () => {
     };
     const raw = new TextEncoder().encode(`not a gzip frame ${crypto.randomUUID()}`);
 
-    const early = await runDelivery('kilo-audit-dlq', [{ body: raw.buffer, attempts: 100 }], failing);
+    const early = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body: raw.buffer, attempts: 100 }],
+      failing
+    );
     expect(early.result.retryMessages).toHaveLength(1);
     expect(early.result.explicitAcks).toEqual([]);
 
-    const final = await runDelivery('kilo-audit-dlq', [{ body: raw.buffer, attempts: 101 }], failing);
+    const final = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body: raw.buffer, attempts: 101 }],
+      failing
+    );
     const message = final.batch.messages[0];
     expect(final.result.explicitAcks).toEqual([message.id]);
     expect(final.result.retryMessages).toEqual([]);
@@ -1162,7 +1170,11 @@ describe('audit-relay direct hot path', () => {
         },
       },
     };
-    const lost = await runDelivery('kilo-audit-dlq', [{ body: raw.buffer, attempts: 101 }], noBackup);
+    const lost = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body: raw.buffer, attempts: 101 }],
+      noBackup
+    );
     expect(lost.result.explicitAcks).toEqual([lost.batch.messages[0].id]);
     expect(lost.result.retryMessages).toEqual([]);
     expect(logs.events()).toContain('audit_relay.batch_delivery_lost');

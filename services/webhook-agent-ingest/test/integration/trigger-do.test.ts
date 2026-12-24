@@ -1911,7 +1911,9 @@ describe('webhook body validation', () => {
       success: false,
       error: 'Unauthorized',
     });
-    expect(await stub.captureRequest(captured('{', { 'x-secret': 'test-secret-0123456' }))).toMatchObject({
+    expect(
+      await stub.captureRequest(captured('{', { 'x-secret': 'test-secret-0123456' }))
+    ).toMatchObject({
       success: false,
       error: 'Body validation failed',
     });

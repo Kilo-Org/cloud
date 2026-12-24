@@ -82,7 +82,12 @@ export async function assertDoCapability(
       const key = await importKey(secret, 'verify');
       for (const candidate of [bucket, bucket - 1, bucket + 1]) {
         if (
-          await crypto.subtle.verify('HMAC', key, mac, message(doClass, method, objectId, candidate))
+          await crypto.subtle.verify(
+            'HMAC',
+            key,
+            mac,
+            message(doClass, method, objectId, candidate)
+          )
         ) {
           return;
         }

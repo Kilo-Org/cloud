@@ -15,7 +15,11 @@ import {
   type AutoRoutingModeEnv,
 } from './routing-mode';
 
-function createModeDO(initial: Record<string, unknown>, env: DoCapabilityEnv = {}, id = 'object-1') {
+function createModeDO(
+  initial: Record<string, unknown>,
+  env: DoCapabilityEnv = {},
+  id = 'object-1'
+) {
   const entries = new Map(Object.entries(initial));
   const storage = {
     entries,
@@ -132,7 +136,11 @@ describe('AutoRoutingModeConfigDO caller proof', () => {
   }
 
   it('admits its own callers and refuses calls with no proof before touching storage', async () => {
-    const { modeDO, storage, entries } = createModeDO({ mode: 'best_accuracy' }, keyed, 'user:user-1');
+    const { modeDO, storage, entries } = createModeDO(
+      { mode: 'best_accuracy' },
+      keyed,
+      'user:user-1'
+    );
     const env = capturingEnv({ 'user:user-1': modeDO }, keyed);
 
     await setAutoRoutingMode(env, owner, 'cost_per_accuracy');

@@ -18,9 +18,7 @@ export type StoredWebhookAuth = {
 
 export function assertWebhookSecretStrength(secret: string | null | undefined): void {
   if (!meetsWebhookSecretStrength(secret)) {
-    throw new Error(
-      `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`
-    );
+    throw new Error(`Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`);
   }
 }
 

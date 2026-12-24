@@ -282,10 +282,7 @@ export function isKilledBeforeEventsResult(
  * The diagnostic names the model without its vendor prefix.
  */
 export function isUnsupportedModelResult(
-  result: Pick<
-    CliRunResult,
-    'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'
-  >,
+  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'>,
   requestedModel: string
 ): boolean {
   // Once inference was attempted, stderr can repeat text the measured provider chose.
@@ -334,10 +331,7 @@ const PROVIDER_ERROR_PREFIX = 'Provider error after inference: ';
  * that classification never matches.
  */
 export function recordedCaseError(
-  result: Pick<
-    CliRunResult,
-    'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'
-  >,
+  result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut' | 'inferenceAttempted'>,
   requestedModel: string
 ): string {
   const error = result.stderrTail.slice(0, STORED_ERROR_MAX_LENGTH);

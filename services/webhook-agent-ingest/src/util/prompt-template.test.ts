@@ -89,10 +89,7 @@ describe('renderPromptTemplate', () => {
   it('does not add framing for templates without request fields', () => {
     expect(renderPromptTemplate('Static prompt', baseRequest)).toBe('Static prompt');
     expect(
-      renderPromptTemplate(
-        'From {{sourceIp}} at {{timestamp}} {{scheduledTime}}',
-        baseRequest
-      )
+      renderPromptTemplate('From {{sourceIp}} at {{timestamp}} {{scheduledTime}}', baseRequest)
     ).toBe('From 192.168.1.1 at 2024-01-15T12:00:00Z ');
   });
 

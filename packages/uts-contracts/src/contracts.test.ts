@@ -15,6 +15,7 @@ import {
   NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
   StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
   StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
@@ -259,6 +260,7 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   OAuthErrorSchema,
   resourceOriginOf,
+  UTS_RESOURCE_ORIGINS,
   TokenResponseSchema,
 } from './oauth';
 import {
@@ -596,6 +598,14 @@ describe('the account-wide instance roster scope', () => {
       consentText: null,
     });
     expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
+  });
+});
+
+describe('the session-sync resource origin', () => {
+  it('keys the session-sync audience by the canonical production origin', () => {
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+    expect(UTS_RESOURCE_ORIGINS.production[SESSION_SYNC_PRODUCTION_ORIGIN]).toBe('session-sync');
+    expect(resourceOriginOf('production', 'session-sync')).toBe('https://session-sync.kiloapps.io');
   });
 });
 

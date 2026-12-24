@@ -240,6 +240,13 @@ type V1Check =
   | { kind: 'denied'; reason: string }
   | { kind: 'unavailable'; reason: string };
 
+type AdmitResult =
+  | { kind: 'admitted'; buildId: string }
+  | { kind: 'existing'; buildId: string }
+  | { kind: 'pruned' }
+  | { kind: 'environment_deleted' }
+  | { kind: 'conflict'; reason: 'cleanup_pending' | 'build_in_progress'; buildId: string };
+
 export class EnvironmentBuildCoordinator {
   private lastLeaseRenewalAt = 0;
 
@@ -330,9 +337,9 @@ export class EnvironmentBuildCoordinator {
     }
     const networkRejection = networkSecretBuildRejection(input.networkSecrets, target.target);
     if (networkRejection) return { status: 'rejected', reason: networkRejection };
-    let buildId: string | null;
+    let admitted: AdmitResult;
     try {
-      buildId = await this.admit(
+      admitted = await this.admit(
         input,
         target.target,
         request.requestId,
@@ -345,18 +352,17 @@ export class EnvironmentBuildCoordinator {
         return { status: 'rejected', reason: 'network_secret_configuration_invalid' };
       throw error;
     }
-    if (buildId === null) {
-      // Another request admitted a build between the read and the insert.
-      const raced = store.activeBuild();
-      if (raced !== null && raced.revision === request.expectedRevision) {
-        if (request.admission === 'sandbox_v1') {
-          store.insertRequestReceipt(request.requestId, raced.id, this.deps.now());
-        }
-        return { status: 'accepted', buildId: raced.id, created: false };
-      }
-      return { status: 'conflict', reason: 'build_in_progress', buildId: raced?.id ?? null };
+    switch (admitted.kind) {
+      case 'admitted':
+        return { status: 'accepted', buildId: admitted.buildId, created: true };
+      case 'existing':
+        return { status: 'accepted', buildId: admitted.buildId, created: false };
+      case 'pruned':
+      case 'environment_deleted':
+        return { status: 'rejected', reason: 'not_found' };
+      case 'conflict':
+        return { status: 'conflict', reason: admitted.reason, buildId: admitted.buildId };
     }
-    return { status: 'accepted', buildId, created: true };
   }
 
   /**
@@ -475,7 +481,9 @@ export class EnvironmentBuildCoordinator {
   /**
    * Persist a queued build and its alarm before acknowledging (plan: "The build
    * coordinator commits the queued record and its next alarm before
-   * acknowledging the request"). Returns null when another build became active.
+   * acknowledging the request"). Admission is re-checked inside the transaction
+   * after the provider reads, because deletion, duplicate requests, and another
+   * admission can interleave while those awaits are pending.
    */
   private async admit(
     input: ProfileBuildInput,
@@ -484,7 +492,7 @@ export class EnvironmentBuildCoordinator {
     trigger: BuildTrigger,
     actorUserId: string,
     admission?: BuildAdmission
-  ): Promise<string | null> {
+  ): Promise<AdmitResult> {
     const now = this.deps.now();
     const buildId = this.deps.uuid();
     const networkSecretGrants = buildNetworkSecretGrants(this.environmentId, input, target, () =>
@@ -492,8 +500,30 @@ export class EnvironmentBuildCoordinator {
     );
     const record: BuildInputRecord = buildInputRecordOf(input, target);
     const runtimeRelease = await this.deps.provider.runtimeReleaseId();
-    const admitted = this.deps.transaction(() => {
-      if (this.deps.store.activeBuild() !== null) return false;
+    const result = this.deps.transaction((): AdmitResult => {
+      if (this.deps.store.environment()?.deletedAt != null) {
+        return { kind: 'environment_deleted' };
+      }
+      const receipt = this.deps.store.requestReceipt(requestId);
+      if (receipt !== null) {
+        const existing = this.deps.store.build(receipt.build_id);
+        return existing === null ? { kind: 'pruned' } : { kind: 'existing', buildId: existing.id };
+      }
+      const replay = this.deps.store.buildByRequest(requestId);
+      if (replay !== null) return { kind: 'existing', buildId: replay.id };
+      const active = this.deps.store.activeBuild();
+      if (active !== null) {
+        if (active.state === 'stopping') {
+          return { kind: 'conflict', reason: 'cleanup_pending', buildId: active.id };
+        }
+        if (active.revision === input.reference.configurationRevision) {
+          if (admission === 'sandbox_v1') {
+            this.deps.store.insertRequestReceipt(requestId, active.id, now);
+          }
+          return { kind: 'existing', buildId: active.id };
+        }
+        return { kind: 'conflict', reason: 'build_in_progress', buildId: active.id };
+      }
       this.deps.store.insertBuild({
         id: buildId,
         request_id: requestId,
@@ -521,9 +551,9 @@ export class EnvironmentBuildCoordinator {
       if (trigger === 'session') {
         this.deps.store.recordAutoAdmitted(input.reference.configurationRevision, now);
       }
-      return true;
+      return { kind: 'admitted', buildId };
     });
-    if (!admitted) return null;
+    if (result.kind !== 'admitted') return result;
     await this.deps.armAlarm(now);
     this.deps.log('Environment build admitted', {
       environmentId: this.environmentId,
@@ -531,7 +561,7 @@ export class EnvironmentBuildCoordinator {
       revision: input.reference.configurationRevision,
       trigger,
     });
-    return buildId;
+    return result;
   }
 
   /**
@@ -619,6 +649,13 @@ export class EnvironmentBuildCoordinator {
     )
       ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
       : ({ status: 'not_needed' } as const);
+    if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
+      return {
+        snapshot: null,
+        reason: 'deleted',
+        admission,
+      };
+    }
     const buildRow = store.activeBuild() ?? store.latestTerminal();
     return {
       snapshot,
@@ -703,9 +740,9 @@ export class EnvironmentBuildCoordinator {
         return { status: 'skipped', reason: entitled.retryable ? 'unavailable' : 'unsupported' };
       }
     }
-    let buildId: string | null;
+    let admitted: AdmitResult;
     try {
-      buildId = await this.admit(
+      admitted = await this.admit(
         input,
         target.target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
@@ -718,13 +755,18 @@ export class EnvironmentBuildCoordinator {
         return { status: 'skipped', reason: 'network_secret_configuration_invalid' };
       throw error;
     }
-    if (buildId === null) {
-      const raced = store.activeBuild();
-      return raced !== null && raced.revision === reference.configurationRevision
-        ? { status: 'active', buildId: raced.id }
-        : { status: 'skipped', reason: 'build_in_progress' };
+    switch (admitted.kind) {
+      case 'admitted':
+        return { status: 'admitted', buildId: admitted.buildId };
+      case 'existing':
+        return { status: 'active', buildId: admitted.buildId };
+      case 'pruned':
+        return { status: 'skipped', reason: 'unavailable' };
+      case 'environment_deleted':
+        return { status: 'skipped', reason: 'environment_deleted' };
+      case 'conflict':
+        return { status: 'skipped', reason: admitted.reason };
     }
-    return { status: 'admitted', buildId };
   }
 
   // --- reads -----------------------------------------------------------------
@@ -899,11 +941,14 @@ export class EnvironmentBuildCoordinator {
     states: readonly BuildState[]
   ): Promise<BuildRow | RunnerRefusal> {
     if (auth.environmentId !== this.environmentId) return { refused: 'unauthorized' };
-    const build = this.deps.store.build(auth.buildId);
-    if (build === null || build.allocation_id !== auth.allocationId) {
+    // Verify the async credential first, then read the build synchronously so this
+    // callback observes logs, sequence counters, cancellations, and terminal states
+    // written while the credential check was pending.
+    if (!(await this.deps.runnerCredentialMatches(auth, auth.credential))) {
       return { refused: 'unauthorized' };
     }
-    if (!(await this.deps.runnerCredentialMatches(auth, auth.credential))) {
+    const build = this.deps.store.build(auth.buildId);
+    if (build === null || build.allocation_id !== auth.allocationId) {
       return { refused: 'unauthorized' };
     }
     if (!states.includes(build.state)) return { refused: 'gone' };
@@ -959,12 +1004,22 @@ export class EnvironmentBuildCoordinator {
     auth: RunnerAuth,
     events: EnvironmentBuildEvents
   ): Promise<EnvironmentBuildEventsReply | RunnerRefusal> {
-    const build = await this.authorizeRunner(auth, ['preparing', 'stopping']);
-    if ('refused' in build) return build;
-    if (build.state === 'stopping') return { action: 'cancel' };
+    const authorized = await this.authorizeRunner(auth, ['preparing', 'stopping']);
+    if ('refused' in authorized) return authorized;
+    if (authorized.state === 'stopping') return { action: 'cancel' };
     const now = this.deps.now();
-    const fresh = build.last_event_sequence === null || events.sequence > build.last_event_sequence;
-    this.deps.transaction(() => {
+    const outcome = this.deps.transaction((): EnvironmentBuildEventsReply | RunnerRefusal => {
+      // Re-read inside the write transaction. Concurrent events can resolve
+      // their credential checks together, so the snapshot authorizeRunner
+      // returned may predate another callback's log and sequence writes.
+      const build = this.deps.store.build(authorized.id);
+      if (build === null || build.allocation_id !== auth.allocationId) {
+        return { refused: 'unauthorized' };
+      }
+      if (build.state === 'stopping') return { action: 'cancel' };
+      if (build.state !== 'preparing') return { refused: 'gone' };
+      const fresh =
+        build.last_event_sequence === null || events.sequence > build.last_event_sequence;
       if (fresh && events.logs !== undefined && events.logs.length > 0) {
         this.deps.store.appendLogs(build, events.logs);
       }
@@ -973,7 +1028,10 @@ export class EnvironmentBuildCoordinator {
         ...(fresh ? { last_event_sequence: events.sequence } : {}),
         ...(fresh && events.step !== undefined ? { runner_step: events.step } : {}),
       });
+      return { action: 'continue' };
     });
+    if ('refused' in outcome || outcome.action !== 'continue') return outcome;
+    const build = this.deps.store.build(authorized.id) ?? authorized;
     if (now - this.lastLeaseRenewalAt >= LEASE_RENEW_INTERVAL_MS) {
       this.lastLeaseRenewalAt = now;
       const reference = await this.currentReference();

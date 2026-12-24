@@ -5,6 +5,7 @@ import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
 import { UTS_BROWSER_HANDOFF_PROOF_SECONDS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { WEB_OAUTH_AND_WORKOS_PROVIDERS } from '@kilocode/web-shared/lib/auth/constants';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -66,18 +67,7 @@ export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') 
 
 const OAUTH_LIFETIME_SECONDS = 600;
 const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
-const oauthProviders = z.enum([
-  'apple',
-  'google',
-  'anaconda',
-  'github',
-  'gitlab',
-  'linkedin',
-  'discord',
-  'claude',
-  'openai',
-  'workos',
-]);
+const oauthProviders = z.enum(WEB_OAUTH_AND_WORKOS_PROVIDERS);
 const credentialProviders = z.enum(['email', 'fake-login']);
 const pendingCookie = 'kilo-web-sign-in-proof';
 const receiptPattern = /^[A-Za-z0-9_-]{43}$/;

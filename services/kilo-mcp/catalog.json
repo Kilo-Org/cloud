@@ -2619,6 +2619,95 @@
     ],
     "searchBlob": "agentProfiles.setVar Set or update an environment variable on an agent profile. Mark a value as secret to have it stored encrypted. agentprofiles setvar profileid organizationid key value issecret networksecret profileId organizationId key value isSecret networkSecret"
   },
+  "agentProfiles.setVars": {
+    "path": "agentProfiles.setVars",
+    "kind": "mutation",
+    "summary": "Set or update multiple environment variables on an agent profile in one write. Mark a value as secret to have it stored encrypted.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "vars": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 10000
+              },
+              "isSecret": {
+                "type": "boolean"
+              },
+              "networkSecret": {
+                "type": "object",
+                "properties": {
+                  "allowedHosts": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 254,
+                      "pattern": "^[A-Za-z0-9.-]+$"
+                    }
+                  },
+                  "locations": {
+                    "default": [
+                      "header"
+                    ],
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "const": "header"
+                    }
+                  }
+                },
+                "required": [
+                  "allowedHosts"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "value",
+              "isSecret"
+            ]
+          }
+        }
+      },
+      "required": [
+        "profileId",
+        "vars"
+      ]
+    },
+    "tags": [
+      "agentprofiles",
+      "setvars",
+      "profileid",
+      "organizationid",
+      "vars"
+    ],
+    "searchBlob": "agentProfiles.setVars Set or update multiple environment variables on an agent profile in one write. Mark a value as secret to have it stored encrypted. agentprofiles setvars profileid organizationid vars profileId organizationId vars"
+  },
   "agentProfiles.skills": {
     "path": "agentProfiles.skills",
     "kind": "query",

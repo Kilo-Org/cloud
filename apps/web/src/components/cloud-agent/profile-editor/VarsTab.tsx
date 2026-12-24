@@ -128,35 +128,24 @@ export function VarsTab({
       }
     }
     setSavingKey('__new__');
-    let succeeded = 0;
-    const failed: string[] = [];
     try {
-      for (const entry of entries) {
-        try {
-          await mutations.setVar.mutateAsync({
-            profileId,
-            key: entry.key,
-            value: entry.value,
-            isSecret: entry.isSecret,
-            organizationId,
-          });
-          succeeded += 1;
-        } catch {
-          failed.push(entry.key);
-        }
-      }
-      if (failed.length === 0) {
-        toast.success(
-          succeeded === 1 ? `Variable "${entries[0].key}" added` : `Added ${succeeded} variables`
-        );
-        resetAdd();
-      } else {
-        toast.error(
-          `Added ${succeeded} of ${entries.length}. Failed: ${failed.slice(0, 3).join(', ')}${
-            failed.length > 3 ? '…' : ''
-          }`
-        );
-      }
+      await mutations.setVars.mutateAsync({
+        profileId,
+        vars: entries.map(entry => ({
+          key: entry.key,
+          value: entry.value,
+          isSecret: entry.isSecret,
+        })),
+        organizationId,
+      });
+      toast.success(
+        entries.length === 1
+          ? `Variable "${entries[0].key}" added`
+          : `Added ${entries.length} variables`
+      );
+      resetAdd();
+    } catch {
+      toast.error('Failed to save variables. Your changes were not applied.');
     } finally {
       setSavingKey(null);
     }

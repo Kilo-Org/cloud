@@ -575,3 +575,38 @@ it('starts combined profile and settings cache invalidations concurrently and aw
   await mutation;
   expect(settled).toBe(true);
 });
+
+it.each(['personal', 'organization'] as const)(
+  'invalidates the profile vars cache once after a bulk variable save in %s context',
+  async context => {
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const varsKey = trpc.agentProfiles.vars.queryKey(
+      context === 'personal'
+        ? { profileId: 'profile-1' }
+        : { profileId: 'profile-1', organizationId: 'org-1' }
+    );
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+
+    let save: (() => Promise<unknown>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      save = () =>
+        mutations.setVars.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          vars: [{ key: 'FIRST', value: 'one', isSecret: false }],
+        });
+    });
+    if (!save) throw new Error('Bulk variable mutation was not registered');
+    await save();
+
+    expect(keys.filter(key => JSON.stringify(key) === JSON.stringify(varsKey))).toHaveLength(1);
+  }
+);

@@ -87,6 +87,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'agentProfiles.setMcpEnabled',
       'agentProfiles.setSkillEnabled',
       'agentProfiles.setVar',
+      'agentProfiles.setVars',
       'agentProfiles.unbindRepo',
       'agentProfiles.update',
       'agentProfiles.updateAgent',

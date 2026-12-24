@@ -145,6 +145,8 @@ export {
   MAX_PROFILE_VARS,
   profileVarColumns,
   setVar,
+  setVars,
+  type ProfileVarSetInput,
   deleteVar,
   listVars,
   getVarsForSession,

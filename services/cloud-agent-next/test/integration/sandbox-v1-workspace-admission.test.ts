@@ -83,16 +83,9 @@ describe('sandbox v1 admission and previews without chats', () => {
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
     wrapper.heartbeat(false, false, []);
-    // The idle heartbeat re-arms the due admission alarm; wait for that effect
-    // instead of the wrapper socket's silent timeout.
-    await waitFor(() =>
-      runInDurableObject(stub, async (_instance, state) => {
-        const alarm = await state.storage.getAlarm();
-        if (alarm === null) throw new Error('expected an armed admission alarm');
-        expect(alarm).toBeLessThanOrEqual(Date.now());
-      })
-    );
-    await runDurableObjectAlarm(stub);
+    // The idle heartbeat re-arms the due admission alarm, which workerd delivers
+    // immediately and transitions the allocation to stopped (without a heartbeat
+    // the prior alarm stays ~30s out, past waitFor's 10s timeout).
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
       preparing: false,

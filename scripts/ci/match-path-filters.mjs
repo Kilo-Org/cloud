@@ -18,7 +18,7 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
   // Runtime-invisible DB migrations, partition provisioners, email templates, and
-  // ultra-high-fanout core hubs (>1,000 related suites) must run all 24 shards.
+  // ultra-high-fanout core hubs (>1,000 related suites) must run all 36 shards.
   'apps/web/src/lib/kfactory/migrations/**',
   'apps/web/src/lib/usage-partitions.ts',
   'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
@@ -42,7 +42,7 @@ const RELATED_WEB_ROOTS = [
 ];
 
 // Shared web roots where --findRelatedTests typically matches 50-400 suites:
-// 4 shards keeps per-shard work fast while cutting jobs/slot-seconds 6x vs 24 full shards.
+// 4 shards keeps per-shard work fast while cutting jobs/slot-seconds 9x vs 36 full shards.
 const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
 const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4];
 

@@ -136,10 +136,19 @@ test('buildPagesWorker reads the service pin and writes only its release files',
     document_formats: ['nbformat', 'marimo'],
   });
   assert.deepEqual(readdirSync(dist).sort(), ['build-receipt.json', 'public', 'worker']);
+  assert.deepEqual(readdirSync(path.join(dist, 'worker')).sort(), ['automerge.wasm', 'index.js']);
   assert.equal(existsSync(path.join(dist, 'stale.txt')), false);
   assert.equal(existsSync(path.join(dist, 'worker', 'old.js')), false);
   assert.equal(existsSync(path.join(dist, 'output')), false);
   assert.equal(existsSync(path.join(dist, 'wrangler.json')), false);
+  assert.equal(
+    readFileSync(path.join(dist, 'build-receipt.json'), 'utf8'),
+    JSON.stringify({
+      build_id: BUILD_ID,
+      source_sha: 'abcdef0123456789',
+      document_formats: ['nbformat', 'marimo'],
+    })
+  );
   assert.equal(readFileSync(path.join(dist, 'worker', 'index.js'), 'utf8'), 'export default {}');
   assert.equal(readFileSync(path.join(dist, 'public', 'index.html'), 'utf8'), '<!doctype html>');
 });

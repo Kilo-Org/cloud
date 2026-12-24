@@ -80,8 +80,8 @@ jobs:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
 
-      # Only the plan and apply steps receive this token. Vercel documents no revoke
-      # call for it, so it expires by itself (10 minutes by default).
+      # Only the plan step receives this token; apply gets its own. Vercel documents no
+      # revoke call for it, so it expires by itself (10 minutes by default).
       - name: Exchange the GitHub OIDC token for a Vercel token
         id: vercel_oidc
         if: inputs.root == 'infra/vercel'
@@ -135,13 +135,21 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json" --import-only
 
+      # A slow plan can outlive the first token, so apply starts with a fresh one.
+      - name: Exchange the GitHub OIDC token for a Vercel apply token
+        id: vercel_oidc_apply
+        if: inputs.mode == 'apply' && inputs.root == 'infra/vercel'
+        uses: ./.github/actions/vercel-oidc-token
+        with:
+          policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
+
       - name: Apply plan
         if: inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
           PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          VERCEL_API_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
+          VERCEL_API_TOKEN: ${{ steps.vercel_oidc_apply.outputs.token }}
         run: |
           set -euo pipefail
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL

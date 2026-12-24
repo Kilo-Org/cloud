@@ -1115,6 +1115,8 @@ describe('revocation feed shapes', () => {
         ),
     };
     const sources = feedReaderSources(binding);
+    expectTypeOf<Awaited<ReturnType<typeof sources.jwks>>['age']>().toEqualTypeOf<number>();
+    expectTypeOf<Awaited<ReturnType<typeof sources.jwks>>['oldestAge']>().toEqualTypeOf<number>();
     const signal = new AbortController().signal;
     expect(await sources.feed.head(signal)).toBe('a.b.c');
     expect(await sources.feed.list('known', signal)).toEqual(bytes);
@@ -3586,6 +3588,11 @@ describe('client vs server UTS access-token claim schemas', () => {
       'cloud-agent-next:sandboxes.v1.use',
       'cloud-agent-next:sandboxes.v1.config',
     ]);
+    const readonlyScopes = utsPatRecordScopes({
+      scope: 'cloud-agent-next:sandboxes.v1.use',
+      scopes: ['cloud-agent-next:sandboxes.v1.use'] as const,
+    });
+    expect(readonlyScopes).toEqual(['cloud-agent-next:sandboxes.v1.use']);
     expect(parsedExpanded.ssoOrg).toBe('org_workos_123');
     expect(
       UtsPatLookupResultSchema.safeParse({ status: 'found', record: parsedExpanded }).success

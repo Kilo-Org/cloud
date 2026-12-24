@@ -15,6 +15,7 @@ import { BOT_CONTEXT_MESSAGE_LIMIT } from '@/lib/bot/constants';
 import { createSlackAttachmentUrlFetcher } from '@/lib/bot/platforms/slack-attachment-fetcher';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { createSlackApiLogger } from '@/lib/integrations/platforms/slack/api-logger';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
 import { captureException } from '@sentry/nextjs';
 import { SlackAdapter, type SlackEvent } from '@chat-adapter/slack';
@@ -237,7 +238,7 @@ async function getSlackRequesterInfo(
     return { displayName, platform: PLATFORM.SLACK };
   }
 
-  const slackClient = new WebClient(installation.botToken);
+  const slackClient = new WebClient(installation.botToken, { logger: createSlackApiLogger() });
   const permalink = await getSlackMessagePermalink(slackClient, channelId, messageTs);
 
   return { displayName, messageLink: permalink, platform: PLATFORM.SLACK };

@@ -10,7 +10,12 @@ import {
   type RemoteMcpOAuthState,
   writeRemoteMcpOAuth,
 } from './remote-mcp-oauth-store';
-import { type StoredRemoteMcpServer } from './remote-mcp-store';
+import {
+  listRemoteMcpServers,
+  type StoredRemoteMcpServer,
+  whenRemoteMcpServersLoaded,
+} from './remote-mcp-store';
+import { sameRemoteMcpEndpoint } from './remote-mcp-url';
 
 /**
  * The MCP SDK's OAuth provider for one server, kept on the secure store.
@@ -59,6 +64,23 @@ const CLEARED = {
   discovery: {},
 } satisfies Record<'all' | 'client' | 'tokens' | 'verifier' | 'discovery', OAuthPatch>;
 
+const NO_PKCE_VERIFIER = 'No PKCE verifier is saved for this server.';
+
+function isActiveOAuthServer(server: OAuthServer): boolean {
+  const current = listRemoteMcpServers().find(entry => entry.id === server.id);
+  return (
+    current !== undefined &&
+    current.enabled &&
+    current.auth.type === 'oauth' &&
+    sameRemoteMcpEndpoint(current.url, server.url)
+  );
+}
+
+async function whenActiveOAuthServer(server: OAuthServer): Promise<boolean> {
+  await whenRemoteMcpServersLoaded();
+  return isActiveOAuthServer(server);
+}
+
 export function remoteMcpOAuthProvider(
   server: OAuthServer,
   signIn?: RemoteMcpSignIn
@@ -72,6 +94,9 @@ export function remoteMcpOAuthProvider(
      then never sign in again. */
   let registered: RemoteMcpOAuthState['client'] = undefined;
   const save = async (patch: OAuthPatch) => {
+    if (!(await whenActiveOAuthServer(server))) {
+      return;
+    }
     await writeRemoteMcpOAuth({ id: server.id, url: server.url, epoch }, patch);
   };
   return {
@@ -79,10 +104,16 @@ export function remoteMcpOAuthProvider(
     clientMetadata,
     ...(signIn === undefined ? {} : { state: () => signIn.state }),
     clientInformation: async () => {
+      if (!(await whenActiveOAuthServer(server))) {
+        return undefined;
+      }
       if (signIn !== undefined) {
         return registered;
       }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
+      if (!isActiveOAuthServer(server)) {
+        return undefined;
+      }
       return stored?.client;
     },
     saveClientInformation: async client => {
@@ -90,7 +121,13 @@ export function remoteMcpOAuthProvider(
       await save({ client });
     },
     tokens: async () => {
+      if (!(await whenActiveOAuthServer(server))) {
+        return undefined;
+      }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
+      if (!isActiveOAuthServer(server)) {
+        return undefined;
+      }
       return stored?.tokens;
     },
     saveTokens: async tokens => {
@@ -102,9 +139,12 @@ export function remoteMcpOAuthProvider(
       }
     },
     codeVerifier: async () => {
+      if (!(await whenActiveOAuthServer(server))) {
+        throw new Error(NO_PKCE_VERIFIER);
+      }
       const stored = await readRemoteMcpOAuth(server.id, server.url);
-      if (stored?.verifier === undefined) {
-        throw new Error('No PKCE verifier is saved for this server.');
+      if (!isActiveOAuthServer(server) || stored?.verifier === undefined) {
+        throw new Error(NO_PKCE_VERIFIER);
       }
       return stored.verifier;
     },
@@ -113,6 +153,9 @@ export function remoteMcpOAuthProvider(
     },
     redirectToAuthorization: async url => {
       if (signIn === undefined) {
+        return;
+      }
+      if (!(await whenActiveOAuthServer(server))) {
         return;
       }
       const answered = await signIn.authorize(url);

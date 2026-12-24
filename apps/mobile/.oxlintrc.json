@@ -559,6 +559,14 @@
       }
     },
     {
+      // Reviewer config writes wrap their optimistic, network, error, and
+      // settle callbacks with auth-epoch fences; keep the hooks together.
+      "files": ["src/lib/hooks/use-code-reviewer.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The kilo-ssh Expo module files mirror the native module and view names
       // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
       // Expo module layout the native side and the generated bindings use.

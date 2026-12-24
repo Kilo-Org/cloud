@@ -2139,6 +2139,43 @@ describe('organization Kilo Pass Stripe adapter', () => {
     ).toBe('si_legacy');
   });
 
+  test('does not bind an unrelated add-on after the bound pass item is removed', async () => {
+    const { resolveOrganizationKiloPassSubscriptionItem } = await import('./stripe-adapter');
+    const metadata = {
+      type: 'kilo-pass-org',
+      organizationId: 'org_1',
+      kiloUserId: 'user_1',
+      tier: 'tier_19',
+      cadence: 'monthly',
+    };
+    const addOnOnly = subscription({
+      metadata,
+      items: {
+        data: [
+          subscription().items.data[0],
+          {
+            id: 'si_other',
+            quantity: 9,
+            price: { id: 'price_other', recurring: { interval: 'month' } },
+          },
+        ],
+      } as Stripe.ApiList<Stripe.SubscriptionItem>,
+    });
+
+    expect(
+      resolveOrganizationKiloPassSubscriptionItem({
+        subscription: addOnOnly,
+        boundProviderItemId: 'si_removed_pass',
+      })
+    ).toBeUndefined();
+    expect(
+      resolveOrganizationKiloPassSubscriptionItem({
+        subscription: addOnOnly,
+        boundProviderItemId: 'pending:sub_1',
+      })?.id
+    ).toBe('si_other');
+  });
+
   test('ignores a service-fee item when locating the bound Kilo Pass add-on', async () => {
     const {
       resolveOrganizationKiloPassSubscriptionItem,

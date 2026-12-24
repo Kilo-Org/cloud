@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { Root } from 'react-dom/client';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
 const AVAILABLE_MODEL = 'example/available-model';
 const DATED_CLAUDE_MODEL = 'example/claude-sonnet-4-29991231';
@@ -20,21 +21,39 @@ type CatalogResponse = { data: CatalogModel[] } | undefined;
 
 let mockCatalog: CatalogResponse;
 let mockCatalogLoading: boolean;
+let mockCatalogFetching: boolean;
 let mockCatalogError: Error | null;
 
 const mockMutate = jest.fn<(input: { agents: AgentSettings }, options: unknown) => void>();
+const mockCatalogRefetch = jest.fn<() => Promise<void>>();
 const mockToastError = jest.fn();
+const mockModelSelectorListCalls: Array<{
+  organizationId?: string;
+  enabled?: boolean;
+  audience?: string;
+  cacheOptions?: { staleTime: number; gcTime: number };
+}> = [];
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useSetBuiltinAgentsMutation: () => ({ isPending: false, mutate: mockMutate }),
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({
-    data: mockCatalog,
-    isLoading: mockCatalogLoading,
-    error: mockCatalogError,
-  }),
+  useModelSelectorList: (
+    organizationId: string | undefined,
+    enabled = true,
+    audience = 'member',
+    cacheOptions?: { staleTime: number; gcTime: number }
+  ) => {
+    mockModelSelectorListCalls.push({ organizationId, enabled, audience, cacheOptions });
+    return {
+      data: mockCatalog,
+      isLoading: mockCatalogLoading,
+      isFetching: mockCatalogFetching,
+      error: mockCatalogError,
+      refetch: mockCatalogRefetch,
+    };
+  },
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
@@ -42,16 +61,38 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
     models,
     value,
     onValueChange,
+    onLoadModels,
     triggerAriaLabel,
+    isLoading,
+    error,
   }: {
     models: ModelOption[];
     value?: string;
     onValueChange: (id: string) => void;
+    onLoadModels?: () => void;
     triggerAriaLabel: string;
+    isLoading?: boolean;
+    error?: string;
   }) =>
     React.createElement(
       'div',
-      { 'data-testid': triggerAriaLabel, 'data-value': value ?? '' },
+      {
+        'data-testid': triggerAriaLabel,
+        'data-value': value ?? '',
+        'data-loading': String(isLoading === true),
+        'data-error': error ?? '',
+      },
+      onLoadModels
+        ? React.createElement(
+            'button',
+            {
+              type: 'button',
+              'data-testid': `${triggerAriaLabel}-load`,
+              onClick: onLoadModels,
+            },
+            'Load models'
+          )
+        : null,
       models.map(model =>
         React.createElement(
           'button',
@@ -94,9 +135,15 @@ describe('BuiltinAgentsSection background model availability', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockModelSelectorListCalls.length = 0;
     mockCatalog = { data: [{ id: AVAILABLE_MODEL, name: 'Available model' }] };
     mockCatalogLoading = false;
+    mockCatalogFetching = false;
     mockCatalogError = null;
+    mockCatalogRefetch.mockImplementation(() => {
+      mockCatalogFetching = true;
+      return Promise.resolve();
+    });
     const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
     document.oninput = null;
     const globals = {
@@ -175,6 +222,51 @@ describe('BuiltinAgentsSection background model availability', () => {
       button.dispatchEvent(new Event('click', { bubbles: true }));
     });
   }
+
+  it('defers the model catalog until a background picker is used and bounds its cache', async () => {
+    await render({});
+
+    const initialCall = mockModelSelectorListCalls.at(-1);
+    expect(initialCall).toEqual({
+      organizationId: undefined,
+      enabled: false,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      },
+    });
+    expect(combobox('Explore').querySelector(`[data-model="${AVAILABLE_MODEL}"]`)).toBeNull();
+
+    click('[data-testid="Model for Explore-load"]');
+
+    const requestedCall = mockModelSelectorListCalls.at(-1);
+    expect(requestedCall).toEqual({
+      organizationId: undefined,
+      enabled: true,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      },
+    });
+    expect(combobox('Explore').querySelector(`[data-model="${AVAILABLE_MODEL}"]`)).not.toBeNull();
+  });
+
+  it('enables the model catalog immediately when a background model override is saved', async () => {
+    await render({ explore: { model: RETIRED_EXPLORE_MODEL } });
+
+    expect(mockModelSelectorListCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      enabled: true,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      },
+    });
+    expect(unavailableBadge('Explore')?.textContent).toBe('Unavailable');
+  });
 
   it('marks a saved model missing from the catalog as unavailable and resets it', async () => {
     await render({
@@ -305,12 +397,22 @@ describe('BuiltinAgentsSection background model availability', () => {
 
     expect(unavailableBadge('Explore')).toBeNull();
     expect(combobox('Explore').getAttribute('data-value')).toBe(RETIRED_EXPLORE_MODEL);
+    const loadingOption = combobox('Explore').querySelector(
+      `[data-model="${RETIRED_EXPLORE_MODEL}"]`
+    );
+    expect(loadingOption).not.toBeNull();
+    expect(loadingOption?.getAttribute('data-unavailable')).toBe('false');
 
     mockCatalogLoading = false;
     mockCatalogError = new Error('Catalog request failed');
     await render({ explore: { model: RETIRED_EXPLORE_MODEL } });
 
     expect(unavailableBadge('Explore')).toBeNull();
+    const failedOption = combobox('Explore').querySelector(
+      `[data-model="${RETIRED_EXPLORE_MODEL}"]`
+    );
+    expect(failedOption).not.toBeNull();
+    expect(failedOption?.getAttribute('data-unavailable')).toBe('false');
   });
 
   it('does not mark a saved model unavailable when a refresh fails with a cached catalog', async () => {
@@ -320,11 +422,109 @@ describe('BuiltinAgentsSection background model availability', () => {
 
     expect(unavailableBadge('Explore')).toBeNull();
     expect(combobox('Explore').getAttribute('data-value')).toBe(RETIRED_EXPLORE_MODEL);
-    expect(combobox('Explore').querySelector(`[data-model="${RETIRED_EXPLORE_MODEL}"]`)).toBeNull();
+    const savedOption = combobox('Explore').querySelector(
+      `[data-model="${RETIRED_EXPLORE_MODEL}"]`
+    );
+    expect(savedOption).not.toBeNull();
+    expect(savedOption?.getAttribute('data-unavailable')).toBe('false');
 
     mockCatalogError = null;
     await render({ explore: { model: RETIRED_EXPLORE_MODEL } });
 
     expect(unavailableBadge('Explore')?.textContent).toBe('Unavailable');
+    expect(
+      combobox('Explore')
+        .querySelector(`[data-model="${RETIRED_EXPLORE_MODEL}"]`)
+        ?.getAttribute('data-unavailable')
+    ).toBe('true');
+  });
+
+  it('enables the catalog for a saved primary-agent override and normalizes its variant', async () => {
+    mockCatalog = {
+      data: [
+        {
+          id: AVAILABLE_MODEL,
+          name: 'Available model',
+          opencode: { ai_sdk_provider: 'openrouter', reasoning_options: [{ type: 'toggle' }] },
+        },
+      ],
+    };
+    await render({ plan: { model: AVAILABLE_MODEL, variant: 'instant' } });
+
+    expect(mockModelSelectorListCalls.at(-1)?.enabled).toBe(true);
+
+    clickMode('Plan');
+
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+    expect(mockMutate.mock.calls[0]?.[0]).toEqual({
+      agents: { plan: { model: AVAILABLE_MODEL, variant: 'none', disable: true } },
+    });
+  });
+
+  it('shows loading immediately after picker intent and ignores cached catalog errors', async () => {
+    const cachedError = new Error('cached catalog failure');
+    mockCatalog = undefined;
+    mockCatalogError = cachedError;
+    await render({});
+
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('false');
+    expect(combobox('Explore').getAttribute('data-error')).toBe('');
+
+    click('[data-testid="Model for Explore-load"]');
+
+    expect(mockModelSelectorListCalls.at(-1)?.enabled).toBe(true);
+    expect(mockCatalogRefetch).not.toHaveBeenCalled();
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('true');
+    expect(combobox('Explore').getAttribute('data-error')).toBe('');
+
+    mockCatalogError = new Error('catalog failed after intent');
+    await render({});
+
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('false');
+    expect(combobox('Explore').getAttribute('data-error')).toBe(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+
+    click('[data-testid="Model for Explore-load"]');
+    await render({});
+
+    expect(mockCatalogRefetch).toHaveBeenCalledTimes(1);
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('true');
+    expect(combobox('Explore').getAttribute('data-error')).toBe('');
+
+    mockCatalogFetching = false;
+    mockCatalogError = new Error('catalog failed after retry');
+    await render({});
+
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('false');
+    expect(combobox('Explore').getAttribute('data-error')).toBe(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+  });
+
+  it('retries a failed mount-time catalog for a saved override after picker intent', async () => {
+    const mountError = new Error('mount catalog failure');
+    mockCatalog = undefined;
+    mockCatalogError = mountError;
+    await render({ explore: { model: AVAILABLE_MODEL } });
+
+    expect(mockModelSelectorListCalls.at(-1)?.enabled).toBe(true);
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('false');
+    expect(combobox('Explore').getAttribute('data-error')).toBe('');
+
+    click('[data-testid="Model for Explore-load"]');
+
+    expect(mockCatalogRefetch).toHaveBeenCalledTimes(1);
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('true');
+    expect(combobox('Explore').getAttribute('data-error')).toBe('');
+
+    mockCatalogFetching = false;
+    mockCatalogError = new Error('mount catalog retry failure');
+    await render({ explore: { model: AVAILABLE_MODEL } });
+
+    expect(combobox('Explore').getAttribute('data-loading')).toBe('false');
+    expect(combobox('Explore').getAttribute('data-error')).toBe(
+      'Models could not be loaded. Reload the page to try again.'
+    );
   });
 });

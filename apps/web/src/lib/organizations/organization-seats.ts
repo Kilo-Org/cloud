@@ -412,7 +412,11 @@ async function handleSubscriptionEventInternal(
       return;
     }
 
-    const plan = getPlanTypeFromSubscription(subscription);
+    // An unpaid subscription must not change the plan; the event that activates it does.
+    const plan =
+      !isSubscriptionEnded && isSubscriptionActive
+        ? getPlanTypeFromSubscription(subscription)
+        : null;
     if (plan !== null) {
       await bumpOrganizationGroupPolicyRevision(tx, meta.organizationId, meta.kiloUserId);
       await tx.update(organizations).set({ plan }).where(eq(organizations.id, meta.organizationId));

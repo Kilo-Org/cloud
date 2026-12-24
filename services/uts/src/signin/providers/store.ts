@@ -888,7 +888,7 @@ export function identityStoreProviderSignIn(
       if (await ssoRequiredForDomain(freshSso, input.email)) return { outcome: 'sso_required' };
       return await store.transaction(tx => startEmail(tx, input));
     },
-    settleEmailStart: input => store.transaction(tx => settleEmailStart(tx, input)),
+    settleEmailStart: input => store.drizzle(db => settleEmailStart(db, input)),
     readRecoveryDeadline: input => store.drizzle(db => readRecoveryDeadline(db, input)),
     verifyEmailCode: async input => {
       const decision =

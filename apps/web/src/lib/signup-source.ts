@@ -1,12 +1,10 @@
 /**
  * Shared parsing for the callback paths that attribute a signup to a
- * specific product. Used by both the account-verification page (which
- * grants product-specific signup bonuses based on the source) and the
- * after-sign-in analytics route (which tags the signup_product_attributed
- * PostHog event).
+ * specific product. Used by the after-sign-in analytics route, which tags
+ * the signup_product_attributed PostHog event.
  *
- * Centralized so bonus-attribution logic and analytics-attribution logic
- * can't drift. A new product attribution should be added in one place.
+ * This is attribution only and must never grant credit: the caller chooses
+ * the callback path, and anyone can mint a device-auth code.
  *
  * Matching uses an exact pathname check rather than a prefix check.
  * A naive `callbackPath.startsWith('/openclaw-advisor')` would also
@@ -16,12 +14,8 @@
  * string, `/`, `?`, or `#`.
  *
  * For the OpenClaw Security Advisor attribution we also require a valid
- * `code` query parameter in the callback path. That's the authoritative
- * signal that the user arrived through the real plugin device-auth flow
- * rather than having had `callbackPath=/openclaw-advisor` injected by
- * visiting the sign-in URL directly. Without this check, a bare
- * `/openclaw-advisor` callback would qualify for the signup bonus even
- * when no plugin ever issued a device-auth code.
+ * `code` query parameter in the callback path, so a bare
+ * `/openclaw-advisor` visit is not counted as plugin traffic.
  */
 
 /**
@@ -46,10 +40,7 @@ export const DEVICE_AUTH_CODE_FORMAT = /^[A-Za-z0-9-]{1,16}$/;
  * True when the callback path attributes the signup to the OpenClaw
  * Security Advisor plugin: pathname exact-matches `/openclaw-advisor`
  * AND the path carries a `code` query parameter matching the device-auth
- * code format. The `code` requirement is the real-plugin-flow gate;
- * without it, a manually-constructed callbackPath could award the
- * product-specific signup bonus without the user ever completing a
- * device-auth session.
+ * code format. Only the format is checked, not that the code was issued.
  *
  * Parses the callback path as if it were relative to an arbitrary
  * origin so query-string extraction uses the standard URL API. Returns

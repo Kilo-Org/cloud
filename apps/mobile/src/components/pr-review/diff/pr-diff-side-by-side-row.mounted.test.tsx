@@ -3,9 +3,9 @@ import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { SideBySideRow } from './pr-diff-side-by-side-row';
+import { HunkSideBySideHeader, SideBySideRow } from './pr-diff-side-by-side-row';
 import { MUTED_COLOR, tokenColorFor } from '@/lib/pr-review/diff/syntax-colors';
-import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
+import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
 import { type SideBySideRow as SideBySideRowData } from '@/lib/pr-review/diff/side-by-side';
 
 const { useColorSchemeMock } = vi.hoisted(() => ({
@@ -213,5 +213,139 @@ describe('SideBySideRow gutter alignment', () => {
       expect(gutter.props.className).not.toContain('justify-center');
       expect((gutter.props.style as { paddingTop: number }).paddingTop).toBe(2);
     }
+  });
+});
+
+const BIDI_CASES: readonly [string, string][] = [
+  ['\u061C', '<U+061C>'],
+  ['\u200E', '<U+200E>'],
+  ['\u200F', '<U+200F>'],
+  ['\u202A', '<U+202A>'],
+  ['\u202B', '<U+202B>'],
+  ['\u202C', '<U+202C>'],
+  ['\u202D', '<U+202D>'],
+  ['\u202E', '<U+202E>'],
+  ['\u2066', '<U+2066>'],
+  ['\u2067', '<U+2067>'],
+  ['\u2068', '<U+2068>'],
+  ['\u2069', '<U+2069>'],
+];
+const RAW_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+function renderedStrings(node: unknown): string[] {
+  if (typeof node === 'string') {
+    return [node];
+  }
+  if (Array.isArray(node)) {
+    return node.flatMap(child => renderedStrings(child));
+  }
+  return node !== null && typeof node === 'object' && 'props' in node
+    ? renderedStrings((node as { props: { children?: unknown } }).props.children)
+    : [];
+}
+
+function codeStrings(root: TestRenderer.ReactTestInstance): string[] {
+  return root
+    .findAll(node => node.type === ('RNText' as never) && node.props.selectable === true)
+    .flatMap(node => renderedStrings(node.props.children));
+}
+
+function a11yLabels(root: TestRenderer.ReactTestInstance): string[] {
+  return root
+    .findAll(node => typeof node.props.accessibilityLabel === 'string')
+    .map(node => node.props.accessibilityLabel as string);
+}
+
+describe('SideBySideRow bidi controls', () => {
+  it('escapes every bidi control in plain code, single-sided rows, and accessibility labels', () => {
+    const source = BIDI_CASES.map(([ch], i) => `a${ch}${i}`).join('');
+    const expected = BIDI_CASES.map(([, marker], i) => `a${marker}${i}`).join('');
+    const both = mountRow(row({ text: source }), null);
+    expect(codeStrings(both.root)).toEqual([expected, expected]);
+    expect(
+      both.root
+        .findAll(node => node.type === ('View' as never) && node.props.className === 'flex-1')
+        .map(node => node.props.accessibilityLabel as string)
+    ).toEqual([expected, expected]);
+
+    const addOnly = mountRow(
+      {
+        left: null,
+        right: { line: line({ type: 'add', text: source, oldLine: undefined, newLine: 1 }) },
+      },
+      null
+    );
+    const delOnly = mountRow(
+      {
+        left: { line: line({ type: 'del', text: source, oldLine: 1, newLine: undefined }) },
+        right: null,
+      },
+      null
+    );
+    expect(codeStrings(addOnly.root)).toEqual([expected]);
+    expect(codeStrings(delOnly.root)).toEqual([expected]);
+    for (const label of [
+      ...a11yLabels(both.root),
+      ...a11yLabels(addOnly.root),
+      ...a11yLabels(delOnly.root),
+    ]) {
+      expect(label).not.toMatch(RAW_BIDI);
+    }
+  });
+
+  it('escapes bidi controls after syntax tokenization without losing token runs', () => {
+    const renderer = mountRow(row({ text: 'const ok = 1; // \u202Ehidden\u202C' }), 'typescript');
+    const runs = codeStrings(renderer.root);
+    expect(runs.join('')).toContain('<U+202E>hidden<U+202C>');
+    expect(runs.every(text => !RAW_BIDI.test(text))).toBe(true);
+    const themedRuns = renderer.root.findAll(
+      node =>
+        node.type === ('RNText' as never) &&
+        typeof (node.props.style as { color?: string } | undefined)?.color === 'string' &&
+        node.props.selectable !== true
+    );
+    expect(themedRuns.length).toBeGreaterThan(0);
+    expect(a11yLabels(renderer.root).every(label => !RAW_BIDI.test(label))).toBe(true);
+  });
+
+  it('leaves ordinary code and RTL script letters unchanged', () => {
+    const sample = 'const greeting = "مرحبا"; // שלום';
+    expect(codeStrings(mountRow(row({ text: sample }), null).root)).toEqual([sample, sample]);
+  });
+});
+
+describe('HunkSideBySideHeader bidi controls', () => {
+  function mountHunk(header: string): TestRenderer.ReactTestRenderer {
+    const hunk: ParsedHunk = {
+      header,
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [],
+    };
+    const ref: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
+    act(() => {
+      ref.current = TestRenderer.create(createElement(HunkSideBySideHeader, { hunk }));
+    });
+    if (ref.current === null) {
+      throw new Error('the hunk header did not render');
+    }
+    return ref.current;
+  }
+
+  it('escapes bidi controls in the header text and accessibility label', () => {
+    const renderer = mountHunk('@@ -1 +1 @@ \u202E// \u2066');
+    const [content] = renderer.root.findAll(node => node.type === ('Text' as never));
+    expect(content?.props.children).toBe('@@ -1 +1 @@ <U+202E>// <U+2066>');
+    const [label] = a11yLabels(renderer.root);
+    expect(label).toContain('<U+202E>// <U+2066>');
+    expect(label).not.toMatch(RAW_BIDI);
+  });
+
+  it('leaves ordinary hunk headers unchanged', () => {
+    const header = '@@ -1,2 +1,2 @@ function';
+    const [content] = mountHunk(header).root.findAll(node => node.type === ('Text' as never));
+    expect(content?.props.children).toBe(header);
   });
 });

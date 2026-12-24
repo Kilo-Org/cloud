@@ -1,3 +1,4 @@
+import { USAGE_INGEST_QUEUES } from '@kilocode/worker-utils';
 import { unstable_readConfig } from 'wrangler';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
@@ -45,8 +46,8 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       max_concurrency: 225,
       max_batch_timeout: 0,
       max_batch_size: 6,
-      queue: 'usage-ingest-processing-eu',
-      dead_letter_queue: 'usage-ingest-processing-dlq-eu',
+      queue: USAGE_INGEST_QUEUES.eu.source,
+      dead_letter_queue: USAGE_INGEST_QUEUES.eu.dlq,
     }),
     expect.objectContaining({
       max_retries: QUEUE_MAX_RETRIES,
@@ -54,8 +55,8 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       max_concurrency: 25,
       max_batch_timeout: 0,
       max_batch_size: 1,
-      queue: 'usage-ingest-processing',
-      dead_letter_queue: 'usage-ingest-processing-dlq',
+      queue: USAGE_INGEST_QUEUES.global.source,
+      dead_letter_queue: USAGE_INGEST_QUEUES.global.dlq,
     }),
     expect.objectContaining({
       max_retries: QUEUE_MAX_RETRIES,
@@ -63,8 +64,8 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       max_concurrency: 50,
       max_batch_timeout: 0,
       max_batch_size: 1,
-      queue: 'usage-ingest-enkrypt-eu',
-      dead_letter_queue: 'usage-ingest-enkrypt-dlq-eu',
+      queue: USAGE_INGEST_QUEUES.enkrypt.source,
+      dead_letter_queue: USAGE_INGEST_QUEUES.enkrypt.dlq,
     }),
   ]);
 });

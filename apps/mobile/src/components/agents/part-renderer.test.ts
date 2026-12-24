@@ -321,6 +321,21 @@ describe('PartRenderer', () => {
     expect(toolElement.type).toBe(ToolPartRenderer);
     expect(toolElement.props).toMatchObject({ modelOptions });
   });
+
+  it('passes a supplied remote MCP view resolver through to ToolPartRenderer', () => {
+    const part = makeToolPart();
+    const resolveRemoteMcpView = vi.fn(() => undefined);
+    // eslint-disable-next-line new-cap
+    const result = PartRenderer({ part, resolveRemoteMcpView });
+    expect(result).not.toBeNull();
+    const toolElement = (
+      result as unknown as {
+        props: { children: { type: unknown; props: Record<string, unknown> } };
+      }
+    ).props.children;
+    expect(toolElement.type).toBe(ToolPartRenderer);
+    expect(toolElement.props.resolveRemoteMcpView).toBe(resolveRemoteMcpView);
+  });
 });
 
 describe('PartRenderer patch part summary', () => {

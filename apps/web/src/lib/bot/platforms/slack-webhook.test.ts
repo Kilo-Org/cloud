@@ -130,6 +130,20 @@ describe('createSlackWebhookHandler', () => {
     expect(slackAdapter.handleWebhook).not.toHaveBeenCalled();
   });
 
+  test('asks for redelivery when the app_uninstalled cleanup fails', async () => {
+    jest.mocked(unlinkTeamKiloUsers).mockRejectedValueOnce(new Error('state store down'));
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    const response = await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(response.status).toBe(503);
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+
   test('rejects requests with an invalid signature', async () => {
     const body = JSON.stringify({ ping: true });
     const timestamp = Math.floor(Date.now() / 1000).toString();

@@ -282,9 +282,10 @@ describe('hosted list and search tenant scope', () => {
   });
 
   it('prefers the Session Sync title in the detail read', async () => {
+    // The lookup route takes no tenant: it answers from the user's index of every tenant.
     mockLookupSummary.mockImplementation(
-      async (scope: { organizationId: string | null }, identity: { sessionId?: string }) =>
-        identity.sessionId === ORG_SESSION && scope.organizationId === organization.id
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
           ? {
               ok: true,
               value: summary(

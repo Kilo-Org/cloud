@@ -12,10 +12,12 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   getStripeSeatsCheckoutUrl,
+  getSubscriptionsForStripeCustomerId,
   handleUpdateSeatCount,
   retrieveSubscription,
 } from '@/lib/stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import { scheduleOrganizationPassCapacity } from '@/lib/kilo-pass-org/service';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
@@ -45,6 +47,10 @@ jest.mock('@/lib/organizations/organization-seats', () => {
   const actual = jest.requireActual('@/lib/organizations/organization-seats');
   return { ...actual, getOrganizationSeatUsage: jest.fn(actual.getOrganizationSeatUsage) };
 });
+
+jest.mock('@/lib/organizations/organization-billing', () => ({
+  getOrCreateStripeCustomerIdForOrganization: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-seat-purchases', () => {
   const actual = jest.requireActual(
@@ -337,6 +343,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(getOrCreateStripeCustomerIdForOrganization).mockResolvedValue(organizationCustomerId);
   jest.mocked(retrieveSubscription).mockReset();
   jest.mocked(retrieveSubscription).mockResolvedValueOnce(subscription);
   jest.mocked(client.subscriptionSchedules.create).mockReset();
@@ -656,6 +663,51 @@ describe('subscription overview of an organization', () => {
     });
     expect(consoleError).toHaveBeenCalled();
     consoleError.mockRestore();
+  });
+});
+
+describe('subscription checkout of an organization', () => {
+  function caller() {
+    return organizationsSubscriptionRouter.createCaller({ user, headersList: new Headers() });
+  }
+
+  function checkoutInput(seats: number) {
+    return {
+      organizationId,
+      seats,
+      cancelUrl: 'https://example.com/cancel',
+      billingCycle: 'monthly' as const,
+    };
+  }
+
+  it('rejects subscribing for fewer seats than currently used before touching Stripe', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
+
+    await expect(caller().getSubscriptionStripeUrl(checkoutInput(3))).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+
+    expect(getOrCreateStripeCustomerIdForOrganization).not.toHaveBeenCalled();
+    expect(getSubscriptionsForStripeCustomerId).not.toHaveBeenCalled();
+    expect(assertChargeAllowed).not.toHaveBeenCalled();
+    expect(getStripeSeatsCheckoutUrl).not.toHaveBeenCalled();
+  });
+
+  it('allows checkout when requested seats meet current usage', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 5, total: 10 });
+    jest.mocked(getSubscriptionsForStripeCustomerId).mockResolvedValueOnce([]);
+    jest.mocked(assertChargeAllowed).mockResolvedValueOnce(undefined);
+    jest
+      .mocked(getStripeSeatsCheckoutUrl)
+      .mockResolvedValueOnce('https://checkout.stripe.com/session');
+
+    await expect(caller().getSubscriptionStripeUrl(checkoutInput(5))).resolves.toEqual({
+      url: 'https://checkout.stripe.com/session',
+    });
+
+    expect(getStripeSeatsCheckoutUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ quantity: 5, organizationId })
+    );
   });
 });
 

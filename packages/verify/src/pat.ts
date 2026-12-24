@@ -1,4 +1,11 @@
-import { PatRecordSchema } from '@kilocode/sts-contracts';
+import {
+  BotKeyLookupResultSchema,
+  PatLookupResultSchema,
+  PatRecordSchema,
+  patRecordScopes,
+  type PatLookupResult,
+  type PatRecord,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import {
   WaiterGate,
@@ -60,13 +67,8 @@ export const MAX_INSTANCE_ENTRIES = 10_000;
 /** Hard size bound of the per-address window bookkeeping; the oldest window goes first. */
 export const MAX_TRACKED_ADDRESSES = 10_000;
 
-export { PatRecordSchema };
-export type PatRecord = z.infer<typeof PatRecordSchema>;
-
-/** Effective scopes carried by a PAT record, returning a fresh copy so callers cannot mutate cached entries. */
-export function patRecordScopes(record: Pick<PatRecord, 'scope' | 'scopes'>): readonly string[] {
-  return record.scopes === undefined ? [record.scope] : [...record.scopes];
-}
+export { BotKeyLookupResultSchema, PatLookupResultSchema, PatRecordSchema, patRecordScopes };
+export type { PatLookupResult, PatRecord };
 
 /** A UTS lookup answer for a long-lived credential (a PAT or an org bot key) by its full hash. */
 export type CredentialLookupResult<R> =
@@ -74,8 +76,6 @@ export type CredentialLookupResult<R> =
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'unavailable'; retryAfterSeconds: number };
-
-export type PatLookupResult = CredentialLookupResult<PatRecord>;
 
 /**
  * The UTS PAT lookup by full SHA-256 hash, lowercase hex (phase 3 implements the call).

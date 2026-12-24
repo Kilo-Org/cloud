@@ -20,7 +20,7 @@ function createTransactionHarness(initialMetadata: Record<string, unknown>) {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: async () => [{ metadata: store.metadata }],
+            limit: () => ({ for: async () => [{ metadata: store.metadata }] }),
           }),
         }),
       }),

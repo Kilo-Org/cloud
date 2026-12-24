@@ -746,7 +746,16 @@ describe('Kilo Pass Impact referral conversions', () => {
     );
   });
 
-  test('reused payment fingerprint does not grant referral rewards', async () => {
+  test.each([
+    [
+      KiloPassWelcomePromoEligibilityReason.FingerprintPreviouslyClaimed,
+      'referral_payment_fingerprint_previously_claimed',
+    ],
+    [
+      KiloPassWelcomePromoEligibilityReason.SettlementUnresolved,
+      'referral_payment_settlement_unresolved',
+    ],
+  ])('payment outcome %s does not grant referral rewards', async (reason, disqualification) => {
     const referrer = await insertTestUser({ created_at: '2025-12-01T00:00:00.000Z' });
     const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
     const referralCode = await insertParticipant(referrer.id);
@@ -756,15 +765,14 @@ describe('Kilo Pass Impact referral conversions', () => {
     const disposition = await processInvoice({
       refereeId: referee.id,
       subscriptionId,
-      welcomePromoEligibilityReason:
-        KiloPassWelcomePromoEligibilityReason.FingerprintPreviouslyClaimed,
+      welcomePromoEligibilityReason: reason,
     });
 
     expect(disposition).toEqual(
       expect.objectContaining({
         shouldEnqueueAffiliateSale: false,
         winningTouchType: ImpactReferralWinningTouchType.Referral,
-        disqualificationReason: 'referral_payment_fingerprint_previously_claimed',
+        disqualificationReason: disqualification,
       })
     );
     expect(await db.select().from(impact_referral_rewards)).toHaveLength(0);

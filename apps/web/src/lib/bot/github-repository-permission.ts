@@ -13,7 +13,11 @@ import {
 } from '@/lib/integrations/github/runtime-authorization';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
-export const GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS = 5 * 60_000;
+/**
+ * How long a refusal is reused. A permission that grants write access is never
+ * reused: a removed collaborator must lose it with the next mention.
+ */
+export const GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS = 5 * 60_000;
 
 /**
  * Pause before the single retry of a thrown permission lookup. A transient
@@ -72,6 +76,10 @@ function installationRateLimitCacheKey(input: GitHubRepositoryPermissionInput): 
   return ['rate_limit', input.installationId.trim().toLowerCase(), input.appType].join(':');
 }
 
+function grantsWriteAccess(permission: CollaboratorPermission | null): boolean {
+  return permission === 'admin' || permission === 'maintain' || permission === 'write';
+}
+
 export async function getGitHubRepositoryPermission(
   input: GitHubRepositoryPermissionInput,
   fetchPermission: FetchRepositoryPermission = getCollaboratorPermissionLevel
@@ -112,7 +120,8 @@ export async function getGitHubRepositoryPermission(
         input.appType,
         input.platformIntegrationId
       );
-      const expiresAtMs = Date.now() + GITHUB_REPOSITORY_PERMISSION_CACHE_TTL_MS;
+      if (grantsWriteAccess(permission)) return permission;
+      const expiresAtMs = Date.now() + GITHUB_REPOSITORY_DENIAL_CACHE_TTL_MS;
       // A definitive null (unknown collaborator or inaccessible repository) is
       // cached too, so repeated mentions do not keep asking GitHub.
       permissionCache.set(cacheKey, { kind: 'permission', permission, expiresAtMs });
@@ -377,10 +386,7 @@ async function hasRepositoryWriteAccess(params: {
     return { status: 'credential_rejected' };
   }
 
-  const { permission } = lookup;
-  return permission === 'admin' || permission === 'maintain' || permission === 'write'
-    ? { status: 'allowed' }
-    : { status: 'denied' };
+  return grantsWriteAccess(lookup.permission) ? { status: 'allowed' } : { status: 'denied' };
 }
 
 /**

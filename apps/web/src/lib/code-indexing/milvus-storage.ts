@@ -43,7 +43,7 @@ export class MilvusIndexStorage {
       filter,
     });
 
-    console.log(`[milvus] - deleted file ${params.filePath} in ${Date.now() - start}ms`);
+    console.log(`[milvus] - deleted one file in ${Date.now() - start}ms`);
 
     await db
       .delete(code_indexing_manifest)

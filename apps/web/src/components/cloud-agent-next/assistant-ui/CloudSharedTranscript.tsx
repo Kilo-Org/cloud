@@ -8,7 +8,6 @@ import {
   groupConsecutiveAssistantMessages,
   readKiloV1BackgroundTaskResult,
 } from '../shared-transcript-presentation';
-import { getVisibleAssistantParts } from '../message-presentation';
 import { BackgroundResultCard } from '../BackgroundResultCard';
 import { CloudMessage } from './CloudMessage';
 import { CloudMessagePartByIndex } from './CloudMessageParts';
@@ -30,7 +29,7 @@ function SharedMessage() {
     );
   }
   if (parts.some(isCompactionPart)) return <CloudMessage />;
-  const indices = new Map(getVisibleAssistantParts(parts).map((part, index) => [part, index]));
+  const indices = new Map(presentation.visibleParts.map((part, index) => [part, index]));
   const segments = groupAssistantParts(parts);
   if (segments.length === 0) return null;
   return (

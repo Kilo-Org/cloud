@@ -85,6 +85,7 @@ function presentationFor(parts: Part[]): CloudMessagePresentation {
     messageIds: [info.id],
     sources: [{ info, parts }],
     parts: parts.map(part => ({ id: part.id, messageId: info.id, source: part })),
+    visibleParts: parts,
     segments: [
       {
         type: 'chat',

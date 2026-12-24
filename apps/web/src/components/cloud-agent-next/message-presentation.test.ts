@@ -594,6 +594,28 @@ describe('getVisibleAssistantParts', () => {
     expect(getVisibleAssistantParts([slim, answer])).toEqual([answer]);
   });
 
+  it('treats empty and Unicode whitespace text as hidden without calling trim', () => {
+    const trim = jest.spyOn(String.prototype, 'trim');
+    const visible = textPart('answer', 'Answer');
+    const parts = [
+      textPart('empty', ''),
+      textPart('ascii-whitespace', ' \n\t\r '),
+      textPart('nbsp', '\u00a0'),
+      textPart('ideographic-space', '\u3000'),
+      textPart('mixed-unicode', '\u2003\ufeff\n'),
+      visible,
+    ];
+
+    try {
+      const displayed = getVisibleAssistantParts(parts);
+
+      expect(displayed).toEqual([visible]);
+      expect(trim).not.toHaveBeenCalled();
+    } finally {
+      trim.mockRestore();
+    }
+  });
+
   it('preserves visible part identity without changing frozen parts or their input array', () => {
     const visible = [reasoningPart('reasoning-1'), toolPart('read-1'), textPart('answer')];
     const parts = [reasoningPart('hidden', '[REDACTED]'), ...visible];

@@ -313,6 +313,14 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(deliveryMock.unregisterTokens).toHaveBeenCalledWith('scope', undefined, 'u1');
   });
 
+  it('forwards a scoped auth provider to the delivery teardown', async () => {
+    const provider = vi.fn(() => Promise.resolve('teardown-token'));
+
+    await unregisterActivityTokensAndTombstone('scope', undefined, provider);
+
+    expect(deliveryMock.unregisterTokens).toHaveBeenCalledWith('scope', undefined, 'u1', provider);
+  });
+
   it('records the failed activity tokens when the unregister fails', async () => {
     deliveryMock.unregisterTokens.mockResolvedValue({
       ok: false,

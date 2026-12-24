@@ -7,7 +7,11 @@ import {
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 
-import { type ActivityTokenLifetime, getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
+import {
+  type ActivityAuthTokenProvider,
+  type ActivityTokenLifetime,
+  getGlanceableDelivery,
+} from '@/lib/glanceable/sink-registry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
   type ObservedRegistrationVersion,
@@ -338,11 +342,12 @@ export async function awaitActivityCleanupSettled(): Promise<void> {
  */
 export async function unregisterActivityTokensAndTombstone(
   lifetime: ActivityTokenLifetime = 'scope',
-  activityToken?: Promise<string | null>
+  activityToken?: Promise<string | null>,
+  authToken?: ActivityAuthTokenProvider
 ): Promise<void> {
   const previous = activityCleanupInFlight;
   const cleanup = (async () => {
-    await Promise.all([previous, runActivityCleanup(previous, lifetime, activityToken)]);
+    await Promise.all([previous, runActivityCleanup(previous, lifetime, activityToken, authToken)]);
   })();
   activityCleanupInFlight = cleanup;
   try {
@@ -354,16 +359,22 @@ export async function unregisterActivityTokensAndTombstone(
   }
 }
 
+// eslint-disable-next-line max-params -- previous cleanup, lifetime, activity token and the teardown auth provider
 async function runActivityCleanup(
   previous: Promise<void> | null,
   lifetime: ActivityTokenLifetime,
-  activityToken?: Promise<string | null>
+  activityToken?: Promise<string | null>,
+  authToken?: ActivityAuthTokenProvider
 ): Promise<void> {
   try {
     const userId = readCachedUserId(queryClient);
     // Start the unregister now to fence stale registration intent. Serialize
     // only the record merge behind earlier cleanup writes.
-    const result = await getGlanceableDelivery().unregisterTokens(lifetime, activityToken, userId);
+    const delivery = getGlanceableDelivery();
+    const result =
+      authToken === undefined
+        ? await delivery.unregisterTokens(lifetime, activityToken, userId)
+        : await delivery.unregisterTokens(lifetime, activityToken, userId, authToken);
     await previous;
     if (result.ok) {
       return;

@@ -53,7 +53,11 @@ import {
   unionTokens,
 } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
-import { type GlanceableDelivery, setGlanceableDelivery } from './sink-registry';
+import {
+  type ActivityAuthTokenProvider,
+  type GlanceableDelivery,
+  setGlanceableDelivery,
+} from './sink-registry';
 
 let pushToStartToken: string | null = null;
 let scopeRegistration: Registration | null = null;
@@ -254,11 +258,17 @@ const delivery: GlanceableDelivery = {
     }
   },
 
-  cleanupTokens(lifetime, activityToken) {
-    void unregisterActivityTokensAndTombstone(lifetime, activityToken);
+  cleanupTokens(lifetime, activityToken, authToken) {
+    void unregisterActivityTokensAndTombstone(lifetime, activityToken, authToken);
   },
 
-  async unregisterTokens(lifetime, activityToken, retiringUserId) {
+  // eslint-disable-next-line max-params -- preserve the delivery arguments and add the teardown token provider
+  async unregisterTokens(
+    lifetime,
+    activityToken,
+    retiringUserId,
+    authToken?: ActivityAuthTokenProvider
+  ) {
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -321,11 +331,17 @@ const delivery: GlanceableDelivery = {
         includeScope ? [...records, new Set(recordedTokens)] : [activityTokens]
       );
       // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
-      const authToken = tokens.length > 0 ? await readUnregisterAuthToken() : null;
-      if (authToken === null) {
+      const authTokenValue = tokens.length > 0 ? await readUnregisterAuthToken(authToken) : null;
+      if (authTokenValue === null) {
         return { ok: tokens.length === 0, tokens };
       }
-      const failed = await deleteActivityTokens(tokens, authToken, records);
+      const failed = await deleteActivityTokens(
+        tokens,
+        authTokenValue,
+        records,
+        undefined,
+        authToken
+      );
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

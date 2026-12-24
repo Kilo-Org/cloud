@@ -30,6 +30,7 @@ import {
   publishMobileGrant,
   restoreMobileGrant,
   retireMobileGrant,
+  retiringActivityAccessToken,
   setMobileGrantRefusedHandler,
 } from './uts-session';
 
@@ -507,6 +508,89 @@ describe('mobile UTS grant ownership', () => {
     ]);
     expect(left).toBe(right);
     expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires the retiring grant to be cleared before persisting a replacement at the same epoch', async () => {
+    const epoch = currentAuthEpoch();
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    publishMobileGrant(newSession(), epoch);
+    const replacement = { ...newSession(), refreshToken: `kilo_rt_${'B'.repeat(65)}` };
+
+    await expect(
+      persistMobileGrant(replacement, new AbortController().signal)
+    ).rejects.toMatchObject({ code: 'superseded' });
+
+    clearActiveMobileGrant();
+    await expect(
+      persistMobileGrant(replacement, new AbortController().signal)
+    ).resolves.toBeUndefined();
+  });
+
+  it('mints a teardown access token inside the auth-transition queue without re-entering it', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.subject = { ...subject, grantId: '' };
+    session.tokens.clear();
+    publishMobileGrant(session, epoch);
+    setSignOutActive(true);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(PROFILE_SCOPE));
+
+    const token = await chainSave('auth-transition', () =>
+      retiringActivityAccessToken(PROFILE_SCOPE, epoch)
+    );
+
+    expect(token).toEqual(expect.any(String));
+    expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
+      key,
+      singleScopeForm(PROFILE_SCOPE)
+    );
+    expect(deps.writeStoredValue).not.toHaveBeenCalled();
+  });
+
+  it('returns no teardown token when the scope refresh is refused, without queueing retirement', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.subject = { ...subject, grantId: '' };
+    session.tokens.clear();
+    publishMobileGrant(session, epoch);
+    setSignOutActive(true);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    const token = await chainSave('auth-transition', () =>
+      retiringActivityAccessToken(PROFILE_SCOPE, epoch)
+    );
+
+    expect(token).toBeNull();
+    expect(deps.writeStoredValue).not.toHaveBeenCalled();
+  });
+
+  it('runs the pre-retire hook only after staging and while the held grant can still mint', async () => {
+    const epoch = currentAuthEpoch();
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const session = newSession();
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 600_000,
+    });
+    publishMobileGrant(session, epoch);
+    setSignOutActive(true);
+
+    deps.writeStoredValue.mockRejectedValueOnce(new Error('store busy'));
+    const rejectedHook = vi.fn();
+    await expect(retireMobileGrant(undefined, { beforeLocalRetire: rejectedHook })).rejects.toThrow(
+      'store busy'
+    );
+    expect(rejectedHook).not.toHaveBeenCalled();
+
+    const tokens: (string | null)[] = [];
+    await retireMobileGrant(undefined, {
+      beforeLocalRetire: async () => {
+        tokens.push(await retiringActivityAccessToken(PROFILE_SCOPE, epoch));
+      },
+    });
+
+    expect(tokens).toEqual(['cached-profile']);
+    await expect(retiringActivityAccessToken(PROFILE_SCOPE, epoch)).resolves.toBeNull();
   });
 
   it('does not publish a renewal that crosses a sign-out or account switch', async () => {

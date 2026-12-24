@@ -140,6 +140,9 @@ export type GlanceableActivity = Pick<LiveActivity, 'getPushToken' | 'addPushTok
  */
 export type ActivityTokenLifetime = 'scope' | 'activity' | 'session';
 
+/** Resolves one scope's access token for a teardown while admission is closed. */
+export type ActivityAuthTokenProvider = (scope: string) => Promise<string | null>;
+
 export type GlanceableDelivery = {
   registerScopeTokens(organizationId: string | null, userId: string | null): void;
   registerTokens(
@@ -148,16 +151,25 @@ export type GlanceableDelivery = {
     userId: string | null,
     activity?: GlanceableActivity
   ): void;
-  /** Retire a lifetime and tombstone failures. The optional lookup starts before native end. */
-  cleanupTokens(lifetime: ActivityTokenLifetime, activityToken?: Promise<string | null>): void;
+  /**
+   * Retire a lifetime and tombstone failures. The optional lookup starts before native end.
+   * The optional auth provider scopes a teardown token read while admission is closed.
+   */
+  cleanupTokens(
+    lifetime: ActivityTokenLifetime,
+    activityToken?: Promise<string | null>,
+    authToken?: ActivityAuthTokenProvider
+  ): void;
   /**
    * Reports only the tokens whose unregister failed, so logout can tombstone
    * the failed tokens and retry them later.
    */
+  // eslint-disable-next-line max-params -- lifetime, token, retiring account and the teardown auth provider
   unregisterTokens(
     lifetime?: ActivityTokenLifetime,
     activityToken?: Promise<string | null>,
-    retiringUserId?: string | null
+    retiringUserId?: string | null,
+    authToken?: ActivityAuthTokenProvider
   ): Promise<{ ok: boolean; tokens: string[] }>;
 };
 

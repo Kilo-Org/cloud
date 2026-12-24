@@ -3,6 +3,8 @@ import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { trpcClient } from '@/lib/trpc';
 
+import { type ActivityAuthTokenProvider } from './sink-registry';
+
 /**
  * Session gate for activity-token deletes. The server deletes a row only for
  * the authenticated owner, so a delete without a session (signed out, or the
@@ -105,11 +107,19 @@ function forgetObservations(token: string, sessionId: string | undefined): void 
   }
 }
 
-/** The token a delete would send now, or null when the delete cannot authorize. */
-export async function readUnregisterAuthToken(): Promise<string | null> {
+/**
+ * The token a delete would send now, or null when the delete cannot authorize.
+ * A supplied provider scopes the read to the retiring grant during a teardown.
+ */
+export async function readUnregisterAuthToken(
+  provider?: ActivityAuthTokenProvider
+): Promise<string | null> {
   try {
-    const token = await kiloApiAccessToken(PROFILE_SCOPE);
-    return token === refusedToken ? null : token;
+    const token =
+      provider === undefined
+        ? await kiloApiAccessToken(PROFILE_SCOPE)
+        : await provider(PROFILE_SCOPE);
+    return token === null || token === refusedToken ? null : token;
   } catch {
     // A missing grant or a locked keychain cannot supply a token now; a later cleanup retries.
     return null;
@@ -149,8 +159,13 @@ export async function deleteActivityTokens(
   tokens: readonly string[],
   authToken: string,
   records: readonly Set<string>[],
-  sessionId?: string
+  sessionId?: string,
+  authProvider?: ActivityAuthTokenProvider
 ): Promise<string[]> {
+  const teardownOptions =
+    authProvider === undefined
+      ? undefined
+      : { context: { skipBatch: true, mobileActivityTeardown: authProvider } };
   const results = await Promise.all(
     tokens.map(async token => {
       try {
@@ -161,9 +176,14 @@ export async function deleteActivityTokens(
           // empties the map, and one device token names a row per followed
           // session. Read the current versions, so a token's cleanup retires
           // every row the server holds for it.
-          const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
-            activityTokens: [token],
-          });
+          const lookupInput = { activityTokens: [token] };
+          const { activity } =
+            teardownOptions === undefined
+              ? await trpcClient.user.lookupDeliveryRegistrations.query(lookupInput)
+              : await trpcClient.user.lookupDeliveryRegistrations.query(
+                  lookupInput,
+                  teardownOptions
+                );
           observed = activity
             .filter(row => sessionId === undefined || row.sessionId === sessionId)
             .map(row => ({ id: row.id, updatedAt: row.updatedAt }));
@@ -175,9 +195,11 @@ export async function deleteActivityTokens(
             return true;
           }
         }
-        const answer = await trpcClient.user.unregisterActivityToken.mutate({
-          registrations: observed,
-        });
+        const deleteInput = { registrations: observed };
+        const answer =
+          teardownOptions === undefined
+            ? await trpcClient.user.unregisterActivityToken.mutate(deleteInput)
+            : await trpcClient.user.unregisterActivityToken.mutate(deleteInput, teardownOptions);
         /* A versioned delete answers `success: false` when the row moved since it was observed.
            The token stays for the retry; its observation is stale, so the retry reads the current
            version instead of sending the refused one again. */

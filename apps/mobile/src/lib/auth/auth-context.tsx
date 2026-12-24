@@ -39,7 +39,15 @@ import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
-import { hasActiveMobileGrant, type MobileUtsSession } from '@/lib/auth/uts-session';
+import {
+  clearActiveMobileGrant,
+  hasActiveMobileGrant,
+  type MobileUtsSession,
+  persistMobileGrant,
+  publishMobileGrant,
+  retireMobileGrant,
+  retiringActivityAccessToken,
+} from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
@@ -203,12 +211,13 @@ function assertSignInCurrent(signal: AbortSignal, epochAtStart: number): void {
 }
 
 /**
- * Blanks the glanceable surface and waits for its token unregister. Failures are
- * best effort so credential teardown still runs after a snapshot or network error.
+ * Blanks the glanceable surface and waits for its token unregister while the
+ * leaving grant can still authorize it. Failures are best effort so credential
+ * teardown still runs after a snapshot or network error.
  */
-async function blankGlanceableSurfaceBestEffort(): Promise<void> {
+async function blankGlanceableSurfaceBestEffort(epoch: number): Promise<void> {
   try {
-    writeSignedOutSnapshotAndEnd();
+    writeSignedOutSnapshotAndEnd(scope => retiringActivityAccessToken(scope, epoch));
   } catch {
     // Best effort: continue with the auth-boundary clearing regardless.
   }
@@ -398,7 +407,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // The ENTIRE sign-in body runs inside the FIFO auth-transition queue, so
     // a sign-in queued behind an in-flight sign-out lands only after the
     // full teardown.
-    const utsStore = await import('@/lib/auth/uts-session');
     await chainSave('auth-transition', async () => {
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
@@ -409,21 +417,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setSignOutActive(previousSignOut);
         };
         const activeGrant = hasActiveMobileGrant();
-        if (activeGrant) {
-          // Blank the prior account's glanceable surface and wait for its activity
-          // token unregister while the leaving grant, admission, epoch and active
-          // user id still authorize and name the account.
-          await blankGlanceableSurfaceBestEffort();
-          assertSignInCurrent(signal, epochAtStart);
-        }
+        // Close admission before any await. The retiring-grant token keeps only the
+        // leaving account's activity-token unregister authorized while it is closed.
         setSignOutActive(true);
-        if (!activeGrant) {
-          // No grant is held: close admission first so the cleanup cannot try to
-          // restore a grant and deadlock on the auth-transition queue it is in.
-          await blankGlanceableSurfaceBestEffort();
-          assertSignInCurrent(signal, epochAtStart);
+        await blankGlanceableSurfaceBestEffort(epochAtStart);
+        assertSignInCurrent(signal, epochAtStart);
+        if (activeGrant) {
+          // The leaving grant finished authorizing cleanup; drop it so the replacement
+          // credential passes the active-grant guard preserved for every other write.
+          clearActiveMobileGrant();
         }
-        await utsStore.persistMobileGrant(session, signal, async () => {
+        await persistMobileGrant(session, signal, async () => {
           // Revoke the leaving account's ownership and clear its account-bound
           // deep link before any credential persist or clear can observe it.
           beginAuthenticatedOwner();
@@ -473,7 +477,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         deferEventUntilConsentDecision('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
-        utsStore.publishMobileGrant(session, epoch);
+        publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);
         setUtsUserId(session.subject.userId);
@@ -547,29 +551,24 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isSignedOutReference.current = true;
         setRestoreFailed(false);
         setIsLoading(false);
-        const activeGrant = hasActiveMobileGrant();
+        const epochAtStart = currentAuthEpoch();
+        setSignOutActive(true);
         try {
-          if (activeGrant) {
-            // Blank the surface and wait for activity-token unregistration while
-            // the grant, admission, epoch and active user id still authorize and
-            // name the leaving account. Cleanup is best effort so admission still
-            // closes and the grant still retires if it fails.
-            await blankGlanceableSurfaceBestEffort();
-          }
-          setSignOutActive(true);
-          if (!activeGrant) {
-            // Close admission first so the cleanup cannot try to restore a grant
-            // and deadlock on the auth-transition queue this sign-out holds.
-            await blankGlanceableSurfaceBestEffort();
-          }
-          const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-          await retireMobileGrant(() => {
-            // The glanceable surface is already blanked: remote revocation can take
-            // a network timeout, and widgets, activities and links must not outlive
-            // the account.
-            beginAuthenticatedOwner();
-            clearAccountBoundPendingDeepLink();
-          });
+          await retireMobileGrant(
+            () => {
+              // The glanceable surface is already blanked: remote revocation can take
+              // a network timeout, and widgets, activities and links must not outlive
+              // the account.
+              beginAuthenticatedOwner();
+              clearAccountBoundPendingDeepLink();
+            },
+            {
+              // Blank and unregister activity tokens once local retirement is staged
+              // and before the held grant is dropped, so a staging failure leaves the
+              // still-signed-in account's surface intact.
+              beforeLocalRetire: () => blankGlanceableSurfaceBestEffort(epochAtStart),
+            }
+          );
         } catch {
           isSignedOutReference.current = false;
           setSignOutActive(false);

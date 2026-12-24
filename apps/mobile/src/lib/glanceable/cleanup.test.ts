@@ -29,8 +29,11 @@ import {
   restorePersistedGlanceable,
 } from './persist';
 import {
+  getGlanceableDelivery,
+  type GlanceableDelivery,
   type GlanceableSink,
   registerGlanceableSink,
+  setGlanceableDelivery,
   unregisterGlanceableSink,
 } from './sink-registry';
 import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
@@ -116,6 +119,19 @@ describe('cleanup', () => {
       expect(snapshot.running + snapshot.needsInput + snapshot.idle).toBe(0);
     } finally {
       unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('forwards a scoped auth provider to the scope token cleanup', () => {
+    const previous = getGlanceableDelivery();
+    const cleanupTokens = vi.fn<GlanceableDelivery['cleanupTokens']>();
+    setGlanceableDelivery({ ...previous, cleanupTokens });
+    const provider = () => Promise.resolve('teardown-token');
+    try {
+      writeSignedOutSnapshotAndEnd(provider);
+      expect(cleanupTokens).toHaveBeenCalledWith('scope', undefined, provider);
+    } finally {
+      setGlanceableDelivery(previous);
     }
   });
 

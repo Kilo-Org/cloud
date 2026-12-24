@@ -13,7 +13,12 @@ import {
 } from './home-widget-data';
 import { getGlanceableSnapshotForSignedInScope, getLastGlanceableSnapshot } from './persist';
 import { withStatus } from './publisher';
-import { forEachSink, getGlanceableDelivery, guardSink } from './sink-registry';
+import {
+  type ActivityAuthTokenProvider,
+  forEachSink,
+  getGlanceableDelivery,
+  guardSink,
+} from './sink-registry';
 import { resetSurfaceExtras } from './surface-extras';
 import { recordWaitingAsk } from './waiting-ask';
 
@@ -121,7 +126,7 @@ export function subscribeGlanceableTerminalEnd(end: () => void): () => void {
 
 function writeTerminalAndEnd(
   status: 'signed_out' | 'privacy',
-  options: { preserveNativeWidgetFence?: boolean } = {}
+  options: { preserveNativeWidgetFence?: boolean; authToken?: ActivityAuthTokenProvider } = {}
 ): GlanceableAgentsSnapshot {
   // Arm the publisher gate before any sink writes.
   terminalBlankEpoch += 1;
@@ -143,7 +148,12 @@ function writeTerminalAndEnd(
   // The newest session's title belongs to the ending scope too.
   resetSurfaceExtras();
   // The scope cleanup also deletes the followed session card tokens.
-  getGlanceableDelivery().cleanupTokens('scope');
+  const delivery = getGlanceableDelivery();
+  if (options.authToken === undefined) {
+    delivery.cleanupTokens('scope');
+  } else {
+    delivery.cleanupTokens('scope', undefined, options.authToken);
+  }
   // Write the snapshot first, then end: the surface shows the terminal copy
   // before the native activity ends. The 8 s terminal window is skipped —
   // logout, account switch, org switch, and confirmed lost org must blank at
@@ -161,8 +171,8 @@ function writeTerminalAndEnd(
 }
 
 /** Blank on logout or direct account switch. */
-export function writeSignedOutSnapshotAndEnd(): void {
-  writeTerminalAndEnd('signed_out');
+export function writeSignedOutSnapshotAndEnd(authToken?: ActivityAuthTokenProvider): void {
+  writeTerminalAndEnd('signed_out', authToken === undefined ? {} : { authToken });
 }
 
 /** Blank on an intentional org switch. The next org may publish at once. */

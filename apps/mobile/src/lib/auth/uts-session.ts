@@ -77,6 +77,9 @@ type Active = {
   /* One renewal per scope key: a startup scope renewal registers every scope it mints, so a
      concurrent read of a sibling scope joins it instead of starting its own. */
   renewals: Map<string, Promise<Map<string, ScopedToken> | null>>;
+  /* One teardown renewal per scope key, so concurrent token reads during an account boundary
+     share one issuer exchange instead of racing each other. */
+  teardownRenewals: Map<string, Promise<ScopedToken | null>>;
   /* Set once the issuer refuses a multi-scope startup batch `invalid_scope`: every later
      renewal for this grant is single-scope, so an older grant never pays a doomed batch
      attempt (and its retry) on each renewal. */
@@ -624,7 +627,13 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
     dropActiveMobileGrant();
     return;
   }
-  active = { session, epoch, renewals: new Map(), startupBatchRefused: false };
+  active = {
+    session,
+    epoch,
+    renewals: new Map(),
+    teardownRenewals: new Map(),
+    startupBatchRefused: false,
+  };
 }
 
 /** Drops the in-memory grant without touching the durable record (for example, locked keychain). */
@@ -632,11 +641,35 @@ export function clearActiveMobileGrant(): void {
   dropActiveMobileGrant();
 }
 
+/** Local-retire steps a caller can run while the held grant can still authorize cleanup. */
+type LocalRetireOptions = {
+  /**
+   * Runs after local retirement is staged and before the held grant is dropped. Failures are
+   * best effort so cleanup can never stop the local retirement from settling.
+   */
+  beforeLocalRetire?: () => Promise<void> | void;
+};
+
+async function runBeforeLocalRetire(hook?: () => Promise<void> | void): Promise<void> {
+  if (hook === undefined) {
+    return;
+  }
+  try {
+    await hook();
+  } catch {
+    // Best effort: the grant is still retired even if the pre-retire hook fails.
+  }
+}
+
 /**
  * Stages a durable `revoking` record for a grant still held in memory and attempts its
  * revocation. A failed revocation keeps the record so a later launch or sign-in retries it.
  */
-async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Promise<void> {
+async function retireHeldGrant(
+  held: Active,
+  onLocallyRetired?: () => void,
+  options?: LocalRetireOptions
+): Promise<void> {
   const { refreshToken, key } = held.session;
   const nativeKey = nativeWidgetKeySchema.safeParse(key).data;
   let staged = false;
@@ -682,9 +715,9 @@ async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Pro
   } catch {
     // Staging can fail (for example the keychain locks during the write). The held grant may be
     // the only copy of the refresh token, so still drop it and attempt the revocation below.
-  } finally {
-    dropActiveMobileGrant();
   }
+  await runBeforeLocalRetire(options?.beforeLocalRetire);
+  dropActiveMobileGrant();
   onLocallyRetired?.();
   const RESTAGE_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 
@@ -748,8 +781,13 @@ async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Pro
  * Retires the grant for a sign-out. `onLocallyRetired` runs exactly once, when this device can no
  * longer use the grant and before the remote revocation starts: everything the leaving account
  * shows outside the app goes blank there, so a slow network or a killed process cannot keep it.
+ * `beforeLocalRetire` runs while the held grant can still authorize activity-token cleanup,
+ * after the durable retirement is staged so a staging failure leaves the signed-in surface intact.
  */
-export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<void> {
+export async function retireMobileGrant(
+  onLocallyRetired?: () => void,
+  options?: LocalRetireOptions
+): Promise<void> {
   await purgeRetiredStagingGrant();
   let record: z.infer<typeof recordSchema> | null = null;
   try {
@@ -773,9 +811,10 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
     }
     const held = active;
     if (held !== undefined) {
-      await retireHeldGrant(held, onLocallyRetired);
+      await retireHeldGrant(held, onLocallyRetired, options);
     } else {
       await deleteStoredValue(storeKey(), storageOptions());
+      await runBeforeLocalRetire(options?.beforeLocalRetire);
       clearActiveMobileGrant();
       onLocallyRetired?.();
     }
@@ -785,8 +824,9 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
   if (!refreshToken) {
     const held = active;
     if (held !== undefined) {
-      await retireHeldGrant(held, onLocallyRetired);
+      await retireHeldGrant(held, onLocallyRetired, options);
     } else {
+      await runBeforeLocalRetire(options?.beforeLocalRetire);
       clearActiveMobileGrant();
       onLocallyRetired?.();
     }
@@ -801,6 +841,7 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
     }),
     storageOptions()
   );
+  await runBeforeLocalRetire(options?.beforeLocalRetire);
   clearActiveMobileGrant();
   onLocallyRetired?.();
   // If the network is down, the durable retirement cannot restore the account.
@@ -1097,4 +1138,89 @@ export async function mobileAccessToken(
     return cached.value;
   }
   return awaitScopeToken(owner, scope, lockEpoch);
+}
+
+/**
+ * A token for one scope of the leaving account's activity-token teardown while an auth boundary
+ * has closed admission and the active grant is still held. It never writes the stored record or
+ * re-enters the auth-transition queue, because the caller runs inside that queue before retiring
+ * the grant. Returns null when no current active grant can authorize the cleanup.
+ */
+export async function retiringActivityAccessToken(
+  scope: string,
+  epoch: number
+): Promise<string | null> {
+  if (
+    !isSignOutActive() ||
+    !isCurrentAuthEpoch(epoch) ||
+    !isProtectedDataAvailable() ||
+    !MOBILE_SCOPES.includes(scope)
+  ) {
+    return null;
+  }
+  const owner = active;
+  if (!owner || owner.epoch !== epoch) {
+    return null;
+  }
+  const cached = owner.session.tokens.get(scope);
+  if (isTokenFresh(cached)) {
+    return cached.value;
+  }
+  let renewal = owner.teardownRenewals.get(scope);
+  if (renewal === undefined) {
+    const created = (async (): Promise<ScopedToken | null> => {
+      try {
+        const { subject: refreshedSubject, tokens } = await refresh({
+          key: owner.session.key,
+          refreshToken: owner.session.refreshToken,
+          scopes: [scope],
+        });
+        const expectedGrantId = owner.session.subject.grantId;
+        if (
+          refreshedSubject.userId !== owner.session.subject.userId ||
+          (expectedGrantId !== '' && refreshedSubject.grantId !== expectedGrantId) ||
+          !isProtectedDataAvailable() ||
+          active !== owner ||
+          owner.epoch !== epoch ||
+          !isCurrentAuthEpoch(epoch) ||
+          !isSignOutActive()
+        ) {
+          return null;
+        }
+        const refreshed = tokens.get(scope);
+        if (refreshed === undefined) {
+          return null;
+        }
+        owner.session.tokens.set(scope, refreshed);
+        return refreshed;
+      } catch {
+        return null;
+      }
+    })();
+    let tracked: Promise<ScopedToken | null> | undefined = undefined;
+    const track = async (): Promise<ScopedToken | null> => {
+      try {
+        return await created;
+      } finally {
+        if (tracked !== undefined && owner.teardownRenewals.get(scope) === tracked) {
+          owner.teardownRenewals.delete(scope);
+        }
+      }
+    };
+    tracked = track();
+    owner.teardownRenewals.set(scope, tracked);
+    renewal = tracked;
+  }
+  const refreshed = await renewal;
+  if (
+    refreshed === null ||
+    !isProtectedDataAvailable() ||
+    active !== owner ||
+    owner.epoch !== epoch ||
+    !isCurrentAuthEpoch(epoch) ||
+    !isSignOutActive()
+  ) {
+    return null;
+  }
+  return refreshed.value;
 }

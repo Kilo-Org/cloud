@@ -3,6 +3,7 @@ import { createTRPCClient } from '@trpc/client';
 import { expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
+import { setSignOutActive } from './sign-out-state';
 import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { createMobileUtsTrpcLink } from './uts-trpc';
 
@@ -125,6 +126,47 @@ it('mints a personal token for a policy procedure in an organization router', as
     'http://localhost:3000',
     epoch
   );
+});
+
+it('authorizes only the activity teardown procedures with a scoped provider while admission is closed', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
+  });
+  deps.fetch.mockResolvedValue(Response.json({ result: { data: { success: true } } }));
+  deps.mobileAccessToken.mockResolvedValue('ordinary-credential');
+  const provider = vi.fn((scope: string) => Promise.resolve(`teardown:${scope}`));
+  const epoch = currentAuthEpoch();
+  const teardownContext = {
+    context: { mobileAuthEpoch: epoch, skipBatch: true, mobileActivityTeardown: provider },
+  };
+  setSignOutActive(true);
+  try {
+    await client.user.unregisterActivityToken.mutate(
+      { registrations: [{ id: 'reg:token:', updatedAt: '1' }] },
+      teardownContext
+    );
+
+    expect(provider).toHaveBeenCalledWith('kilo-api:delivery.manage');
+    expect(deps.mobileAccessToken).not.toHaveBeenCalled();
+    expect(deps.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('user.unregisterActivityToken'),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: ['Bearer', 'teardown:kilo-api:delivery.manage'].join(' '),
+        }),
+      })
+    );
+
+    deps.fetch.mockClear();
+    await expect(
+      client.user.getMe.query(undefined, {
+        context: { mobileAuthEpoch: epoch, skipBatch: true, mobileActivityTeardown: provider },
+      })
+    ).rejects.toThrow();
+    expect(deps.fetch).not.toHaveBeenCalled();
+  } finally {
+    setSignOutActive(false);
+  }
 });
 
 it('mints a personal token when no organization is selected', async () => {

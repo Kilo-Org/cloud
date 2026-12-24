@@ -51,9 +51,15 @@ vi.mock('@/lib/auth/logout-reconciliation', () => logoutMock);
 vi.mock('@/lib/auth/logout-cleanup', () => ({
   unregisterActivityTokensAndTombstone: async (
     lifetime: 'scope' | 'activity' | 'session',
-    activityToken?: Promise<string | null>
+    activityToken?: Promise<string | null>,
+    authTokenProvider?: () => Promise<string | null>
   ) => {
-    await getGlanceableDelivery().unregisterTokens(lifetime, activityToken);
+    await getGlanceableDelivery().unregisterTokens(
+      lifetime,
+      activityToken,
+      undefined,
+      authTokenProvider
+    );
   },
 }));
 vi.mock('@/lib/trpc', () => ({
@@ -583,6 +589,43 @@ describe('delivery registerTokens', () => {
     expect(await readScopeTokenIdentitiesForAccount({ userId: 'u2' })).toEqual([
       'scope-keep-token',
     ]);
+  });
+
+  it('uses a scoped teardown token provider while admission is closed', async () => {
+    platformMock.OS = 'android';
+    const rows = trackRemoteTokens();
+    const token = 'scope-teardown-token';
+    const { store } = memoryIdentityStore({
+      [SESSION_TOKEN_IDENTITY_KEY]: JSON.stringify({
+        version: 1,
+        sessions: {},
+        scopes: { u1: { tokens: [token] } },
+      }),
+    });
+    _setSessionTokenIdentityStoreForTests(store);
+    await setActiveUserId('u1');
+    setSignOutActive(true);
+    const provider = vi.fn(() => Promise.resolve('teardown-access'));
+
+    const result = await getGlanceableDelivery().unregisterTokens(
+      'scope',
+      undefined,
+      'u1',
+      provider
+    );
+
+    expect(result).toEqual({ ok: true, tokens: [token] });
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(rows.has(token)).toBe(false);
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ registrations: expect.any(Array) }),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          skipBatch: true,
+          mobileActivityTeardown: provider,
+        }),
+      })
+    );
   });
 
   it('keeps a persisted scope token for tombstoning while unauthenticated and deletes it after sign-in', async () => {

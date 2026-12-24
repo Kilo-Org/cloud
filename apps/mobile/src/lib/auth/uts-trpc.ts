@@ -16,6 +16,55 @@ const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
 
+/** The only procedures a teardown-scoped token may authorize while admission is closed. */
+const MOBILE_ACTIVITY_TEARDOWN_PROCEDURES: ReadonlySet<string> = new Set([
+  'user.lookupDeliveryRegistrations',
+  'user.unregisterActivityToken',
+]);
+
+type ActivityTeardownProvider = (scope: string) => Promise<string | null>;
+type TeardownOperationContext = {
+  readonly mobileActivityTeardown?: ActivityTeardownProvider;
+  readonly skipBatch?: unknown;
+};
+
+function activityTeardownProvider(opList: readonly Operation[]): ActivityTeardownProvider | null {
+  const first = opList[0];
+  if (first === undefined) {
+    return null;
+  }
+  const provider = (first.context as TeardownOperationContext).mobileActivityTeardown;
+  if (provider === undefined) {
+    return null;
+  }
+  const allowed = opList.every(op => {
+    const context = op.context as TeardownOperationContext;
+    return (
+      context.mobileActivityTeardown === provider &&
+      context.skipBatch === true &&
+      MOBILE_ACTIVITY_TEARDOWN_PROCEDURES.has(op.path)
+    );
+  });
+  return allowed ? provider : null;
+}
+
+async function resolveRequestToken(
+  scope: string,
+  epoch: number,
+  teardownProvider: ActivityTeardownProvider | null
+): Promise<string> {
+  if (teardownProvider === null) {
+    // Resolve the native credential store only when a UTS request is sent.
+    const { mobileAccessToken } = await import('./uts-session');
+    return mobileAccessToken(scope, kiloApiOrigin(), epoch);
+  }
+  const teardownToken = await teardownProvider(scope);
+  if (teardownToken === null) {
+    throw new MobileUtsError('route_not_available');
+  }
+  return teardownToken;
+}
+
 /**
  * The headers for one request's operations, all of one scope. The personal grant
  * serves organization procedures too: the receiver admits it there and decides by
@@ -33,10 +82,9 @@ async function requestHeaders(
   if (opList.some(op => op.context.mobileAuthEpoch !== epoch)) {
     throw new MobileUtsError('superseded');
   }
-  // Resolve the native credential store only when a UTS request is sent.
-  const { mobileAccessToken } = await import('./uts-session');
-  const token = await mobileAccessToken(scope, kiloApiOrigin(), epoch);
-  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+  const teardownProvider = isSignOutActive() ? activityTeardownProvider(opList) : null;
+  const token = await resolveRequestToken(scope, epoch, teardownProvider);
+  if (!isCurrentAuthEpoch(epoch) || (isSignOutActive() && teardownProvider === null)) {
     throw new MobileUtsError('superseded');
   }
   return { ...buildAuthHeaders(token), ...buildClientMetadataHeaders() };

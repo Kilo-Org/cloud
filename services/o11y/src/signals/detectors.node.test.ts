@@ -42,7 +42,6 @@ import {
 } from './noise-filters';
 import { createClosedEpisode } from './episode-machine';
 import { buildWebhookPayload } from './runner';
-import { releaseDeltaApl } from './telemetry';
 
 const T0 = 1_700_000_000_000;
 

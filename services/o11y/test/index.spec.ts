@@ -16,11 +16,11 @@ afterEach(() => {
 });
 
 function makeWriteDataPointSpy() {
-  return { writeDataPoint: vi.fn() };
+  return { writeDataPoint: vi.fn<(event?: AnalyticsEngineDataPoint) => void>() };
 }
 
 function makePipelineSpy() {
-  return { send: vi.fn(async () => {}) };
+  return { send: vi.fn<(records: Record<string, unknown>[]) => Promise<void>>(async () => {}) };
 }
 
 function makeKvMock(): KVNamespace {
@@ -56,10 +56,10 @@ function makeTestEnv(overrides?: Partial<Env>): Env {
       O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/test-page',
       O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/test-ticket',
     }),
-    O11Y_API_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
-    O11Y_SESSION_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
-    API_METRICS_STREAM: makePipelineSpy() as unknown as Env['API_METRICS_STREAM'],
-    SESSION_METRICS_STREAM: makePipelineSpy() as unknown as Env['SESSION_METRICS_STREAM'],
+    O11Y_API_METRICS: makeWriteDataPointSpy(),
+    O11Y_SESSION_METRICS: makeWriteDataPointSpy(),
+    API_METRICS_STREAM: makePipelineSpy(),
+    SESSION_METRICS_STREAM: makePipelineSpy(),
     O11Y_ALERT_STATE: makeKvMock(),
     ALERT_CONFIG_DO: makeAlertConfigDOMock(),
     O11Y_CF_ACCOUNT_ID: 'test-account-id' as never,
@@ -529,7 +529,7 @@ describe('session metrics RPC', () => {
         })
     );
     let now = 1_000_000;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = makeTestEnv({
       SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],

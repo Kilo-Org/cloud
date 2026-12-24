@@ -3208,7 +3208,11 @@
       "kind": "worker-binding"
     },
     "secrets": [
-      "FACTORY_CSRF_KEY"
+      "FACTORY_CSRF_KEY",
+      "FACTORY_GITHUB_APP_PRIVATE_KEY"
+    ],
+    "localOnlySecrets": [
+      "FACTORY_GITHUB_APP_PRIVATE_KEY"
     ],
     "scopes": [
       "github-egress-rest:factory"

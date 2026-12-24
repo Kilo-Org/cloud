@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RECOVERY_KEY,
   alarmAt,
   bounded,
+  evictAllDurableObjects,
   expectStatusCheck,
   held,
+  installPeer,
   prompt,
   recover,
   recoveryAt,
   registerSessionTransportCleanup,
   rows,
   runInDurableObject,
+  sessions,
   setup,
   storedRecovery,
 } from './helpers/control-plane-session-v2-transport-suite.js';

@@ -16,6 +16,7 @@ import {
   TIMERS,
   WORKER_TARGET,
   allocationTable,
+  b64url,
   createFakeCredentialBroker,
   createFakeProvider,
   createScmBroker,

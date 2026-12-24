@@ -24,6 +24,7 @@ import {
   drizzle,
   failedAttemptId,
   installGrantBroker,
+  kiloSessionIdFor,
   logger,
   pickGrantDiagnosticFields,
   prepareInput,

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bounded,
+  held,
   prompt,
   recover,
   registerSessionTransportCleanup,
@@ -7,6 +9,7 @@ import {
   setup,
   storedRecovery,
 } from './helpers/control-plane-session-v2-transport-suite.js';
+import type { FakeSandboxPeer } from './helpers/control-plane-session-v2-transport-suite.js';
 
 registerSessionTransportCleanup();
 

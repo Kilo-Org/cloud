@@ -1,15 +1,14 @@
 import { isReasoningEffort, type ReasoningEffort } from '@kilocode/app-shared/model-variants';
-import type { OpenCodeSettings, ReasoningOption } from '@kilocode/db/schema-types';
-
-const VERBOSITIES = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-type Verbosity = (typeof VERBOSITIES)[number];
+import {
+  VerbositySchema,
+  type OpenCodeSettings,
+  type OpenCodeVariant,
+  type ReasoningOption,
+  type Verbosity,
+} from '@kilocode/db/schema-types';
 
 /** The OpenRouter-shaped variant values Kilo CLI v1 clients before v7.8.30 read. */
-type ModelVariant = {
-  verbosity?: Verbosity;
-  reasoning?: { enabled?: boolean; effort?: ReasoningEffort };
-};
+type ModelVariant = OpenCodeVariant;
 
 type VariantEffort = {
   /** The legacy variant key clients send, e.g. `instant`, `thinking` or `high`. */
@@ -23,7 +22,7 @@ const thinkingVariant = (): VariantEffort => ({ key: 'thinking', effort: 'high',
 const instantVariant = (): VariantEffort => ({ key: 'instant', effort: 'none', isEffort: false });
 
 function isVerbosity(value: string): value is Verbosity {
-  return (VERBOSITIES as readonly string[]).includes(value);
+  return VerbositySchema.safeParse(value).success;
 }
 
 function isOptionObject(value: unknown): value is { type?: unknown; values?: unknown } {

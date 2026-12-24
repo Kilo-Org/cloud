@@ -14,6 +14,7 @@ let mockCatalog: { id: string; context_length: number }[] | undefined;
 let mockHasUnsavedChanges = false;
 let mockInfoModelIdOverride: string | null | undefined;
 let mockInfoProviderSlug: string | null = null;
+let mockProviders: unknown[] = [];
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({
@@ -35,7 +36,7 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   }),
   useOpenRouterModelsAndProviders: () => ({
     models: mockCatalog ? [{ slug: 'vendor/model', name: 'Model', context_length: 4096 }] : [],
-    providers: [],
+    providers: mockProviders,
     isLoading: false,
     refetch: jest.fn(),
   }),
@@ -207,8 +208,21 @@ jest.mock('./ModelDetailsDialog', () => ({
     ),
 }));
 jest.mock('./ProviderDetailsDialog', () => ({
-  ProviderDetailsDialog: ({ canEdit, footer }: { canEdit: boolean; footer: React.ReactNode }) =>
-    createElement('output', { 'data-dialog': 'provider', 'data-canedit': String(canEdit) }, footer),
+  ProviderDetailsDialog: ({
+    canEdit,
+    infoProviderModels,
+    footer,
+  }: {
+    canEdit: boolean;
+    infoProviderModels: { modelId: string; variantId: string }[];
+    footer: React.ReactNode;
+  }) =>
+    createElement(
+      'output',
+      { 'data-dialog': 'provider', 'data-canedit': String(canEdit) },
+      infoProviderModels.map(({ modelId, variantId }) => `[${variantId} policy=${modelId}]`),
+      footer
+    ),
 }));
 jest.mock('./AdvancedPoliciesTab', () => ({
   AdvancedPoliciesTab: ({ canEdit }: { canEdit: boolean }) =>
@@ -276,6 +290,7 @@ beforeEach(() => {
   mockHasUnsavedChanges = false;
   mockInfoModelIdOverride = undefined;
   mockInfoProviderSlug = null;
+  mockProviders = [];
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
@@ -309,6 +324,31 @@ describe('model details context window', () => {
   ])('uses catalog limits instead of the first provider for $catalog', ({ catalog, expected }) => {
     mockCatalog = catalog;
     expect(renderPage()).toContain(`data-context="${expected}"`);
+  });
+});
+
+describe('provider details model rows', () => {
+  it('keeps the variant in the listed ID while policy uses the base model', () => {
+    const slug = '~vendor/model-latest';
+    const model = (name: string, variant: string | null) => ({
+      slug,
+      name,
+      output_modalities: ['text'],
+      endpoint: { variant, pricing: { prompt: '0', completion: '0' } },
+    });
+    mockProviders = [
+      {
+        slug: 'example',
+        displayName: 'Example',
+        dataPolicy: {},
+        models: [model('Model Latest', null), model('Model Latest (TEE)', 'tee')],
+      },
+    ];
+    mockInfoProviderSlug = 'example';
+
+    const html = renderPage('owner', { activeTab: 'providers' });
+
+    expect(html).toContain(`[${slug} policy=${slug}][${slug}:tee policy=${slug}]`);
   });
 });
 

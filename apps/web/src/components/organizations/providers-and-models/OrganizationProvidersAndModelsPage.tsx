@@ -514,15 +514,14 @@ function EnterpriseModelAccess({
     for (const model of provider.models) {
       if (!model.endpoint) continue;
       const normalizedModelId = normalizeModelId(model.slug);
+      const variantId = getSnapshotModelVariantId(model);
       rows.push({
         modelId: normalizedModelId,
+        variantId,
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         openRouterRequired: model.endpoint.openrouter_required === true,
-        kiloByokOnly: isKiloByokOnlyOffering(
-          getSnapshotModelVariantId(model),
-          infoProvider.providerSlug
-        ),
+        kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProvider.providerSlug),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),

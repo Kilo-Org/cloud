@@ -177,7 +177,7 @@ export function ProviderDetailsDialog({
                   const kiloByokOnly = !infoProvider?.byokOnly && model.kiloByokOnly;
                   const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
-                    <TableRow key={model.modelId}>
+                    <TableRow key={model.variantId}>
                       <TableCell>
                         <Checkbox
                           checked={isAllowed}
@@ -198,7 +198,9 @@ export function ProviderDetailsDialog({
                             }
                           />
                         </div>
-                        <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
+                        <div className="text-muted-foreground mt-0.5 text-xs">
+                          {model.variantId}
+                        </div>
                         {pendingAutoEnable?.has(model.modelId) && (
                           <PendingModelNotice
                             onKeepDisabled={

@@ -7,7 +7,7 @@ import {
   type GrantLiveness,
 } from '@kilocode/web-shared/lib/uts-bff/grant-liveness';
 import { sql } from 'drizzle-orm';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { z } from 'zod';
 
 /**
@@ -68,6 +68,74 @@ export async function foreignRegistrationsToTakeOver(
         message: `${what} ownership could not be checked; retry.`,
       })
     : new TRPCError({ code: 'CONFLICT', message: `${what} is registered to another account.` });
+}
+
+/**
+ * Refuses a write when the foreign rows now present do not all match the exact rows verified as
+ * ended before the lock was released. A modified or newly added foreign row refuses with CONFLICT.
+ */
+export function assertVerifiedForeignRegistrations(
+  rows: readonly ForeignRegistration[],
+  verified: readonly ForeignRegistration[],
+  what: 'Push token' | 'Activity token'
+): void {
+  const snapshot = new Map(verified.map(row => [row.id, row]));
+  for (const row of rows) {
+    const expected = snapshot.get(row.id);
+    if (
+      expected === undefined ||
+      expected.userId !== row.userId ||
+      expected.utsSid !== row.utsSid ||
+      expected.updatedAt !== row.updatedAt
+    ) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: `${what} is registered to another account.`,
+      });
+    }
+  }
+}
+
+type TakeoverRead<T> =
+  | { done: true; value: T }
+  | { done: false; rows: readonly ForeignRegistration[] };
+
+/**
+ * Takes over foreign registrations without holding the token lock or a database transaction across
+ * the external grant-liveness check. The common path (no foreign rows, or a legacy bearer) runs
+ * entirely in one transaction. A UTS delivery grant that finds foreign rows reads them under the
+ * lock in one short transaction, asks UTS outside the transaction, then reacquires the lock in a
+ * second short transaction and verifies every remaining foreign row still matches the snapshot.
+ */
+export async function withVerifiedForeignTakeover<T>(
+  options: {
+    utsSid: string | null;
+    what: 'Push token' | 'Activity token';
+    lock: (tx: DrizzleTransaction) => Promise<void>;
+    readForeign: (tx: DrizzleTransaction) => Promise<readonly ForeignRegistration[]>;
+  },
+  write: (tx: DrizzleTransaction, ended: readonly ForeignRegistration[]) => Promise<T>
+): Promise<T> {
+  const first = await db.transaction(async (tx): Promise<TakeoverRead<T>> => {
+    await options.lock(tx);
+    if (options.utsSid === null) {
+      return { done: true, value: await write(tx, []) };
+    }
+    const rows = await options.readForeign(tx);
+    if (rows.length === 0) {
+      return { done: true, value: await write(tx, []) };
+    }
+    return { done: false, rows };
+  });
+  if (first.done) return first.value;
+
+  const verified = await foreignRegistrationsToTakeOver(first.rows, options.what);
+  return db.transaction(async tx => {
+    await options.lock(tx);
+    const current = await options.readForeign(tx);
+    assertVerifiedForeignRegistrations(current, verified, options.what);
+    return write(tx, verified);
+  });
 }
 
 /**

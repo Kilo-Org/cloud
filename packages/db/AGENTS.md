@@ -142,17 +142,12 @@ hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
 as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
 resulting partitioning.
 
-`CREATE INDEX` on a partitioned parent cannot run concurrently, and its `SHARE`
-locks block writes to every partition. As another exception, the generated
-statement for an index that the partitions already have can be wrapped, unchanged,
-as `0562_usage_v2_organization_index.sql` does:
-
-- Build the matching index on each partition with `CREATE INDEX CONCURRENTLY`
-  first. The parent statement then attaches it without a build.
-- Use an isolated transaction, `SET LOCAL lock_timeout`, bounded retries, and a
-  guard that skips a valid parent index, as in step 5 above.
-- Under the lock, fail if a partition with rows lacks a valid matching index, or
-  if the new parent index is invalid.
+`CREATE INDEX` on a partitioned parent blocks writes to every partition and cannot
+run concurrently. Build the index on each partition with `CREATE INDEX
+CONCURRENTLY` first, so the parent statement only attaches it. As another
+exception, wrap that generated statement, unchanged, in a retry-safe transaction
+as in step 5 above, and fail under the lock if a partition with rows lacks a
+valid matching index.
 
 ## Microdollar usage: dual writes
 

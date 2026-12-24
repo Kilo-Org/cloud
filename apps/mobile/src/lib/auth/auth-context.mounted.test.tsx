@@ -8,6 +8,8 @@ import { AuthProvider, useAuth } from './auth-context';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { setPendingDeepLink } from '@/lib/deep-link-launch';
+import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
+import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import {
   ACTIVE_USER_ID_KEY,
@@ -478,6 +480,32 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.metadata.has(SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.metadata.has(LIVE_SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the previous account’s translated tool text before the new grant is stored', async () => {
+    const auth = await mount();
+    const events: string[] = [];
+    vi.mocked(clearToolSummaryTranslationMemoryForSignOut).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      events.push('memory');
+      throw new Error('drain failed');
+    });
+    vi.mocked(clearToolSummaryTranslationsForSignOut).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      events.push('stored');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(events).toEqual(['memory', 'stored', 'persisted']);
   });
 
   it('fences the leaving account’s queued writes before the clears run', async () => {

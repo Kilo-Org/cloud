@@ -151,6 +151,19 @@ async function clearSessionScopedStateBounded(): Promise<void> {
   }
 }
 
+/**
+ * Drops the translated tool summaries, which hold the leaving account's tool
+ * text. The memory goes first, so no pending write lands after the stored scope
+ * is cleared. Both parts are time-bounded.
+ */
+async function clearToolSummaryTranslations(): Promise<void> {
+  try {
+    await clearToolSummaryTranslationMemoryForSignOut();
+  } finally {
+    await clearToolSummaryTranslationsForSignOut();
+  }
+}
+
 type AuthContextValue = {
   token: string | undefined;
   /** Whether any session exists. Gates use this, not `token` (a UTS grant holds no one bearer). */
@@ -355,7 +368,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
-          await clearSessionScopedStateBounded();
+          await Promise.allSettled([
+            clearToolSummaryTranslations(),
+            clearSessionScopedStateBounded(),
+          ]);
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.
@@ -501,13 +517,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             clearChatsForSignOut(readCachedUserId(queryClient)),
             sshTeardown,
             clearSessionAttentionForSignOut(),
-            (async () => {
-              try {
-                await clearToolSummaryTranslationMemoryForSignOut();
-              } finally {
-                await clearToolSummaryTranslationsForSignOut();
-              }
-            })(),
+            clearToolSummaryTranslations(),
           ]);
           clearAccountPreferences();
           forgetRemoteMcp();

@@ -4,7 +4,7 @@ import {
   AGENT_ATTACHMENT_MAX_BYTES,
   AGENT_ATTACHMENT_MAX_FILES,
 } from './agent-attachments/constants';
-import { normalizeShareIntent } from './share-payload';
+import { __setDeleteCachedFileForTests, normalizeShareIntent } from './share-payload';
 
 vi.mock('expo-crypto', () => {
   let n = 0;
@@ -109,26 +109,7 @@ describe('normalizeShareIntent partial copy failures', () => {
         text: 'text survives',
         webUrl: null,
         meta: null,
-        files: [
-          {
-            fileName: 'a.jpg',
-            mimeType: 'image/jpeg',
-            path: 'file:///share/a.jpg',
-            size: 1,
-            width: null,
-            height: null,
-            duration: null,
-          },
-          {
-            fileName: 'b.jpg',
-            mimeType: 'image/jpeg',
-            path: 'file:///share/b.jpg',
-            size: 2,
-            width: null,
-            height: null,
-            duration: null,
-          },
-        ],
+        files: [sharedFile('a.jpg', 1), sharedFile('b.jpg', 2)],
       },
       async () => {
         await Promise.resolve();
@@ -290,6 +271,23 @@ describe('normalizeShareIntent bounds', () => {
 
     expect(copied).toEqual(['small.txt']);
     expect(payload.failedFiles).toEqual(['huge.bin']);
+  });
+
+  it('charges a copy of unknown size, and deletes the one past the budget', async () => {
+    const budget = AGENT_ATTACHMENT_MAX_FILES * AGENT_ATTACHMENT_MAX_BYTES;
+    expoFileSystemMock.sizes.set('file:///cache/a.txt', budget - 1);
+    expoFileSystemMock.sizes.set('file:///cache/b.txt', 2);
+    const deleted: string[] = [];
+    __setDeleteCachedFileForTests(uri => {
+      deleted.push(uri);
+    });
+    const files = ['a.txt', 'b.txt', 'c.txt'].map(name => sharedFile(name, null));
+    const payload = await normalizeShareIntent(share(files), copyToCache);
+    __setDeleteCachedFileForTests(null);
+
+    expect(payload.files.map(file => file.name)).toEqual(['a.txt', 'c.txt']);
+    expect(payload.failedFiles).toEqual(['b.txt']);
+    expect(deleted).toEqual(['file:///cache/b.txt']);
   });
 
   it('gives no budget back for a negative declared size', async () => {

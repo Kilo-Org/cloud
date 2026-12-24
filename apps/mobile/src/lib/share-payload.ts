@@ -562,19 +562,25 @@ async function defaultCopyToCache(args: { from: string; fileName: string }): Pro
 }
 
 /**
- * The file's bytes on disk, or the size the sharing app declares when they cannot
- * be measured: the file system answers zero for that as well as for an empty file.
- * Null when neither is a size a file can have.
+ * The file's bytes on disk, or `fallback` when they cannot be measured: the file
+ * system answers zero for that as well as for an empty file.
+ */
+function sizeOnDisk(uri: string, fallback: number | null): number | null {
+  try {
+    const measured = new File(uri).size;
+    return measured > 0 ? measured : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * The shared file's size, or the one the sharing app declares when it cannot be
+ * measured. Null when neither is a size a file can have.
  */
 function sharedFileSize(file: { path: string; size?: number | null }): number | null {
   const claimed = file.size ?? -1;
-  const declared = Number.isFinite(claimed) && claimed >= 0 ? claimed : null;
-  try {
-    const measured = new File(file.path).size;
-    return measured > 0 ? measured : declared;
-  } catch {
-    return declared;
-  }
+  return sizeOnDisk(file.path, Number.isFinite(claimed) && claimed >= 0 ? claimed : null);
 }
 
 /** Whether the composer can attach the file, so its copy counts toward the file limit. */
@@ -590,7 +596,8 @@ function isAttachable(name: string, size: number | null): boolean {
  * {@link SHARE_MAX_COPIES} attempts, failed ones included, and
  * {@link SHARE_MAX_COPY_BYTES} bytes. One copy past the attachment limit lets the
  * gate say that only the first files attach. A file that is refused here for any
- * other reason is named in `failedFiles`.
+ * other reason is named in `failedFiles`. The source can hide its size or declare
+ * a wrong one, so each copy is measured too, and one past the budget is deleted.
  */
 export async function normalizeShareIntent(
   shareIntent: ShareIntentLike,
@@ -616,6 +623,15 @@ export async function normalizeShareIntent(
       try {
         // eslint-disable-next-line no-await-in-loop -- one copy at a time bounds the disk and memory a share takes at once
         const uri = await copyToCache({ from: file.path, fileName: name });
+        const copySize = sizeOnDisk(uri, size);
+        // The size known before the copy is already charged.
+        const uncharged = Math.max((copySize ?? 0) - (size ?? 0), 0);
+        if (uncharged > bytesLeft) {
+          // eslint-disable-next-line no-await-in-loop -- the refused copy leaves the disk before the next one starts
+          await deleteCachedFile(uri);
+          throw new Error('The copy is larger than the share may still use');
+        }
+        bytesLeft -= uncharged;
         const candidate: AgentAttachmentCandidate = { name, uri };
         if (file.mimeType) {
           candidate.mimeType = file.mimeType;
@@ -624,7 +640,7 @@ export async function normalizeShareIntent(
           candidate.size = file.size;
         }
         files.push(candidate);
-        if (isAttachable(name, size)) {
+        if (isAttachable(name, copySize)) {
           attachable += 1;
         }
       } catch {

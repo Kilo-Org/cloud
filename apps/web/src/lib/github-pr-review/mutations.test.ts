@@ -383,6 +383,23 @@ describe('GraphQL variable builders', () => {
     });
   });
 
+  it('builds enableAutoMerge variables with expectedHeadOid', () => {
+    const expectedHeadOid = 'a'.repeat(40);
+    expect(
+      buildEnableAutoMergeVariables({
+        prNodeId: 'PR_1',
+        method: 'SQUASH',
+        expectedHeadOid,
+      })
+    ).toEqual({
+      input: {
+        pullRequestId: 'PR_1',
+        mergeMethod: 'SQUASH',
+        expectedHeadOid,
+      },
+    });
+  });
+
   it('builds disableAutoMerge variables', () => {
     expect(buildDisableAutoMergeVariables({ prNodeId: 'PR_1' })).toEqual({
       input: { pullRequestId: 'PR_1' },

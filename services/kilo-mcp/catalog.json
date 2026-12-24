@@ -20316,6 +20316,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 65535
+        },
+        "expectedHeadOid": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 64
         }
       },
       "required": [
@@ -20332,9 +20337,10 @@
       "number",
       "method",
       "committitle",
-      "commitmessage"
+      "commitmessage",
+      "expectedheadoid"
     ],
-    "searchBlob": "githubPrReview.enableAutoMerge Turn on auto-merge for a GitHub pull request so it merges when checks pass. githubprreview enableautomerge prnodeid owner repo number method committitle commitmessage prNodeId owner repo number method commitTitle commitMessage"
+    "searchBlob": "githubPrReview.enableAutoMerge Turn on auto-merge for a GitHub pull request so it merges when checks pass. githubprreview enableautomerge prnodeid owner repo number method committitle commitmessage expectedheadoid prNodeId owner repo number method commitTitle commitMessage expectedHeadOid"
   },
   "githubPrReview.getFileLines": {
     "path": "githubPrReview.getFileLines",

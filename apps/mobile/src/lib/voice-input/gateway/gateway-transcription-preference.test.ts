@@ -90,6 +90,27 @@ describe('gateway transcription enabled preference', () => {
     expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
     expect(store.get(ENABLED_KEY)).toBe('false');
   });
+
+  it('clears the enabled preference in memory and disk, notifies subscribers, and stays off after reload', async () => {
+    store.set(ENABLED_KEY, 'true');
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
+
+    mod.clearGatewayTranscriptionPreference();
+    await mod.waitForGatewayTranscriptionPreferenceClear();
+
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(listener).toHaveBeenCalled();
+    expect(store.has(ENABLED_KEY)).toBe(false);
+    unsubscribe();
+
+    vi.resetModules();
+    const reloaded = await importPreferenceModule();
+    await flushPreferences();
+    expect(reloaded.isGatewayTranscriptionEnabled()).toBe(false);
+  });
 });
 
 describe('gateway transcription model', () => {
@@ -149,5 +170,24 @@ describe('gateway transcription model', () => {
 
     expect(mod.readGatewayTranscriptionModel()).toBeNull();
     expect(store.get(MODEL_KEY)).toBe('null');
+  });
+
+  it('clears the model choice in memory and disk and stays null after reload', async () => {
+    const model = { id: 'whisper-large-v3', name: 'Whisper Large v3' };
+    store.set(MODEL_KEY, JSON.stringify(model));
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    expect(mod.readGatewayTranscriptionModel()).toEqual(model);
+
+    mod.clearGatewayTranscriptionPreference();
+    await mod.waitForGatewayTranscriptionPreferenceClear();
+
+    expect(mod.readGatewayTranscriptionModel()).toBeNull();
+    expect(store.has(MODEL_KEY)).toBe(false);
+
+    vi.resetModules();
+    const reloaded = await importPreferenceModule();
+    await flushPreferences();
+    expect(reloaded.readGatewayTranscriptionModel()).toBeNull();
   });
 });

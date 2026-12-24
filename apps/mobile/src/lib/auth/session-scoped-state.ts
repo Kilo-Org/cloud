@@ -49,6 +49,10 @@ import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
+import {
+  clearGatewayTranscriptionPreference,
+  waitForGatewayTranscriptionPreferenceClear,
+} from '@/lib/voice-input/gateway/gateway-transcription-preference';
 
 // Durable deletes scheduled by the latest account-boundary clears. Each entry
 // is normalized to never reject, so awaiting them cannot fail a transition.
@@ -136,6 +140,7 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   runClear(clearLastOpenedSession);
   runClear(clearLastRoute);
   runClear(clearScopeNames);
+  runClear(clearGatewayTranscriptionPreference);
   // The launcher shortcuts, quick-settings tile and Quick Actions are
   // device-wide and their labels come from the signed-in account's sessions, so
   // a launch with no stored session must not keep offering the previous
@@ -315,6 +320,11 @@ export function clearSessionScopedState(): void {
   // the previous account's name, so they go with the other account-bound
   // records.
   runDurableClear(clearScopeNames, waitForScopeNamesClear);
+  // Gateway transcription is an opt-in whose switch is the consent to upload
+  // microphone audio to the gateway instead of using the per-user network
+  // consent prompt. It is device-global, so an account boundary must drop
+  // both the opt-in and the model choice or the next account inherits them.
+  runDurableClear(clearGatewayTranscriptionPreference, waitForGatewayTranscriptionPreferenceClear);
   // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
   // biometric key unlock state, and native sockets belong to one authenticated
   // account and must never survive sign-out or be adopted by the next user.

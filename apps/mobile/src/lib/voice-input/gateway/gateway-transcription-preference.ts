@@ -60,6 +60,21 @@ export function setGatewayTranscriptionEnabled(value: boolean): void {
   enabledStore.set(value);
 }
 
+/**
+ * Reset the gateway transcription opt-in and model choice in memory and on
+ * disk. Runs at every account boundary so the next account starts with
+ * gateway transcription disabled and no persisted model.
+ */
+export function clearGatewayTranscriptionPreference(): void {
+  enabledStore.clear();
+  modelStore.clear();
+}
+
+/** Await the durable deletes scheduled by clearGatewayTranscriptionPreference. */
+export async function waitForGatewayTranscriptionPreferenceClear(): Promise<void> {
+  await Promise.all([enabledStore.whenCleared(), modelStore.whenCleared()]);
+}
+
 export function readGatewayTranscriptionModel(): GatewayTranscriptionModel | null {
   return modelStore.getRequested();
 }

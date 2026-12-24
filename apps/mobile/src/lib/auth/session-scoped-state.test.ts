@@ -263,6 +263,8 @@ const mocks = vi.hoisted(() => ({
   forgetRemoteMcp: vi.fn(),
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
+  clearGatewayTranscriptionPreference: vi.fn(),
+  waitForGatewayTranscriptionPreferenceClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
@@ -316,6 +318,13 @@ vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
   waitForTrustedImageHostsClear: mocks.waitForTrustedImageHostsClear,
 }));
 vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles }));
+// Gateway transcription is a device-global SecureStore opt-in; its module
+// reaches SecureStore on import, so the boundary suite observes its clear via
+// this spy and its own suite pins what the clear removes.
+vi.mock('@/lib/voice-input/gateway/gateway-transcription-preference', () => ({
+  clearGatewayTranscriptionPreference: mocks.clearGatewayTranscriptionPreference,
+  waitForGatewayTranscriptionPreferenceClear: mocks.waitForGatewayTranscriptionPreferenceClear,
+}));
 // The remote MCP connection, its stored servers and the settings-tools group
 // switch are account-scoped; their own suites cover what each clear resets.
 vi.mock('@/lib/chat/remote-mcp', () => ({ forgetRemoteMcp: mocks.forgetRemoteMcp }));
@@ -366,6 +375,7 @@ vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
 const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
+  mocks.clearGatewayTranscriptionPreference,
   mocks.clearMarkdownImageConfirmMemory,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
@@ -410,6 +420,7 @@ beforeEach(async () => {
   mocks.waitForSettingsToolsClear.mockResolvedValue(undefined);
   mocks.waitForTrustedHostsClear.mockResolvedValue(undefined);
   mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
+  mocks.waitForGatewayTranscriptionPreferenceClear.mockResolvedValue(undefined);
   mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
   mocks.waitForLastRouteClear.mockResolvedValue(undefined);
   fakeFs.deleted.length = 0;
@@ -537,6 +548,7 @@ describe('clearSessionScopedState', () => {
     for (const wait of [
       mocks.waitForTrustedHostsClear,
       mocks.waitForTrustedImageHostsClear,
+      mocks.waitForGatewayTranscriptionPreferenceClear,
       mocks.waitForRemoteMcpServersClear,
       mocks.waitForChatBackendsClear,
       mocks.waitForSettingsToolsClear,
@@ -721,6 +733,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     for (const clear of [
       mocks.clearTrustedHosts,
       mocks.clearTrustedImageHosts,
+      mocks.clearGatewayTranscriptionPreference,
       mocks.clearRemoteMcpServers,
       mocks.clearChatBackends,
       mocks.clearSettingsToolsEnabled,

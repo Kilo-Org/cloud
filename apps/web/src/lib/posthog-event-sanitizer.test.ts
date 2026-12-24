@@ -210,7 +210,7 @@ describe('sanitizePostHogEvent', () => {
   });
 
   it('drops raw identity canaries from event and person properties without mutating the input', () => {
-    const emailCanary = 'canary.identity.email@example.invalid';
+    const emailCanary = 'canary.identity.email@example.test';
     const nameCanary = 'Canary Identity Name Marker';
     const input = {
       uuid: 'test-event',
@@ -1313,8 +1313,8 @@ process.stdout.write(JSON.stringify(event));`;
   });
 
   it('redacts plain and percent-encoded email addresses from autocapture text and attributes', () => {
-    const emailCanary = 'canary.autocapture@example.invalid';
-    const encodedEmailCanary = 'canary.autocapture%40example.invalid';
+    const emailCanary = 'canary.autocapture@example.test';
+    const encodedEmailCanary = 'canary.autocapture%40example.test';
     const input = {
       uuid: '00000000-0000-4000-8000-000000000001',
       event: '$autocapture',
@@ -1381,6 +1381,41 @@ process.stdout.write(JSON.stringify(event));`;
     const serialized = JSON.stringify(sanitized);
     for (const address of addresses) {
       expect(serialized).not.toContain(address);
+    }
+  });
+
+  it('redacts atext specials, trailing hyphens, unbalanced quotes, and escaped quoted locals', () => {
+    const cases: [string, string][] = [
+      ['first/last@example.com', '[redacted-email]'],
+      ['user=tag@example.com', '[redacted-email]'],
+      ['hash#tag@example.com', '[redacted-email]'],
+      ['query?tag@example.com', '[redacted-email]'],
+      ['user@example.com-', '[redacted-email]-'],
+      ['user@example.co.test-', '[redacted-email]-'],
+      ['user@sub.example.test-', '[redacted-email]-'],
+      ['He said "contact "john.doe"@example.com', 'He said "contact [redacted-email]'],
+      ['{"email":"\\"jane.doe\\"@example.com"}', '{"email":"[redacted-email]"}'],
+      [
+        '{"note":"He said \\"hi\\" to \\"jane.doe\\"@example.com"}',
+        '{"note":"He said \\"hi\\" to [redacted-email]"}',
+      ],
+      [
+        '{"payload":"{\\"handle\\":\\"@example.com\\"}"}',
+        '{"payload":"{\\"handle\\":\\"@example.com\\"}"}',
+      ],
+      [`${'\\'.repeat(3)}"jane.doe${'\\'.repeat(3)}"@example.com`, '[redacted-email]'],
+    ];
+
+    for (const [value, expected] of cases) {
+      const sanitized = sanitizePostHogEvent({
+        uuid: '00000000-0000-4000-8000-000000000007',
+        event: '$autocapture',
+        properties: { $el_text: value },
+      });
+
+      expect(sanitized.properties.$el_text).toBe(expected);
+      if (expected === value) continue;
+      expect(JSON.stringify(sanitized)).not.toMatch(/example\.(?:com|test)/);
     }
   });
 

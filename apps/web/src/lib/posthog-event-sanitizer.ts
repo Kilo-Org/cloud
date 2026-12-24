@@ -642,29 +642,31 @@ function isAsciiEmailLocalStartCharCode(code: number): boolean {
     (code >= 48 && code <= 57) ||
     (code >= 65 && code <= 90) ||
     (code >= 97 && code <= 122) ||
-    code === 37 ||
-    code === 43 ||
-    code === 45 ||
-    code === 46 ||
-    code === 95
-  );
-}
-
-function isAsciiEmailLocalCharCode(code: number): boolean {
-  return (
-    isAsciiEmailLocalStartCharCode(code) ||
     code === 33 ||
+    code === 35 ||
     code === 36 ||
+    code === 37 ||
     code === 38 ||
     code === 39 ||
     code === 42 ||
+    code === 43 ||
+    code === 45 ||
+    code === 46 ||
+    code === 47 ||
+    code === 61 ||
+    code === 63 ||
     code === 94 ||
+    code === 95 ||
     code === 96 ||
     code === 123 ||
     code === 124 ||
     code === 125 ||
     code === 126
   );
+}
+
+function isAsciiEmailLocalCharCode(code: number): boolean {
+  return isAsciiEmailLocalStartCharCode(code);
 }
 
 function isAsciiEmailDomainLabelCharCode(code: number): boolean {
@@ -718,6 +720,50 @@ function matchQuotedEmailLocalEnd(value: string, start: number): number | null {
   return null;
 }
 
+function isQuotedEmailBoundary(value: string, index: number): boolean {
+  if (index === 0) return true;
+  const previous = value.charCodeAt(index - 1);
+  if (previous === 34 || previous === 92) return false;
+  return emailLocalCharStep(value, index - 1) === 0;
+}
+
+function isEscapedQuotedEmailBoundary(
+  value: string,
+  quoteIndex: number,
+  openingBackslashRun: number
+): boolean {
+  const previousIndex = quoteIndex - openingBackslashRun - 1;
+  if (previousIndex < 0) return true;
+  return emailLocalCharStep(value, previousIndex) === 0;
+}
+
+function findEscapedQuotedEmailEnd(
+  value: string,
+  start: number
+): { end: number | null; scannedUntil: number } {
+  let index = start + 1;
+  while (index < value.length) {
+    const code = value.charCodeAt(index);
+    if (code === 10 || code === 13) return { end: null, scannedUntil: index };
+    if (code === 92) {
+      let runEnd = index + 1;
+      while (runEnd < value.length && value.charCodeAt(runEnd) === 92) runEnd++;
+      if (runEnd < value.length && value.charCodeAt(runEnd) === 34) {
+        if ((runEnd - index) % 2 === 1 && value.charCodeAt(runEnd + 1) === 64) {
+          const matchEnd = matchEmailDomainEnd(value, runEnd + 2);
+          if (matchEnd !== null) return { end: matchEnd, scannedUntil: matchEnd };
+        }
+        return { end: null, scannedUntil: runEnd };
+      }
+      index = runEnd;
+      continue;
+    }
+    if (code === 34) return { end: null, scannedUntil: index };
+    index++;
+  }
+  return { end: null, scannedUntil: value.length };
+}
+
 function isValidEmailTld(label: string): boolean {
   if (label.startsWith('-') || label.endsWith('-')) return false;
   let codePointCount = 0;
@@ -730,27 +776,32 @@ function isValidEmailTld(label: string): boolean {
 }
 
 function matchEmailDomainEnd(value: string, start: number): number | null {
-  const labelEnds: number[] = [];
+  const labels: { end: number; trimmedEnd: number }[] = [];
   let index = start;
   while (index < value.length) {
     const labelStart = index;
+    let lastNonHyphenEnd = index;
     while (index < value.length) {
       const step = emailDomainLabelCharStep(value, index);
       if (step === 0) break;
+      const isHyphen = value.charCodeAt(index) === 45;
       index += step;
+      if (!isHyphen) lastNonHyphenEnd = index;
     }
     if (index === labelStart) break;
-    labelEnds.push(index);
+    labels.push({ end: index, trimmedEnd: lastNonHyphenEnd });
     if (index >= value.length || value.charCodeAt(index) !== 46) break;
     if (index + 1 >= value.length || emailDomainLabelCharStep(value, index + 1) === 0) break;
     index++;
   }
-  if (labelEnds.length < 2) return null;
+  if (labels.length < 2) return null;
 
-  for (let labelIndex = labelEnds.length - 1; labelIndex >= 1; labelIndex--) {
-    const labelStart = labelIndex === 0 ? start : labelEnds[labelIndex - 1] + 1;
-    const labelEnd = labelEnds[labelIndex];
-    if (isValidEmailTld(value.slice(labelStart, labelEnd))) return labelEnd;
+  for (let labelIndex = labels.length - 1; labelIndex >= 1; labelIndex--) {
+    const labelStart = labels[labelIndex - 1].end + 1;
+    const labelEnd = labels[labelIndex].trimmedEnd;
+    if (labelEnd > labelStart && isValidEmailTld(value.slice(labelStart, labelEnd))) {
+      return labelEnd;
+    }
   }
   return null;
 }
@@ -764,6 +815,7 @@ function redactEmailAddresses(value: string): string {
   let result = '';
   let backslashRun = 0;
   let insideQuote = false;
+  let escapedQuoteFailureUntil = 0;
 
   while (index < length) {
     const code = value.charCodeAt(index);
@@ -772,30 +824,50 @@ function redactEmailAddresses(value: string): string {
       index++;
       continue;
     }
+    const openingBackslashRun = backslashRun;
     const escapedQuote = code === 34 && backslashRun % 2 === 1;
     backslashRun = 0;
 
     if (code === 34) {
       if (escapedQuote) {
-        index++;
-        continue;
-      }
-      if (insideQuote) {
-        insideQuote = false;
+        if (
+          index >= escapedQuoteFailureUntil &&
+          isEscapedQuotedEmailBoundary(value, index, openingBackslashRun)
+        ) {
+          const scan = findEscapedQuotedEmailEnd(value, index);
+          if (scan.end !== null) {
+            const redactStart = index - openingBackslashRun;
+            result += `${value.slice(copiedUntil, redactStart)}${EMAIL_REDACTION}`;
+            copiedUntil = scan.end;
+            index = scan.end;
+            continue;
+          }
+          escapedQuoteFailureUntil = scan.scannedUntil;
+        }
         index++;
         continue;
       }
       const quotedEnd = matchQuotedEmailLocalEnd(value, index);
       if (quotedEnd !== null && quotedEnd < length && value.charCodeAt(quotedEnd) === 64) {
-        const matchEnd = matchEmailDomainEnd(value, quotedEnd + 1);
-        if (matchEnd !== null) {
-          result += `${value.slice(copiedUntil, index)}${EMAIL_REDACTION}`;
-          copiedUntil = matchEnd;
-          index = matchEnd;
-          continue;
+        const canStartQuotedEmail =
+          !insideQuote ||
+          (isQuotedEmailBoundary(value, index) &&
+            !/^\s|\s$/.test(value.slice(index + 1, quotedEnd - 1)));
+        if (canStartQuotedEmail) {
+          const matchEnd = matchEmailDomainEnd(value, quotedEnd + 1);
+          if (matchEnd !== null) {
+            result += `${value.slice(copiedUntil, index)}${EMAIL_REDACTION}`;
+            copiedUntil = matchEnd;
+            index = matchEnd;
+            continue;
+          }
         }
       }
-      if (quotedEnd !== null) insideQuote = true;
+      if (insideQuote) {
+        insideQuote = false;
+      } else if (quotedEnd !== null) {
+        insideQuote = true;
+      }
       index++;
       continue;
     }

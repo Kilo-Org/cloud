@@ -6,6 +6,9 @@ export {
   SECURITY_LIFECYCLE_EVENTS,
   securityLifecycleEventSchema,
   type SecurityLifecycleEvent,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
 } from '@kilocode/app-shared/security-agent';
 
 // The fields a security-finding event carries on every path: the visible push in

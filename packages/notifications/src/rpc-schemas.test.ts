@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { securityFindingNotificationKindSchema as CANONICAL_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  securityFindingNotificationKindSchema as NOTIFICATION_EVENTS_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
+} from './notification-events';
 import {
   internalDispatchRequestSchema,
+  internalDispatchSecurityFindingRequestSchema,
   internalDispatchSpendAlertRequestSchema,
   perRecipientResultSchema,
   refreshGlanceableSessionsInputSchema,
@@ -27,6 +33,48 @@ describe('agent briefing dispatch', () => {
     { expiresAt: undefined },
   ])('rejects invalid briefing dispatch identity or expiry: %j', invalid => {
     expect(internalDispatchRequestSchema.safeParse({ ...request, ...invalid }).success).toBe(false);
+  });
+});
+
+describe('internalDispatchSecurityFindingRequestSchema', () => {
+  const base = {
+    kind: 'security_finding',
+    recipientUserId: 'user-1',
+    notificationId: 'notification-1',
+    findingId: 'finding-1',
+    scope: 'personal',
+    severity: 'high',
+    repoFullName: 'acme/api',
+    title: 'XSS in admin',
+  } as const;
+
+  it('validates notificationKind with the canonical shared schema', () => {
+    expect(NOTIFICATION_EVENTS_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA).toBe(
+      CANONICAL_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+    expect(internalDispatchSecurityFindingRequestSchema.shape.notificationKind).toBe(
+      CANONICAL_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+  });
+
+  it.each(SECURITY_FINDING_NOTIFICATION_KINDS)('accepts the canonical %s kind', kind => {
+    expect(
+      internalDispatchSecurityFindingRequestSchema.safeParse({
+        ...base,
+        notificationKind: kind,
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects a notificationKind outside the canonical set', () => {
+    for (const notificationKind of ['unknown', 'NewFinding', '']) {
+      expect(
+        internalDispatchSecurityFindingRequestSchema.safeParse({
+          ...base,
+          notificationKind,
+        }).success
+      ).toBe(false);
+    }
   });
 });
 

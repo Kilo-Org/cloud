@@ -18,6 +18,7 @@ import {
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -205,9 +206,7 @@ const LIVE_FALLBACK_SQLSTATES: ReadonlySet<string> = new Set(['57014', '55P03', 
  * little usage to scan.
  */
 function maxLiveMs(): number | null {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return production ? MAX_LIVE_MS_IN_PRODUCTION : null;
+  return isConfirmedVercelProduction(process.env) ? MAX_LIVE_MS_IN_PRODUCTION : null;
 }
 
 /** The readable coverage of a scope that is not a sales demo, from the built coverage. */

@@ -29,8 +29,8 @@ jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
 }));
 jest.mock('@/lib/kiloclaw/instance-registry');
 jest.mock('@/lib/integrations/google-service');
-// Partial-mock so GOOGLE_OAUTH_RETURN_TO_REGEX (and any other constants) keep
-// their real values; only the createGoogleOAuthState / verifyGoogleOAuthState
+// Partial-mock so isSafeGoogleOAuthReturnTo (and any other exports) keep their
+// real values; only the createGoogleOAuthState / verifyGoogleOAuthState
 // functions need to be jest.fn() for assertions.
 jest.mock('@/lib/integrations/google/oauth-state', () => {
   const actual = jest.requireActual<typeof OAuthStateModule>(

@@ -1,4 +1,4 @@
-import { validateReturnPath } from './validate-return-path';
+import { STRICT_RETURN_PATH_OPTIONS, validateReturnPath } from './validate-return-path';
 
 describe('validateReturnPath', () => {
   it('accepts a simple internal path', () => {
@@ -73,5 +73,38 @@ describe('validateReturnPath', () => {
 
   it('rejects triple-slash paths', () => {
     expect(validateReturnPath('///foo')).toBeNull();
+  });
+
+  describe('strict profile', () => {
+    it('rejects paths longer than maxLength', () => {
+      const longPath = `/${'a'.repeat(2048)}`;
+      expect(validateReturnPath(longPath)).toBe(longPath);
+      expect(validateReturnPath(longPath, STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+    });
+
+    it('rejects URI fragments', () => {
+      expect(validateReturnPath('/claw/new#section')).toBe('/claw/new#section');
+      expect(validateReturnPath('/claw/new#section', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+    });
+
+    it('rejects raw and percent-encoded dot segments', () => {
+      expect(validateReturnPath('/claw/../admin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+      expect(validateReturnPath('/claw/%2e%2e/admin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+      expect(validateReturnPath('/claw/%2E/admin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+    });
+
+    it('rejects malformed percent-encoding', () => {
+      expect(validateReturnPath('/claw/%E0%A4%A', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+    });
+
+    it('splits the raw path before decoding so an encoded question mark cannot hide traversal', () => {
+      expect(validateReturnPath('/claw%3F/../admin', STRICT_RETURN_PATH_OPTIONS)).toBeNull();
+    });
+
+    it('accepts a normal path with query params', () => {
+      expect(validateReturnPath('/claw/new?step=calendar', STRICT_RETURN_PATH_OPTIONS)).toBe(
+        '/claw/new?step=calendar'
+      );
+    });
   });
 });

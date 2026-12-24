@@ -37,8 +37,6 @@ import {
 // this boundary. A page keeps its rows `unknown` so one malformed row is
 // dropped alone; a payload that does not match at all yields no documents.
 
-const queryKeyPathSchema = z.array(z.string()).min(1);
-
 const sessionTimestampNumberSchema = z.number();
 const sessionTimestampTextSchema = z.string();
 const sessionTimestampInputSchema = z
@@ -280,6 +278,10 @@ export async function collectSystemSearchDocuments(
   const collections = collectionsFor(queryClient);
   const seen = new Set<string>();
   for (const query of queryClient.getQueryCache().getAll()) {
+    if (!isSystemSearchQueryKey(query.queryKey)) {
+      // eslint-disable-next-line no-continue -- unrelated cache entries must not reach the decoder or memo
+      continue;
+    }
     const queryHash = query.queryHash;
     seen.add(queryHash);
     const collected = collectOrReuse(collections, query, queryHash);
@@ -821,9 +823,37 @@ function queryInput(queryKey: readonly unknown[]): QueryInput | null {
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * The query families the search index reads. Every other cached query is
+ * ignored before decoding or memoizing, so unrelated cache traffic costs the
+ * collector nothing.
+ */
+const SYSTEM_SEARCH_QUERY_FAMILIES: ReadonlySet<string> = new Set([
+  'cliSessionsV2.list',
+  'activeSessions.list',
+  'githubPrReview.listInbox',
+  'providerReview.listInbox',
+  'securityAgent.listFindings',
+  'organizations.securityAgent.listFindings',
+  'organizations.list',
+]);
+
+/** Whether a query key names one of the families the search index reads. */
+export function isSystemSearchQueryKey(queryKey: readonly unknown[]): boolean {
+  const path = queryKeyPath(queryKey);
+  return path !== null && SYSTEM_SEARCH_QUERY_FAMILIES.has(path);
+}
+
 function queryKeyPath(queryKey: readonly unknown[]): string | null {
-  const segments = queryKeyPathSchema.safeParse(queryKey[0]);
-  return segments.success ? segments.data.join('.') : null;
+  const segments = queryKey[0];
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return null;
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- query keys come from the untyped react-query cache, so the family segments are decoded at this boundary
+  if (!segments.every(segment => typeof segment === 'string')) {
+    return null;
+  }
+  return segments.join('.');
 }
 
 async function recentPrDocuments(): Promise<{

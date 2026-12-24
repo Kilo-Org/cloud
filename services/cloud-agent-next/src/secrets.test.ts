@@ -530,4 +530,31 @@ describe('readCloudAgentStreamTicketSecret', () => {
 
     await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
   });
+
+  it.each(['development', undefined] as const)(
+    'fails closed to null when SECRETS_SOURCE is unrecognized outside production (ENVIRONMENT %j) without reading legacy bindings or STS',
+    async environment => {
+      const streamGet = vi.fn(async () => 'legacy-stream');
+      const nextauthGet = vi.fn(async () => 'legacy-nextauth');
+      const { binding, getBundle } = stsBinding(
+        okBundle({
+          CLOUD_AGENT_STREAM_TICKET_SECRET: 'bundle-stream',
+          NEXTAUTH_SECRET: 'bundle-nextauth',
+        })
+      );
+      const env: CloudAgentNextSecretsEnv = {
+        ...(environment === undefined ? {} : { ENVIRONMENT: environment }),
+        SECRETS_SOURCE: 'infisical',
+        CLOUD_AGENT_STREAM_TICKET_SECRET: { get: streamGet },
+        NEXTAUTH_SECRET: { get: nextauthGet },
+        STS: binding,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      };
+
+      await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+      expect(streamGet).not.toHaveBeenCalled();
+      expect(nextauthGet).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
+    }
+  );
 });

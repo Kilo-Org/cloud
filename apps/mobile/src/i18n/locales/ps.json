@@ -5584,6 +5584,7 @@
       "upload": "پورته کړئ",
       "fromFiles": "فایلونه وټاکئ",
       "fromPhotos": "عکسونه وټاکئ",
+      "invalidFileName": "د فایل نوم ناسم دی.",
       "pickFailed": "ټاکونکی خلاص نه شو.",
       "share": "فایل شریک کړئ",
       "shareFailed": "فایل شریک نه شو.",

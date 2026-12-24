@@ -51,13 +51,14 @@ describe('remote paths', () => {
 });
 
 describe('picker file names', () => {
-  it('keeps only the last segment for either separator and drops control characters', () => {
+  it('keeps only the last segment for either separator and drops non-printing characters', () => {
     expect(sanitizeRemoteFileName('../../.ssh/authorized_keys')).toBe('authorized_keys');
     expect(sanitizeRemoteFileName(String.raw`..\..\.ssh\authorized_keys`)).toBe('authorized_keys');
     expect(sanitizeRemoteFileName('/etc/cron.d/task')).toBe('task');
     expect(sanitizeRemoteFileName('folder/sub/report.pdf')).toBe('report.pdf');
     expect(sanitizeRemoteFileName('bad\nname\u0000.txt')).toBe('badname.txt');
     expect(sanitizeRemoteFileName('bad\u007Fname.txt')).toBe('badname.txt');
+    expect(sanitizeRemoteFileName('bad\u0085name\u009F.txt')).toBe('badname.txt');
   });
 
   it('refuses names that name no file', () => {
@@ -70,13 +71,16 @@ describe('picker file names', () => {
     expect(sanitizeRemoteFileName('\\')).toBeNull();
     expect(sanitizeRemoteFileName('dir/')).toBeNull();
     expect(sanitizeRemoteFileName('\n\u0000')).toBeNull();
+    expect(sanitizeRemoteFileName('. ')).toBeNull();
+    expect(sanitizeRemoteFileName('.. ')).toBeNull();
   });
 
-  it('leaves valid single-segment names unchanged', () => {
+  it('keeps valid single-segment names and returns the trimmed name', () => {
     expect(sanitizeRemoteFileName('.env')).toBe('.env');
     expect(sanitizeRemoteFileName('v1..v2.tar.gz')).toBe('v1..v2.tar.gz');
     expect(sanitizeRemoteFileName('my report draft.pdf')).toBe('my report draft.pdf');
     expect(sanitizeRemoteFileName('résumé 2026.pdf')).toBe('résumé 2026.pdf');
+    expect(sanitizeRemoteFileName(' notes.txt ')).toBe('notes.txt');
   });
 });
 

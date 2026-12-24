@@ -5496,6 +5496,7 @@
       "upload": "上传",
       "fromFiles": "选择文件",
       "fromPhotos": "选择照片",
+      "invalidFileName": "文件名无效。",
       "pickFailed": "无法打开选择器。",
       "share": "分享文件",
       "shareFailed": "无法分享该文件。",

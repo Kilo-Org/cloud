@@ -5678,6 +5678,7 @@
       "upload": "Otpremi",
       "fromFiles": "Odaberi datoteke",
       "fromPhotos": "Odaberi fotografije",
+      "invalidFileName": "Nevažeće ime datoteke.",
       "pickFailed": "Birač nije bilo moguće otvoriti.",
       "share": "Podijeli datoteku",
       "shareFailed": "Datoteku nije bilo moguće podijeliti.",

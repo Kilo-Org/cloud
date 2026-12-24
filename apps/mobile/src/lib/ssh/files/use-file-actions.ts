@@ -234,7 +234,7 @@ export function useFileActions({
       }
     }
     if (uploads.some(upload => upload.name === null)) {
-      toast.error(t('ssh.files.errors.local'));
+      toast.error(t('ssh.files.invalidFileName'));
     }
   }
 

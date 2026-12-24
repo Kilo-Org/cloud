@@ -5584,6 +5584,7 @@
       "upload": "Laadi üles",
       "fromFiles": "Vali failid",
       "fromPhotos": "Vali fotod",
+      "invalidFileName": "Vigane failinimi.",
       "pickFailed": "Valijat ei õnnestunud avada.",
       "share": "Jaga faili",
       "shareFailed": "Faili ei õnnestunud jagada.",

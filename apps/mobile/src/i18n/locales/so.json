@@ -5584,6 +5584,7 @@
       "upload": "Soo rar",
       "fromFiles": "Dooro faylal",
       "fromPhotos": "Dooro sawirro",
+      "invalidFileName": "Magac fayl oo aan ansax ahayn.",
       "pickFailed": "Dooraha lama furi karin.",
       "share": "La wadaag fayl",
       "shareFailed": "Faylka lama wadaagi karin.",

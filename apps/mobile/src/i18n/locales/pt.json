@@ -5772,6 +5772,7 @@
       "upload": "Carregar",
       "fromFiles": "Escolher ficheiros",
       "fromPhotos": "Escolher fotografias",
+      "invalidFileName": "Nome de ficheiro inválido.",
       "pickFailed": "Não foi possível abrir o seletor.",
       "share": "Partilhar ficheiro",
       "shareFailed": "Não foi possível partilhar o ficheiro.",

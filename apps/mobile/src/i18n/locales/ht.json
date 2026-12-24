@@ -5584,6 +5584,7 @@
       "upload": "Telechaje",
       "fromFiles": "Chwazi fichye",
       "fromPhotos": "Chwazi foto",
+      "invalidFileName": "Non fichye a pa valid.",
       "pickFailed": "Nou pa t ka louvri seleksyon an.",
       "share": "Pataje fichye",
       "shareFailed": "Nou pa t ka pataje fichye a.",

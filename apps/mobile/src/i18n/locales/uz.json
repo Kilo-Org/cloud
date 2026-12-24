@@ -5584,6 +5584,7 @@
       "upload": "Yuklash",
       "fromFiles": "Fayllarni tanlash",
       "fromPhotos": "Rasmlarni tanlash",
+      "invalidFileName": "Fayl nomi noto‘g‘ri.",
       "pickFailed": "Tanlagichni ochib bo‘lmadi.",
       "share": "Faylni ulashish",
       "shareFailed": "Faylni ulashib bo‘lmadi.",

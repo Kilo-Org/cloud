@@ -5584,6 +5584,7 @@
       "upload": "Ampakatra",
       "fromFiles": "Safidio ny rakitra",
       "fromPhotos": "Safidio ny sary",
+      "invalidFileName": "Tsy manan-kery ny anaran'ny rakitra.",
       "pickFailed": "Tsy afaka nosokafana ny mpifidy.",
       "share": "Zarao ny rakitra",
       "shareFailed": "Tsy afaka nozaraina ny rakitra.",

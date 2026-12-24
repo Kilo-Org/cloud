@@ -5495,6 +5495,7 @@
       "upload": "업로드",
       "fromFiles": "파일 선택",
       "fromPhotos": "사진 선택",
+      "invalidFileName": "파일 이름이 잘못되었습니다.",
       "pickFailed": "선택기를 열 수 없습니다.",
       "share": "파일 공유",
       "shareFailed": "파일을 공유할 수 없습니다.",

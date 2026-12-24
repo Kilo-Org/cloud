@@ -5584,6 +5584,7 @@
       "upload": "Tukuake",
       "fromFiles": "Kōwhiri kōnae",
       "fromPhotos": "Kōwhiri whakaahua",
+      "invalidFileName": "He ingoa kōnae muhu.",
       "pickFailed": "Kāore i taea te whakatuwhera i te kaikōwhiri.",
       "share": "Tohatoha kōnae",
       "shareFailed": "Kāore i taea te tohatoha i te kōnae.",

@@ -5584,6 +5584,7 @@
       "upload": "ስቀል",
       "fromFiles": "ፋይሎችን ምረጥ",
       "fromPhotos": "ፎቶዎችን ምረጥ",
+      "invalidFileName": "ልክ ያልሆነ የፋይል ስም።",
       "pickFailed": "መራጩ አልተከፈተም።",
       "share": "ፋይል አጋራ",
       "shareFailed": "ፋይሉ ሊጋራ አልቻለም።",

@@ -5678,6 +5678,7 @@
       "upload": "Augšupielādēt",
       "fromFiles": "Izvēlēties failus",
       "fromPhotos": "Izvēlēties fotoattēlus",
+      "invalidFileName": "Nederīgs faila nosaukums.",
       "pickFailed": "Izvēlētāju nevarēja atvērt.",
       "share": "Kopīgot failu",
       "shareFailed": "Failu nevarēja kopīgot.",

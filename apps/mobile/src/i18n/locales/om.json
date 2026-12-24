@@ -5584,6 +5584,7 @@
       "upload": "Olkaa'i",
       "fromFiles": "Faayiliiwwan filadhu",
       "fromPhotos": "Suuraawwan filadhu",
+      "invalidFileName": "Maqaa faayilii sirrii hin taane.",
       "pickFailed": "Filannoon hin banamne.",
       "share": "Faayilii qoodi",
       "shareFailed": "Faayiliin hin qoodamne.",

@@ -5584,6 +5584,7 @@
       "upload": "I-upload",
       "fromFiles": "Pumili ng mga file",
       "fromPhotos": "Pumili ng mga larawan",
+      "invalidFileName": "Hindi valid ang pangalan ng file.",
       "pickFailed": "Hindi mabuksan ang picker.",
       "share": "Ibahagi ang file",
       "shareFailed": "Hindi maibahagi ang file.",

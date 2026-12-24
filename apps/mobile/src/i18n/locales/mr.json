@@ -5584,6 +5584,7 @@
       "upload": "अपलोड करा",
       "fromFiles": "फाइल्स निवडा",
       "fromPhotos": "फोटो निवडा",
+      "invalidFileName": "अवैध फाइल नाव.",
       "pickFailed": "पिकर उघडता आला नाही.",
       "share": "फाइल शेअर करा",
       "shareFailed": "फाइल शेअर करता आली नाही.",

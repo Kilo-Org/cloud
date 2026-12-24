@@ -5584,6 +5584,7 @@
       "upload": "Upload",
       "fromFiles": "Choose files",
       "fromPhotos": "Choose photos",
+      "invalidFileName": "Invalid file name.",
       "pickFailed": "The picker could not be opened.",
       "share": "Share file",
       "shareFailed": "The file could not be shared.",

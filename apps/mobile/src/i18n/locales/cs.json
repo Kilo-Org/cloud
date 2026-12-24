@@ -5772,6 +5772,7 @@
       "upload": "Nahrát",
       "fromFiles": "Vybrat soubory",
       "fromPhotos": "Vybrat fotky",
+      "invalidFileName": "Neplatný název souboru.",
       "pickFailed": "Výběr se nepodařilo otevřít.",
       "share": "Sdílet soubor",
       "shareFailed": "Soubor se nepodařilo sdílet.",

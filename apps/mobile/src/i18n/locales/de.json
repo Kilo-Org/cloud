@@ -5584,6 +5584,7 @@
       "upload": "Hochladen",
       "fromFiles": "Dateien auswählen",
       "fromPhotos": "Fotos auswählen",
+      "invalidFileName": "Ungültiger Dateiname.",
       "pickFailed": "Die Auswahl konnte nicht geöffnet werden.",
       "share": "Datei teilen",
       "shareFailed": "Die Datei konnte nicht geteilt werden.",

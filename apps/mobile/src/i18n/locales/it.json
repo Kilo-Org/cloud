@@ -5678,6 +5678,7 @@
       "upload": "Carica",
       "fromFiles": "Scegli file",
       "fromPhotos": "Scegli foto",
+      "invalidFileName": "Nome file non valido.",
       "pickFailed": "Impossibile aprire il selettore.",
       "share": "Condividi file",
       "shareFailed": "Impossibile condividere il file.",

@@ -5498,6 +5498,7 @@
       "upload": "Muat naik",
       "fromFiles": "Pilih fail",
       "fromPhotos": "Pilih foto",
+      "invalidFileName": "Nama fail tidak sah.",
       "pickFailed": "Pemilih tidak dapat dibuka.",
       "share": "Kongsi fail",
       "shareFailed": "Fail itu tidak dapat dikongsi.",

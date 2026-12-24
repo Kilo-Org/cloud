@@ -5960,6 +5960,7 @@
       "upload": "Uwchlwytho",
       "fromFiles": "Dewis ffeiliau",
       "fromPhotos": "Dewis lluniau",
+      "invalidFileName": "Enw ffeil annilys.",
       "pickFailed": "Nid oedd modd agor y dewisydd.",
       "share": "Rhannu ffeil",
       "shareFailed": "Nid oedd modd rhannu'r ffeil.",

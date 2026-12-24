@@ -5584,6 +5584,7 @@
       "upload": "Hlaða upp",
       "fromFiles": "Velja skrár",
       "fromPhotos": "Velja myndir",
+      "invalidFileName": "Ógilt skráarnafn.",
       "pickFailed": "Ekki tókst að opna valgluggann.",
       "share": "Deila skrá",
       "shareFailed": "Ekki tókst að deila skránni.",

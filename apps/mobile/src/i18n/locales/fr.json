@@ -5678,6 +5678,7 @@
       "upload": "Téléverser",
       "fromFiles": "Choisir des fichiers",
       "fromPhotos": "Choisir des photos",
+      "invalidFileName": "Nom de fichier non valide.",
       "pickFailed": "Le sélecteur n’a pas pu être ouvert.",
       "share": "Partager le fichier",
       "shareFailed": "Le fichier n’a pas pu être partagé.",

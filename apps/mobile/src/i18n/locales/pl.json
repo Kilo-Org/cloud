@@ -5772,6 +5772,7 @@
       "upload": "Prześlij",
       "fromFiles": "Wybierz pliki",
       "fromPhotos": "Wybierz zdjęcia",
+      "invalidFileName": "Nieprawidłowa nazwa pliku.",
       "pickFailed": "Nie udało się otworzyć selektora.",
       "share": "Udostępnij plik",
       "shareFailed": "Nie udało się udostępnić pliku.",

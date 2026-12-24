@@ -5772,6 +5772,7 @@
       "upload": "Naloži",
       "fromFiles": "Izberi datoteke",
       "fromPhotos": "Izberi fotografije",
+      "invalidFileName": "Neveljavno ime datoteke.",
       "pickFailed": "Izbirnika ni bilo mogoče odpreti.",
       "share": "Deli datoteko",
       "shareFailed": "Datoteke ni bilo mogoče deliti.",

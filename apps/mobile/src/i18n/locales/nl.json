@@ -5584,6 +5584,7 @@
       "upload": "Uploaden",
       "fromFiles": "Bestanden kiezen",
       "fromPhotos": "Foto's kiezen",
+      "invalidFileName": "Ongeldige bestandsnaam.",
       "pickFailed": "De kiezer kon niet worden geopend.",
       "share": "Bestand delen",
       "shareFailed": "Het bestand kon niet worden gedeeld.",

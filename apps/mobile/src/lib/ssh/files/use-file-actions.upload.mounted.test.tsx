@@ -137,7 +137,7 @@ it('skips unusable picker names and shows one error while valid siblings upload'
     ],
   ]);
   expect(toast.error).toHaveBeenCalledTimes(1);
-  expect(toast.error).toHaveBeenCalledWith('ssh.files.errors.local');
+  expect(toast.error).toHaveBeenCalledWith('ssh.files.invalidFileName');
 });
 
 it('skips every unusable picker name and shows the error once', async () => {
@@ -151,5 +151,5 @@ it('skips every unusable picker name and shows the error once', async () => {
 
   expect(startUpload).not.toHaveBeenCalled();
   expect(toast.error).toHaveBeenCalledTimes(1);
-  expect(toast.error).toHaveBeenCalledWith('ssh.files.errors.local');
+  expect(toast.error).toHaveBeenCalledWith('ssh.files.invalidFileName');
 });

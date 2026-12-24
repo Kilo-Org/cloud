@@ -5866,6 +5866,7 @@
       "upload": "Uaslódáil",
       "fromFiles": "Roghnaigh comhaid",
       "fromPhotos": "Roghnaigh grianghraif",
+      "invalidFileName": "Ainm comhaid neamhbhailí.",
       "pickFailed": "Níorbh fhéidir an roghnóir a oscailt.",
       "share": "Comhroinn comhad",
       "shareFailed": "Níorbh fhéidir an comhad a chomhroinnt.",

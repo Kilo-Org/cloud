@@ -5584,6 +5584,7 @@
       "upload": "Ngarko",
       "fromFiles": "Zgjidh skedarët",
       "fromPhotos": "Zgjidh fotot",
+      "invalidFileName": "Emër skedari i pavlefshëm.",
       "pickFailed": "Zgjedhësi nuk mund të hapej.",
       "share": "Ndaj skedarin",
       "shareFailed": "Skedari nuk mund të ndahej.",

@@ -5497,6 +5497,7 @@
       "upload": "上傳",
       "fromFiles": "選擇檔案",
       "fromPhotos": "選擇照片",
+      "invalidFileName": "檔案名稱無效。",
       "pickFailed": "無法開啟選擇器。",
       "share": "分享檔案",
       "shareFailed": "無法分享檔案。",

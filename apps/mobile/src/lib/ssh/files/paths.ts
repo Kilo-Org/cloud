@@ -14,24 +14,26 @@ export function joinRemotePath(directory: string, name: string): string {
 
 /**
  * A picker display name reduced to one safe remote file name, or null when it
- * names no file at all. Control characters are dropped before the last path
- * segment is taken, so neither separator style can address another directory.
+ * names no file at all. Non-printing characters are dropped before the last
+ * path segment is taken, so neither separator style can address another
+ * directory.
  */
 export function sanitizeRemoteFileName(name: string): string | null {
-  let withoutControl = '';
+  let withoutNonPrinting = '';
   for (const char of name) {
     const code = char.codePointAt(0) ?? 0;
-    if (code >= 32 && code !== 127) {
-      withoutControl += char;
+    const c1 = code >= 128 && code <= 159;
+    if (code >= 32 && code !== 127 && !c1) {
+      withoutNonPrinting += char;
     }
   }
-  const segments = withoutControl.split(/[\\/]/);
+  const segments = withoutNonPrinting.split(/[\\/]/);
   const segment = segments.at(-1) ?? '';
   const trimmed = segment.trim();
   if (trimmed === '' || trimmed === '.' || trimmed === '..') {
     return null;
   }
-  return segment;
+  return trimmed;
 }
 
 /** The directory above `path`; the filesystem root is its own parent. */

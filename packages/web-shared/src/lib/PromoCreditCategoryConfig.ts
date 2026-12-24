@@ -33,6 +33,7 @@ type PromoCreditCategoryConfigCore = {
   customer_requirement?: CustomerRequirement;
   organization_requirement?: OrganizationRequirement;
   expect_negative_amount?: boolean;
+  is_welcome_credit?: boolean;
 };
 
 export type NonSelfServicePromoCreditCategoryConfig = PromoCreditCategoryConfigCore & {

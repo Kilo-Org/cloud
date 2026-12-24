@@ -1,5 +1,11 @@
 import { promoCategoriesOld } from '@kilocode/web-shared/lib/promoCreditCategoriesOld';
-import { buildSelfServicePromos, getPromoCreditCategories } from './promoCreditCategories';
+import {
+  buildSelfServicePromos,
+  getPromoCreditCategories,
+  WELCOME_CREDIT_CATEGORIES,
+  WELCOME_CREDIT_CATEGORY_SET,
+  isWelcomeCreditCategory,
+} from './promoCreditCategories';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
 import * as z from 'zod';
@@ -12,6 +18,7 @@ const GuiCreditCategorySchema = z.object({
   description: z.string().optional(),
   credit_expiry_date: z.date().optional(),
   expiry_hours: z.number().optional(),
+  is_welcome_credit: z.boolean().optional(),
 });
 
 const PromoCreditCategoryConfigCoreSchema = GuiCreditCategorySchema.extend({
@@ -74,6 +81,23 @@ describe('promoCreditCategories', () => {
       expect(categories.has(promo.credit_category)).toBe(false);
       categories.add(promo.credit_category);
     }
+  });
+
+  it('derives welcome-credit categories from the promo catalogue flags', () => {
+    expect([...WELCOME_CREDIT_CATEGORIES].sort()).toEqual([
+      'automatic-welcome-credits',
+      'card-validation-no-stytch',
+      'card-validation-upgrade',
+      'stytch-validation',
+      'welcome15',
+      'welcome20',
+    ]);
+    expect(WELCOME_CREDIT_CATEGORY_SET.size).toBe(WELCOME_CREDIT_CATEGORIES.length);
+    for (const category of WELCOME_CREDIT_CATEGORIES) {
+      expect(isWelcomeCreditCategory(category)).toBe(true);
+    }
+    expect(isWelcomeCreditCategory('multiplier-promo')).toBe(false);
+    expect(isWelcomeCreditCategory(null)).toBe(false);
   });
 
   it('everything in promoCategoriesOld is obsolete and nothing else is missing', () => {

@@ -809,11 +809,25 @@ export async function getPromoCreditCategories(): Promise<readonly PromoCreditCa
   ];
 }
 
+const staticPromoCategories: readonly PromoCreditCategoryConfig[] = [
+  ...promoCategoriesOld,
+  ...adminUI_goodwill_promoCodes,
+  ...nonSelfServicePromos,
+];
+
+/** Welcome-credit membership is declared once on the promo catalogue entries. */
+export const WELCOME_CREDIT_CATEGORIES: readonly string[] = staticPromoCategories
+  .filter(category => category.is_welcome_credit)
+  .map(category => category.credit_category);
+
+export const WELCOME_CREDIT_CATEGORY_SET: ReadonlySet<string> = new Set(WELCOME_CREDIT_CATEGORIES);
+
+export function isWelcomeCreditCategory(category: string | null | undefined): boolean {
+  return category != null && WELCOME_CREDIT_CATEGORY_SET.has(category);
+}
+
 const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(
-  [...promoCategoriesOld, ...adminUI_goodwill_promoCodes, ...nonSelfServicePromos].map(category => [
-    category.credit_category,
-    category,
-  ])
+  staticPromoCategories.map(category => [category.credit_category, category])
 );
 
 export async function getPromoCreditCategoriesByKey() {

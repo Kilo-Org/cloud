@@ -11,6 +11,7 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     amount_usd: 20,
     description: 'Credit for new users who got $0',
     obsolete: true,
+    is_welcome_credit: true,
   },
   {
     credit_category: 'welcome15',
@@ -18,6 +19,7 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     amount_usd: 15,
     description: 'Credit for new users who already got $5',
     obsolete: true,
+    is_welcome_credit: true,
   },
   {
     credit_category: 'stytch-validation',
@@ -25,6 +27,7 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     amount_usd: 5,
     is_idempotent: true,
     obsolete: true,
+    is_welcome_credit: true,
   },
   {
     credit_category: 'card-validation-no-stytch',
@@ -32,6 +35,7 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     amount_usd: 20,
     is_idempotent: true,
     obsolete: true,
+    is_welcome_credit: true,
   },
   {
     credit_category: 'card-validation-upgrade',
@@ -40,6 +44,7 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     amount_usd: 15,
     is_idempotent: true,
     obsolete: true,
+    is_welcome_credit: true,
   },
   {
     credit_category: 'multiplier-promo',
@@ -55,5 +60,6 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     is_idempotent: true,
     expiry_hours: WELCOME_CREDIT_EXPIRY_HRS,
     obsolete: true,
+    is_welcome_credit: true,
   },
 ];

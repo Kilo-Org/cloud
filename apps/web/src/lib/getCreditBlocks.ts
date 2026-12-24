@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import {
   createPromoCreditCategoryDisplayLookup,
+  isWelcomeCreditCategory,
   type PromoCreditCategoryLookup,
 } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
@@ -367,16 +368,6 @@ const STANDING_PROGRAM_CREDIT_REASONS: Readonly<Record<string, CreditGrantReason
   'contributor-champion-credits': 'contributor_champion',
 };
 
-/** The welcome grants, including the validation grants they replaced. */
-const WELCOME_CREDIT_CATEGORIES: Readonly<Record<string, true>> = {
-  'automatic-welcome-credits': true,
-  welcome20: true,
-  welcome15: true,
-  'stytch-validation': true,
-  'card-validation-no-stytch': true,
-  'card-validation-upgrade': true,
-};
-
 /**
  * Classifies the category of a positive free credit row for display.
  *
@@ -395,7 +386,7 @@ export async function creditGrantReasonOf(
   if (creditCategory === 'referral' || creditCategory?.startsWith('referral-')) {
     return 'referral';
   }
-  if (creditCategory != null && Object.hasOwn(WELCOME_CREDIT_CATEGORIES, creditCategory)) {
+  if (isWelcomeCreditCategory(creditCategory)) {
     return 'welcome';
   }
   if (creditCategory === 'kilo-pass-bonus') {

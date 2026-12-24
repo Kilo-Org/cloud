@@ -484,6 +484,59 @@ test('provider permission errors name the status and permission only', () => {
   }
 });
 
+test('a denied Vercel request names the status and the declared resource only', () => {
+  const hcl = `provider "vercel" {}
+resource "vercel_project" "app" {}
+resource "vercel_project_domain" "all" {}
+resource "vercel_team_config" "team" {}
+locals {
+  id     = "prj_declared"
+  domain = "docs.example.test"
+}
+`;
+  // The texts keep the provider's own wording and OpenTofu's line wrapping.
+  const cases = [
+    [
+      `Error: Error reading project\n\nCould not get project team_${CANARY}\nprj_declared, unexpected error: unable to get project:\nforbidden - Not authorized ${CANARY}`,
+      'resource: vercel_project (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project domain configuration\n\nCould not get DNS configuration for domain docs.example.test and project\nprj_declared, unexpected error: unable to get domain config: forbidden - Not\nauthorized ${CANARY}`,
+      'resource: vercel_project_domain (docs.example.test)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading team\n\nCould not get team team_${CANARY}, unexpected error: forbidden - ${CANARY}`,
+      'resource: vercel_team_config\nerror: http_403\n',
+    ],
+    [
+      `Error: Unexpected error reading Vercel Team\n\n  with provider["registry.opentofu.org/vercel/vercel"],\n  on versions.tf line 21, in provider "vercel":\n  21: provider "vercel" {\n\nCould not read Vercel Team team_${CANARY}, unexpected error:\nforbidden - Not authorized ${CANARY}`,
+      'resource: provider.vercel\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project\n\nCould not get project prj_${CANARY}, unexpected error: forbidden - docs.example.test`,
+      'resource: vercel_project\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading ${CANARY.replace(/[^A-Z]/g, ' ')}\n\nunexpected error: forbidden - ${CANARY}`,
+      'stage: plan\nerror: http_403\n',
+    ],
+    [`Error: Error reading project\n\nforbidden - ${CANARY}`, 'stage: plan\nerror: plan_failed\n'],
+  ];
+  for (const [stderr, expected] of cases) {
+    const fixture = setup({ hcl });
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root], {
+        FAKE_PLAN_EXIT: '1',
+        FAKE_PLAN_STDERR: stderr,
+      });
+      assert.equal(result.status, 1);
+      assert.ok(result.stdout.endsWith(expected), result.stdout);
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
 test('known nested values in after_unknown are not reported as changed', () => {
   const value = { name: 'x', labels: { a: 'b' }, rules: [{ id: 1 }], etag: 'old' };
   const fixture = setup({

@@ -181,10 +181,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
             if (current !== undefined) {
               current.confirmedDrop = true;
             } else if (myRecord !== undefined) {
-              rejectedTokens.set(token, {
-                generation: myRecord.generation,
-                confirmedDrop: true,
-              });
+              storeRejectedToken(token, myRecord.generation, true);
             }
           } else {
             removeInFlight(token, pending.promise);
@@ -249,18 +246,23 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     return { token, generation };
   }
 
-  function recordRejectedToken(token: string, generation: number | undefined): void {
-    if (sourceInvalidate === undefined || generation === undefined) return;
+  function storeRejectedToken(token: string, generation: number, confirmedDrop: boolean): void {
     const existing = rejectedTokens.get(token);
     if (existing !== undefined) {
       if (generation < existing.generation) existing.generation = generation;
+      if (confirmedDrop) existing.confirmedDrop = true;
       return;
     }
     if (rejectedTokens.size >= MAX_REJECTED_TOKENS) {
       const oldest = rejectedTokens.keys().next().value;
       if (oldest !== undefined) rejectedTokens.delete(oldest);
     }
-    rejectedTokens.set(token, { generation, confirmedDrop: false });
+    rejectedTokens.set(token, { generation, confirmedDrop });
+  }
+
+  function recordRejectedToken(token: string, generation: number | undefined): void {
+    if (sourceInvalidate === undefined || generation === undefined) return;
+    storeRejectedToken(token, generation, false);
   }
 
   function effectiveGeneration(token: string, captured: number | undefined): number | undefined {

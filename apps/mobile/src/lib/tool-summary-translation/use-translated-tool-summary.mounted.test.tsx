@@ -4,7 +4,11 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { retryUnresolvedTranslations, setConfig } from './tool-summary-translation-runtime';
+import {
+  clearToolSummaryTranslationMemory,
+  retryUnresolvedTranslations,
+  setConfig,
+} from './tool-summary-translation-runtime';
 import {
   TOOL_SUMMARY_TRANSLATION_RETRY_MS,
   type ToolSummaryTranslation,
@@ -192,6 +196,28 @@ describe('useTranslatedToolSummary', () => {
     await settle();
 
     expect(latest()).toBe('Bonjour');
+    unmount();
+  });
+
+  it('re-requests a resolved summary after its translation leaves the cache', async () => {
+    requestMock.mockResolvedValueOnce(['Bonjour']).mockResolvedValue(['Hallo']);
+    setConfig({ enabled: true, model: MODEL });
+    const { latest, unmount } = mount({
+      text: 'Cleared translation summary',
+      itemId: 'part-cleared',
+    });
+
+    await settle();
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(latest()).toBe('Bonjour');
+
+    act(() => {
+      clearToolSummaryTranslationMemory();
+    });
+    await settle();
+
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    expect(latest()).toBe('Hallo');
     unmount();
   });
 
@@ -566,6 +592,7 @@ describe('useToolSummaryTranslation retries an unresolved summary', () => {
     await advance(2 * TOOL_SUMMARY_TRANSLATION_RETRY_MS + BATCH_WINDOW_SETTLE_MS);
     expect(requestMock).toHaveBeenCalledTimes(3);
     expect(latest()).toEqual({ text: 'Exhausted retry summary', pending: false, failed: true });
+    expect(vi.getTimerCount()).toBe(0);
 
     await advance(TOOL_SUMMARY_TRANSLATION_RETRY_MS * 10);
     expect(requestMock).toHaveBeenCalledTimes(3);

@@ -323,8 +323,20 @@ describe('requestToolSummaryTranslations', () => {
       ...INPUT,
       texts: Array.from({ length: 4 }, () => 'a'.repeat(500)),
     });
+    expect(lastRequestBody().max_tokens).toBe(4128);
 
-    expect(lastRequestBody().max_tokens).toBe(1000);
+    const fullBatch = Array.from({ length: 8 }, () => 'a'.repeat(500));
+    fetchMock.mockResolvedValue(arrayContent(fullBatch.map(() => 'ok')));
+    await requestToolSummaryTranslations({ ...INPUT, texts: fullBatch });
+    expect(lastRequestBody().max_tokens).toBe(8192);
+  });
+
+  it('scales max_tokens with the entry count for short summaries', async () => {
+    const texts = Array.from({ length: 20 }, (_unused, index) => `summary ${index}`);
+    fetchMock.mockResolvedValue(arrayContent(texts.map(() => 'ok')));
+    await requestToolSummaryTranslations({ ...INPUT, texts });
+
+    expect(lastRequestBody().max_tokens).toBeGreaterThan(128);
   });
 
   it('rejects a translated entry longer than the maximum', async () => {

@@ -1352,7 +1352,7 @@ describe('translation failure exhaustion', () => {
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
   });
 
-  it('keeps the failure state across a reconnect retry until a batch resolves', async () => {
+  it('keeps the failure state across a reconnect retry until the surface releases', async () => {
     const mod = await loadRuntime();
     requestMock.mockRejectedValue(new Error('gateway down'));
 
@@ -1376,13 +1376,15 @@ describe('translation failure exhaustion', () => {
     expect(requestMock).toHaveBeenCalledTimes(3);
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
 
-    // Only releasing the surface (remount) re-arms the budget.
+    // Only releasing the surface (remount) re-arms the budget, and the release
+    // itself clears the failure state before any recovery batch resolves.
     mod.releaseTranslationInterest({
       itemId: 'part-1',
       text: 'hello',
       language: 'de',
       model: MODEL,
     });
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
     echoBatch();
     mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
     await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);

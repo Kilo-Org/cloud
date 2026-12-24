@@ -38,7 +38,11 @@ const MAX_BATCH_TEXTS = 20;
 export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 /** Bounds for the completion budget sent with each request. */
 const MIN_MAX_TOKENS = 128;
-const MAX_MAX_TOKENS = 2048;
+const MAX_MAX_TOKENS = 8192;
+/** Headroom per entry for JSON quoting, delimiters and translation expansion. */
+const PER_TEXT_MAX_TOKENS = 32;
+/** Output tokens budgeted per source character, above one token per character. */
+const MAX_TOKENS_PER_SOURCE_CHAR = 2;
 
 const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/v1/chat/completions';
 const FEATURE_VALUE: FeatureValue = 'tool-summary-translation';
@@ -204,7 +208,13 @@ export async function requestToolSummaryTranslations({
   const timeoutId = setTimeout(() => {
     controller.abort();
   }, timeoutMs);
-  const maxTokens = Math.min(MAX_MAX_TOKENS, Math.max(MIN_MAX_TOKENS, Math.ceil(totalChars / 2)));
+  const maxTokens = Math.min(
+    MAX_MAX_TOKENS,
+    Math.max(
+      MIN_MAX_TOKENS,
+      Math.ceil(totalChars * MAX_TOKENS_PER_SOURCE_CHAR) + texts.length * PER_TEXT_MAX_TOKENS
+    )
+  );
 
   try {
     const response = await fetch(`${gatewayOrigin()}${GATEWAY_CHAT_COMPLETIONS_PATH}`, {

@@ -189,7 +189,10 @@ export function useToolSummaryTranslation(
 
   // Surface interest is independent of the shared retry timer: an exhausted
   // row keeps its interest (so its failure budget survives) while the timer
-  // effect below disarms once `failed` turns true.
+  // effect below disarms once `failed` turns true. `translated` is a
+  // dependency so a cached translation that later disappears (TTL expiry,
+  // eviction, or a memory clear) re-runs `ensureTranslation` and re-queues the
+  // summary instead of leaving the row with no interest and no request.
   useEffect(() => {
     if (!active) {
       return undefined;
@@ -200,7 +203,7 @@ export function useToolSummaryTranslation(
     return () => {
       releaseTranslationInterest({ itemId: id, text, language, model });
     };
-  }, [active, itemId, text, language, config.model]);
+  }, [active, itemId, text, language, config.model, translated]);
 
   useEffect(() => {
     if (!active || translated !== undefined || failed) {

@@ -87,7 +87,9 @@ function probe({ 'cache-root': cacheRoot, workspace = process.cwd() }) {
   const version = exactOxfmtVersion(workspace);
   const key = version === null ? null : computeCacheKey(workspace, version);
   if (version === null || key === null) {
-    process.stderr.write('oxfmt cache: no exact root oxfmt version or lockfile; installing dependencies\n');
+    process.stderr.write(
+      'oxfmt cache: no exact root oxfmt version or lockfile; installing dependencies\n'
+    );
     return { hit: false, key: '', bin: '' };
   }
   const dest = join(cacheRoot, key);
@@ -102,7 +104,9 @@ function save({ 'cache-root': cacheRoot, workspace = process.cwd(), key }) {
   const version = exactOxfmtVersion(workspace);
   const expectedKey = version === null ? null : computeCacheKey(workspace, version);
   if (!key || version === null || expectedKey !== key) {
-    process.stderr.write('oxfmt cache: key does not match the root oxfmt version or lockfile; skipping\n');
+    process.stderr.write(
+      'oxfmt cache: key does not match the root oxfmt version or lockfile; skipping\n'
+    );
     return { saved: false, reason: 'key-mismatch' };
   }
   const dest = join(cacheRoot, key);

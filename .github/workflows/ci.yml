@@ -336,12 +336,8 @@ jobs:
               lint_groups_non_trpc='[]'
             fi
           fi
-          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --arg event "${GITHUB_EVENT_NAME:-}" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
-            ["unit-1", "unit-2", "unit-3", "unit-4"] as $unit |
-            ["workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24"] as $workers |
-            ["wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"] as $rest |
-            ($workers[0:(if $event == "pull_request" then 12 else 24 end)]) as $shards |
-            ($unit + $shards + $rest) as $all |
+          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
+            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"] as $all |
             if ($targeted | length) > 0 then $targeted
             elif $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
@@ -2747,11 +2743,7 @@ jobs:
             exit 0
           fi
           SHARD="${PART#workers-}"
-          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
-            pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/12"
-          else
-            pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/24"
-          fi
+          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/24"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'

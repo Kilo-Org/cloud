@@ -102,6 +102,8 @@ export type ControlWorkload = {
   enabled: boolean;
   placement?: WorkloadPlacement;
   failure?: WorkloadFailure;
+  /** The host has no cgroup v2 hierarchy, as opposed to one that failed to initialize. */
+  unsupported?: boolean;
 };
 
 export type WorkloadProcessEntry = {
@@ -1259,7 +1261,7 @@ export function initializeControlWorkload(options: ControlWorkloadOptions): Cont
       workloadPhase: 'failed',
       workloadFailure: 'unavailable',
     });
-    return { enabled: true, failure: 'unavailable' };
+    return { enabled: true, failure: 'unavailable', unsupported: true };
   }
 
   const cgroupRoot = options.cgroupRoot ?? '/sys/fs/cgroup';
@@ -1275,7 +1277,11 @@ export function initializeControlWorkload(options: ControlWorkloadOptions): Cont
       workloadPhase: 'failed',
       workloadFailure: 'unavailable',
     });
-    return { enabled: true, failure: 'unavailable' };
+    return {
+      enabled: true,
+      failure: 'unavailable',
+      ...(isCgroupMount(cgroupRoot) ? {} : { unsupported: true }),
+    };
   }
 
   if (!enabled) {
@@ -1296,7 +1302,7 @@ export function initializeControlWorkload(options: ControlWorkloadOptions): Cont
       workloadPhase: 'failed',
       workloadFailure: 'unavailable',
     });
-    return { enabled: true, failure: 'unavailable' };
+    return { enabled: true, failure: 'unavailable', unsupported: true };
   }
 
   const usable = findUsableParent(cgroupRoot, membership);

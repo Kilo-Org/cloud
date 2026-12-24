@@ -1,3 +1,14 @@
+/** Whether a proxy value is an HTTP(S) URL that a workload can see: it has no credentials. */
+export function isCredentialFreeProxy(value: string): boolean {
+  const url = URL.parse(value);
+  return (
+    (url?.protocol === 'http:' || url?.protocol === 'https:') &&
+    url.hostname !== '' &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
 /**
  * Reads the launch proxy for the wrapper's own WebSockets. Bun's `fetch` reads
  * the proxy environment itself, but its WebSocket client needs the option.

@@ -307,17 +307,17 @@ export class PreviewTunnelFrameTooLargeError extends Error {
 
 const encoder = new TextEncoder();
 const strictDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
-const HEADER_BYTES = 5;
+export const PREVIEW_TUNNEL_FRAME_HEADER_BYTES = 5;
 
 function withHeader(
   type: FrameTypeName,
   stream: number,
   payload: Uint8Array
 ): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(HEADER_BYTES + payload.byteLength);
+  const out = new Uint8Array(PREVIEW_TUNNEL_FRAME_HEADER_BYTES + payload.byteLength);
   out[0] = FRAME_TYPE[type];
   new DataView(out.buffer).setUint32(1, stream);
-  out.set(payload, HEADER_BYTES);
+  out.set(payload, PREVIEW_TUNNEL_FRAME_HEADER_BYTES);
   return out;
 }
 
@@ -336,8 +336,13 @@ function boundedBytes(bytes: Uint8Array, max: number): Uint8Array {
 
 /** Overwrites the stream id in an already encoded frame header. */
 export function setPreviewTunnelFrameStream(frame: Uint8Array, stream: number): void {
-  if (frame.byteLength < HEADER_BYTES) throw new RangeError('Preview tunnel frame is short');
-  new DataView(frame.buffer, frame.byteOffset, HEADER_BYTES).setUint32(1, stream);
+  if (frame.byteLength < PREVIEW_TUNNEL_FRAME_HEADER_BYTES) {
+    throw new RangeError('Preview tunnel frame is short');
+  }
+  new DataView(frame.buffer, frame.byteOffset, PREVIEW_TUNNEL_FRAME_HEADER_BYTES).setUint32(
+    1,
+    stream
+  );
 }
 
 /** Encodes one frame; throws `PreviewTunnelFrameTooLargeError` over a bound. */
@@ -477,14 +482,21 @@ function decodeFrom(
       ? new Uint8Array(message)
       : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
   try {
-    if (bytes.byteLength < HEADER_BYTES) throw new Violation(1008, 'Preview tunnel frame is short');
+    if (bytes.byteLength < PREVIEW_TUNNEL_FRAME_HEADER_BYTES) {
+      throw new Violation(1008, 'Preview tunnel frame is short');
+    }
     const type = FRAME_TYPE_NAMES.get(bytes[0] ?? 0);
     if (type === undefined || !allowed.has(type)) {
       throw new Violation(1008, 'Preview tunnel frame type is not allowed');
     }
-    const stream = new DataView(bytes.buffer, bytes.byteOffset, HEADER_BYTES).getUint32(1);
+    const stream = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      PREVIEW_TUNNEL_FRAME_HEADER_BYTES
+    ).getUint32(1);
     if (stream === 0) throw new Violation(1008, 'Preview tunnel stream id is zero');
-    return { ok: true, frame: frameOf(type, stream, bytes.subarray(HEADER_BYTES)) };
+    const payload = bytes.subarray(PREVIEW_TUNNEL_FRAME_HEADER_BYTES);
+    return { ok: true, frame: frameOf(type, stream, payload) };
   } catch (error) {
     if (error instanceof Violation) {
       return { ok: false, violation: { code: error.code, reason: error.message } };

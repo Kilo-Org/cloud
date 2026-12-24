@@ -9,6 +9,7 @@ import type {
   SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
 import { SandboxPrepareError, type PreparationManager } from './prepare.js';
+import type { SetupCgroupAdmission } from '../control/setup-cgroup.js';
 import { SandboxExec } from './sandbox-exec.js';
 import {
   closePinnedDescriptor,
@@ -46,6 +47,8 @@ export type SandboxRuntimeOptions = {
   preparation: { current?: PreparationManager };
   /** The unprivileged workload identity; null refuses exec and spawn. */
   workload: WorkloadIdentity | null;
+  /** The cgroup leaf workspace processes run in; absent on a host without one. */
+  workloadCgroup?: () => SetupCgroupAdmission;
   /** Test-only: allow the current uid as a workload stand-in. */
   allowUnseparatedIdentityForTest?: boolean;
   send: (frame: ControlPlaneWrapperFrame) => void;
@@ -147,6 +150,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
       exec = new SandboxExec({
         workspaceRoot: directoryValue,
         workload: options.workload,
+        ...(options.workloadCgroup === undefined ? {} : { workloadCgroup: options.workloadCgroup }),
         ...(options.workload === null ? {} : { home: options.workload.home }),
         ...(options.allowUnseparatedIdentityForTest
           ? { allowUnseparatedIdentityForTest: true }

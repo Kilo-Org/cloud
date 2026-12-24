@@ -724,16 +724,38 @@ async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenan
 
 type RuntimeSessionState = z.infer<typeof baseGetSessionNextOutputSchema> | null;
 
-export async function loadCliSessionScope(sessionId: string, userId: string) {
-  const [scope] = await db
-    .select({
-      session_id: cli_sessions_v2.session_id,
-      organization_id: cli_sessions_v2.organization_id,
-    })
+const prefetchedCliSessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  organization_id: cli_sessions_v2.organization_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+  cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+  parent_session_id: cli_sessions_v2.parent_session_id,
+} as const;
+
+export type PrefetchedCliSession = {
+  session_id: string;
+  kilo_user_id: string;
+  organization_id: string | null;
+  cloud_agent_session_id: string | null;
+  cloud_agent_worktree_id: string | null;
+  parent_session_id: string | null;
+};
+
+/**
+ * Loads the small scalar columns needed both to route a session to its account
+ * scope and to seed its chat prefetch, in one primary-key lookup.
+ */
+export async function loadCliSessionForPrefetch(
+  sessionId: string,
+  userId: string
+): Promise<PrefetchedCliSession | null> {
+  const [row] = await db
+    .select(prefetchedCliSessionFields)
     .from(cli_sessions_v2)
     .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
     .limit(1);
-  return scope;
+  return row ?? null;
 }
 
 export async function loadCliSessionWithMetadata(sessionId: string, userId: string) {
@@ -754,18 +776,16 @@ export type AuthorizedCliSessionRow = NonNullable<
   Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
 >;
 
-export type AuthorizedCliSessionLoader = () => Promise<AuthorizedCliSessionRow | null>;
-
 function isReusablePreloadedSession(
-  preloadedRow: AuthorizedCliSessionRow | null | undefined,
+  preloadedRow: PrefetchedCliSession | null | undefined,
   sessionId: string,
   userId: string
-): preloadedRow is AuthorizedCliSessionRow {
+): preloadedRow is PrefetchedCliSession {
   return (
     preloadedRow !== undefined &&
     preloadedRow !== null &&
-    preloadedRow.session.session_id === sessionId &&
-    preloadedRow.session.kilo_user_id === userId
+    preloadedRow.session_id === sessionId &&
+    preloadedRow.kilo_user_id === userId
   );
 }
 
@@ -778,15 +798,15 @@ export async function loadAuthorizedCliSession(
   ctx: TRPCContext,
   sessionId: string,
   organizationId: string | null,
-  preloadedRow?: AuthorizedCliSessionRow | null
-): Promise<AuthorizedCliSessionRow | null> {
+  preloadedRow?: PrefetchedCliSession | null
+): Promise<PrefetchedCliSession | null> {
   if (preloadedRow === null) throw sessionNotFound();
   const row = isReusablePreloadedSession(preloadedRow, sessionId, ctx.user.id)
     ? preloadedRow
-    : await loadCliSessionWithMetadata(sessionId, ctx.user.id);
+    : await loadCliSessionForPrefetch(sessionId, ctx.user.id);
   if (!row) throw sessionNotFound();
-  if ((row.session.organization_id ?? null) !== organizationId) return null;
-  await assertCliSessionTenant(ctx, row.session.organization_id);
+  if ((row.organization_id ?? null) !== organizationId) return null;
+  await assertCliSessionTenant(ctx, row.organization_id);
   return row;
 }
 
@@ -831,6 +851,11 @@ export function buildCliSessionWithRuntimeState(
   };
 }
 
+type CliSessionRuntimeSource = Pick<
+  CliSessionV2,
+  'session_id' | 'organization_id' | 'cloud_agent_session_id'
+>;
+
 /**
  * Reads the Durable Object runtime state for an already-authorized session.
  * Failures follow the public procedure's error contract: missing runtimes are
@@ -839,7 +864,7 @@ export function buildCliSessionWithRuntimeState(
  */
 export async function readCliSessionRuntimeState(
   ctx: TRPCContext,
-  session: CliSessionV2,
+  session: CliSessionRuntimeSource,
   signal?: AbortSignal
 ): Promise<RuntimeSessionState> {
   throwIfCallerAborted(signal);
@@ -905,6 +930,11 @@ export async function readCliSessionRuntimeState(
   return runtimeState;
 }
 
+type CliSessionMessagesPageSource = Pick<
+  CliSessionV2,
+  'organization_id' | 'cloud_agent_session_id' | 'cloud_agent_worktree_id' | 'parent_session_id'
+>;
+
 /**
  * Reads one bounded transcript page for an already-authorized session.
  * Parses the input through the procedure schema so continuation inputs keep
@@ -912,7 +942,7 @@ export async function readCliSessionRuntimeState(
  */
 export async function readCliSessionMessagesPageForSession(
   ctx: TRPCContext,
-  session: CliSessionV2,
+  session: CliSessionMessagesPageSource,
   rawInput: z.input<typeof getSessionMessagesPageInputSchema>,
   signal?: AbortSignal
 ) {

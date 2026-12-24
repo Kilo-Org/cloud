@@ -116,6 +116,30 @@ export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRo
   return row;
 }
 
+export type SecretCrudDecision = 'approve' | 'reject';
+
+/**
+ * The single source of truth for who may decide a secret-change request: approve requires a
+ * pending request, reject also revokes an approved request before write claim; the requester
+ * can never decide on their own request, and when a live allowlist is supplied the approver
+ * must still be on it. Callers run `expireIfStale` first.
+ */
+export function decisionRefusal(
+  row: SecretChangeRow,
+  approverSub: string,
+  decision: SecretCrudDecision,
+  superAdmins?: readonly string[]
+): SecretCrudRefusalReason | null {
+  if (decision === 'approve') {
+    if (row.status !== 'pending_approvals') return 'request_not_pending';
+  } else if (row.status !== 'pending_approvals' && row.status !== 'approved_awaiting_write') {
+    return 'request_not_pending';
+  }
+  if (approverSub === row.requesterSub) return 'self_approval';
+  if (superAdmins !== undefined && !superAdmins.includes(approverSub)) return 'not_super_admin';
+  return null;
+}
+
 export function applyApproval(
   input: SecretChangeRow,
   approverSub: string,
@@ -123,9 +147,8 @@ export function applyApproval(
   superAdmins: readonly string[]
 ): Transition & { fullyApproved?: boolean } {
   const row = expireIfStale(input, now);
-  if (row.status !== 'pending_approvals') return refused('request_not_pending');
-  if (approverSub === row.requesterSub) return refused('self_approval');
-  if (!superAdmins.includes(approverSub)) return refused('not_super_admin');
+  const refusal = decisionRefusal(row, approverSub, 'approve', superAdmins);
+  if (refusal !== null) return refused(refusal);
   // One approval completes the quorum. A legacy pending row whose first vote came from a
   // since-removed super-admin is likewise completed here: the live approver replaces the
   // void vote, and no second vote is recorded.
@@ -152,10 +175,8 @@ export function applyApproval(
  */
 export function applyReject(input: SecretChangeRow, approverSub: string, now: number): Transition {
   const row = expireIfStale(input, now);
-  if (row.status !== 'pending_approvals' && row.status !== 'approved_awaiting_write') {
-    return refused('request_not_pending');
-  }
-  if (approverSub === row.requesterSub) return refused('self_approval');
+  const refusal = decisionRefusal(row, approverSub, 'reject');
+  if (refusal !== null) return refused(refusal);
   return {
     ok: true,
     row: {

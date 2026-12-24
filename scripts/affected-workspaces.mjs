@@ -623,7 +623,7 @@ function resolveModuleFiles(base, statCache, moduleCache, dirCache) {
   const hits = new Set();
   const dir = posix.dirname(base);
   const name = posix.basename(base);
-  const special = name === '.' || name === '..' || name === '';
+  const special = name === '.' || name === '..' || name === '' || base.endsWith('/');
   const entries = special ? null : directoryEntries(dir, dirCache);
   const baseKind = special
     ? statKindOf(base, statCache)

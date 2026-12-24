@@ -204,13 +204,16 @@ export class GitLabCredentialService {
     }
     const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
     if (workflowGrantId === undefined && selector.credential === 'project-exact') {
-      // The pre-enrolment fallback releases a project credential only for a project the enabled
-      // reviewer still allows; a deselected project is final even before the credential is read.
-      if (parent.projectSelected === false) return { status: 'reconnect_required' };
-      // The claimed unenrolled fallback is only valid while the integration carries no grant key.
-      // An enrollment, tombstone or malformed binding that landed between the Web read and this
-      // dispatch refuses here instead of releasing a credential the binding no longer covers.
-      if (options.unenrolledFallback === true && parent.hasForgeGrantKey !== false) {
+      if (options.unenrolledFallback === true) {
+        // The pre-enrolment fallback releases a project credential only for a project the enabled
+        // reviewer still allows; a deselected project is final even before the credential is read.
+        if (parent.projectSelected !== true) return { status: 'reconnect_required' };
+        // The claimed unenrolled fallback is only valid while the integration carries no grant key.
+        // An enrollment, tombstone or malformed binding that landed between the Web read and this
+        // dispatch refuses here instead of releasing a credential the binding no longer covers.
+        if (parent.hasForgeGrantKey !== false) return { status: 'reconnect_required' };
+      } else if (parent.projectSelected === false) {
+        // Internal non-fallback callers preserve the legacy deselection check.
         return { status: 'reconnect_required' };
       }
     }

@@ -47,7 +47,13 @@ export async function handleGitLabCredentialBrokerRequest(
     actor,
     selector,
     workflowGrantId,
-    { unenrolledFallback }
+    {
+      // A non-UTS project-exact read is always the pre-enrolment fallback, regardless of the
+      // route or flag the caller used, so the service enforces the fallback guards and fence.
+      unenrolledFallback:
+        unenrolledFallback ||
+        (workflowGrantId === undefined && selector.credential === 'project-exact'),
+    }
   );
   if (result.status !== 'available') return result;
   return {

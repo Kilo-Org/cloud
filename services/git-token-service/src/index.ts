@@ -2591,7 +2591,9 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      const unenrolledFallback = isUnenrolledFallbackRoute;
+      const unenrolledFallback =
+        isUnenrolledFallbackRoute ||
+        (admission.kind !== 'uts' && parsed.data.credential === 'project-exact');
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,

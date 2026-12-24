@@ -609,18 +609,21 @@ describe('GitLabCredentialService workflow grant reads', () => {
     }
   });
 
-  it('refuses the project fallback for a project the enabled reviewer does not select', async () => {
-    const service = serviceFor({
-      forgeGrant: null,
-      hasForgeGrantKey: false,
-      projectSelected: false,
-    });
-    await expect(
-      service.getCredential({ userId: 'user-1' }, project, undefined, {
-        unenrolledFallback: true,
-      })
-    ).resolves.toEqual({ status: 'reconnect_required' });
-  });
+  it.each([false, undefined])(
+    'refuses the project fallback unless the enabled reviewer selects the project (projectSelected %s)',
+    async projectSelected => {
+      const service = serviceFor({
+        forgeGrant: null,
+        hasForgeGrantKey: false,
+        projectSelected,
+      });
+      await expect(
+        service.getCredential({ userId: 'user-1' }, project, undefined, {
+          unenrolledFallback: true,
+        })
+      ).resolves.toEqual({ status: 'reconnect_required' });
+    }
+  );
 
   it('refuses an expired project fallback credential', async () => {
     const service = serviceFor(

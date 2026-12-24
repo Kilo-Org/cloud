@@ -1354,16 +1354,18 @@ export async function getOrCreateProjectAccessToken(
   assertLeaseOwned?: () => void,
   signal?: AbortSignal
 ): Promise<string> {
-  return (
-    await provisionGitLabProjectAccessToken(
-      integration,
-      projectId,
-      actor,
-      false,
-      assertLeaseOwned,
-      signal
-    )
-  ).token;
+  const credential = await provisionGitLabProjectAccessToken(
+    integration,
+    projectId,
+    actor,
+    false,
+    assertLeaseOwned,
+    signal
+  );
+  if (!('token' in credential)) {
+    throw new Error('Runtime GitLab project provisioning did not resolve a token');
+  }
+  return credential.token;
 }
 
 export async function enrollSelectedGitLabProjects(
@@ -1507,7 +1509,10 @@ async function provisionGitLabProjectAccessToken(
   enrollment: boolean,
   assertLeaseOwned?: () => void,
   signal?: AbortSignal
-): Promise<{ token: string; credentialId: string; credentialVersion: number }> {
+): Promise<
+  | { token: string; credentialId: string; credentialVersion: number }
+  | { tokenDigest: string; credentialId: string; credentialVersion: number }
+> {
   const metadata = integration.metadata as GitLabIntegrationMetadata | null;
   const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
   const projectIdStr = requireGitLabProjectId(projectId);
@@ -1585,8 +1590,37 @@ async function provisionGitLabProjectAccessToken(
     // Check if token is expiring soon (within 7 days)
     const isExpiringSoon = isProjectAccessTokenExpiringSoon(storedCredential.expiresAt, 7);
     const isExpired = isProjectAccessTokenExpired(storedCredential.expiresAt);
+    if (enrollment && !isExpiringSoon) {
+      // Re-enrolling an unchanged credential already pinned in a live grant binding reuses the
+      // bound digest: a non-UTS project-exact broker read is refused once the grant key exists.
+      const binding = readGitLabForgeGrantBinding(integration.metadata);
+      const bound = binding?.projects[projectIdStr];
+      if (
+        binding !== null &&
+        bound !== undefined &&
+        binding.organization_id === (actor.organizationId ?? null) &&
+        binding.provider_account_id === integratingAccountId &&
+        bound.credential_id === storedCredential.credentialId &&
+        bound.credential_version === storedCredential.credentialVersion
+      ) {
+        return {
+          tokenDigest: bound.token_digest,
+          credentialId: storedCredential.credentialId,
+          credentialVersion: storedCredential.credentialVersion,
+        };
+      }
+    }
+    // An enrolled integration never re-reads an existing project credential through the
+    // unfenced enrollment path: a tombstoned, malformed, unbound or expiring credential rotates
+    // through the primary integration credential instead.
+    const enrollmentMayReadProjectBroker =
+      !enrollment ||
+      !hasForgeGrantMetadataKey(integration.metadata, GITLAB_FORGE_GRANT_METADATA_KEY);
 
-    if (!isExpiringSoon || (unenrolledFence !== undefined && !isExpired)) {
+    if (
+      (!isExpiringSoon && enrollmentMayReadProjectBroker) ||
+      (unenrolledFence !== undefined && !isExpired)
+    ) {
       // The unenrolled fallback never performs destructive provider rotation: a still-valid
       // expiring token is read through the fenced broker, and an expired or revoked one falls
       // through to the non-destructive removal plus the fenced create below.

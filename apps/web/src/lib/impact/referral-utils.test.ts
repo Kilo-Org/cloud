@@ -1,7 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
+import { PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/getSignInCallbackUrl';
 import {
+  IMPACT_AFFILIATE_QUERY_PARAMS,
   IMPACT_OPAQUE_TRACKING_VALUE_MAX_LENGTH,
+  IMPACT_REFERRAL_QUERY_PARAMS,
   IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
+  IMPACT_UTM_QUERY_PARAMS,
   parseImpactAffiliateTouchFromUrl,
   parseImpactReferralTouchFromUrl,
   redactLandingPathForLogs,
@@ -139,5 +143,40 @@ describe('impact referral utils', () => {
     expect(touch?.trackingId).toBeNull();
     expect(touch?.trackingValueLength).toBe(tooLongValue.length);
     expect(touch?.isTrackingValueAccepted).toBe(false);
+  });
+
+  it('reads every UTM attribution parameter from its canonical query key', () => {
+    const searchParams = new URLSearchParams({
+      [IMPACT_AFFILIATE_QUERY_PARAMS.trackingId]: 'impact-click',
+      [IMPACT_UTM_QUERY_PARAMS.source]: 'newsletter',
+      [IMPACT_UTM_QUERY_PARAMS.medium]: 'email',
+      [IMPACT_UTM_QUERY_PARAMS.campaign]: 'launch',
+      [IMPACT_UTM_QUERY_PARAMS.term]: 'auth',
+      [IMPACT_UTM_QUERY_PARAMS.content]: 'cta',
+    });
+    const touch = parseImpactAffiliateTouchFromUrl(`https://kilo.ai/?${searchParams.toString()}`);
+
+    expect(touch?.trackingId).toBe('impact-click');
+    expect(touch?.utmSource).toBe('newsletter');
+    expect(touch?.utmMedium).toBe('email');
+    expect(touch?.utmCampaign).toBe('launch');
+    expect(touch?.utmTerm).toBe('auth');
+    expect(touch?.utmContent).toBe('cta');
+  });
+
+  it('keeps the sign-in callback allowlist aligned with the canonical Impact query params', () => {
+    expect(PRESERVED_SIGN_IN_QUERY_PARAMS).toEqual([
+      'source',
+      IMPACT_AFFILIATE_QUERY_PARAMS.trackingId,
+      IMPACT_REFERRAL_QUERY_PARAMS.trackingValue,
+      IMPACT_REFERRAL_QUERY_PARAMS.rsCode,
+      IMPACT_REFERRAL_QUERY_PARAMS.rsShareMedium,
+      IMPACT_REFERRAL_QUERY_PARAMS.rsEngagementMedium,
+      IMPACT_UTM_QUERY_PARAMS.source,
+      IMPACT_UTM_QUERY_PARAMS.medium,
+      IMPACT_UTM_QUERY_PARAMS.campaign,
+      IMPACT_UTM_QUERY_PARAMS.term,
+      IMPACT_UTM_QUERY_PARAMS.content,
+    ]);
   });
 });

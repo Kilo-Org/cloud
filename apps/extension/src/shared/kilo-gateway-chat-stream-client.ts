@@ -9,7 +9,6 @@ import type {
 import type { KiloBrowserToolName } from './browser-tool-contract';
 import { KILO_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 import type { FetchLike } from './kilo-api-url';
-import { z } from 'zod';
 
 interface FetchKiloGatewayChatCompletionStreamOptions {
   readonly apiBaseUrl: string;
@@ -146,63 +145,32 @@ const variantToGatewayEffort = new Map<string, string>([
   ['none', 'none'],
   ['xhigh', 'xhigh'],
 ]);
-const toolArgumentsSchema = z.record(z.string(), z.unknown());
-const streamingToolCallDeltaSchema = z.object({
-  function: z
-    .object({
-      arguments: z.string().optional(),
-      name: z.string().optional(),
-    })
-    .optional(),
-  id: z.string().optional(),
-  index: z.number(),
-});
-// Prompt_tokens drives the context-usage ratio; cost is optional session spend (USD).
-const usageSchema = z.object({
-  cost: z.number().nullish(),
-  prompt_tokens: z.number(),
-});
-const streamDataSchema = z.object({
-  choices: z.array(
-    z.object({
-      // Providers may send a finish-only chunk with no delta at all.
-      delta: z
-        .object({
-          content: z.string().nullable().optional(),
-          reasoning: z.string().nullable().optional(),
-          reasoning_details: z.array(z.unknown()).nullable().optional(),
-          tool_calls: z.array(z.unknown()).optional(),
-        })
-        .optional(),
-      finish_reason: z.string().nullable().optional(),
-    })
-  ),
-  usage: usageSchema.nullable().optional(),
-});
+// JSON-only payloads: these structural predicates mirror the Zod schemas the hot streaming path used to run per token without allocating parser state.
+// oxlint-disable-next-line anti-slop/no-runtime-typeof -- Streaming JSON payloads have no schema parser at this hot path; the predicate narrows the dynamic value.
+const isJsonRecord = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Streaming JSON payloads have no schema parser at this hot path; the predicate narrows the dynamic value.
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isFiniteNumber = (value: unknown): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Streaming JSON payloads have no schema parser at this hot path; the predicate narrows the dynamic value.
+  typeof value === 'number' && Number.isFinite(value);
+// oxlint-disable-next-line anti-slop/no-runtime-typeof -- Streaming JSON payloads have no schema parser at this hot path; the predicate narrows the dynamic value.
+const isStringValue = (value: unknown): value is string => typeof value === 'string';
 // Reasoning blocks stream incrementally like content: text accumulates while structural fields (type/signature/data/index) carry their final value. Providers may require these signed/encrypted blocks replayed verbatim on the assistant tool-call message or they reject the continuation.
 const appendableReasoningKeys = new Set(['data', 'summary', 'text']);
-const numberValueSchema = z.number();
-const stringValueSchema = z.string();
-const isNumberValue = (value: unknown): value is number =>
-  numberValueSchema.safeParse(value).success;
-const isStringValue = (value: unknown): value is string =>
-  stringValueSchema.safeParse(value).success;
 const mergeReasoningDetail = (
   detailsByIndex: Map<number, Record<string, unknown>>,
   block: unknown,
   fallbackIndex: number
 ): void => {
-  const parsed = toolArgumentsSchema.safeParse(block);
-
-  if (!parsed.success) {
+  if (!isJsonRecord(block)) {
     return;
   }
 
-  const record = parsed.data;
-  const index = isNumberValue(record['index']) ? record['index'] : fallbackIndex;
+  const indexValue = block['index'];
+  const index = isFiniteNumber(indexValue) ? indexValue : fallbackIndex;
   const current = detailsByIndex.get(index) ?? {};
 
-  for (const [key, value] of Object.entries(record)) {
+  for (const [key, value] of Object.entries(block)) {
     if (value !== undefined && value !== null) {
       const existing = current[key];
 
@@ -281,70 +249,161 @@ const parseToolCallBuffer = (
     }
   })();
 
-  const argumentsRecord = toolArgumentsSchema.safeParse(parsedArguments);
-
-  if (!argumentsRecord.success) {
+  if (!isJsonRecord(parsedArguments)) {
     throw new TypeError('Gateway tool call arguments were not an object.');
   }
 
   return {
-    arguments: argumentsRecord.data,
+    arguments: parsedArguments,
     id: getString(value.id, 'Gateway eval tool call did not include an id.'),
     name,
   };
 };
 // SSE allows CRLF, LF, or CR; a blank line ends a record. Match a real upstream regardless of framing.
-const sseRecordSeparator = /\r\n\r\n|\r\r|\n\n/;
-const sseLineSeparator = /\r\n|\r|\n/;
-const parseServerSentEventBlock = (block: string): string | undefined => {
-  const dataLines = block
-    .split(sseLineSeparator)
-    .map(line => line.trim())
-    .filter(line => line.startsWith('data:'))
-    .map(line => line.slice('data:'.length).trim());
+interface RecordSeparator {
+  readonly index: number;
+  readonly length: number;
+}
+const findRecordSeparator = (text: string, from: number): RecordSeparator | undefined => {
+  const lastIndex = text.length - 1;
 
-  return dataLines.length === 0 ? undefined : dataLines.join('\n');
+  for (let index = from; index < lastIndex; index += 1) {
+    const code = text.codePointAt(index);
+
+    if (code === 10) {
+      if (text.codePointAt(index + 1) === 10) {
+        return { index, length: 2 };
+      }
+    } else if (code === 13) {
+      const next = text.codePointAt(index + 1);
+
+      if (next === 13) {
+        return { index, length: 2 };
+      }
+      if (next === 10 && text.codePointAt(index + 2) === 13 && text.codePointAt(index + 3) === 10) {
+        return { index, length: 4 };
+      }
+    }
+  }
+
+  return undefined;
 };
-const parseServerSentEvents = (text: string): string[] =>
-  text
-    .split(sseRecordSeparator)
-    .map(block => parseServerSentEventBlock(block))
-    .filter((data): data is string => data !== undefined && data.length > 0);
+const parseServerSentEventBlock = (block: string): string | undefined => {
+  let data: string | undefined = undefined;
+  const { length } = block;
+  let lineStart = 0;
+  let index = 0;
+  const addLine = (lineEnd: number): void => {
+    const line = block.slice(lineStart, lineEnd).trim();
+
+    if (line.startsWith('data:')) {
+      const value = line.slice('data:'.length).trim();
+      data = data === undefined ? value : `${data}\n${value}`;
+    }
+  };
+
+  while (index < length) {
+    const code = block.codePointAt(index);
+
+    if (code === 10) {
+      addLine(index);
+      index += 1;
+      lineStart = index;
+    } else if (code === 13) {
+      addLine(index);
+      index += block.codePointAt(index + 1) === 10 ? 2 : 1;
+      lineStart = index;
+    } else {
+      index += 1;
+    }
+  }
+
+  if (lineStart < length) {
+    addLine(length);
+  }
+
+  return data;
+};
+const scanServerSentEvents = (text: string, onData: (data: string) => boolean): boolean => {
+  let recordStart = 0;
+
+  for (;;) {
+    const separator = findRecordSeparator(text, recordStart);
+
+    if (separator === undefined) {
+      break;
+    }
+
+    const data = parseServerSentEventBlock(text.slice(recordStart, separator.index));
+    if (data !== undefined && data.length > 0 && onData(data)) {
+      return true;
+    }
+    recordStart = separator.index + separator.length;
+  }
+
+  if (recordStart < text.length) {
+    const data = parseServerSentEventBlock(text.slice(recordStart));
+    if (data !== undefined && data.length > 0 && onData(data)) {
+      return true;
+    }
+  }
+
+  return false;
+};
 const mergeStreamingToolCall = (
   toolCallsByIndex: Map<number, StreamingToolCallBuffer>,
   value: unknown
 ): void => {
-  const parsed = streamingToolCallDeltaSchema.safeParse(value);
-
-  if (!parsed.success) {
+  if (!isJsonRecord(value)) {
     throw new TypeError('Gateway stream tool call delta did not include an index.');
   }
 
-  const { index } = parsed.data;
-  const current = toolCallsByIndex.get(index) ?? {
+  const indexValue = value['index'];
+  if (!isFiniteNumber(indexValue)) {
+    throw new TypeError('Gateway stream tool call delta did not include an index.');
+  }
+
+  const idValue = value['id'];
+  if (idValue !== undefined && !isStringValue(idValue)) {
+    throw new TypeError('Gateway stream tool call delta did not include an index.');
+  }
+
+  const functionValue = value['function'];
+  const functionRecord = isJsonRecord(functionValue) ? functionValue : undefined;
+  if (functionValue !== undefined && functionRecord === undefined) {
+    throw new TypeError('Gateway stream tool call delta did not include an index.');
+  }
+
+  const nameValue = functionRecord?.['name'];
+  if (nameValue !== undefined && !isStringValue(nameValue)) {
+    throw new TypeError('Gateway stream tool call delta did not include an index.');
+  }
+
+  const argumentsValue = functionRecord?.['arguments'];
+  if (argumentsValue !== undefined && !isStringValue(argumentsValue)) {
+    throw new TypeError('Gateway stream tool call delta did not include an index.');
+  }
+
+  const current = toolCallsByIndex.get(indexValue) ?? {
     arguments: '',
     id: undefined,
     name: undefined,
   };
-  const functionValue = parsed.data.function;
   const next: StreamingToolCallBuffer = {
     arguments: current.arguments,
-    id: parsed.data.id ?? current.id,
+    id: isStringValue(idValue) ? idValue : current.id,
     name: current.name,
   };
 
-  if (functionValue !== undefined) {
-    if (functionValue.name !== undefined) {
-      next.name =
-        current.name === undefined ? functionValue.name : current.name + functionValue.name;
-    }
-
-    if (functionValue.arguments !== undefined) {
-      next.arguments += functionValue.arguments;
-    }
+  if (isStringValue(nameValue)) {
+    next.name = current.name === undefined ? nameValue : current.name + nameValue;
   }
 
-  toolCallsByIndex.set(index, next);
+  if (isStringValue(argumentsValue)) {
+    next.arguments += argumentsValue;
+  }
+
+  toolCallsByIndex.set(indexValue, next);
 };
 const applyStreamingData = (
   accumulator: StreamingAccumulator,
@@ -355,46 +414,107 @@ const applyStreamingData = (
     return true;
   }
 
-  const parsed = streamDataSchema.safeParse(parseJson(data));
+  const parsed = parseJson(data);
 
-  if (!parsed.success) {
+  if (!isJsonRecord(parsed)) {
     return false;
   }
 
-  if (parsed.data.usage !== undefined && parsed.data.usage !== null) {
-    const { cost, prompt_tokens: promptTokens } = parsed.data.usage;
-    accumulator.usage = {
+  const { choices } = parsed;
+  if (!Array.isArray(choices)) {
+    return false;
+  }
+
+  const usageValue = parsed['usage'];
+  let usage: { readonly costUsd?: number; readonly promptTokens: number } | undefined = undefined;
+  if (usageValue !== undefined && usageValue !== null) {
+    if (!isJsonRecord(usageValue)) {
+      return false;
+    }
+    const { cost, prompt_tokens: promptTokens } = usageValue;
+    if (!isFiniteNumber(promptTokens)) {
+      return false;
+    }
+    if (cost !== undefined && cost !== null && !isFiniteNumber(cost)) {
+      return false;
+    }
+    usage = {
       promptTokens,
-      ...(cost !== null && cost !== undefined ? { costUsd: cost } : {}),
+      ...(isFiniteNumber(cost) ? { costUsd: cost } : {}),
     };
   }
 
-  const choice = parsed.data.choices.at(0);
+  for (const choiceValue of choices) {
+    if (!isJsonRecord(choiceValue)) {
+      return false;
+    }
+    const finishReasonValue = choiceValue['finish_reason'];
+    if (
+      finishReasonValue !== undefined &&
+      finishReasonValue !== null &&
+      !isStringValue(finishReasonValue)
+    ) {
+      return false;
+    }
+    const deltaValue = choiceValue['delta'];
+    if (deltaValue !== undefined) {
+      if (!isJsonRecord(deltaValue)) {
+        return false;
+      }
+      const contentValue = deltaValue['content'];
+      if (contentValue !== undefined && contentValue !== null && !isStringValue(contentValue)) {
+        return false;
+      }
+      const reasoningValue = deltaValue['reasoning'];
+      if (
+        reasoningValue !== undefined &&
+        reasoningValue !== null &&
+        !isStringValue(reasoningValue)
+      ) {
+        return false;
+      }
+      const reasoningDetailsValue = deltaValue['reasoning_details'];
+      if (
+        reasoningDetailsValue !== undefined &&
+        reasoningDetailsValue !== null &&
+        !Array.isArray(reasoningDetailsValue)
+      ) {
+        return false;
+      }
+      const toolCallsValue = deltaValue['tool_calls'];
+      if (toolCallsValue !== undefined && !Array.isArray(toolCallsValue)) {
+        return false;
+      }
+    }
+  }
 
-  if (choice === undefined) {
+  if (usage !== undefined) {
+    accumulator.usage = usage;
+  }
+
+  const [choice] = choices as unknown[];
+
+  if (choice === undefined || !isJsonRecord(choice)) {
     return false;
   }
 
-  if (
-    choice.finish_reason !== null &&
-    choice.finish_reason !== undefined &&
-    choice.finish_reason !== ''
-  ) {
-    accumulator.finishReason = choice.finish_reason;
+  const { finish_reason: finishReason } = choice;
+  if (isStringValue(finishReason) && finishReason !== '') {
+    accumulator.finishReason = finishReason;
   }
 
   const { delta } = choice;
-  if (delta === undefined) {
+  if (delta === undefined || !isJsonRecord(delta)) {
     return false;
   }
   const { content, reasoning, reasoning_details: reasoningDetails, tool_calls: toolCalls } = delta;
 
-  if (content !== null && content !== undefined && content.length > 0) {
+  if (isStringValue(content) && content.length > 0) {
     accumulator.content += content;
     handlers.onContentDelta(content);
   }
 
-  if (reasoning !== null && reasoning !== undefined && reasoning.length > 0) {
+  if (isStringValue(reasoning) && reasoning.length > 0) {
     accumulator.reasoning += reasoning;
     handlers.onReasoningDelta(reasoning);
   }
@@ -450,11 +570,7 @@ export const parseKiloGatewayChatCompletionStream = (
   };
   const handlers = { onContentDelta, onReasoningDelta };
 
-  for (const data of parseServerSentEvents(text)) {
-    if (applyStreamingData(accumulator, data, handlers)) {
-      break;
-    }
-  }
+  scanServerSentEvents(text, data => applyStreamingData(accumulator, data, handlers));
 
   return toCompletion(accumulator, allowedToolNames);
 };
@@ -472,7 +588,11 @@ const consumeKiloGatewayChatCompletionStream = async (
     usage: undefined,
   };
   const decoder = new TextDecoder();
-  let pendingText = '';
+  // Completed pieces of the in-flight record plus the last three characters, kept
+  // Separately so a CRLF/LF/CR separator split across chunks is found without
+  // Rescanning or repeatedly concatenating a multi-chunk record.
+  let recordParts: string[] = [];
+  let carry = '';
   const applyBlock = (block: string): boolean => {
     const data = parseServerSentEventBlock(block);
 
@@ -480,24 +600,51 @@ const consumeKiloGatewayChatCompletionStream = async (
       ? applyStreamingData(accumulator, data, handlers)
       : false;
   };
+  const consumeChunk = (chunk: string, flush: boolean): boolean => {
+    let remaining = carry + chunk;
+    carry = '';
+
+    for (;;) {
+      const separator = findRecordSeparator(remaining, 0);
+
+      if (separator === undefined) {
+        break;
+      }
+
+      const head = remaining.slice(0, separator.index);
+      const block = recordParts.length === 0 ? head : recordParts.join('') + head;
+      recordParts = [];
+      remaining = remaining.slice(separator.index + separator.length);
+      if (block.length > 0 && applyBlock(block)) {
+        return true;
+      }
+    }
+
+    if (flush) {
+      if (remaining.length > 0) {
+        recordParts.push(remaining);
+      }
+      const block = recordParts.join('');
+      recordParts = [];
+      return block.length > 0 && applyBlock(block);
+    }
+
+    if (remaining.length > 3) {
+      recordParts.push(remaining.slice(0, -3));
+      carry = remaining.slice(-3);
+    } else {
+      carry = remaining;
+    }
+
+    return false;
+  };
 
   for (;;) {
     // eslint-disable-next-line no-await-in-loop -- stream chunks arrive one at a time.
     const { done, value } = await readNext();
-    pendingText += decoder.decode(value, { stream: !done });
+    const chunk = decoder.decode(value, { stream: !done });
 
-    const blocks = pendingText.split(sseRecordSeparator);
-    pendingText = done ? '' : (blocks.pop() ?? '');
-
-    let streamDone = false;
-    for (const block of blocks) {
-      streamDone = applyBlock(block);
-      if (streamDone) {
-        break;
-      }
-    }
-
-    if (streamDone || done) {
+    if (consumeChunk(chunk, done) || done) {
       break;
     }
   }

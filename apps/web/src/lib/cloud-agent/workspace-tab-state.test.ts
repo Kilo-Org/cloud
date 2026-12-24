@@ -17,6 +17,11 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, sql } from 'drizzle-orm';
 import { queueWorkspaceUpdates } from './session-events';
 import {
+  workspaceTabImportLimits,
+  workspaceTabSessionIdMaxLength,
+  workspaceTabSessionIdSchema,
+} from './workspace-tab-contract';
+import {
   closeWorkspaceTab,
   importWorkspaceTabs,
   importWorkspaceTabsInputSchema,
@@ -421,12 +426,25 @@ describe('workspace tab access boundaries', () => {
   });
 
   it('bounds legacy imports', () => {
+    const base = { organizationId: null, sessionOrderByWorktree: {} };
+    const maxClosedIds = Array.from(
+      { length: workspaceTabImportLimits.maxClosedSessionIds },
+      (_, index) => `session-${index}`
+    );
     expect(
       importWorkspaceTabsInputSchema.safeParse({
-        organizationId: null,
-        closedSessionIds: Array(10_001).fill('session'),
-        sessionOrderByWorktree: {},
+        ...base,
+        closedSessionIds: maxClosedIds,
+      }).success
+    ).toBe(true);
+    expect(
+      importWorkspaceTabsInputSchema.safeParse({
+        ...base,
+        closedSessionIds: [...maxClosedIds, 'overflow'],
       }).success
     ).toBe(false);
+    const validId = 's'.repeat(workspaceTabSessionIdMaxLength);
+    expect(workspaceTabSessionIdSchema.safeParse(validId).success).toBe(true);
+    expect(workspaceTabSessionIdSchema.safeParse(`${validId}s`).success).toBe(false);
   });
 });

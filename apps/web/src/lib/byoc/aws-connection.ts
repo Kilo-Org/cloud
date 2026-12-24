@@ -9,6 +9,9 @@ import {
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
   awsEc2SetupIntentSchema,
+  awsSetupAccountIdSchema,
+  awsSetupStackNameSchema,
+  awsSetupTemplateVersionSchema,
   type AwsSetupOwner,
 } from '@kilocode/worker-utils/aws-onboarding';
 import { awsEc2ByocConfigurationSchema } from '@kilocode/worker-utils/aws-ec2';
@@ -28,9 +31,9 @@ import { sealAwsByocEnvelope, sealAwsPutSecretValue } from './aws-envelopes';
 
 const pendingMetadata = z
   .object({
-    accountId: z.string().regex(/^\d{12}$/),
-    stackName: z.string().regex(/^kilo-[a-f0-9]{32}$/),
-    templateVersion: z.number().int().positive(),
+    accountId: awsSetupAccountIdSchema,
+    stackName: awsSetupStackNameSchema,
+    templateVersion: awsSetupTemplateVersionSchema,
   })
   .strict();
 const provider = 'aws-ec2' as const;

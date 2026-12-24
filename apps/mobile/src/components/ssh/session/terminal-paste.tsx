@@ -31,7 +31,7 @@ export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | nul
     if (text.length === 0) {
       return;
     }
-    if (text.includes('\n')) {
+    if (text.includes('\r') || text.includes('\n')) {
       setPending(text);
       return;
     }

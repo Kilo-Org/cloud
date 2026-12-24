@@ -20,6 +20,7 @@ import { needsPrompt, type SshSessionPhase } from '@/lib/ssh/session/types';
 import { useSshSession } from '@/lib/ssh/session/use-sessions';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
+import { firstNonEmpty } from '@/lib/utils';
 
 /**
  * The questions a connection asks before it is live: an unknown host key, a
@@ -219,15 +220,6 @@ function SecretForm({
   );
 }
 
-function firstNonEmpty(...values: readonly (string | null | undefined)[]): string {
-  for (const value of values) {
-    if (value !== undefined && value !== null && value.length > 0) {
-      return value;
-    }
-  }
-  return '';
-}
-
 function PromptsForm({
   sessionId,
   phase,
@@ -271,10 +263,14 @@ function PromptsForm({
         {serverName.length === 0 && instructions.length === 0 ? null : (
           <Card>
             {serverName.length === 0 ? null : (
-              <Text className="text-base font-medium text-foreground">{serverName}</Text>
+              <Text className="text-base font-medium text-foreground" direction="auto">
+                {serverName}
+              </Text>
             )}
             {instructions.length === 0 ? null : (
-              <Text className="text-sm text-muted-foreground">{instructions}</Text>
+              <Text className="text-sm text-muted-foreground" direction="auto">
+                {instructions}
+              </Text>
             )}
           </Card>
         )}

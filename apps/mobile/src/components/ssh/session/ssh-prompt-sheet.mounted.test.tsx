@@ -30,6 +30,9 @@ vi.mock('@/lib/navigation/stack-safe-replace', () => ({
   useStackSafeReplace: () => ({ replace: vi.fn() }),
 }));
 vi.mock('react-i18next', () => ({
+  // The app's real i18n module installs this plugin at import time; shared
+  // utilities reach it through their module imports, so the mock accepts it.
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -127,6 +130,10 @@ describe('SshPromptSheet keyboard-interactive prompts', () => {
     const cardText = textContent(cards[0] as ReactTestInstance);
     expect(cardText).toContain('Enter SSH key passphrase');
     expect(cardText).toContain('Unlock the key to continue');
+
+    const contentTexts = renderer.root.findAllByType('Text');
+    expect(contentTexts).toHaveLength(2);
+    expect(contentTexts.every(node => node.props.direction === 'auto')).toBe(true);
   });
 
   it('attributes a jump-host round to the prompting hop', () => {

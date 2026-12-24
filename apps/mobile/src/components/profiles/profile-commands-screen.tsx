@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
+import { clearSavedCommandsDraft } from '@/components/profiles/profile-commands-draft';
 import {
   addCommand,
   commandRowA11yLabel,
@@ -54,12 +55,8 @@ export function ProfileCommandsScreen(props: ProfileCommandsScreenProps) {
   // Every piece of state below belongs to one profile in one organization.
   // Keying the body remounts the save queue, leave guard and uncontrolled
   // inputs whenever the route's scope changes instead of carrying them over.
-  return (
-    <ProfileCommandsScreenContent
-      {...props}
-      key={`${props.organizationId ?? 'personal'}:${props.profileId}`}
-    />
-  );
+  const key = `${props.organizationId ?? 'personal'}:${props.profileId}`;
+  return <ProfileCommandsScreenContent {...props} key={key} />;
 }
 
 function ProfileCommandsScreenContent({
@@ -202,9 +199,13 @@ function ProfileCommandsScreenContent({
     }
     leavingRef.current = true;
     for (;;) {
+      const requested = nonBlankCommands(commandsRef.current);
       // eslint-disable-next-line no-await-in-loop -- each pass persists the newest list before the next check
       const saved = await save(commandsRef.current);
       if (!mountedRef.current) {
+        // A save that settles after unmount still made the stored list server
+        // truth, so drop that draft unless a newer one replaced it.
+        clearSavedCommandsDraft(draftScope, saved, requested);
         return;
       }
       if (!saved) {

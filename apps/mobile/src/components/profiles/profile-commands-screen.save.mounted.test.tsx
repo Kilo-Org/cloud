@@ -444,7 +444,72 @@ describe('ProfileCommandsScreen Back', () => {
       pending.resolve({ success: true });
       await pending.promise;
     });
+    // Let leave() resume past the awaited save before asserting it stopped.
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
     expect(h.back).not.toHaveBeenCalled();
+  });
+
+  it('clears the saved draft when a Back save settles after unmount', async () => {
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'edited');
+    pressBack(renderer.root);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    unmount();
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    h.query.data = testCommands(['edited']);
+    const next = await mountScreen();
+    expect(findFields(next.renderer.root)[0]?.props.nativeText).toBe('edited');
+    expect(h.guard.enabled).toBe(false);
+
+    pressBack(next.renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    next.unmount();
+  });
+
+  it('keeps a newer draft for the same scope when the unmounted Back save settles', async () => {
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'edited');
+    pressBack(renderer.root);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    unmount();
+
+    h.query.data = testCommands(['edited']);
+    const next = await mountScreen();
+    changeRowText(next.renderer.root, 0, 'newer draft');
+    next.unmount();
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    const third = await mountScreen();
+    expect(findFields(third.renderer.root)[0]?.props.nativeText).toBe('newer draft');
+    third.unmount();
   });
 
   it('keeps the screen and retries on the next system back when the save fails', async () => {

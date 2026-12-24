@@ -47,6 +47,12 @@ export function clearFormDraft(scope: string): void {
   }
 }
 
+/** Read one field's stored draft, falling back when the scope has none. */
+export function readFormDraft<T>(scope: string, name: string, fallback: T): T {
+  const stored = drafts.get(draftKey(scope, name)) as T | undefined;
+  return stored ?? fallback;
+}
+
 /**
  * Drop every draft in the app. The account boundary calls this with the other
  * session-scoped stores, so a form typed under one account cannot reopen under

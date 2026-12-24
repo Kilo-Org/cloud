@@ -253,12 +253,15 @@ describe('GitHub webhook route', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(observedScopes).toEqual([scope]);
+    expect(observedScopes).toHaveLength(1);
+    expect(observedScopes[0]).toBe(scope);
     expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
 
     await flushAfterCallbacks();
 
-    expect(observedScopes).toEqual([scope, scope]);
+    expect(observedScopes).toHaveLength(2);
+    expect(observedScopes[0]).toBe(scope);
+    expect(observedScopes[1]).toBe(scope);
     expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
   });
 

@@ -405,6 +405,12 @@ async function assertGitHubInstallationRuntimeAuthorizedUncached(
   }
 }
 
+function normalizeExactAssociationId(expectedIntegrationId?: string): string | undefined {
+  return expectedIntegrationId && expectedIntegrationId.length > 0
+    ? expectedIntegrationId
+    : undefined;
+}
+
 export async function assertGitHubInstallationRuntimeAuthorized(
   installationId: string,
   appType: GitHubAppType,
@@ -412,8 +418,7 @@ export async function assertGitHubInstallationRuntimeAuthorized(
   purpose: GitHubRuntimePurpose = 'workflow',
   repositoryId?: number
 ): Promise<void> {
-  const exactAssociationId =
-    expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
+  const exactAssociationId = normalizeExactAssociationId(expectedIntegrationId);
   const scope = getGitHubRuntimeAuthorizationScope();
   if (!scope) {
     await assertGitHubInstallationRuntimeAuthorizedUncached(
@@ -457,4 +462,25 @@ export async function assertGitHubInstallationRuntimeAuthorized(
     }
     throw error;
   }
+}
+
+/**
+ * Re-checks the current association state without consulting the request-scoped
+ * memo. Work deferred with `after()` runs after the response is sent, so it must
+ * observe disconnects, suspensions, or owner blocks that happen after receipt.
+ */
+export async function revalidateGitHubInstallationRuntimeAuthorized(
+  installationId: string,
+  appType: GitHubAppType,
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<void> {
+  await assertGitHubInstallationRuntimeAuthorizedUncached(
+    installationId,
+    appType,
+    normalizeExactAssociationId(expectedIntegrationId),
+    purpose,
+    repositoryId
+  );
 }

@@ -36,6 +36,7 @@ const mockHandleInstallationSuspend = jest.fn();
 const mockHandleInstallationUnsuspend = jest.fn();
 const mockHandleInstallationRepositories = jest.fn();
 const mockAssertGitHubInstallationRuntimeAuthorized = jest.fn();
+const mockRevalidateGitHubInstallationRuntimeAuthorized = jest.fn();
 const mockIsSharedGitHubInstallation = jest.fn();
 const mockClaimSharedGitHubInstallationDelivery = jest.fn();
 const mockCompleteSharedGitHubInstallationDelivery = jest.fn();
@@ -112,6 +113,20 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
     repositoryId?: number
   ) =>
     mockAssertGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      expectedIntegrationId,
+      purpose,
+      repositoryId
+    ),
+  revalidateGitHubInstallationRuntimeAuthorized: (
+    installationId: string,
+    appType: string,
+    expectedIntegrationId?: string,
+    purpose?: string,
+    repositoryId?: number
+  ) =>
+    mockRevalidateGitHubInstallationRuntimeAuthorized(
       installationId,
       appType,
       expectedIntegrationId,
@@ -332,6 +347,8 @@ describe('handleGitHubWebhook', () => {
       if (typeof task === 'function') void task();
     });
     mockAssertGitHubInstallationRuntimeAuthorized.mockReset();
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockReset();
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
     // Each test starts a fresh alarm window for the missing-secret report.
     now += 60_000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
@@ -660,6 +677,40 @@ describe('handleGitHubWebhook', () => {
       'workflow',
       undefined
     );
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+      '98765',
+      'standard',
+      'pi_github',
+      'workflow',
+      undefined
+    );
+  });
+
+  it('revalidates deferred PR upserts and skips them when the association disconnects after receipt', async () => {
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+      new GitHubRuntimeAuthorizationError()
+    );
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    await waitForAfterTask();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+      '98765',
+      'standard',
+      'pi_github',
+      'workflow',
+      undefined
+    );
+    expect(mockUpsertCliSessionPullRequestsFromWebhook).not.toHaveBeenCalled();
+    expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -672,6 +723,7 @@ describe('handleGitHubWebhook', () => {
         'observePrWebhook',
         'upsertPullRequests',
         'linkStackedPullRequests',
+        'revalidateRuntimeAuthorized',
       ],
       syncProbes: ['assertRuntimeAuthorized', 'handlePullRequest'],
     },
@@ -684,6 +736,7 @@ describe('handleGitHubWebhook', () => {
         'observePrWebhook',
         'upsertPullRequests',
         'linkStackedPullRequests',
+        'revalidateRuntimeAuthorized',
       ],
       syncProbes: ['assertRuntimeAuthorized'],
     },
@@ -691,7 +744,12 @@ describe('handleGitHubWebhook', () => {
       name: 'pull_request_review',
       request: () => signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
       expectedAfterCallbacks: 2,
-      deferredProbes: ['observeWatchPrWebhook', 'observePrWebhook', 'upsertPullRequestReview'],
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'upsertPullRequestReview',
+        'revalidateRuntimeAuthorized',
+      ],
       syncProbes: ['assertRuntimeAuthorized'],
     },
     {
@@ -702,7 +760,7 @@ describe('handleGitHubWebhook', () => {
         'observeWatchPrWebhook',
         'observePrWebhook',
         'handleReviewCommentReply',
-        'assertRuntimeAuthorized',
+        'revalidateRuntimeAuthorized',
       ],
       syncProbes: ['assertRuntimeAuthorized'],
     },
@@ -733,6 +791,7 @@ describe('handleGitHubWebhook', () => {
         upsertPullRequestReview: mockUpsertCliSessionPullRequestReviewFromWebhook,
         handleReviewCommentReply: mockHandleGitHubReviewCommentReply,
         assertRuntimeAuthorized: mockAssertGitHubInstallationRuntimeAuthorized,
+        revalidateRuntimeAuthorized: mockRevalidateGitHubInstallationRuntimeAuthorized,
       };
 
       const originalFindIntegration = mockFindIntegrationByInstallationId.getMockImplementation();
@@ -1473,7 +1532,8 @@ describe('handleGitHubWebhook', () => {
   });
 
   it('skips deferred GitHub work when the association disconnects after receipt', async () => {
-    mockAssertGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+    mockRevalidateGitHubInstallationRuntimeAuthorized.mockRejectedValueOnce(
       new GitHubRuntimeAuthorizationError()
     );
 
@@ -1484,6 +1544,10 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     await waitForAfterTask();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockRevalidateGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('returns 500 when the runtime availability query fails unexpectedly', async () => {

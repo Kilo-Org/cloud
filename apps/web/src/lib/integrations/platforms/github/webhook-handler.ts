@@ -62,6 +62,7 @@ import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
+  revalidateGitHubInstallationRuntimeAuthorized,
   type GitHubRuntimePurpose,
 } from '@/lib/integrations/github/runtime-authorization';
 import {
@@ -107,14 +108,18 @@ async function isAvailableForDeferredGitHubDispatch(
     github_app_type: GitHubAppType | null;
   },
   purpose: GitHubRuntimePurpose = 'workflow',
-  repositoryId?: number
+  repositoryId?: number,
+  revalidate = false
 ): Promise<boolean> {
   if (!integration.platform_installation_id) return false;
   try {
     // Pass the exact selected association: installation-wide authorization
     // must never authorize deferred work that carries a different
     // association's identity.
-    await assertGitHubInstallationRuntimeAuthorized(
+    const authorize = revalidate
+      ? revalidateGitHubInstallationRuntimeAuthorized
+      : assertGitHubInstallationRuntimeAuthorized;
+    await authorize(
       integration.platform_installation_id,
       integration.github_app_type ?? 'standard',
       integration.id,
@@ -227,6 +232,14 @@ async function processGitHubWebhook(
   const logSuffix = appType === 'lite' ? ' (lite app)' : '';
   const sentryPrefix = appType === 'lite' ? 'github_lite_' : 'github_';
   const checkDeferredAvailability = createDeferredGitHubDispatchAvailabilityResolver();
+  // Deferred work runs after the response is sent and must observe association
+  // changes that happened after the synchronous check, so it bypasses the
+  // request-scoped memo instead of reusing the cached result.
+  const revalidateDeferredAvailability: DeferredDispatchAvailabilityResolver = (
+    integration,
+    purpose = 'workflow',
+    repositoryId
+  ) => isAvailableForDeferredGitHubDispatch(integration, purpose, repositoryId, true);
   const scheduleAfter = (task: () => Promise<void> | void) => {
     const run = async () => {
       await runInGitHubRuntimeAuthorizationScope(scope, task);
@@ -970,7 +983,7 @@ async function processGitHubWebhook(
       if (!isCodeReviewAction) {
         if (upsertOwner) {
           scheduleAfter(async () => {
-            if (!(await checkDeferredAvailability(integration))) return;
+            if (!(await revalidateDeferredAvailability(integration))) return;
             await upsertCliSessionPullRequestsFromWebhook(parseResult.data, upsertOwner);
             if (action !== GITHUB_ACTION.CLOSED) {
               // Link a verified layer's PR to its verified parent's stack. Best
@@ -1009,7 +1022,7 @@ async function processGitHubWebhook(
       // outbound GitHub GraphQL call, which can add significant latency.
       if (upsertOwner) {
         scheduleAfter(async () => {
-          if (!(await checkDeferredAvailability(integration))) return;
+          if (!(await revalidateDeferredAvailability(integration))) return;
           await upsertCliSessionPullRequestsFromWebhook(parseResult.data, upsertOwner);
           // Link a verified layer's PR to its verified parent's stack. Best
           // effort and gated by the stacked-workspaces flag inside the helper.
@@ -1109,7 +1122,7 @@ async function processGitHubWebhook(
       if (upsertOwner) {
         scheduleAfter(async () => {
           try {
-            if (!(await checkDeferredAvailability(integration))) return;
+            if (!(await revalidateDeferredAvailability(integration))) return;
             await upsertCliSessionPullRequestReviewFromWebhook(parseResult.data, upsertOwner);
             if (logResult.webhookEvent) {
               await updateWebhookEvent(logResult.webhookEvent, {
@@ -1202,7 +1215,7 @@ async function processGitHubWebhook(
           const reviewIntegration =
             assignedReview.status === 'assigned' ? assignedReview.integration : integration;
           if (
-            !(await checkDeferredAvailability(
+            !(await revalidateDeferredAvailability(
               reviewIntegration,
               assignedReview.status === 'assigned' ? 'code_review' : 'workflow',
               repositoryId

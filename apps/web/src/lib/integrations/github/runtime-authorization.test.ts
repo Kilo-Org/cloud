@@ -5,6 +5,7 @@ import {
   getGitHubRuntimeAssociationRejectionReason,
   GitHubRuntimeAuthorizationError,
   isGitHubRuntimeAssociationAuthorized,
+  revalidateGitHubInstallationRuntimeAuthorized,
   type GitHubInstallationHolderState,
 } from './runtime-authorization';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -810,6 +811,38 @@ describe('runtime rejection diagnostics', () => {
     });
 
     expect(query.limit).toHaveBeenCalledTimes(1);
+  });
+
+  it('bypasses the request-scoped memo when revalidating deferred work', async () => {
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValueOnce([association]).mockResolvedValueOnce([]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await runWithGitHubRuntimeAuthorizationScope(async () => {
+      await assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'workflow'
+      );
+      await expect(
+        revalidateGitHubInstallationRuntimeAuthorized(
+          'installation-1',
+          'lite',
+          'integration-1',
+          'workflow'
+        )
+      ).rejects.toMatchObject({ reason: 'missing_association' });
+    });
+
+    expect(query.limit).toHaveBeenCalledTimes(2);
   });
 
   it('keeps authorization denials memoized within a request scope', async () => {

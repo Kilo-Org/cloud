@@ -51,7 +51,6 @@ import {
   exa_usage_log,
   impact_referral_reward_decisions,
   impact_referral_rewards,
-  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_scheduled_changes,
@@ -118,6 +117,10 @@ import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 import { computeChurnkeyAuthHash } from '@/lib/churnkey/auth';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { abandonCollectibleInvoicesForStripeSubscription } from '@/lib/kilo-pass/abandon-collectible-invoices';
+import {
+  decodeCreditHistoryCursor,
+  getKiloPassCreditHistoryPage,
+} from '@/lib/kilo-pass/credit-history';
 import { getPurchasePresentationForUser } from '@/lib/kilo-pass/purchase-presentation';
 import {
   PURCHASE_CTA_ACTIONS,
@@ -225,13 +228,6 @@ const KiloPassCreditHistoryResponseSchema = z.object({
   hasMore: z.boolean(),
   cursor: z.string().nullable(),
 });
-
-function parseOffsetCursor(cursor: string | null | undefined): number {
-  if (!cursor) return 0;
-
-  const parsed = Number.parseInt(cursor, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-}
 
 const KiloPassTierSchema = z.enum(KiloPassTier);
 
@@ -356,15 +352,6 @@ const KiloPassReferralRewardSummaryOutputSchema = z.object({
 });
 
 type KiloPassSubscriptionStateResponse = z.infer<typeof KiloPassSubscriptionStateSchema>;
-
-type KiloPassCreditHistoryRow = {
-  id: string;
-  kind: KiloPassIssuanceItemKind;
-  amountUsd: number;
-  createdAt: string;
-  description: string | null;
-  expiryDate: string | null;
-};
 
 type StripeManagedKiloPassSubscription = KiloPassSubscriptionState & {
   paymentProvider: typeof KiloPassPaymentProvider.Stripe;
@@ -651,151 +638,6 @@ async function getLatestBaseCreditsForSubscription(subscriptionId: string): Prom
     issuedAtIso: parsed.toISOString(),
     usageBaselineMicrodollars: row.usageBaselineMicrodollars,
   };
-}
-
-async function getKiloPassIssuanceCreditHistoryRows(
-  subscriptionId: string
-): Promise<KiloPassCreditHistoryRow[]> {
-  const [issuanceItemRows, upgradeTopUpRows] = await Promise.all([
-    db
-      .select({
-        id: kilo_pass_issuance_items.id,
-        kind: kilo_pass_issuance_items.kind,
-        amountUsd: kilo_pass_issuance_items.amount_usd,
-        createdAt: credit_transactions.created_at,
-        description: credit_transactions.description,
-        expiryDate: credit_transactions.expiry_date,
-      })
-      .from(kilo_pass_issuance_items)
-      .innerJoin(
-        kilo_pass_issuances,
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
-      )
-      .innerJoin(
-        credit_transactions,
-        eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
-      )
-      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId)),
-    db
-      .select({
-        id: credit_transactions.id,
-        amountMicrodollars: credit_transactions.amount_microdollars,
-        createdAt: credit_transactions.created_at,
-        description: credit_transactions.description,
-        expiryDate: credit_transactions.expiry_date,
-      })
-      .from(kilo_pass_audit_log)
-      .innerJoin(
-        credit_transactions,
-        eq(kilo_pass_audit_log.related_credit_transaction_id, credit_transactions.id)
-      )
-      .where(
-        and(
-          eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
-          eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
-          eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success),
-          sql`starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
-        )
-      ),
-  ]);
-
-  return [
-    ...issuanceItemRows,
-    ...upgradeTopUpRows.map(row => ({
-      id: row.id,
-      kind: KiloPassIssuanceItemKind.Base,
-      amountUsd: roundToCents(fromMicrodollars(row.amountMicrodollars)),
-      createdAt: row.createdAt,
-      description: row.description,
-      expiryDate: row.expiryDate,
-    })),
-  ];
-}
-
-async function getStoreUpgradeCreditHistoryRows(params: {
-  kiloUserId: string;
-  subscriptionId: string;
-  paymentProvider: KiloPassPaymentProvider;
-}): Promise<KiloPassCreditHistoryRow[]> {
-  const providerTransactionCreditPrefix = sql<string>`('kilo-pass:' || ${kilo_pass_store_purchases.payment_provider} || ':' || ${kilo_pass_store_purchases.provider_transaction_id})`;
-  const upgradeRefundCategory = sql<string>`('kilo-pass-upgrade-refund:' || ${kilo_pass_store_purchases.payment_provider} || ':' || ${kilo_pass_store_purchases.provider_transaction_id})`;
-  const upgradeBonusCategoryPrefix = sql<string>`('kilo-pass-upgrade-bonus-reversal:' || ${kilo_pass_store_purchases.payment_provider} || ':' || ${kilo_pass_store_purchases.provider_transaction_id} || ':%')`;
-  const upgradePromoCategoryPrefix = sql<string>`('kilo-pass-upgrade-bonus-reversal:' || ${kilo_pass_store_purchases.payment_provider} || ':' || ${kilo_pass_store_purchases.provider_transaction_id} || ':' || ${KiloPassIssuanceItemKind.PromoFirstMonth50Pct} || ':%')`;
-
-  const [displacedBaseRows, adjustmentRows] = await Promise.all([
-    db
-      .select({
-        id: credit_transactions.id,
-        kind: sql<KiloPassIssuanceItemKind>`${KiloPassIssuanceItemKind.Base}`,
-        amountMicrodollars: credit_transactions.amount_microdollars,
-        createdAt: credit_transactions.created_at,
-        description: credit_transactions.description,
-        expiryDate: credit_transactions.expiry_date,
-      })
-      .from(credit_transactions)
-      .innerJoin(
-        kilo_pass_store_purchases,
-        and(
-          eq(kilo_pass_store_purchases.kilo_pass_subscription_id, params.subscriptionId),
-          eq(kilo_pass_store_purchases.kilo_user_id, params.kiloUserId),
-          eq(kilo_pass_store_purchases.payment_provider, params.paymentProvider),
-          sql`${credit_transactions.stripe_payment_id} = ${providerTransactionCreditPrefix}`
-        )
-      )
-      .where(
-        and(
-          eq(credit_transactions.kilo_user_id, params.kiloUserId),
-          isNull(credit_transactions.organization_id),
-          sql`${credit_transactions.amount_microdollars} > 0`,
-          sql`NOT EXISTS (
-            SELECT 1
-            FROM kilo_pass_issuance_items
-            WHERE kilo_pass_issuance_items.credit_transaction_id = ${credit_transactions.id}
-          )`
-        )
-      ),
-    db
-      .select({
-        id: credit_transactions.id,
-        kind: sql<KiloPassIssuanceItemKind>`CASE
-          WHEN ${credit_transactions.credit_category} LIKE ${upgradePromoCategoryPrefix}
-            THEN ${KiloPassIssuanceItemKind.PromoFirstMonth50Pct}
-          WHEN ${credit_transactions.credit_category} LIKE ${upgradeBonusCategoryPrefix}
-            THEN ${KiloPassIssuanceItemKind.Bonus}
-          ELSE ${KiloPassIssuanceItemKind.Base}
-        END`,
-        amountMicrodollars: credit_transactions.amount_microdollars,
-        createdAt: credit_transactions.created_at,
-        description: credit_transactions.description,
-        expiryDate: credit_transactions.expiry_date,
-      })
-      .from(credit_transactions)
-      .innerJoin(
-        kilo_pass_store_purchases,
-        and(
-          eq(kilo_pass_store_purchases.kilo_pass_subscription_id, params.subscriptionId),
-          eq(kilo_pass_store_purchases.kilo_user_id, params.kiloUserId),
-          eq(kilo_pass_store_purchases.payment_provider, params.paymentProvider),
-          sql`(${credit_transactions.credit_category} = ${upgradeRefundCategory}
-            OR ${credit_transactions.credit_category} LIKE ${upgradeBonusCategoryPrefix})`
-        )
-      )
-      .where(
-        and(
-          eq(credit_transactions.kilo_user_id, params.kiloUserId),
-          isNull(credit_transactions.organization_id)
-        )
-      ),
-  ]);
-
-  return [...displacedBaseRows, ...adjustmentRows].map(row => ({
-    id: row.id,
-    kind: row.kind,
-    amountUsd: roundToCents(fromMicrodollars(row.amountMicrodollars)),
-    createdAt: row.createdAt,
-    description: row.description,
-    expiryDate: row.expiryDate,
-  }));
 }
 
 async function getCurrentPeriodInferenceMicrodollars(params: {
@@ -3003,6 +2845,10 @@ export const kiloPassRouter = createTRPCRouter({
     .input(CursorInputSchema)
     .output(KiloPassCreditHistoryResponseSchema)
     .query(async ({ ctx, input }) => {
+      if (input.cursor != null) {
+        decodeCreditHistoryCursor(input.cursor);
+      }
+
       const subscription = await getKiloPassStateForUser(db, ctx.user.id);
       if (!subscription) {
         throw new TRPCError({
@@ -3011,37 +2857,13 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
-      const offset = parseOffsetCursor(input.cursor);
-      const issuanceRows = await getKiloPassIssuanceCreditHistoryRows(subscription.subscriptionId);
-      const storeUpgradeRows =
-        subscription.paymentProvider === KiloPassPaymentProvider.Stripe
-          ? []
-          : await getStoreUpgradeCreditHistoryRows({
-              kiloUserId: ctx.user.id,
-              subscriptionId: subscription.subscriptionId,
-              paymentProvider: subscription.paymentProvider,
-            });
-      const rows = [...issuanceRows, ...storeUpgradeRows].sort((a, b) => {
-        const createdAtDiff = dayjs(b.createdAt).valueOf() - dayjs(a.createdAt).valueOf();
-        if (createdAtDiff !== 0) return createdAtDiff;
-        return b.id.localeCompare(a.id);
+      return getKiloPassCreditHistoryPage({
+        kiloUserId: ctx.user.id,
+        subscriptionId: subscription.subscriptionId,
+        paymentProvider: subscription.paymentProvider,
+        cursor: input.cursor ?? null,
+        limit: input.limit,
       });
-
-      const pageRows = rows.slice(offset, offset + 26);
-      const entries = pageRows.slice(0, 25).map(row => ({
-        id: row.id,
-        date: dayjs(row.createdAt).utc().toISOString(),
-        amountUsd: row.amountUsd,
-        kind: row.kind,
-        description: row.description ?? `${row.kind} credits`,
-        expiryDate: row.expiryDate,
-      }));
-
-      return {
-        entries,
-        hasMore: pageRows.length > 25,
-        cursor: pageRows.length > 25 ? String(offset + 25) : null,
-      };
     }),
 
   createCheckoutSession: personalKiloPassProcedure

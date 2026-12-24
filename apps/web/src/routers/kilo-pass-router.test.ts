@@ -45,7 +45,8 @@ import {
   ImpactReferralRewardStatus,
   ImpactReferralWinningTouchType,
 } from '@kilocode/db/schema-types';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import crypto from 'crypto';
 import {
   computeMonthlyCadenceBonusPercent,
@@ -289,7 +290,7 @@ type KiloPassCaller = {
     hasMore: boolean;
     cursor: string | null;
   }>;
-  getCreditHistory: (input: { cursor?: string }) => Promise<{
+  getCreditHistory: (input: { cursor?: string; limit?: number }) => Promise<{
     entries: Array<{
       id: string;
       date: string;
@@ -342,6 +343,10 @@ let kiloPassRouter: typeof KiloPassRouterType;
 
 function freezeKiloPassClock(nowIso: string): void {
   mockKiloPassNowIso = nowIso;
+}
+
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1;
 }
 
 async function measureQueryCount<T>(
@@ -685,6 +690,55 @@ async function insertBaseCreditsIssuance(params: {
         params.kiloPassThreshold === undefined ? 19_000_000 : params.kiloPassThreshold,
     })
     .where(eq(kilocode_users.id, params.kiloUserId));
+}
+
+async function insertCreditHistoryIssuanceRows(params: {
+  subscriptionId: string;
+  kiloUserId: string;
+  rows: Array<{
+    issueMonth: string;
+    createdAt: string;
+    description: string;
+  }>;
+}): Promise<void> {
+  if (params.rows.length === 0) return;
+
+  const prepared = params.rows.map(row => ({
+    ...row,
+    issuanceId: crypto.randomUUID(),
+    creditId: crypto.randomUUID(),
+  }));
+
+  await db.insert(kilo_pass_issuances).values(
+    prepared.map(row => ({
+      id: row.issuanceId,
+      kilo_pass_subscription_id: params.subscriptionId,
+      issue_month: row.issueMonth,
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripe_invoice_id: `in_credit_history_${row.issuanceId}`,
+      created_at: row.createdAt,
+    }))
+  );
+  await db.insert(credit_transactions).values(
+    prepared.map(row => ({
+      id: row.creditId,
+      kilo_user_id: params.kiloUserId,
+      amount_microdollars: 10_000_000,
+      is_free: false,
+      description: row.description,
+      created_at: row.createdAt,
+    }))
+  );
+  await db.insert(kilo_pass_issuance_items).values(
+    prepared.map(row => ({
+      kilo_pass_issuance_id: row.issuanceId,
+      kind: KiloPassIssuanceItemKind.Base,
+      credit_transaction_id: row.creditId,
+      amount_usd: 10,
+      bonus_percent_applied: null,
+      created_at: row.createdAt,
+    }))
+  );
 }
 
 async function insertKiloPassReferralReward(params: {
@@ -6570,6 +6624,183 @@ describe('kiloPassRouter', () => {
         description: 'Kilo Pass monthly base credits (tier19, yearly)',
         expiryDate: null,
       });
+    });
+
+    it('keyset-paginates tied microsecond timestamps without duplicates across a newer insert', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-credit-history-keyset@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_credit_history_keyset',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+      await insertCreditHistoryIssuanceRows({
+        subscriptionId,
+        kiloUserId: user.id,
+        rows: [
+          {
+            issueMonth: '2026-01-01',
+            createdAt: '2026-05-16T12:00:00.123456Z',
+            description: 'tied-a',
+          },
+          {
+            issueMonth: '2026-02-01',
+            createdAt: '2026-05-16T12:00:00.123456Z',
+            description: 'tied-b',
+          },
+          {
+            issueMonth: '2026-03-01',
+            createdAt: '2026-05-16T12:00:00.123456Z',
+            description: 'tied-c',
+          },
+        ],
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const first = await caller.kiloPass.getCreditHistory({ limit: 2 });
+
+      expect(first.entries).toHaveLength(2);
+      expect(first.hasMore).toBe(true);
+      expect(first.cursor).toContain('2026-05-16T12:00:00.123456Z');
+
+      await insertCreditHistoryIssuanceRows({
+        subscriptionId,
+        kiloUserId: user.id,
+        rows: [
+          {
+            issueMonth: '2026-04-01',
+            createdAt: '2026-05-17T00:00:00.000000Z',
+            description: 'newer-insert',
+          },
+        ],
+      });
+
+      const second = await caller.kiloPass.getCreditHistory({
+        cursor: first.cursor ?? undefined,
+        limit: 2,
+      });
+
+      expect(second.entries).toHaveLength(1);
+      expect(second.hasMore).toBe(false);
+      expect(second.cursor).toBeNull();
+      const combinedEntries = [...first.entries, ...second.entries];
+      expect(combinedEntries.map(entry => entry.description).sort()).toEqual([
+        'tied-a',
+        'tied-b',
+        'tied-c',
+      ]);
+    });
+
+    it('defaults to 25 entries and honors input.limit', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-credit-history-limit@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_credit_history_limit',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+      await insertCreditHistoryIssuanceRows({
+        subscriptionId,
+        kiloUserId: user.id,
+        rows: Array.from({ length: 27 }, (_, index) => ({
+          issueMonth: new Date(Date.UTC(2024, index, 1)).toISOString().slice(0, 10),
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+          description: `entry-${index}`,
+        })),
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const defaultPage = await caller.kiloPass.getCreditHistory({});
+      expect(defaultPage.entries).toHaveLength(25);
+      expect(defaultPage.entries[0]?.description).toBe('entry-26');
+      expect(defaultPage.hasMore).toBe(true);
+
+      const smallPage = await caller.kiloPass.getCreditHistory({ limit: 10 });
+      expect(smallPage.entries).toHaveLength(10);
+      expect(smallPage.hasMore).toBe(true);
+
+      const fullPage = await caller.kiloPass.getCreditHistory({ limit: 100 });
+      expect(fullPage.entries).toHaveLength(27);
+      expect(fullPage.hasMore).toBe(false);
+    });
+
+    it('rejects a malformed cursor before querying PostgreSQL', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-credit-history-cursor@example.com',
+      });
+      const caller = await createCallerForUser(user.id);
+
+      const { result: failure, queryCount } = await measureQueryCount(async () => {
+        try {
+          await caller.kiloPass.getCreditHistory({ cursor: '25' });
+          return null;
+        } catch (error) {
+          return error;
+        }
+      });
+
+      expect(failure).toMatchObject({ code: 'BAD_REQUEST' });
+      expect(queryCount).toBe(0);
+    });
+
+    it('runs one bounded UNION ALL query with SQL keyset predicates and limits', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-credit-history-sql@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_credit_history_sql',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+      await insertCreditHistoryIssuanceRows({
+        subscriptionId,
+        kiloUserId: user.id,
+        rows: [
+          {
+            issueMonth: '2026-01-01',
+            createdAt: '2026-05-16T12:00:00.000001Z',
+            description: 'older',
+          },
+          {
+            issueMonth: '2026-02-01',
+            createdAt: '2026-05-16T12:00:00.000002Z',
+            description: 'newer',
+          },
+        ],
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const first = await caller.kiloPass.getCreditHistory({ limit: 1 });
+      const executeSpy = jest.spyOn(db, 'execute');
+      try {
+        const second = await caller.kiloPass.getCreditHistory({
+          cursor: first.cursor ?? undefined,
+          limit: 1,
+        });
+
+        expect(second.entries.map(entry => entry.description)).toEqual(['older']);
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        const query = executeSpy.mock.calls[0]?.[0] as SQL;
+        const { sql: text, params } = new PgDialect().sqlToQuery(query);
+        expect(occurrences(text, 'UNION ALL')).toBe(1);
+        expect(occurrences(text, 'ORDER BY')).toBe(3);
+        expect(occurrences(text, 'LIMIT')).toBe(3);
+        expect(occurrences(text, '::timestamptz')).toBe(2);
+        expect(occurrences(text, ') < (')).toBe(2);
+        expect(text).not.toContain('kilo_pass_store_purchases');
+        expect(params).toContain('2026-05-16T12:00:00.000002Z');
+        expect(params.filter(param => param === 2)).toHaveLength(3);
+      } finally {
+        executeSpy.mockRestore();
+      }
     });
   });
 

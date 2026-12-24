@@ -286,7 +286,7 @@ describe('credential removal authority', () => {
       provider: credential.provider,
       provider_subject: credential.provider_subject,
       legacy_provider_subject,
-      verified_email: null,
+      verified_email: credential.provider === 'email' ? credential.provider_subject : null,
       workos_connection_id: null,
       linked_at: '2025-01-02T03:04:05Z',
     };

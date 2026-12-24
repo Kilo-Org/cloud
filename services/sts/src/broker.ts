@@ -30,7 +30,7 @@ import {
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
-import { policyIdentityDigest, type PolicyIndex } from './policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -327,7 +327,7 @@ export async function serveBundle(
   const policy = (options.policies ?? policyIndex).get(config.environment, workload);
   const outcome = await callWithDeadline(async () => {
     const [identityDigest, capability] = await Promise.all([
-      policy === null ? Promise.resolve(undefined) : policyIdentityDigest(policy),
+      policy === null ? Promise.resolve(undefined) : mintPolicyIdentityDigest(policy),
       mintDoCapability(
         env,
         'BundleDO',

@@ -18,6 +18,7 @@ import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 import { WorktreeFileCaptureError } from '../control/worktree-file-capture.js';
 import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
 import { captureRootSnapshots, snapshotFileDiffs } from './root-changes.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
 
 /**
@@ -45,6 +46,8 @@ export type ControlPlaneKiloRequestsDeps = {
     payload: SessionGitSummaryPayload,
     signal: AbortSignal
   ) => Promise<WorktreeSnapshotCapture>;
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
   log?: (message: string) => void;
   onDiagnostic?: ControlDiagnosticReporter;
   timeoutMs?: number;
@@ -68,7 +71,13 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
   const captureSnapshot =
     deps.captureSnapshot ??
     ((directory, payload, signal) =>
-      collectWorktreeSnapshot(directory, payload, undefined, signal));
+      collectWorktreeSnapshot(
+        directory,
+        payload,
+        undefined,
+        signal,
+        deps.workload === undefined ? undefined : { workload: deps.workload }
+      ));
 
   function fail(
     requestId: string,

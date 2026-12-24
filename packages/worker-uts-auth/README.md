@@ -69,8 +69,9 @@ challenge names it. When the same Worker also serves an STS metadata document at
   fails a single-hop check is refused.
   - `runtimeActor` requires the scope's registry issuance to be `runtime_lease`, and the token's
     `act.sub`, `req`, and `client_id` all equal `runtimeActor`, with no nested `act`.
-  - `actorWorkloads` requires a workgrant (`workflow_grant`), `req` equal to `act.sub`, a single
-    hop (`act.act` absent), and `act.sub` listed in `actorWorkloads`.
+  - `actorWorkloads` requires a direct workgrant (`workflow_grant`), `req` equal to `act.sub`, a
+    single hop (`act.act` and `act.client_id` absent), `act.sub` listed in `actorWorkloads`, and
+    only direct-workflow claims (no `target`, `workflow_root`, or runtime claims).
   - `authorizeCaller` lets the route's callback decide every delegated caller itself.
 - Undelegated tokens require `client_id` in the scope's registry `allowedClients`. Delegated
   workflow tokens require `client_id` equal to `KILO_WEB_CLIENT_ID` on a workflow-eligible scope.

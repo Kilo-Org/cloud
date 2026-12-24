@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
@@ -14,7 +13,11 @@ import {
   setAdminAuditOutcome,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
+import {
+  bulkBlockRecipientSetDigest,
+  bulkBlockUsers,
+  type BulkBlockResponse,
+} from '@/lib/abuse/bulkBlock';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
@@ -33,18 +36,6 @@ const schema = z.object({
 type BulkBlockBody = z.infer<typeof schema>;
 type BulkBlockBodyRead = z.ZodSafeParseResult<BulkBlockBody> | 'too_large';
 
-/**
- * The step-up target of one bulk block: a digest of the exact accounts and reason. A passkey
- * confirmation for one list or reason never covers another, and the target names no email.
- */
-function bulkBlockTargetId(body: BulkBlockBody): string {
-  const identifiers = [...new Set(body.kilo_user_emails_or_ids)].sort();
-  const digest = createHash('sha256')
-    .update(JSON.stringify({ identifiers, blockReason: body.block_reason }))
-    .digest('hex');
-  return `bulk-block/${digest}`;
-}
-
 async function readBulkBlockBody(request: NextRequest): Promise<BulkBlockBodyRead> {
   try {
     return schema.safeParse(await readBoundedJson(request, MAX_BULK_BLOCK_BODY_BYTES));
@@ -57,8 +48,8 @@ async function readBulkBlockBody(request: NextRequest): Promise<BulkBlockBodyRea
 export const POST = auditedAdminRoute(
   { kind: 'handler', actions: ['user.bulk_block'] },
   async (request: NextRequest): Promise<NextResponse<BulkBlockResponse | { error: string }>> => {
-    // One body read per request, shared by the proof binding and the handler, so the proof names
-    // exactly the accounts and reason this request blocks with.
+    // One body read per request, shared by the proof binding and the handler,
+    // so the operation proof names the exact sorted recipient set this request blocks.
     let bodyRead: Promise<BulkBlockBodyRead> | null = null;
     const readBody = () => (bodyRead ??= readBulkBlockBody(request));
     const { user, authFailedResponse } = await getUserFromAuth({
@@ -67,7 +58,10 @@ export const POST = auditedAdminRoute(
         const body = await readBody();
         return {
           kind: 'user',
-          id: body !== 'too_large' && body.success ? bulkBlockTargetId(body.data) : null,
+          id:
+            body !== 'too_large' && body.success
+              ? bulkBlockRecipientSetDigest(body.data.kilo_user_emails_or_ids)
+              : null,
         };
       },
     });

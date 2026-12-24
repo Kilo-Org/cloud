@@ -29,6 +29,7 @@ type Options = {
   wrapperLogPath: string;
   homeRoots?: readonly string[];
   environment?: Record<string, string | undefined>;
+  workloadUid?: number;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   onDiagnostic?: ControlDiagnosticReporter;
   projector?: ControlDiagnosticProjector;
@@ -174,6 +175,7 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
               homeRoots,
               redact,
               signal: abort.signal,
+              ...(options.workloadUid === undefined ? {} : { workloadUid: options.workloadUid }),
             });
             abort.signal.throwIfAborted();
             if (!body) return;

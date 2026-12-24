@@ -7,6 +7,12 @@ import type {
   WorktreeBranchOperationResult,
 } from '../../../src/shared/worktree-git-operations.js';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
+import {
+  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  createWorkloadSpawn,
+  separatesFromWrapper,
+  type WorkloadIdentity,
+} from '../control-plane/workload-identity.js';
 import { isMissingRemoteRef } from '../git-errors.js';
 
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -190,6 +196,8 @@ export type WorktreeGitOptions = {
   env?: NodeJS.ProcessEnv;
   /** Managed host arguments (GitHub `proactiveAuth`/redirect policy), prepended to every command. */
   configArgs?: readonly string[];
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
   signal?: AbortSignal;
   /** Clock used for bounded cache expiry; defaults to the current time. */
@@ -304,15 +312,56 @@ export function lastKnownRemoteRef(branch: string): string {
 
 export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   const runGit = options.runGit ?? git;
-  const prefix = ['--no-pager', '-c', 'color.ui=false', ...(options.configArgs ?? [])];
+  const workload =
+    options.workload !== undefined && separatesFromWrapper(options.workload)
+      ? options.workload
+      : undefined;
+  const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const prefix = [
+    '--no-pager',
+    '-c',
+    'color.ui=false',
+    ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
+    ...(options.configArgs ?? []),
+  ];
   const baseEnv = options.env;
+  const hardenedEnv: NodeJS.ProcessEnv =
+    baseEnv !== undefined
+      ? {
+          ...baseEnv,
+          ...(baseEnv.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_SSH: undefined,
+          GIT_SSH_COMMAND: undefined,
+        }
+      : workload !== undefined
+        ? {
+            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+            HOME: workload.home,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+          }
+        : {
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_SSH: undefined,
+            GIT_SSH_COMMAND: undefined,
+          };
+  const inheritEnv = baseEnv === undefined && workload === undefined;
   const directory = canonicalDirectory(options.directory);
   const now = options.now ?? (() => Date.now());
 
   async function exec(args: string[], limitMs = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
     return runGit([...prefix, ...args], {
       cwd: options.directory,
-      ...(baseEnv === undefined ? {} : { env: baseEnv, inheritEnv: false }),
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: hardenedEnv,
+      ...(inheritEnv ? {} : { inheritEnv: false }),
       timeoutMs: limitMs,
       signal: options.signal,
     });

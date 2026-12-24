@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS } from '../../../src/shared/cloud-agent-rules.js';
 import { selectedRuntimeCli } from '../../../src/shared/runtime-distribution.js';
@@ -11,6 +11,17 @@ import {
 import { webSearchProviderSchema } from '../../../src/shared/web-search-provider.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { logToFile } from '../utils.js';
+import {
+  closePinnedDescriptor,
+  ensureTrustedChildDirectory,
+  openTrustedChildDirectory,
+  openTrustedFileAt,
+  pinTrustedHome,
+  renameTrustedEntryAt,
+  unlinkTrustedFileAt,
+  type TrustedOwner,
+} from './sandbox-files.js';
+import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 import { createKilo2Harness } from './kilo2-harness.js';
 import { createKilo2EventFeed } from './kilo2-event-feed.js';
 import { createKiloHarness } from './kilo-harness.js';
@@ -155,18 +166,115 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
   return runtimeEnv;
 }
 
+function openTrustedDirectoryUnder(
+  rootPath: string,
+  targetDirectory: string,
+  options: { create: boolean; allowedUid?: number; owner?: TrustedOwner }
+): { fd: number; path: string; rootUid: number } | null {
+  const resolvedRoot = path.resolve(rootPath);
+  const resolvedTarget = path.resolve(targetDirectory);
+  const insideRoot =
+    resolvedTarget === resolvedRoot || resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`);
+  const ownership = {
+    ...(options.allowedUid === undefined ? {} : { allowedUid: options.allowedUid }),
+    ...(options.owner === undefined ? {} : { owner: options.owner }),
+  };
+  const basePin = pinTrustedHome(
+    insideRoot ? resolvedRoot : resolvedTarget,
+    options.allowedUid === undefined ? {} : { allowedUid: options.allowedUid }
+  );
+  const rootUid = fsSync.fstatSync(basePin.fd).uid;
+  if (!insideRoot || resolvedTarget === resolvedRoot) {
+    return { fd: basePin.fd, path: basePin.path, rootUid };
+  }
+  const segments = path
+    .relative(resolvedRoot, resolvedTarget)
+    .split(path.sep)
+    .filter(segment => segment.length > 0);
+  let currentFd = basePin.fd;
+  let currentPath = basePin.path;
+  try {
+    for (const segment of segments) {
+      const nextFd = options.create
+        ? ensureTrustedChildDirectory(currentFd, segment, {
+            lexicalParent: currentPath,
+            ...ownership,
+          })
+        : openTrustedChildDirectory(currentFd, segment, {
+            lexicalParent: currentPath,
+            ...(options.allowedUid === undefined ? {} : { allowedUid: options.allowedUid }),
+          });
+      if (nextFd === null) {
+        closePinnedDescriptor(currentFd);
+        return null;
+      }
+      closePinnedDescriptor(currentFd);
+      currentFd = nextFd;
+      currentPath = path.join(currentPath, segment);
+    }
+    return { fd: currentFd, path: currentPath, rootUid };
+  } catch (error) {
+    closePinnedDescriptor(currentFd);
+    throw error;
+  }
+}
+
 export async function prepareKilo2RuntimeEnvironment(
-  env: Record<string, string>
+  env: Record<string, string>,
+  options: { workload?: WorkloadIdentity } = {}
 ): Promise<Record<string, string>> {
   const runtimeEnv = kilo2RuntimeEnvironment(env);
   if (!env.HOME) return runtimeEnv;
+  const workload =
+    options.workload !== undefined && separatesFromWrapper(options.workload)
+      ? options.workload
+      : undefined;
+  const allowedUid = workload?.uid;
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
   const profilePath = runtimeEnv.KILO2_CONFIG;
   let profile: Record<string, unknown> = {};
   if (profilePath) {
     try {
-      profile = z
-        .record(z.string(), z.unknown())
-        .parse(JSON.parse(await fs.readFile(profilePath, 'utf8')));
+      const profileDir = path.dirname(profilePath);
+      const profileName = path.basename(profilePath);
+      const pinned = openTrustedDirectoryUnder(env.HOME, profileDir, {
+        create: false,
+        allowedUid,
+      });
+      if (pinned === null) {
+        throw Object.assign(new Error(`Missing profile directory ${profileDir}`), {
+          code: 'ENOENT',
+        });
+      }
+      let fileFd: number | null = null;
+      try {
+        fileFd = openTrustedFileAt(pinned.fd, profileName, {
+          mode: 'read',
+          lexicalParent: pinned.path,
+          ...(allowedUid === undefined ? {} : { allowedUid }),
+        });
+        const fileStat = fsSync.fstatSync(fileFd);
+        // Once HOME belongs to the workload UID, refuse any root-owned file (e.g. a hardlink).
+        if (
+          workload !== undefined &&
+          process.getuid?.() === 0 &&
+          pinned.rootUid === workload.uid &&
+          fileStat.uid !== workload.uid
+        ) {
+          throw Object.assign(new Error(`Refusing root-owned profile ${profilePath}`), {
+            code: 'EACCES',
+          });
+        }
+        profile = z
+          .record(z.string(), z.unknown())
+          .parse(JSON.parse(fsSync.readFileSync(fileFd, 'utf8')));
+      } finally {
+        if (fileFd !== null) closePinnedDescriptor(fileFd);
+        closePinnedDescriptor(pinned.fd);
+      }
     } catch (error) {
       // An unreadable profile must not spend the restart budget; the Exa
       // default still applies and the spawn proceeds without profile settings.
@@ -181,21 +289,40 @@ export async function prepareKilo2RuntimeEnvironment(
   const directory = profilePath
     ? path.dirname(profilePath)
     : path.join(env.HOME, '.config', 'kilo');
-  const configPath = path.join(directory, 'cloud-agent-v2.json');
-  const temporaryPath = `${configPath}.${randomUUID()}.tmp`;
-  await fs.mkdir(directory, { recursive: true });
+  const configName = 'cloud-agent-v2.json';
+  const configPath = path.join(directory, configName);
+  const temporaryName = `${configName}.${randomUUID()}.tmp`;
+  const pinnedDir = openTrustedDirectoryUnder(env.HOME, directory, {
+    create: true,
+    allowedUid,
+    owner,
+  });
+  if (pinnedDir === null) {
+    throw new Error(`Unable to open kilo2 config directory ${directory}`);
+  }
   try {
-    await fs.writeFile(
-      temporaryPath,
-      JSON.stringify({ websearch: { provider: 'exa' }, ...profile }),
-      {
-        mode: 0o600,
-        flag: 'wx',
-      }
-    );
-    await fs.rename(temporaryPath, configPath);
+    const tempFd = openTrustedFileAt(pinnedDir.fd, temporaryName, {
+      mode: 'write',
+      createMode: 0o600,
+      lexicalParent: pinnedDir.path,
+      ...(allowedUid === undefined ? {} : { allowedUid }),
+      ...(owner === undefined ? {} : { owner }),
+    });
+    try {
+      fsSync.writeFileSync(tempFd, JSON.stringify({ websearch: { provider: 'exa' }, ...profile }));
+    } finally {
+      closePinnedDescriptor(tempFd);
+    }
+    renameTrustedEntryAt(pinnedDir.fd, temporaryName, pinnedDir.fd, configName);
+  } catch (error) {
+    try {
+      unlinkTrustedFileAt(pinnedDir.fd, temporaryName, { lexicalParent: pinnedDir.path });
+    } catch {
+      // Preserve the original write failure when temporary cleanup fails.
+    }
+    throw error;
   } finally {
-    await fs.rm(temporaryPath, { force: true });
+    closePinnedDescriptor(pinnedDir.fd);
   }
   return { ...runtimeEnv, KILO2_CONFIG: configPath };
 }

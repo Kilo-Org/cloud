@@ -38,7 +38,10 @@ export type ProcessOptions = {
   onOutput?: (stream: ProcessOutputStream, output: string) => void;
 };
 
-export type GitOptions = ProcessOptions;
+export type GitOptions = ProcessOptions & {
+  /** Leading Git CLI arguments (e.g. `--no-pager`, `-c key=val`) prepended before the subcommand. */
+  configArgs?: readonly string[];
+};
 
 export type TimeoutAbortOptions = {
   timeoutMs: number;
@@ -392,7 +395,11 @@ export function runProcess(
 
 /** Spawn a git command with an argv array (no shell interpolation). */
 export function git(args: string[], opts?: GitOptions): Promise<ExecResult> {
-  return runProcess('git', args, opts);
+  const fullArgs =
+    opts?.configArgs !== undefined && opts.configArgs.length > 0
+      ? [...opts.configArgs, ...args]
+      : args;
+  return runProcess('git', fullArgs, opts);
 }
 
 /**
@@ -480,7 +487,8 @@ export async function getCurrentBranch(
   workspacePath: string,
   timeoutMs?: number,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  extra?: Pick<GitOptions, 'spawn' | 'configArgs'>
 ): Promise<string> {
   let result: ExecResult;
   try {
@@ -489,6 +497,8 @@ export async function getCurrentBranch(
       timeoutMs,
       signal,
       ...(env ? { env, inheritEnv: false } : {}),
+      ...(extra?.spawn === undefined ? {} : { spawn: extra.spawn }),
+      ...(extra?.configArgs === undefined ? {} : { configArgs: extra.configArgs }),
     });
   } catch {
     return '';

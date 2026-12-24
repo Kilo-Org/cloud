@@ -55,17 +55,37 @@ export function shouldRetryPrLinkVerification(failureCount: number, error: unkno
 }
 
 /**
+ * Converts a server-provided retry deadline into a local timer delay so a
+ * retryable verification is not sent again while the server's attempt claim is
+ * still active. Missing or already-elapsed deadlines retry immediately.
+ */
+export function getPrLinkRetryDelayMs(retryAt: string | undefined, now = Date.now()): number {
+  if (retryAt === undefined) return 0;
+  const deadline = Date.parse(retryAt);
+  if (!Number.isFinite(deadline)) return 0;
+  return Math.max(0, deadline - now);
+}
+
+/**
  * Releases a recorded attempt so the session can be retried once for the same
  * verification key after a retryable failure. Returns false when this key has
- * already used its retry, keeping terminal failures from looping.
+ * already used its retry, or when the attempt has since moved to another key,
+ * keeping terminal failures and stale retries from looping.
  */
 export function recordPrLinkVerificationRetry(
   attempted: Map<string, string>,
   retried: Map<string, string>,
-  sessionId: string
+  sessionId: string,
+  expectedVerificationKey?: string
 ): boolean {
   const verificationKey = attempted.get(sessionId);
-  if (verificationKey === undefined || retried.get(sessionId) === verificationKey) return false;
+  if (
+    verificationKey === undefined ||
+    (expectedVerificationKey !== undefined && verificationKey !== expectedVerificationKey) ||
+    retried.get(sessionId) === verificationKey
+  ) {
+    return false;
+  }
   recordPrLinkVerificationAttempt(retried, sessionId, verificationKey);
   attempted.delete(sessionId);
   return true;
@@ -179,32 +199,60 @@ export function useStandaloneSessions({
   });
   const attempted = useRef(new Map<string, string>());
   const retried = useRef(new Map<string, string>());
+  const retryTimers = useRef(
+    new Map<string, { timer: ReturnType<typeof setTimeout>; verificationKey: string }>()
+  );
   const [settled, setSettled] = useState(0);
+  useEffect(() => {
+    const timers = retryTimers.current;
+    return () => {
+      for (const { timer } of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+  const schedulePrLinkRetry = (sessionId: string, retryAt?: string) => {
+    const verificationKey = attempted.current.get(sessionId);
+    if (verificationKey === undefined) return;
+    if (retried.current.get(sessionId) === verificationKey) return;
+    const pending = retryTimers.current.get(sessionId);
+    if (pending) {
+      if (pending.verificationKey === verificationKey) return;
+      clearTimeout(pending.timer);
+      retryTimers.current.delete(sessionId);
+    }
+    const release = () => {
+      retryTimers.current.delete(sessionId);
+      if (
+        recordPrLinkVerificationRetry(
+          attempted.current,
+          retried.current,
+          sessionId,
+          verificationKey
+        )
+      ) {
+        setSettled(value => value + 1);
+      }
+    };
+    const delay = getPrLinkRetryDelayMs(retryAt);
+    if (delay === 0) {
+      release();
+      return;
+    }
+    const timer = setTimeout(release, delay);
+    retryTimers.current.set(sessionId, { timer, verificationKey });
+  };
   const { mutate: verifyPrLinks, isPending } = useMutation({
     ...trpc.cliSessionsV2.refreshAssociatedPullRequests.mutationOptions(),
     retry: shouldRetryPrLinkVerification,
     onSuccess: result => {
       if (result.results.some(entry => entry.associatedPr)) onPrChanged();
-      let released = false;
       for (const entry of result.results) {
-        if (
-          entry.retryable === true &&
-          recordPrLinkVerificationRetry(attempted.current, retried.current, entry.sessionId)
-        ) {
-          released = true;
-        }
+        if (entry.retryable === true) schedulePrLinkRetry(entry.sessionId, entry.retryAt);
       }
-      if (released) setSettled(value => value + 1);
     },
     onError: (error, variables) => {
       if (!isRetryablePrLinkVerificationError(error)) return;
-      let released = false;
-      for (const sessionId of variables.sessionIds) {
-        if (recordPrLinkVerificationRetry(attempted.current, retried.current, sessionId)) {
-          released = true;
-        }
-      }
-      if (released) setSettled(value => value + 1);
+      for (const sessionId of variables.sessionIds) schedulePrLinkRetry(sessionId);
     },
   });
   const rows = isSearchActive ? search.data?.results : list.data?.cliSessions;

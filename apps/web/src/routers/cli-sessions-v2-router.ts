@@ -141,6 +141,7 @@ import { fetchPullRequestObservations } from '@/lib/integrations/platforms/githu
 import {
   claimPrRefresh,
   deferPrRefresh,
+  PR_REFRESH_ATTEMPT_TTL_MS,
 } from '@/lib/integrations/platforms/github/pr-refresh-budget';
 import { notifyCliSessionRenamed, queueWorkspaceUpdates } from '@/lib/cloud-agent/session-events';
 import {
@@ -1550,6 +1551,22 @@ const RETRYABLE_PR_REFRESH_ERROR_CODES = new Set<TRPCError['code']>([
 function isRetryablePrRefreshError(error: unknown): boolean {
   if (!(error instanceof TRPCError)) return true;
   return RETRYABLE_PR_REFRESH_ERROR_CODES.has(error.code);
+}
+
+/**
+ * A retryable failure can happen after `claimPrRefresh` recorded a 60 second
+ * attempt key. Tell the caller when the refresh may be attempted again so it
+ * does not immediately burn its single retry on the throttle response.
+ */
+function retryablePrRefreshRetryAt(error: unknown): string {
+  if (error instanceof TRPCError) {
+    const cause = error.cause;
+    if (cause && typeof cause === 'object' && 'retryAt' in cause) {
+      const retryAt = (cause as { retryAt?: unknown }).retryAt;
+      if (typeof retryAt === 'string' && Number.isFinite(Date.parse(retryAt))) return retryAt;
+    }
+  }
+  return new Date(Date.now() + PR_REFRESH_ATTEMPT_TTL_MS).toISOString();
 }
 
 type PullRequestCacheRow = typeof github_branch_pull_requests.$inferSelect;
@@ -3391,6 +3408,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             sessionId: z.string(),
             associatedPr: associatedPrSchema.nullable(),
             retryable: z.boolean().optional(),
+            retryAt: z.string().optional(),
           })
         ),
       })
@@ -3510,6 +3528,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         sessionId: string;
         associatedPr: z.infer<typeof associatedPrSchema> | null;
         retryable?: boolean;
+        retryAt?: string;
       }[] = new Array(sessionIds.length);
 
       const refreshOne = async (sessionId: string) => {
@@ -3551,7 +3570,9 @@ export const cliSessionsV2Router = createTRPCRouter({
           return {
             sessionId,
             associatedPr: null,
-            ...(isRetryablePrRefreshError(error) ? { retryable: true } : {}),
+            ...(isRetryablePrRefreshError(error)
+              ? { retryable: true, retryAt: retryablePrRefreshRetryAt(error) }
+              : {}),
           };
         }
       };

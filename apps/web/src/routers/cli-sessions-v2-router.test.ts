@@ -165,6 +165,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => {
 });
 
 jest.mock('@/lib/integrations/platforms/github/pr-refresh-budget', () => ({
+  PR_REFRESH_ATTEMPT_TTL_MS: 60_000,
   claimPrRefresh: jest.fn(async () => ({ allowed: true })),
   deferPrRefresh: jest.fn(async () => undefined),
 }));

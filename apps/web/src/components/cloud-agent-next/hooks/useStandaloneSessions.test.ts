@@ -1,5 +1,6 @@
 import { TRPCClientError } from '@trpc/client';
 import {
+  getPrLinkRetryDelayMs,
   getSessionActivityRefetchInterval,
   getStandaloneSessionRefetchInterval,
   nextPrLinkVerification,
@@ -125,6 +126,24 @@ describe('PR verification', () => {
     expect(shouldRetryPrLinkVerification(0, error)).toBe(true);
     expect(shouldRetryPrLinkVerification(1, error)).toBe(false);
     expect(shouldRetryPrLinkVerification(0, new Error('Unknown failure'))).toBe(false);
+  });
+  it('waits until the server retry deadline before retrying a failed verification', () => {
+    const now = Date.parse('2026-11-10T12:00:00Z');
+    expect(getPrLinkRetryDelayMs(new Date(now + 60_000).toISOString(), now)).toBe(60_000);
+    expect(getPrLinkRetryDelayMs(new Date(now).toISOString(), now)).toBe(0);
+    expect(getPrLinkRetryDelayMs(new Date(now - 1).toISOString(), now)).toBe(0);
+    expect(getPrLinkRetryDelayMs(undefined, now)).toBe(0);
+    expect(getPrLinkRetryDelayMs('not-a-date', now)).toBe(0);
+  });
+  it('does not release a stale retry after the verification key changes', () => {
+    const attempted = new Map<string, string>([['ses_1', 'key-2']]);
+    const retried = new Map<string, string>();
+    expect(recordPrLinkVerificationRetry(attempted, retried, 'ses_1', 'key-1')).toBe(false);
+    expect(attempted.get('ses_1')).toBe('key-2');
+    expect(retried.has('ses_1')).toBe(false);
+    expect(recordPrLinkVerificationRetry(attempted, retried, 'ses_1', 'key-2')).toBe(true);
+    expect(attempted.has('ses_1')).toBe(false);
+    expect(retried.get('ses_1')).toBe('key-2');
   });
   it('releases attempts for one retry per verification key after retryable failures', () => {
     const attempted = new Map<string, string>([['ses_1', 'key-1']]);

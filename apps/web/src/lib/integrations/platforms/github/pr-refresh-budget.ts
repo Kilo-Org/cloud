@@ -31,7 +31,7 @@ export type DeferPrRefreshInput = {
   resetAt: Date;
 };
 
-const ATTEMPT_TTL_MS = 60_000;
+export const PR_REFRESH_ATTEMPT_TTL_MS = 60_000;
 const UNAVAILABLE_RETRY_MS = 60_000;
 const KEY_PREFIX = 'github:pr-refresh-budget:v1';
 
@@ -159,7 +159,7 @@ export async function claimPrRefresh(input: ClaimPrRefreshInput): Promise<ClaimP
     const raw = await redis.eval(
       CLAIM_SCRIPT,
       [cooldownKey(input.appType, input.installationId), attemptKey(input)],
-      [now, ATTEMPT_TTL_MS]
+      [now, PR_REFRESH_ATTEMPT_TTL_MS]
     );
     return parseClaimResult(raw, now);
   } catch {

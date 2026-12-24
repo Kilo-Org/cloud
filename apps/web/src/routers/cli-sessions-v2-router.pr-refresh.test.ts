@@ -146,6 +146,7 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => {
 const mockClaimPrRefresh = jest.fn();
 const mockDeferPrRefresh = jest.fn();
 jest.mock('@/lib/integrations/platforms/github/pr-refresh-budget', () => ({
+  PR_REFRESH_ATTEMPT_TTL_MS: 60_000,
   claimPrRefresh: (...args: unknown[]) => mockClaimPrRefresh(...args),
   deferPrRefresh: (...args: unknown[]) => mockDeferPrRefresh(...args),
 }));
@@ -498,7 +499,9 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     expect(result.results[1]).toEqual({ sessionId: otherSessionId, associatedPr: null });
   });
 
-  it('marks a retryable per-session failure so the caller can retry it', async () => {
+  it('marks a retryable per-session failure with a retry time past the claim window', async () => {
+    const now = Date.parse('2026-03-01T00:00:00Z');
+    jest.useFakeTimers({ now });
     mockLimit.mockResolvedValueOnce([makeRow()]).mockResolvedValueOnce([]);
     mockFetchPullRequestByNumber.mockRejectedValue(new Error('temporary GitHub outage'));
 
@@ -508,7 +511,33 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
 
     expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(1);
     expect(result.results).toEqual([
-      { sessionId: SESSION_ID, associatedPr: null, retryable: true },
+      {
+        sessionId: SESSION_ID,
+        associatedPr: null,
+        retryable: true,
+        retryAt: new Date(now + 60_000).toISOString(),
+      },
+    ]);
+  });
+
+  it('propagates the budget retry time on a retryable claim failure', async () => {
+    const now = Date.parse('2026-03-01T00:00:00Z');
+    jest.useFakeTimers({ now });
+    const retryAt = new Date(now + 120_000);
+    mockLimit.mockResolvedValueOnce([makeRow()]).mockResolvedValueOnce([]);
+    mockClaimPrRefresh.mockResolvedValueOnce({ allowed: false, reason: 'unavailable', retryAt });
+
+    const result = await createCaller({ user }).refreshAssociatedPullRequests({
+      sessionIds: [SESSION_ID],
+    });
+
+    expect(result.results).toEqual([
+      {
+        sessionId: SESSION_ID,
+        associatedPr: null,
+        retryable: true,
+        retryAt: retryAt.toISOString(),
+      },
     ]);
   });
 

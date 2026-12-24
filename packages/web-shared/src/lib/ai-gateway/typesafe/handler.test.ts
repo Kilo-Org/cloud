@@ -78,6 +78,7 @@ import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
 import type * as BouncerInference from '@kilocode/web-shared/lib/bouncer/inference';
+import type * as BoundedStreamReader from '@kilocode/worker-utils/bounded-stream-reader';
 import type { DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
@@ -110,6 +111,18 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: jest.fn(),
   sentryLogger: jest.fn(() => jest.fn()),
 }));
+// The request body deadline also reads `performance.now()`, a varying number of times, so it stays
+// off the metered clock below. `bounded-request-body.test.ts` covers the deadline.
+jest.mock('@kilocode/worker-utils/bounded-stream-reader', () => {
+  const actual = jest.requireActual<typeof BoundedStreamReader>(
+    '@kilocode/worker-utils/bounded-stream-reader'
+  );
+  return {
+    ...actual,
+    readBoundedBody: (stream: ReadableStream<unknown>, maxBytes: number) =>
+      actual.readBoundedBody(stream, maxBytes),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/bouncer/inference', () => ({
   ...jest.requireActual<typeof BouncerInference>('@kilocode/web-shared/lib/bouncer/inference'),
   startBouncerDecide: jest.fn(),
@@ -2353,6 +2366,27 @@ describe('handleSystemOneRequest', () => {
         expect(body.message).toContain('Falling back to Kilo credits is off');
         expect(mockedFetch).not.toHaveBeenCalled();
       });
+    });
+
+    it('releases an upstream error body that a readable error replaces', async () => {
+      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
+        provider: userOpenRouterProvider,
+        userByok: [userOpenRouterKey],
+      });
+      const chunk = new TextEncoder().encode('a'.repeat(64 * 1024));
+      const cancel = jest.fn();
+      mockedFetch.mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({ pull: controller => controller.enqueue(chunk), cancel }),
+          { status: 401 }
+        )
+      );
+
+      const response = await handleSystemOneRequest(makeRequest());
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(await response.json()).toMatchObject({ error_type: 'byok_error' });
+      expect(cancel).toHaveBeenCalledTimes(1);
     });
 
     it("sends the request through the owner's OpenRouter key without a balance check", async () => {

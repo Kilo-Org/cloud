@@ -268,6 +268,9 @@ describe('client model ids', () => {
   test.each([
     ['a line break', 'vendor/model\n[unknownModelResponse] forged log line'],
     ['a terminal escape', 'vendor/model\u001b[31m'],
+    ['a Unicode line separator', 'vendor/model\u2028forged log line'],
+    ['a Unicode paragraph separator', 'vendor/model\u2029forged log line'],
+    ['a bidirectional override', 'vendor/\u202eledom'],
     ['an oversized id', `vendor/${'m'.repeat(600)}`],
   ])('answers 404 for %s without echoing it', async (_name, model) => {
     const parsed = parseModel(model);

@@ -7,7 +7,27 @@ import {
   FORWARDED_UPSTREAM_HEADERS,
   RETRY_HEADERS,
   getOutputHeaders,
+  wrapInSafeNextResponse,
 } from './upstream-response-headers';
+
+describe('wrapInSafeNextResponse', () => {
+  it.each<Record<string, string>>([{}, { 'content-type': '' }])(
+    'labels an upstream body with the headers %j as plain text',
+    async headers => {
+      const html = new TextEncoder().encode('<script>alert(1)</script>');
+      const response = wrapInSafeNextResponse(new Response(html, { headers }));
+
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect(await response.text()).toBe('<script>alert(1)</script>');
+    }
+  );
+
+  it('adds no type to a response without a body', () => {
+    const response = wrapInSafeNextResponse(new Response(null, { status: 204 }));
+
+    expect(response.headers.get('content-type')).toBeNull();
+  });
+});
 
 describe('getOutputHeaders', () => {
   it.each(['text/event-stream', 'text/event-stream; charset=utf-8', 'Text/Event-Stream'])(

@@ -6,12 +6,9 @@ import {
   type ModelValidationRequest,
 } from './model-validation-contract';
 import {
-  MAX_CONTROL_REQUEST_BYTES,
+  CONTROL_BODY_LIMIT,
   readRequestJson,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
-
-/** These routes read the body before they authenticate, so a stalled body must not hold them. */
-const BODY_READ_TIMEOUT_MS = 10_000;
 
 export { ModelValidationRequestSchema, type ModelValidationRequest };
 
@@ -27,7 +24,7 @@ export type ParsedModelValidationRequest =
 export async function parseModelValidationRequest(
   request: NextRequest
 ): Promise<ParsedModelValidationRequest> {
-  const body = await readRequestJson(request, MAX_CONTROL_REQUEST_BYTES, BODY_READ_TIMEOUT_MS);
+  const body = await readRequestJson(request, CONTROL_BODY_LIMIT);
   if (!body.ok) {
     return {
       success: false,

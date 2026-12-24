@@ -1963,7 +1963,8 @@ async function revokeStaleOrganizationInvitation(
 
 /**
  * An invitation grants only what its inviter may still grant. Without this check a removed or
- * demoted manager could join another account through an invitation sent before the change.
+ * demoted manager could join another account through an invitation sent before the change. As in
+ * `resolveOrganizationAccess`, staff status never widens an existing membership.
  */
 async function inviterMayStillGrantRole(
   tx: DrizzleTransaction,
@@ -1979,7 +1980,11 @@ async function inviterMayStillGrantRole(
     kiloUserId: invitation.invited_by,
     organizationId: invitation.organization_id,
   });
-  return invitableOrganizationRoles(role ?? undefined, inviter).includes(invitation.role);
+  const invitableRoles =
+    role === null
+      ? invitableOrganizationRoles(undefined, inviter)
+      : invitableOrganizationRoles(role);
+  return invitableRoles.includes(invitation.role);
 }
 
 export async function acceptOrganizationInvite(

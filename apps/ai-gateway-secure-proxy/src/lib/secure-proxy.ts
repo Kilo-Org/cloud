@@ -79,7 +79,10 @@ const MAX_REQUEST_BYTES = 65 * 1024 * 1024;
 
 /** Reads a JSON body up to the byte cap; undefined for one that is not JSON or cannot be read. */
 async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; json?: unknown }> {
-  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) return { tooLarge: true };
+  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
+    void request.body?.cancel().catch(() => undefined);
+    return { tooLarge: true };
+  }
   const reader = request.body?.getReader();
   if (!reader) return { tooLarge: false };
   const decoder = new TextDecoder();
@@ -99,6 +102,8 @@ async function readRequestJson(request: Request): Promise<{ tooLarge: boolean; j
     return { tooLarge: false, json: JSON.parse(text + decoder.decode()) as unknown };
   } catch {
     return { tooLarge: false };
+  } finally {
+    reader.releaseLock();
   }
 }
 

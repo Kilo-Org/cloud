@@ -15,7 +15,7 @@ import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import {
-  MAX_CONTROL_REQUEST_BYTES,
+  CONTROL_BODY_LIMIT,
   readRequestJson,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
@@ -105,7 +105,7 @@ export async function handleAutoRoutingDeniedModelsRequest(
 ): Promise<Response> {
   const refusal = await authorize(request);
   if (refusal !== null) return refusal;
-  const body = await readRequestJson(request, MAX_CONTROL_REQUEST_BYTES);
+  const body = await readRequestJson(request, CONTROL_BODY_LIMIT);
   if (!body.ok && body.reason === 'too_large') return requestTooLargeResponse();
   const parsed = AutoRoutingDeniedModelsRequestSchema.safeParse(body.ok ? body.value : undefined);
   if (!parsed.success) {

@@ -24,6 +24,8 @@ export function setResolvedModelHeader<T extends Response>(
 const CLIENT_CONTENT_TYPE =
   /^(?:application\/(?:[\w.-]+\+)?json|text\/(?:event-stream|plain|vtt)|application\/x-subrip)\s*(?:;|$)/i;
 
+const PLAIN_TEXT = 'text/plain; charset=utf-8';
+
 export function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
 
@@ -33,7 +35,7 @@ export function getOutputHeaders(response: Response) {
   }
   const contentType = outputHeaders.get('content-type');
   if (contentType !== null && !CLIENT_CONTENT_TYPE.test(contentType)) {
-    outputHeaders.set('content-type', 'text/plain; charset=utf-8');
+    outputHeaders.set('content-type', PLAIN_TEXT);
   }
   outputHeaders.set('Content-Encoding', 'identity');
   // Content-Encoding: identity is here because Vercel modifies encoding/compression and causes issues
@@ -45,9 +47,12 @@ export function getOutputHeaders(response: Response) {
 }
 
 export function wrapInSafeNextResponse(response: Response) {
+  const headers = getOutputHeaders(response);
+  // A browser would guess the type of an unlabelled body, and could render it as HTML.
+  if (response.body && !headers.has('content-type')) headers.set('content-type', PLAIN_TEXT);
   return new NextResponse(response.body, {
     status: response.status,
     statusText: response.statusText,
-    headers: getOutputHeaders(response),
+    headers,
   });
 }

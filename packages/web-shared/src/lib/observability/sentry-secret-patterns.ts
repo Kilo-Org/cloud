@@ -75,12 +75,14 @@ const SECRET_VALUE_PATTERNS = [
 
 // A `name=value` pair in a query, a URL fragment, a form body, a cookie or a log
 // line, also in its percent-encoded form inside another URL. The value stops at
-// `?` and `%3F`, so a nested URL in an allowed value is read as its own query. It
-// stops at `%23` only in front of another pair, because a `%23` can also belong to
-// the value. The two value alternatives never match the same character, so no
-// character is read twice.
+// `?` and `%3F`, so a nested URL in an allowed value is read as its own query. The
+// two value alternatives never match the same character, so no character is read
+// twice.
 const PARAMETER_PATTERN =
-  /(^|[?&#;,\s]|%3[Ff]|%26|%23)([A-Za-z0-9_.[\]-]{1,64})(=|%3[Dd])((?:[^&#\s"'<>%?;,]|%(?!26|3[Ff]|23[A-Za-z0-9_.[\]-]{1,64}(?:=|%3[Dd])))*)/g;
+  /(^|[?&#;,\s]|%3[Ff]|%26|%23)([A-Za-z0-9_.[\]-]{1,64})(=|%3[Dd])((?:[^&#\s"'<>%?;,]|%(?!26|3[Ff]))*)/g;
+// The start of a pair in a percent-encoded URL fragment inside such a value. A
+// `%23` can also belong to the value itself, so only an allowed value is split here.
+const ENCODED_FRAGMENT_PAIR = /%23([A-Za-z0-9_.[\]-]{1,64})(?:=|%3[Dd])/g;
 
 // A `"name": "value"` or `"name": 123` pair of serialized JSON. The two string
 // value alternatives never match the same character, so no character is read
@@ -246,9 +248,19 @@ function redactSensitiveParameter(
   separator: string,
   value: string
 ): string {
-  return isSensitiveParameter(name, value)
-    ? `${prefix}${name}${separator}${FILTERED_VALUE}`
-    : match;
+  const filteredFrom = (kept: number) =>
+    `${prefix}${name}${separator}${value.slice(0, kept)}${FILTERED_VALUE}`;
+  if (isSensitiveParameter(name, value)) return filteredFrom(0);
+  let pairName = name;
+  let pairStart = 0;
+  for (const pair of value.matchAll(ENCODED_FRAGMENT_PAIR)) {
+    if (isSensitiveParameter(pairName, value.slice(pairStart, pair.index))) {
+      return filteredFrom(pairStart);
+    }
+    pairName = pair[1];
+    pairStart = pair.index + pair[0].length;
+  }
+  return isSensitiveParameter(pairName, value.slice(pairStart)) ? filteredFrom(pairStart) : match;
 }
 
 function redactSensitiveJsonPair(

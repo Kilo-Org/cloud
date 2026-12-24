@@ -2229,6 +2229,33 @@ describe('BYOK Router', () => {
         }
       });
 
+      test('hides a custom LLM from a caller in a country it is not served in', async () => {
+        const modelId = 'acme/preview-country-model';
+        await insertCustomLlmForTest(
+          modelId,
+          customLlmDefinition({
+            organization_ids: [organizationA.id],
+            country_deny_list: ['CU'],
+          })
+        );
+        try {
+          const previewFrom = async (headers: Record<string, string>, id: string) => {
+            const caller = await createCallerForUser(memberUser.id, { headers });
+            return caller.byok.previewRouting({ organizationId: organizationA.id, modelId: id });
+          };
+          const denied = { 'x-vercel-ip-country': 'CU' };
+          const unknown = await previewFrom(denied, 'acme/no-such-model');
+
+          expect(await previewFrom(denied, modelId)).toEqual(unknown);
+          expect(await previewFrom({}, modelId)).toEqual(unknown);
+          expect(await previewFrom({ 'x-vercel-ip-country': 'US' }, modelId)).toEqual({
+            kind: 'custom-llm',
+          });
+        } finally {
+          await deleteCustomLlmForTest(modelId);
+        }
+      });
+
       test('previews organization keys for members only', async () => {
         await createCatalogKey(await createCallerForUser(ownerUser.id), organizationA.id);
 

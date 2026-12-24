@@ -158,6 +158,10 @@ describe('redactSecretValues', () => {
       'next=https%3A%2F%2Fapp.kilo.ai%2Fdone%23access_token%3D[Filtered]',
     ],
     ['password=fake%23value-0000&tab=usage', 'password=[Filtered]&tab=usage'],
+    ['token=fake%23name=value-0000&tab=usage', 'token=[Filtered]&tab=usage'],
+    ['token=fake%23name%3Dvalue-0000&tab=usage', 'token=[Filtered]&tab=usage'],
+    ['next=done%23tab%3Dusage%23token%3Dfake', 'next=done%23tab%3Dusage%23token%3D[Filtered]'],
+    ['next=done%23token%3Dfake%23name%3Dvalue-0000', 'next=done%23token%3D[Filtered]'],
   ])('replaces a credential in the URL fragment of %s', (input, expected) => {
     expect(redactSecretValues(input)).toBe(expected);
   });

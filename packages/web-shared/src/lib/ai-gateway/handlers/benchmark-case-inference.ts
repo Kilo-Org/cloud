@@ -23,7 +23,7 @@ import {
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import {
-  MAX_INFERENCE_REQUEST_BYTES,
+  INFERENCE_BODY_LIMIT,
   readRequestJson,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
@@ -218,7 +218,7 @@ export async function handleBenchmarkCaseInference(request: Request): Promise<Re
   if (!verified.ok) return verified.response;
   const { assignment } = verified;
 
-  const read = await readRequestJson(request, MAX_INFERENCE_REQUEST_BYTES);
+  const read = await readRequestJson(request, INFERENCE_BODY_LIMIT);
   if (!read.ok && read.reason === 'too_large') return requestTooLargeResponse();
   const body = (read.ok ? read.value : null) as { api?: unknown; request?: unknown } | null;
   const api = BenchmarkInferenceApiSchema.safeParse(body?.api);

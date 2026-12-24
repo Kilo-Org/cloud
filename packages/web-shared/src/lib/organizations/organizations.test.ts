@@ -2213,11 +2213,15 @@ describe('Organizations', () => {
       expect(uuidRegex.test(invitation.token)).toBe(true);
     });
 
-    test.each(['demoted', 'removed'] as const)(
-      'refuses an owner invitation whose inviter was %s after sending it',
-      async change => {
+    test.each([
+      { change: 'demoted', isAdmin: false },
+      { change: 'removed', isAdmin: false },
+      { change: 'demoted', isAdmin: true },
+    ])(
+      'refuses an owner invitation whose inviter was $change after sending it (staff: $isAdmin)',
+      async ({ change, isAdmin }) => {
         const owner = await insertTestUser();
-        const inviter = await insertTestUser();
+        const inviter = await insertTestUser({ is_admin: isAdmin });
         const invitee = await insertTestUser();
         const organization = await createOrganization('Stale Inviter Org', owner.id);
         await addUserToOrganization(organization.id, inviter.id, 'owner');

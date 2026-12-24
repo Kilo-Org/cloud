@@ -22,6 +22,13 @@ describe('rawClientIp', () => {
     const headers = new Headers({ 'x-forwarded-for': ' 203.0.113.7, 10.0.0.1' });
     expect(rawClientIp({ headers }, {})).toBe('203.0.113.7');
   });
+
+  it('ignores a client-supplied x-vercel-forwarded-for off the platform', () => {
+    const spoofed = new Headers({ 'x-vercel-forwarded-for': '198.51.100.1' });
+    expect(rawClientIp({ headers: spoofed }, {})).toBeUndefined();
+    spoofed.set('x-forwarded-for', '203.0.113.7');
+    expect(rawClientIp({ headers: spoofed }, {})).toBe('203.0.113.7');
+  });
 });
 
 describe('bareIpLiteral', () => {

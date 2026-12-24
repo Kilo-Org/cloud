@@ -13,7 +13,7 @@ import {
   requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
-  MAX_INFERENCE_REQUEST_BYTES,
+  INFERENCE_BODY_LIMIT,
   readRequestJson,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import {
@@ -196,7 +196,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
 
-  const requestBodyRead = await readRequestJson(request, MAX_INFERENCE_REQUEST_BYTES);
+  const requestBodyRead = await readRequestJson(request, INFERENCE_BODY_LIMIT);
   if (!requestBodyRead.ok) {
     return requestBodyRead.reason === 'too_large'
       ? requestTooLargeResponse()
@@ -618,7 +618,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
       userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
       responseIds,
     });
-    return readableError ?? (await forwardErrorResponse(response, responseIds));
+    if (!readableError) return await forwardErrorResponse(response, responseIds);
+    // The replacement can come from a bounded prefix, so release the rest of the upstream body.
+    void response.body?.cancel().catch(() => undefined);
+    return readableError;
   }
 
   let responseBody: unknown;

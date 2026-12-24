@@ -164,6 +164,14 @@ describe('applyUsagePricing', () => {
       expect(usage.market_cost).toBe(700);
     });
 
+    test('keeps the upstream cost when the custom price exceeds what the ledger can record', () => {
+      const usage = makeUsage({ cost_mUsd: 700, inputTokens: Number.MAX_SAFE_INTEGER });
+
+      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
+
+      expect(usage).toMatchObject({ cost_mUsd: 700, market_cost: 700 });
+    });
+
     test('bills a later tier once the input reaches its start', () => {
       const usage = makeUsage({ cost_mUsd: 0, inputTokens: 250_000, outputTokens: 1000 });
 

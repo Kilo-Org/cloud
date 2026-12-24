@@ -1872,6 +1872,14 @@ describe('per-tool entries', () => {
     ]);
   });
 
+  it.each([
+    ['chat_completions', { tools: [{ type: 'function', function: { name: 123 } }] }],
+    ['messages', { tools: [{ name: { text: 'bare' } }] }],
+    ['responses', { tools: [{ type: 'function', name: true }] }],
+  ] as const)('does not fail on a bare %s tool whose name is not a string', (kind, body) => {
+    expect(render(request(kind, body)).tools).toBe('');
+  });
+
   it('scans the client-chosen name of a tool call without input', () => {
     expect(
       extractRequestParts(

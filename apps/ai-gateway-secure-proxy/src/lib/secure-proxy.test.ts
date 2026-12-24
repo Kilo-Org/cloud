@@ -108,6 +108,7 @@ describe('handleSecureProxyRequest', () => {
     const { handler, resolveMock, sendMock } = createHarness();
     const chunk = new TextEncoder().encode(' '.repeat(1024 * 1024));
     let sentChunks = 0;
+    let cancelled = false;
     const init: RequestInit & { duplex: 'half' } = {
       method: 'POST',
       headers: size === 'declared' ? { 'content-length': String(1024 * 1024 * 1024) } : {},
@@ -116,13 +117,19 @@ describe('handleSecureProxyRequest', () => {
           sentChunks += 1;
           controller.enqueue(chunk);
         },
+        cancel() {
+          cancelled = true;
+        },
       }),
       duplex: 'half',
     };
+    const request = new Request('https://secure-proxy.example.com/api/proxy', init);
 
-    const response = await handler(new Request('https://secure-proxy.example.com/api/proxy', init));
+    const response = await handler(request);
 
     expect(response.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(request.body?.locked).toBe(false);
     expect(sentChunks).toBeLessThan(100);
     expect(resolveMock).not.toHaveBeenCalled();
     expect(sendMock).not.toHaveBeenCalled();

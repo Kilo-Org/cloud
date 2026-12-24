@@ -941,8 +941,10 @@ function itemSegments(pieces: Item): RequestSegment[] {
         return each ? [each] : [];
       });
     if (trimmed?.length === 0) {
-      const name = clientName?.trim();
-      if (!name) continue;
+      // The request is unchecked client JSON, so a name can be any type; no provider accepts a
+      // tool whose name is not a string.
+      const name = typeof clientName === 'string' ? clientName.trim() : '';
+      if (name === '') continue;
       trimmed.push(name);
     }
     const previous = groups.at(-1);

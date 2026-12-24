@@ -9,7 +9,7 @@ import {
 import { inArray, sql } from 'drizzle-orm';
 import { microdollar_usage } from '@kilocode/db/schema';
 import {
-  MAX_CONTROL_REQUEST_BYTES,
+  CONTROL_BODY_LIMIT,
   readRequestJson,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { requestTooLargeResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
@@ -122,7 +122,7 @@ export async function handleBenchmarkUsageReceipts(
   }
   if (unauthorized) return unauthorized;
 
-  const body = await readRequestJson(request, MAX_CONTROL_REQUEST_BYTES);
+  const body = await readRequestJson(request, CONTROL_BODY_LIMIT);
   if (!body.ok && body.reason === 'too_large') return requestTooLargeResponse();
   const parsed = BenchmarkUsageReceiptRequestSchema.safeParse(body.ok ? body.value : null);
   if (!parsed.success) {

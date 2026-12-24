@@ -21,14 +21,13 @@ export function firstForwardedHop(forwarded: string | null | undefined): string 
  *
  * `x-vercel-forwarded-for` is the address the platform observed. On Vercel it is the only source:
  * a client or a proxy in front of the platform can set `x-forwarded-for`, so an address read from
- * it must never key a limit, an abuse signal or an audit row there. `x-forwarded-for` is the
- * fallback only off the platform (local development).
+ * it must never key a limit, an abuse signal or an audit row there. Off the platform (local
+ * development) nothing overwrites a client-sent `x-vercel-forwarded-for`, so it is ignored and
+ * `x-forwarded-for` is the only source.
  */
 export function platformForwardedFor(
   headers: Pick<Headers, 'get'>,
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): string | null {
-  const observed = headers.get('x-vercel-forwarded-for');
-  if (firstForwardedHop(observed) !== null) return observed;
-  return runtime.VERCEL === undefined ? headers.get('x-forwarded-for') : null;
+  return headers.get(runtime.VERCEL === undefined ? 'x-forwarded-for' : 'x-vercel-forwarded-for');
 }

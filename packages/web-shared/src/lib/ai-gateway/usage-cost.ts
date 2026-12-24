@@ -13,6 +13,18 @@ function ledgerAmount(value: number): number | null {
   return amount >= 0 && Number.isSafeInteger(amount) ? amount : null;
 }
 
+function reportInvalidAmounts(
+  { provider, requested_model }: Pick<MicrodollarUsageContext, 'requested_model' | 'provider'>,
+  invalidFields: string[]
+) {
+  if (!claimReportWindow(`usage-cost:invalid:${provider}:${requested_model}`, Date.now())) return;
+  captureMessage('SUSPICIOUS: invalid upstream usage amounts', {
+    level: 'error',
+    tags: { source: 'usage_processing' },
+    extra: { provider, model: requested_model, invalidFields },
+  });
+}
+
 /**
  * Upstreams report token counts and costs that Kilo bills from. A negative one would credit the
  * payer, and an unsafe one would fail the ledger write, so each such amount counts as not reported.
@@ -40,17 +52,7 @@ function boundUsageAmounts(
     if (amount === null) invalidFields.push(field);
     usage[field] = amount ?? undefined;
   }
-  const { provider, requested_model } = context;
-  if (
-    invalidFields.length > 0 &&
-    claimReportWindow(`usage-cost:invalid:${provider}:${requested_model}`, Date.now())
-  ) {
-    captureMessage('SUSPICIOUS: invalid upstream usage amounts', {
-      level: 'error',
-      tags: { source: 'usage_processing' },
-      extra: { provider, model: requested_model, invalidFields },
-    });
-  }
+  if (invalidFields.length > 0) reportInvalidAmounts(context, invalidFields);
 }
 
 /** Finalize market and billed costs. Return the inference estimate in USD only when one was needed. */
@@ -82,9 +84,13 @@ export function applyUsagePricing(
       estimatedInferenceCost_USD = inference_mUsd / 1_000_000;
     }
   } else if (pricing && provider !== 'direct-byok') {
-    // Custom and partner rates replace only the billed inference cost.
-    usage.cost_mUsd =
-      calculateTieredCost_mUsd(pricing, requested_model, usage) + nonInferenceCost_mUsd;
+    // Custom and partner rates replace only the billed inference cost. A price the ledger cannot
+    // record, from an absurd token count, leaves the bounded upstream cost in place.
+    const billed_mUsd = ledgerAmount(
+      calculateTieredCost_mUsd(pricing, requested_model, usage) + nonInferenceCost_mUsd
+    );
+    if (billed_mUsd === null) reportInvalidAmounts(context, ['custom_cost_mUsd']);
+    else usage.cost_mUsd = billed_mUsd;
   }
 
   usage.market_cost ??= upstreamCost_mUsd;

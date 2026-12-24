@@ -43,7 +43,10 @@ import {
   customLlmDataConsentUrl,
   getCustomLlmDataConsentDate,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
-import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import {
+  isCustomLlmServedInCountry,
+  requestCountryCode,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import {
   invalidPathResponse,
@@ -53,7 +56,7 @@ import {
   requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
-  MAX_INFERENCE_REQUEST_BYTES,
+  INFERENCE_BODY_LIMIT,
   readRequestText,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -278,7 +281,7 @@ export async function handleLlmProxyRequest(
     if (inStreamDebugMode) debugSaveProxyRequest(JSON.stringify(parsedBody));
     parsed = parseLlmProxyRequestBody(path, parsedBody, rawIpAddress);
   } else {
-    const bodyRead = await readRequestText(request, MAX_INFERENCE_REQUEST_BYTES);
+    const bodyRead = await readRequestText(request, INFERENCE_BODY_LIMIT);
     if (!bodyRead.ok) {
       return bodyRead.reason === 'too_large' ? requestTooLargeResponse() : invalidRequestResponse();
     }
@@ -316,6 +319,7 @@ export async function handleLlmProxyRequest(
   }
 
   const mayUseCustomLlm = async (customLlm: CustomLlm) => {
+    if (!isCustomLlmServedInCountry(customLlm.definition, countryCode)) return false;
     const caller = await callerPromise;
     return (
       caller.kind !== 'rejected' &&

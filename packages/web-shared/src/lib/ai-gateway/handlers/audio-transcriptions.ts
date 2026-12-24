@@ -8,7 +8,7 @@ import {
   requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
-  MAX_INFERENCE_REQUEST_BYTES,
+  INFERENCE_BODY_LIMIT,
   readRequestBytes,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
@@ -95,7 +95,7 @@ async function parseTranscriptionRequest(
   | { kind: 'rejected'; response: NextResponseType }
   | null
 > {
-  const read = await readRequestBytes(request, MAX_INFERENCE_REQUEST_BYTES);
+  const read = await readRequestBytes(request, INFERENCE_BODY_LIMIT);
   if (!read.ok) {
     return read.reason === 'too_large'
       ? { kind: 'rejected', response: requestTooLargeResponse() }

@@ -111,7 +111,10 @@ import {
   getEnhancedOpenRouterModels,
   getOpenRouterTranscriptionModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import {
+  isCustomLlmServedInCountry,
+  requestCountryCode,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { isEligibleForCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { connectionModels } from '@/lib/byok/connection-models';
@@ -1122,8 +1125,10 @@ export const byokRouter = createTRPCRouter({
         kiloCreditsFallback: enabled,
         canUseCustomLlm: async () => {
           const customLlm = await findCustomLlm(modelId);
-          return Boolean(
-            customLlm && (await isEligibleForCustomLlm(customLlm, ctx.user, organizationId))
+          return (
+            customLlm !== null &&
+            isCustomLlmServedInCountry(customLlm.definition, requestCountryCode(ctx.headersList)) &&
+            (await isEligibleForCustomLlm(customLlm, ctx.user, organizationId))
           );
         },
       });

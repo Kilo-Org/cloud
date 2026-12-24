@@ -9,7 +9,7 @@ import {
   requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
-  MAX_INFERENCE_REQUEST_BYTES,
+  INFERENCE_BODY_LIMIT,
   readRequestText,
 } from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import {
@@ -55,7 +55,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   // The body is parsed before auth: whether the model is free decides anonymous access.
   async parse(request) {
-    const read = await readRequestText(request, MAX_INFERENCE_REQUEST_BYTES);
+    const read = await readRequestText(request, INFERENCE_BODY_LIMIT);
     if (!read.ok) {
       return {
         kind: 'rejected',
@@ -65,11 +65,14 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     }
     const requestBodyText = read.value;
     debugSaveProxyRequest(requestBodyText);
-    let body: EmbeddingProxyRequest;
+    let body: EmbeddingProxyRequest | null;
     try {
-      body = JSON.parse(requestBodyText) as EmbeddingProxyRequest;
+      body = JSON.parse(requestBodyText) as EmbeddingProxyRequest | null;
     } catch (e) {
       return { kind: 'rejected', response: malformedJsonResponse(e) };
+    }
+    if (body === null || typeof body !== 'object') {
+      return { kind: 'rejected', response: invalidRequestResponse() };
     }
 
     if (typeof body.model !== 'string' || !isWellFormedModelId(body.model.trim())) {

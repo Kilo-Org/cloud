@@ -10254,6 +10254,28 @@ describe('custom LLM requests', () => {
     expect(mockedGetProvider).toHaveBeenCalledWith(expect.objectContaining({ countryCode }));
   });
 
+  it('hides a custom LLM that owns a retired ID from a country it is not served in', async () => {
+    const base = customLlm('claude-sonnet-5', true);
+    mockCustomLlm({ ...base, definition: { ...base.definition, country_deny_list: ['CU'] } });
+
+    const deniedCountries: Record<string, string>[] = [{ 'x-vercel-ip-country': 'cu' }, {}];
+    for (const headers of deniedCountries) {
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('claude-sonnet-5'), headers) as never
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({
+        message: expect.stringContaining('anthropic/claude-sonnet-5'),
+      });
+    }
+    expect(mockedGetProvider).not.toHaveBeenCalled();
+
+    await handleLlmProxyRequest(
+      makeRequest(makeBody('claude-sonnet-5'), { 'x-vercel-ip-country': 'us' }) as never
+    );
+    expect(mockedGetProvider).toHaveBeenCalledTimes(1);
+  });
+
   it('serves a public custom LLM with a free id to a user without balance', async () => {
     mockedGetBalanceAndOrgSettings.mockResolvedValue({
       balance: 0,

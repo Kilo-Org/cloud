@@ -84,10 +84,8 @@ export function createDrizzleClient(options: CreateDrizzleClientOptions) {
  * settings sent at connection startup. So the bounds are `SET LOCAL`
  * statements in the same message as `BEGIN`, and a Worker that stops right after `BEGIN` still
  * leaves a transaction that PostgreSQL ends. `lock_timeout` bounds row-lock and advisory-lock
- * waits. The git-token-service disconnect flow holds the GitHub identity and grant advisory locks
- * across two consecutive 10 s GitHub requests, so a Worker that waits for those locks can fail
- * with `55P03` after 10 s. The idle bound stays above those two requests, the longest awaited
- * non-database step inside a Worker transaction.
+ * waits; `idle_in_transaction_session_timeout` bounds a Worker that stalls between statements
+ * inside an open transaction.
  */
 export const workerTransactionBoundsSql =
   "SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '30s'";

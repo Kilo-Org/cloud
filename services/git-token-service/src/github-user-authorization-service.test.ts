@@ -28,6 +28,15 @@ const database = vi.hoisted(() => ({
   releaseDenied: false,
   leaseReleases: 0,
   leaseClaims: 0,
+  leases: new Map<string, { attemptId: string; expiresAt: number }>(),
+  hasLiveDisconnectLease: (authorizationId = 'authorization_1') => {
+    const lease = database.leases.get(authorizationId);
+    return (
+      lease !== undefined &&
+      lease.attemptId.startsWith('github-disconnect:') &&
+      lease.expiresAt > Date.now()
+    );
+  },
   accountBlocked: false,
   accountConditions: [] as unknown[],
   hasBlockedColumn: (value: unknown, seen = new Set<object>()): boolean => {
@@ -143,14 +152,27 @@ vi.mock('@kilocode/db/client', () => ({
         },
       }),
       delete: (table?: unknown) => ({
-        where: () => ({
+        where: (condition?: unknown) => ({
           returning: async () => {
             if (table === oauth_refresh_exchange_leases) {
               database.leaseReleases += 1;
-              return database.releaseDenied ? [] : [{ id: 'lease_1' }];
+              if (database.releaseDenied) return [];
+              const values = conditionValues(condition);
+              let released = false;
+              for (const [tokenId, lease] of database.leases) {
+                if (values.includes(lease.attemptId)) {
+                  database.leases.delete(tokenId);
+                  released = true;
+                }
+              }
+              return released ? [{ id: 'lease_1' }] : [];
             }
             database.deleted = true;
-            return database.deleteWinsRace ? [{ id: 'authorization_1' }] : [];
+            if (database.deleteWinsRace) {
+              database.leases.clear();
+              return [{ id: 'authorization_1' }];
+            }
+            return [];
           },
         }),
       }),
@@ -159,7 +181,19 @@ vi.mock('@kilocode/db/client', () => ({
           onConflictDoUpdate: () => ({
             returning: async () => {
               database.leaseClaims += 1;
-              return database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }];
+              if (database.leaseDenied) return [];
+              const tokenId =
+                typeof values.user_github_app_token_id === 'string'
+                  ? values.user_github_app_token_id
+                  : '';
+              const attemptId = typeof values.attempt_id === 'string' ? values.attempt_id : '';
+              const existing = database.leases.get(tokenId);
+              if (existing && existing.expiresAt > Date.now()) return [];
+              database.leases.set(tokenId, {
+                attemptId,
+                expiresAt: Date.now() + 60_000,
+              });
+              return [{ attemptId }];
             },
           }),
           onConflictDoNothing: async () => undefined,
@@ -306,6 +340,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leaseReleases = 0;
+    database.leaseClaims = 0;
+    database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -690,6 +727,9 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leaseReleases = 0;
+    database.leaseClaims = 0;
+    database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -730,7 +770,124 @@ describe('GitHubUserAuthorizationService disconnect', () => {
       credentialVersion: database.rows[0] ? 1 : null,
     });
 
-    expect(database.lockExecutions).toBe(1);
+    expect(database.lockExecutions).toBe(3);
+    expect(database.deleted).toBe(true);
+  });
+
+  it('keeps a direct disconnect revocation outside Postgres transactions', async () => {
+    const depths: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        depths.push(database.depth);
+        return new Response(null, { status: 204 });
+      })
+    );
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(depths).toEqual([0]);
+    expect(database.depth).toBe(0);
+  });
+
+  it('keeps every disconnect provider request outside Postgres transactions', async () => {
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    database.updatedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+    };
+    const depths: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        depths.push(database.depth);
+        return String(input).includes('/grant')
+          ? new Response(null, { status: 204 })
+          : Response.json({
+              access_token: 'refreshed-access',
+              expires_in: 3600,
+              refresh_token: 'refreshed-refresh',
+              refresh_token_expires_in: 7200,
+            });
+      })
+    );
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(depths).toEqual([0, 0]);
+    expect(database.depth).toBe(0);
+  });
+
+  it('holds a disconnect reservation during grant revocation and releases it afterward', async () => {
+    const request = vi.fn(async (input: unknown) => {
+      if (!String(input).includes('/grant')) throw new Error(`unexpected fetch: ${String(input)}`);
+      expect(database.depth).toBe(0);
+      expect(database.hasLiveDisconnectLease()).toBe(true);
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', request);
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(database.leaseClaims).toBe(1);
+    expect(database.leaseReleases).toBe(1);
+    expect(database.hasLiveDisconnectLease()).toBe(false);
+    expect(database.deleted).toBe(true);
+  });
+
+  it('holds a reservation on the rotated grant during revocation after a disconnect refresh', async () => {
+    database.rows = [
+      { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
+    ];
+    database.updatedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    const request = vi.fn(async (input: unknown) => {
+      if (!String(input).includes('/grant')) {
+        expect(database.hasLiveDisconnectLease()).toBe(false);
+        return Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        });
+      }
+      expect(database.depth).toBe(0);
+      expect(database.hasLiveDisconnectLease()).toBe(true);
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', request);
+
+    await makeService().disconnectUserAuthorization('user_1', {
+      authorizationId: 'authorization_1',
+      credentialVersion: 1,
+    });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(database.leaseClaims).toBe(2);
+    expect(database.leaseReleases).toBe(2);
+    expect(database.hasLiveDisconnectLease()).toBe(false);
     expect(database.deleted).toBe(true);
   });
 
@@ -869,7 +1026,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     expect(request.mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({ body: JSON.stringify({ access_token: 'refreshed-access' }) })
     );
-    expect(database.lockExecutions).toBe(2);
+    expect(database.lockExecutions).toBe(5);
     expect(JSON.parse(String(database.updates[0].access_token_encrypted))).toMatchObject({
       scheme,
       keyId: 'active',
@@ -915,7 +1072,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     ).rejects.toThrow('GitHub authorization revocation failed');
     expect(database.updates).toHaveLength(1);
     expect(database.rows[0]?.credential_version).toBe(2);
-    expect(database.lockExecutions).toBe(2);
+    expect(database.lockExecutions).toBe(4);
     expect(database.deleted).toBe(false);
   });
 
@@ -968,31 +1125,31 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     expect(database.deleted).toBe(false);
   });
 
-  it('serves the reconnect generation when a concurrent refresh commits first', async () => {
+  it('rejects a disconnect when a reconnect commits a new generation during its refresh', async () => {
     database.rows = [
       { ...makeRow(), access_token_expires_at: new Date(Date.now() - 1000).toISOString() },
     ];
-    database.updateLosesRace = true;
-    database.rowAfterLostUpdate = {
+    const replacement = {
       ...makeRow(activePublicKey, 'active', {
-        access: 'refreshed-access',
-        refresh: 'refreshed-refresh',
+        access: 'reconnected-access',
+        refresh: 'reconnected-refresh',
       }),
       credential_version: 2,
       access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
       refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
     };
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(
-        Response.json({
-          access_token: 'refreshed-access',
-          expires_in: 3600,
-          refresh_token: 'refreshed-refresh',
-          refresh_token_expires_in: 7200,
-        })
-      )
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const request = vi.fn(async (input: unknown) => {
+      if (String(input).includes('/grant')) return new Response(null, { status: 204 });
+      // A reconnect commits version 2 while the refresh request is in flight.
+      database.updateLosesRace = true;
+      database.rowAfterLostUpdate = replacement;
+      return Response.json({
+        access_token: 'refreshed-access',
+        expires_in: 3600,
+        refresh_token: 'refreshed-refresh',
+        refresh_token_expires_in: 7200,
+      });
+    });
     vi.stubGlobal('fetch', request);
 
     await expect(
@@ -1000,12 +1157,11 @@ describe('GitHubUserAuthorizationService disconnect', () => {
         authorizationId: 'authorization_1',
         credentialVersion: 1,
       })
-    ).resolves.toBeUndefined();
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(request.mock.calls[1]?.[1]).toEqual(
-      expect.objectContaining({ body: JSON.stringify({ access_token: 'refreshed-access' }) })
-    );
-    expect(database.deleted).toBe(true);
+    ).rejects.toThrow('github_identity_conflict');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0]).toBe('https://github.com/login/oauth/access_token');
+    expect(database.deleted).toBe(false);
+    expect(database.rows[0]?.credential_version).toBe(2);
   });
 
   it('waits for the provider exchange lease before refreshing credentials during disconnect', async () => {
@@ -1179,6 +1335,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.selectSequence = undefined;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -1833,6 +1990,7 @@ describe('provided credential lifecycle', () => {
     database.deleted = false;
     database.deleteWinsRace = true;
     database.selectSequence = undefined;
+    database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -1980,6 +2138,7 @@ describe('GitHubUserAuthorizationService KMS refresh writer', () => {
     database.releaseDenied = false;
     database.leaseReleases = 0;
     database.leaseClaims = 0;
+    database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
     vi.restoreAllMocks();
@@ -2237,6 +2396,7 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     database.releaseDenied = false;
     database.leaseReleases = 0;
     database.leaseClaims = 0;
+    database.leases.clear();
     database.accountBlocked = false;
     database.accountConditions = [];
   });

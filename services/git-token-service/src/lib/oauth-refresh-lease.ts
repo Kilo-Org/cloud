@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { GITHUB_DISCONNECT_RESERVATION_PREFIX } from '@kilocode/db/github-identity';
 import { oauth_refresh_exchange_leases } from '@kilocode/db/schema';
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 
@@ -22,6 +23,11 @@ export const REFRESH_LEASE_SETTLE_MS = 5_000;
 
 export function newRefreshLeaseAttemptId(): string {
   return crypto.randomUUID();
+}
+
+/** Attempt id for a disconnect reservation, distinct from a refresh exchange lease. */
+export function newGitHubDisconnectReservationId(): string {
+  return `${GITHUB_DISCONNECT_RESERVATION_PREFIX}${newRefreshLeaseAttemptId()}`;
 }
 
 function leaseExpiry(leaseMs: number) {

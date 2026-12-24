@@ -171,8 +171,13 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   fun sendText(text: String) {
     onMain {
-      session.write(text)
+      pasteText(text)
     }
+  }
+
+  private fun pasteText(text: String) {
+    if (text.isEmpty()) return
+    session.emulator?.paste(text)
   }
 
   fun copySelection() {
@@ -265,9 +270,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   internal fun pasteFromClipboard() {
     onMain {
       val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@onMain
-      val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-      if (text.isEmpty()) return@onMain
-      session.write(text)
+      val clip = clipboard.primaryClip ?: return@onMain
+      if (clip.itemCount == 0) return@onMain
+      val text = clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+      pasteText(text)
     }
   }
 

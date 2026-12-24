@@ -397,6 +397,27 @@ describe('SecretsBroker caller proof', () => {
     ).resolves.toEqual(OK_BUNDLE);
   });
 
+  it('admits an argument-bound proof only with the arguments it was minted for', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    standInBundleObject(async () => OK_BUNDLE);
+    const request = { ifNoneMatch: '"0123456789abcdef"' };
+    const proof = await mintBrokerCallerProof(
+      O11Y_BROKER_KEY,
+      'getBundle',
+      'development',
+      'o11y',
+      Date.now(),
+      [request]
+    );
+    const broker = () =>
+      new SecretsBroker(bindingContext('o11y'), callerKeysEnv({ o11y: O11Y_BROKER_KEY }));
+    await expect(broker().getBundle({}, proof)).resolves.toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    await expect(broker().getBundle(request, proof)).resolves.toEqual(OK_BUNDLE);
+  });
+
   it('refuses an unsigned call with configured keys before the bundle hop', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');

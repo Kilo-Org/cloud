@@ -34,12 +34,9 @@ export const GATEWAY_PRODUCTION_SECRET_NAMES = [
  * Names the Gateway reads from STS whenever its bundle holds them, keeping the environment value
  * only while the manager has not published them. The policy grants the metadata access key id
  * ahead of its rotation; as a required name it would fail every read in the deployment until that
- * rotation lands. `MISTRAL_API_KEY` is no longer read by the Gateway (the FIM route was removed);
- * it stays here, optional, until its policy grant is revoked, so a Gateway deployment never
- * requires a name the policy is about to stop granting.
+ * rotation lands.
  */
 export const GATEWAY_OPTIONAL_SECRET_NAMES = [
   'ANTHROPIC_USER_PROFILE_HASH_KEY',
-  'MISTRAL_API_KEY',
   'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
 ] as const;

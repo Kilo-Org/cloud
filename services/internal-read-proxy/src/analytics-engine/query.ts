@@ -12,6 +12,7 @@ import {
   type ProxyRouteDefinition,
   type RouteExecutionOutput,
 } from '../routes';
+import { isSensitiveOutputColumn } from '../sensitive-aliases';
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -122,9 +123,9 @@ function redactAeField(
   depth = 0,
   sensitive?: boolean
 ): unknown {
-  const canContainCredential =
-    typeof value === 'string' || (value !== null && typeof value === 'object');
-  if (canContainCredential && (sensitive ?? isSensitiveFieldKey(key))) return REDACTED_SECRET;
+  if (value !== null && value !== undefined && (sensitive ?? isSensitiveFieldKey(key))) {
+    return REDACTED_SECRET;
+  }
   return redactAeValue(value, memo, depth);
 }
 
@@ -206,7 +207,9 @@ async function executeQueryWithSignal(
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
-    const sensitiveCols = meta.map(column => isSensitiveFieldKey(column.name));
+    const sensitiveCols = meta.map(column =>
+      isSensitiveOutputColumn(column.name, body.query.sensitiveNames)
+    );
     const columns = meta.map(({ name, type }) => ({
       name: redactAeText(name, redactMemo),
       type: redactAeText(type, redactMemo),

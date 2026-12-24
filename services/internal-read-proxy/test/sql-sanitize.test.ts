@@ -36,6 +36,11 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'SELECT * FROM pg_stats',
       'SELECT * FROM pg_indexes',
       "SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery')",
+      "SELECT * FROM crosstab('SELECT 1, 2, 3') AS t(a int, b int)",
+      "SELECT * FROM extensions.crosstab2('SELECT 1, 2, 3')",
+      'SELECT * FROM "crosstab"(\'SELECT 1\', \'SELECT 2\') AS t(a int)',
+      "SELECT * FROM connectby('t', 'id', 'parent', '1', 0) AS t(id text, parent text, level int)",
+      "SELECT * FROM xpath_table('id', 'doc', 't', '/a', 'true') AS t(id int, a text)",
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
     }

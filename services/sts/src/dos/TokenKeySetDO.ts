@@ -27,6 +27,7 @@ import {
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
 import { PublicTokenJwkSchema, type TokenJwk } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { AlarmRuns } from './common';
 import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
@@ -555,7 +556,13 @@ export class TokenKeySetDO extends DurableObject<Env> {
     return { ok: true };
   }
 
-  async alarm(): Promise<void> {
+  readonly #alarmRuns = new AlarmRuns();
+
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     for (const document of [...this.#documents.values()]) await this.#refresh(document);
   }

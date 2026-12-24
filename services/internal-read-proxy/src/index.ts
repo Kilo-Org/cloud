@@ -406,14 +406,19 @@ export async function handleRequest(
   if (authDeps === null) {
     return jsonResponse({ status: 'not_configured' }, 503, 30);
   }
-  // Apply per-IP rate limiting to all routes. Give `subjectsRevoke` its own bucket so query or
+  // Apply per-client rate limiting to all routes. Give `subjectsRevoke` its own bucket so query or
   // management traffic on a shared egress IP cannot starve offboarding revocations, and return
   // retryable 503 `unavailable` on management and revoke routes so callers retry safely.
   if (env.REQUEST_RATE_LIMITER !== undefined) {
-    const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
+    // The edge sets `cf` and overwrites `cf-connecting-ip` on internet requests. A service-binding
+    // request carries no `cf` and a caller-chosen header, so those callers share one bucket.
+    const client =
+      request.cf === undefined
+        ? 'internal'
+        : request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
     const isManageRoute = MANAGE_PATHS.has(url.pathname);
     const isRevokeRoute = url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke;
-    const limitKey = isRevokeRoute ? `irp:revoke:${ip}` : `irp:${ip}`;
+    const limitKey = isRevokeRoute ? `irp:revoke:${client}` : `irp:${client}`;
     let allowed = false;
     try {
       const limit = await env.REQUEST_RATE_LIMITER.limit({ key: limitKey });
@@ -1045,6 +1050,18 @@ export async function handleRequest(
       return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
     };
 
+    const checkAuthority = (token: AuthenticatedToken): Promise<QueryAuthorityResult> =>
+      verifyQueryAuthority(
+        {
+          subject: token.subject,
+          tokenId: token.tokenId,
+          permissionGeneration: token.permissionGeneration,
+          createdAtMs: token.createdAt,
+        },
+        authDeps,
+        waitUntil
+      );
+
     const runAdminQuery = async (
       authToken: AuthenticatedToken,
       lease: { leaseId: string; expiresAtMs: number; admittedRecorded?: true },
@@ -1087,6 +1104,12 @@ export async function handleRequest(
             throw error;
           }
         },
+        reverifyAuthority: async () => {
+          const authority = await checkAuthority(authToken);
+          return authority.ok
+            ? { ok: true }
+            : { ok: false, refuse: () => handleAuthorityDenied(authToken, authority) };
+        },
       });
 
     type QueryPreparation =
@@ -1098,16 +1121,7 @@ export async function handleRequest(
         };
 
     const prepareQuery = async (token: AuthenticatedToken): Promise<QueryPreparation> => {
-      const authorityPromise = verifyQueryAuthority(
-        {
-          subject: token.subject,
-          tokenId: token.tokenId,
-          permissionGeneration: token.permissionGeneration,
-          createdAtMs: token.createdAt,
-        },
-        authDeps,
-        waitUntil
-      );
+      const authorityPromise = checkAuthority(token);
       const connectPromise = routeRequest
         .connect(env, deps, waitUntil, { kind: 'admin-token', token })
         .catch(() => undefined);

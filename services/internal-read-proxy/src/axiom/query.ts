@@ -254,7 +254,7 @@ async function executeAxiomAplWithSignal(
   const redactMemo: RedactMemo = { entries: new Map(), totalChars: 0 };
   // The service-level dataset allowlist, guarded APL parser, and response-provenance checks are the boundary; redaction is defense in depth.
   if (sourceColumns != null) {
-    const sensitiveCols = fields.map(field => isSensitiveFieldKey(field.name));
+    const sensitiveCols = fields.map(field => query.isSensitiveColumn(field.name));
     for (let i = 0; i < rowCount; i++) {
       rows.push(
         sourceColumns.map((column, columnIndex) =>

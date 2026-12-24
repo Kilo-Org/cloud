@@ -84,6 +84,7 @@ import {
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
+  AlarmRuns,
   consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubHttpCallerSchema,
@@ -568,8 +569,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #stream: string;
   /** The `/ci/minting` read's client, logged in as the minting identity. */
   readonly #manager: InfisicalClient;
-  /** In-flight `alarm()` execution so concurrent runtime/RPC alarm calls coalesce behind one run. */
-  #alarmInFlight: Promise<void> | null = null;
+  readonly #alarmRuns = new AlarmRuns();
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
   /** The slots of the creations this instance is running; a `pending` row outside it was cut off. */
@@ -687,6 +687,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       return { status: 'refused', reason: selection.reason };
     }
     const { selectedTags } = selection;
+    // The caller and this object can run different versions, and this object's compiled grant can
+    // be the older, broader one. A mismatch mints nothing until both sides hold the same policy.
+    if (deployGrantCoverageSource(input.grant) !== deployGrantCoverageSource(grant)) {
+      console.warn('sts: deploy token refused: the caller holds a different compiled grant', {
+        workload: caller.workload,
+      });
+      return UNAVAILABLE;
+    }
     if (
       input.attestationJti !== undefined &&
       !consumeGithubOidcJti(
@@ -1203,12 +1211,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * and reads no credential.
    */
   alarm(): Promise<void> {
-    if (this.#alarmInFlight !== null) return this.#alarmInFlight;
-    const run = this.#runAlarm().finally(() => {
-      if (this.#alarmInFlight === run) this.#alarmInFlight = null;
-    });
-    this.#alarmInFlight = run;
-    return run;
+    return this.#alarmRuns.run(() => this.#runAlarm());
   }
 
   async #runAlarm(): Promise<void> {

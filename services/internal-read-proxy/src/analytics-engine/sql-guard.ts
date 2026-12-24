@@ -1,4 +1,10 @@
 import { INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS } from '@kilocode/sts-contracts';
+import {
+  UNNAMED_COLUMN,
+  sensitiveDerivedNames,
+  type DerivedColumn,
+  type ExpressionToken,
+} from '../sensitive-aliases';
 import { hasCredentialPrefix } from '../upstream';
 
 type Dataset = (typeof INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS)[number];
@@ -102,6 +108,75 @@ function relation(tokens: Token[], index: number): Dataset | 'derived' | null {
   return suffix === '(' || suffix === '.' ? null : token.text;
 }
 
+function columnName(token: Token | undefined): string | undefined {
+  return token?.kind === 'word' || token?.kind === 'identifier' ? token.text : undefined;
+}
+
+function expressionTokens(tokens: readonly Token[]): ExpressionToken[] {
+  return tokens.map(token => {
+    if (token.kind === 'literal') return { kind: 'other', text: '' };
+    return { kind: token.kind === 'punctuation' ? 'other' : 'name', text: token.text };
+  });
+}
+
+/**
+ * Every `expression AS name` at any depth, plus the implicit `expression name` form of a select
+ * list. An alias that is not a plain name is `UNNAMED_COLUMN`. Table aliases are skipped.
+ */
+function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
+  type Level = { clause: 'select' | 'from' | 'other'; itemStart: number };
+  const columns: DerivedColumn[] = [];
+  const levels: Level[] = [];
+  let level: Level = { clause: 'other', itemStart: 0 };
+  const endItem = (end: number): void => {
+    if (level.clause !== 'select' || end - level.itemStart < 2) return;
+    const name = columnName(tokens[end - 1]);
+    const before = punctuation(tokens[end - 2]);
+    if (name === undefined || (before !== undefined && before !== ')' && before !== ']')) return;
+    columns.push({
+      names: [name],
+      expression: expressionTokens(tokens.slice(level.itemStart, end - 1)),
+    });
+  };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const word = keyword(tokens[i]);
+    const symbol = punctuation(tokens[i]);
+    if (symbol === '(' || symbol === '[') {
+      levels.push(level);
+      level = { clause: 'other', itemStart: i + 1 };
+    } else if (symbol === ')' || symbol === ']') {
+      endItem(i);
+      level = levels.pop() ?? level;
+    } else if (symbol === ',') {
+      endItem(i);
+      level.itemStart = i + 1;
+    } else if (word === 'AS') {
+      if (level.clause === 'from') continue;
+      columns.push({
+        names: [columnName(tokens[i + 1]) ?? UNNAMED_COLUMN],
+        expression: expressionTokens(tokens.slice(level.itemStart, i)),
+      });
+    } else if (word === 'SELECT') {
+      level.clause = 'select';
+      level.itemStart = i + 1;
+    } else if (word === 'FROM' || word === 'JOIN') {
+      endItem(i);
+      level.clause = 'from';
+      level.itemStart = i + 1;
+    } else if (
+      word === 'GROUP' ||
+      word === 'ORDER' ||
+      (word !== undefined && SINGLE_EXPRESSION_CLAUSE.test(word))
+    ) {
+      endItem(i);
+      level.clause = 'other';
+      level.itemStart = i + 1;
+    }
+  }
+  endItem(tokens.length);
+  return columns;
+}
+
 type TopLevelLimit =
   | { kind: 'simple'; value: number; start: number; end: number }
   | { kind: 'limitBy'; globalLimit?: { value: number; start: number; end: number } }
@@ -110,6 +185,8 @@ type TopLevelLimit =
 type GuardedSql = {
   normalizedSql: string;
   previewSql: string;
+  /** Output names whose value derives from a sensitive source column. */
+  sensitiveNames: ReadonlySet<string>;
 } & (
   | { kind: 'select'; target?: Dataset; topLevelLimit?: TopLevelLimit }
   | { kind: 'catalog'; target: 'catalog' }
@@ -147,7 +224,13 @@ export function guardAeSql(sql: string): GuardedSql | null {
   const previewSql = trailingSemicolon ? `${lexed.previewSql};` : lexed.previewSql;
   const first = keyword(tokens[0]);
   if (first === 'SHOW' && tokens.length === 2 && keyword(tokens[1]) === 'TABLES') {
-    return { kind: 'catalog', target: 'catalog', normalizedSql, previewSql };
+    return {
+      kind: 'catalog',
+      target: 'catalog',
+      normalizedSql,
+      previewSql,
+      sensitiveNames: new Set(),
+    };
   }
   if (first !== 'SELECT' || tokens.length === 1) return null;
 
@@ -248,10 +331,14 @@ export function guardAeSql(sql: string): GuardedSql | null {
   // Non-simple top-level LIMIT forms (expressions, `LIMIT n,m`) and standalone OFFSET cannot
   // be clamped to the row cap, so they are rejected instead of reaching upstream uncapped.
   if (topLevelLimit?.kind === 'other') return null;
+  const sensitiveNames = sensitiveDerivedNames(derivedColumns(tokens));
+  // Redaction matches output names, so a sensitive value needs an alias this guard can read.
+  if (sensitiveNames.has(UNNAMED_COLUMN)) return null;
   return {
     kind: 'select',
     normalizedSql,
     previewSql,
+    sensitiveNames,
     ...(target === undefined ? {} : { target }),
     ...(topLevelLimit === undefined ? {} : { topLevelLimit }),
   };

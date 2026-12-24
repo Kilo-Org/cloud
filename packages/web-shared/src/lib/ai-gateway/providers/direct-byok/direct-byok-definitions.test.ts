@@ -1,7 +1,12 @@
 import { describe, expect, test } from '@jest/globals';
-import DIRECT_BYOK_PROVIDERS from './direct-byok-definitions';
+import DIRECT_BYOK_PROVIDERS, {
+  directByokProviderList,
+  directByokRegistry,
+  resolveDirectByokModelsUrl,
+} from './direct-byok-definitions';
 import { DIRECT_BYOK_PROVIDERS_META } from './direct-byok-meta';
 import { formatDirectByokModelId } from './index';
+import { isCachedDirectByokModelList } from './model-list';
 import type { DirectByokModel } from './types';
 
 function model(id: string): DirectByokModel {
@@ -38,5 +43,50 @@ describe('direct BYOK provider registry', () => {
     );
 
     expect(new Set(formatted).size).toBe(formatted.length);
+  });
+
+  test('keeps the default and named provider lists on one value', () => {
+    expect(DIRECT_BYOK_PROVIDERS).toBe(directByokProviderList);
+  });
+});
+
+describe('direct BYOK model sync registry', () => {
+  const entries = Object.entries(directByokRegistry);
+
+  test.each(entries)(
+    '%s declares a sync source matching its model list',
+    (_providerId, { provider, modelSync }) => {
+      expect(modelSync.source !== 'static').toBe(isCachedDirectByokModelList(provider.models));
+    }
+  );
+
+  test.each(entries.filter(([, { modelSync }]) => modelSync.source === 'models-dev'))(
+    '%s declares its models.dev id',
+    (_providerId, { provider }) => {
+      const modelsDevId = 'models_dev_id' in provider ? provider.models_dev_id : undefined;
+      expect(modelsDevId).toBeTruthy();
+    }
+  );
+
+  test.each(
+    entries.flatMap(([, { provider, modelSync }]) =>
+      modelSync.source === 'static' ? [] : [[provider.id, provider, modelSync] as const]
+    )
+  )(
+    '%s resolves its models URL from its upstream unless overridden',
+    (_providerId, provider, modelSync) => {
+      const modelsUrl = 'modelsUrl' in modelSync ? modelSync.modelsUrl : undefined;
+      expect(resolveDirectByokModelsUrl(provider, modelSync)).toBe(
+        modelsUrl ?? `${provider.apiUrl}/models`
+      );
+    }
+  );
+
+  test('keeps morph-byok on its custom models JSON endpoint', () => {
+    const { provider, modelSync } = directByokRegistry['morph-byok'];
+
+    expect(resolveDirectByokModelsUrl(provider, modelSync)).toBe(
+      'https://www.morphllm.com/api/models/json'
+    );
   });
 });

@@ -4,12 +4,34 @@ import { ai_gateway_sync_providers_state, direct_byok_model_lists } from '@kiloc
 import { eq, inArray } from 'drizzle-orm';
 import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
+  directByokMetadataSources,
   indexCatalogModelIdsByCanonicalId,
   parseModelsDevProviderModels,
   parseOpenAICompatibleProviderModels,
   syncAndStoreDirectByokProviders,
   syncDirectByokModels,
 } from './sync-direct-byok';
+
+describe('directByokMetadataSources', () => {
+  test('lists every synced provider model URL and the models.dev catalogs', () => {
+    expect(directByokMetadataSources.map(source => source.url).sort()).toEqual(
+      [
+        'https://models.dev/api.json',
+        'https://models.dev/experimental/v2.0/api.json',
+        'https://api.neuralwatt.com/v1/models',
+        'https://integrate.api.nvidia.com/v1/models',
+        'https://llm.chutes.ai/v1/models',
+        'https://api.orcarouter.ai/v1/models',
+        'https://api.inceptron.io/v1/models',
+        'https://api.synthetic.new/v1/models',
+        'https://www.morphllm.com/api/models/json',
+        'https://api.edenai.run/v3/models',
+        'https://ollama.com/v1/models',
+        'https://opencode.ai/zen/go/v1/models',
+      ].sort()
+    );
+  });
+});
 
 describe('parseOpenAICompatibleProviderModels', () => {
   test('parses Morph OpenAI-compatible model metadata', () => {

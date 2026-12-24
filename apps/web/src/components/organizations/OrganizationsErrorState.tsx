@@ -7,8 +7,8 @@ import { PageLayout } from '@/components/PageLayout';
 
 export function OrganizationsErrorState({ retryable }: { retryable: boolean }) {
   return (
-    <PageLayout title="Organizations">
-      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6">
+    <PageLayout title="Personal workspace">
+      <div className="flex w-full min-w-0 flex-col gap-6">
         <OrganizationsPageHeader />
         <div
           role="alert"
@@ -32,7 +32,7 @@ export function OrganizationsErrorState({ retryable }: { retryable: boolean }) {
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-11 w-full sm:w-auto"
+                className="min-h-11 w-full sm:min-h-9 sm:w-auto sm:pointer-coarse:min-h-11"
                 onClick={() => window.location.reload()}
               >
                 <RefreshCw aria-hidden="true" />
@@ -41,7 +41,11 @@ export function OrganizationsErrorState({ retryable }: { retryable: boolean }) {
             </div>
           ) : (
             <div>
-              <Button asChild variant="outline" className="min-h-11 w-full sm:w-auto">
+              <Button
+                asChild
+                variant="outline"
+                className="min-h-11 w-full sm:min-h-9 sm:w-auto sm:pointer-coarse:min-h-11"
+              >
                 <a href="https://kilo.ai/support" target="_blank" rel="noopener noreferrer">
                   <ExternalLink aria-hidden="true" />
                   Contact support

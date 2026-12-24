@@ -69,7 +69,7 @@ import {
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
 } from './clients';
 import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
-import { UTS_REGISTRATION_PATH } from './oauth';
+import { UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER, UTS_REGISTRATION_PATH } from './oauth';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
@@ -316,6 +316,7 @@ import {
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+  UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
@@ -456,6 +457,13 @@ describe('UTS endpoints', () => {
 
   it('rejects the removed staging environment', () => {
     expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('aliases the private-key JWT client assertion type onto the canonical oauth URN', () => {
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER);
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+    );
   });
 });
 

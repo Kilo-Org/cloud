@@ -16,6 +16,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
 import {
+  bundleAuditStream,
   bundleDeliveredEvent,
   encodeBundleDeliveredSecretAttributes,
   type BundleDeliveredSecretAttributes,
@@ -1354,7 +1355,7 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   #stream(workload: string): string {
-    return `sts:${this.#config.environment}:bundle:${workload}`;
+    return bundleAuditStream(this.#config.environment, workload);
   }
 
   /**

@@ -78,6 +78,8 @@ import {
 } from '../../src/secret-crud/gates';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleAuditStream,
+  bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   stsSource,
 } from '../../src/audit/events';
@@ -1029,6 +1031,16 @@ describe('axiom delete gate', () => {
     expect(development).toContain(`source == 'kilo:sts:development'`);
     expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
+    expect(bundleAuditStreamPrefix('production')).toBe('sts:production:bundle:');
+    expect(bundleAuditStreamPrefix('development')).toBe('sts:development:bundle:');
+    expect(bundleAuditStream('production', 'fly-app')).toBe('sts:production:bundle:fly-app');
+    for (const environment of ['production', 'development'] as const) {
+      const prefix = bundleAuditStreamPrefix(environment);
+      const signals = relaySignalsApl(environment);
+      expect(signals).toContain(`contains_cs(raw_message, '${prefix}')`);
+      expect(signals).toContain(`tostring(event.stream) startswith '${prefix}'`);
+      expect(bundleAuditStream(environment, 'fly-app')).toBe(`${prefix}fly-app`);
+    }
     expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);
     expect(axiomMaxSeqApl('development')).toContain(`['kilo-audit-development']`);

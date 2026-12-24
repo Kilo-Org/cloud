@@ -89,7 +89,8 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
   });
 
   test('purges personal triggers and detaches organization triggers from the worker', async () => {
-    claim.mockResolvedValueOnce([makeRow(1)]);
+    const row = makeRow(1);
+    claim.mockResolvedValueOnce([row]);
 
     await expect(dispatchQueuedWebhookTriggerErasures({ limit: 10 })).resolves.toEqual({
       reclaimed: 0,
@@ -109,7 +110,11 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
       { profileId: null },
       { budgetMs: expect.any(Number) }
     );
-    expect(deleteMarker).toHaveBeenCalledWith(expect.anything(), 'synthetic-user-1');
+    expect(deleteMarker).toHaveBeenCalledWith(
+      expect.anything(),
+      'synthetic-user-1',
+      row.invitation_id
+    );
   });
 
   test('marks the claim for retry when worker cleanup fails before the deadline', async () => {
@@ -201,5 +206,23 @@ describe('flushWebhookTriggerErasureForUser', () => {
     ).rejects.toThrow('Failed to purge webhook trigger personal-trigger-1');
 
     expect(deleteMarker).not.toHaveBeenCalled();
+  });
+
+  test('reads and removes the marker for an explicit recovery outbox id', async () => {
+    const row = makeRow(1);
+    getMarker.mockResolvedValueOnce(row);
+
+    await flushWebhookTriggerErasureForUser('synthetic-user-1', { outboxId: row.invitation_id });
+
+    expect(getMarker).toHaveBeenCalledWith(
+      expect.anything(),
+      'synthetic-user-1',
+      row.invitation_id
+    );
+    expect(deleteMarker).toHaveBeenCalledWith(
+      expect.anything(),
+      'synthetic-user-1',
+      row.invitation_id
+    );
   });
 });

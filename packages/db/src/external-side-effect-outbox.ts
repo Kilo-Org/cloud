@@ -481,16 +481,21 @@ export function webhookTriggerErasureOutboxId(userId: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-/** Enqueues durable worker cleanup for triggers removed from the registry. */
+/**
+ * Enqueues durable worker cleanup for triggers removed from the registry. An
+ * explicit `outboxId` lets a recovery record its own cleanup without
+ * colliding with the deterministic per-user deletion key.
+ */
 export async function enqueueWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
-  payload: WebhookTriggerErasureOutboxPayload
+  payload: WebhookTriggerErasureOutboxPayload,
+  outboxId?: string
 ): Promise<void> {
   await database
     .insert(external_side_effect_outbox)
     .values({
       operation: WEBHOOK_TRIGGER_ERASURE_OPERATION,
-      invitation_id: webhookTriggerErasureOutboxId(payload.userId),
+      invitation_id: outboxId ?? webhookTriggerErasureOutboxId(payload.userId),
       payload,
     })
     .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
@@ -498,7 +503,8 @@ export async function enqueueWebhookTriggerErasure(
 
 export async function getWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
-  userId: string
+  userId: string,
+  outboxId?: string
 ): Promise<ExternalSideEffectOutboxRow | null> {
   const [row] = await database
     .select()
@@ -506,7 +512,10 @@ export async function getWebhookTriggerErasure(
     .where(
       and(
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+        eq(
+          external_side_effect_outbox.invitation_id,
+          outboxId ?? webhookTriggerErasureOutboxId(userId)
+        )
       )
     )
     .limit(1);
@@ -516,14 +525,18 @@ export async function getWebhookTriggerErasure(
 /** Removes a user's completed webhook trigger erasure marker, if one exists. */
 export async function deleteWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
-  userId: string
+  userId: string,
+  outboxId?: string
 ): Promise<void> {
   await database
     .delete(external_side_effect_outbox)
     .where(
       and(
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+        eq(
+          external_side_effect_outbox.invitation_id,
+          outboxId ?? webhookTriggerErasureOutboxId(userId)
+        )
       )
     );
 }

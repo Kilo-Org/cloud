@@ -182,10 +182,10 @@ describe('resolveAutoModel Auto Small', () => {
     }
   );
 
-  it('resolves a latest alias override on each request', async () => {
+  it('keeps a latest alias override so admission checks the alias and its target', async () => {
     expect(
       await resolveSmall({ smallModelOverride: async () => '~openai/gpt-luna-latest' })
-    ).toEqual({ kind: 'ok', resolved: { model: luna } });
+    ).toEqual({ kind: 'ok', resolved: { model: '~openai/gpt-luna-latest' } });
   });
 
   it('does not serve the default list when the override cannot be read', async () => {

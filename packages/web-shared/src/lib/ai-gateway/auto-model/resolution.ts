@@ -416,9 +416,8 @@ export async function resolveAutoModel(
     }
     // An explicit choice is never replaced, whatever the policy or balance: admission serves it or
     // answers with its own refusal. Without credits only a free or caller-funded route is served.
-    if (override) {
-      return { kind: 'ok', resolved: { model: await resolveOpenRouterModelAlias(override) } };
-    }
+    // An alias stays an alias, as in a direct request, so rules that name the alias still apply.
+    if (override) return { kind: 'ok', resolved: { model: override } };
     if ((await balancePromise) <= 0) {
       return { kind: 'ok', resolved: { model: AUTO_SMALL_TARGET_MODELS.free } };
     }

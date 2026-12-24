@@ -172,12 +172,14 @@ exception is for listing only; it does not authorize a route.
 
 An organization or user can replace the `kilo-auto/small` list with one model
 (`auto-small-model-override.ts`, read with `readDb`). **An override is an explicit choice: never
-substitute another model for it.** If it is blocked or unavailable, return that route's refusal; if
-the lookup fails, answer 503. At a zero or negative balance it does not switch to the Kilo-funded
-Gemma: only a free or caller-funded route (BYOK, ChatGPT, Claude) serves it, otherwise the caller
-gets the usual credits refusal. Without an override, that balance uses the free Gemma alias, whose
-upstream is fixed in `auto-small-free-model.ts` and does not follow the list. Catalogs advertise
-the override only to its owner; never pass it to a catalog response that other callers can share.
+substitute another model for it.** Admit the saved ID as a direct request would: keep an alias
+as is, and do not swap a provider's own ID for a catalog ID. If it is blocked or unavailable,
+return that route's refusal; if the lookup fails, answer 503. At a zero or negative balance it does
+not switch to the Kilo-funded Gemma: only a free or caller-funded route (BYOK, ChatGPT, Claude)
+serves it, otherwise the caller gets the usual credits refusal. Without an override, that balance
+uses the free Gemma alias, whose upstream is fixed in `auto-small-free-model.ts` and does not follow
+the list. Catalogs advertise the override only to its owner; never pass it to a catalog response
+that other callers can share.
 
 Deliberate limitations until users ask:
 

@@ -9598,6 +9598,49 @@ describe('auto routing with organization gateway settings', () => {
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(chosen);
     });
 
+    it('refuses an unavailable alias although its target is available', async () => {
+      const alias = '~vendor/chosen-latest';
+      mockedOverride.mockResolvedValue(alias);
+      mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+        id === alias ? chosen : id
+      );
+      mockedIsConfiguredUnavailableModel.mockImplementation(async id => id === alias);
+      try {
+        const response = await handleLlmProxyRequest(small());
+
+        expect(response.status).toBe(404);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      } finally {
+        mockedIsConfiguredUnavailableModel.mockImplementation(async () => false);
+        mockedResolveOpenRouterModelAlias.mockImplementation(async id => id);
+      }
+    });
+
+    it('does not swap a provider’s own model id for the catalog id of a catalog-mode key', async () => {
+      const bespoke = 'synthetic/hf:vendor/chosen-fast';
+      mockedOverride.mockResolvedValue(bespoke);
+      mockedGetDirectByokModel.mockResolvedValue({
+        provider: { id: 'synthetic' } as never,
+        model: {} as never,
+      });
+      mockedSupportsCatalogMode.mockReturnValue(true);
+      mockedCreateDirectByokReferenceResolver.mockReturnValue(async () => chosen);
+      mockedGetProvider.mockResolvedValue({
+        kind: 'direct-byok-catalog-only',
+        keyLabel: 'Synthetic key',
+        catalogModelId: chosen,
+      });
+      try {
+        const response = await handleLlmProxyRequest(small());
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error_type: 'direct_byok_catalog_only' });
+        expect(mockedGetProvider.mock.calls[0]?.[0].requestedModel).toBe(bespoke);
+      } finally {
+        mockedSupportsCatalogMode.mockReturnValue(false);
+      }
+    });
+
     it('is not read for other models', async () => {
       await handleLlmProxyRequest(makeRequest(makeBody('vendor/direct')));
 

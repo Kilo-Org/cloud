@@ -21,6 +21,7 @@ import {
   KILO_AUTO_BALANCED_MODEL,
   KILO_AUTO_EFFICIENT_MODEL,
   KILO_AUTO_FRONTIER_MODEL,
+  KILO_AUTO_SMALL_MODEL,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
@@ -791,7 +792,12 @@ export async function resolveModel(ctx: ModelResolutionContext): Promise<ModelRe
   } else if (isKiloAutoModel(requestedModelLowerCased)) {
     resolution = await resolveAutoModelId(ctx, requestedModelLowerCased);
   }
-  if (resolution.kind === 'routed') {
+  // An Auto Small override is not rewritten: `getProvider` refuses it and names the catalog id.
+  if (
+    resolution.kind === 'routed' &&
+    resolution.autoModel !== KILO_AUTO_SMALL_MODEL.id &&
+    resolution.routingTarget !== KILO_AUTO_SMALL_MODEL.id
+  ) {
     const catalogModelId = await catalogModeModelForRoutedModel(ctx.request.body.model, ctx);
     if (catalogModelId) ctx.request.body.model = catalogModelId;
   }

@@ -17,6 +17,7 @@ jest.mock('@tanstack/react-query', () => ({
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
+    models: { selectorList: { pathKey: () => ['selector-list'] } },
     organizations: {
       settings: {
         getGatewaySettings: { queryKey: () => ['gateway-settings'] },
@@ -131,6 +132,7 @@ describe('AdvancedPoliciesTab', () => {
 
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['gateway-settings'] });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['available-models'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['selector-list'] });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['providers-and-models-summary'],
     });
@@ -149,6 +151,7 @@ describe('AdvancedPoliciesTab', () => {
       queryKey: ['organization-defaults', 'org-1'],
     });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['available-models'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['selector-list'] });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['providers-and-models-summary'],
     });

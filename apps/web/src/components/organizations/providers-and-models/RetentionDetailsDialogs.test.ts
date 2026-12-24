@@ -4,6 +4,7 @@ import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 import { parseHTML } from 'linkedom';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { ModelSelectionDialogFooter as ModelSelectionDialogFooterComponent } from '@/components/models/ModelSelectionStatusBar';
 import type { ModelDetailsDialog as ModelDetailsDialogComponent } from './ModelDetailsDialog';
 import type { ProviderDetailsDialog as ProviderDetailsDialogComponent } from './ProviderDetailsDialog';
 import type { ProviderModelRow } from './providersAndModels.types';
@@ -23,12 +24,14 @@ jest.mock('@/components/security-agent/MarkdownProse', () => ({ MarkdownProse: (
 
 let ModelDetailsDialog: typeof ModelDetailsDialogComponent;
 let ProviderDetailsDialog: typeof ProviderDetailsDialogComponent;
+let ModelSelectionDialogFooter: typeof ModelSelectionDialogFooterComponent;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
   ({ ModelDetailsDialog } = await import('./ModelDetailsDialog'));
   ({ ProviderDetailsDialog } = await import('./ProviderDetailsDialog'));
+  ({ ModelSelectionDialogFooter } = await import('@/components/models/ModelSelectionStatusBar'));
 });
 
 afterAll(() => {
@@ -252,3 +255,89 @@ it.each([{ showGatewayAvailability: true }, { showGatewayAvailability: false }])
     }
   }
 );
+
+const footerCases = [
+  {
+    name: 'ModelDetailsDialog',
+    render: (footer?: ReactNode) =>
+      createElement(ModelDetailsDialog, {
+        ...dialogProps,
+        showGatewayAvailability: false,
+        infoModel: null,
+        infoBaseModel: null,
+        offerings: [],
+        ...(footer === undefined ? {} : { footer }),
+      }),
+  },
+  {
+    name: 'ProviderDetailsDialog',
+    render: (footer?: ReactNode) =>
+      createElement(ProviderDetailsDialog, {
+        ...dialogProps,
+        showGatewayAvailability: false,
+        infoProvider: null,
+        infoProviderModels: [],
+        onSetModelsAllowed: jest.fn(),
+        ...(footer === undefined ? {} : { footer }),
+      }),
+  },
+];
+
+it.each(footerCases)(
+  '$name renders the selection footer inside the dialog outside the scrollable body',
+  ({ render }) => {
+    const footer = createElement(
+      'div',
+      { 'data-testid': 'dialog-footer' },
+      createElement(ModelSelectionDialogFooter, {
+        hasUnsavedChanges: false,
+        selectedProvidersCount: 2,
+        selectedModelsCount: 3,
+        onSave: jest.fn(),
+        onCancel: jest.fn(),
+      })
+    );
+    const document = renderDialog(render(footer));
+    const scrollable = document.querySelector('.overflow-y-auto');
+    const renderedFooter = document.querySelector('[data-testid="dialog-footer"]');
+
+    expect(scrollable).not.toBeNull();
+    expect(renderedFooter).not.toBeNull();
+    expect(scrollable?.contains(renderedFooter)).toBe(false);
+    expect(renderedFooter?.textContent).toContain('2 Providers enabled and 3 models enabled');
+    const buttons = [...(renderedFooter?.querySelectorAll('button') ?? [])];
+    expect(buttons.map(button => button.textContent)).toEqual(['Discard changes', 'Save changes']);
+    expect(buttons.map(button => button.hasAttribute('disabled'))).toEqual([true, true]);
+  }
+);
+
+it.each(footerCases)(
+  '$name enables footer actions only when there are unsaved changes',
+  ({ render }) => {
+    const document = renderDialog(
+      render(
+        createElement(
+          'div',
+          { 'data-testid': 'dialog-footer' },
+          createElement(ModelSelectionDialogFooter, {
+            hasUnsavedChanges: true,
+            selectedProvidersCount: 1,
+            selectedModelsCount: 1,
+            onSave: jest.fn(),
+            onCancel: jest.fn(),
+          })
+        )
+      )
+    );
+    const buttons = [...document.querySelectorAll('[data-testid="dialog-footer"] button')];
+    expect(buttons.map(button => button.textContent)).toEqual(['Discard changes', 'Save changes']);
+    expect(buttons.map(button => button.hasAttribute('disabled'))).toEqual([false, false]);
+  }
+);
+
+it.each(footerCases)('$name renders no save or discard controls without a footer', ({ render }) => {
+  const document = renderDialog(render());
+
+  expect(document.body.textContent).not.toContain('Discard changes');
+  expect(document.body.textContent).not.toContain('Save changes');
+});

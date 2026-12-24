@@ -25,7 +25,10 @@ import {
   type ProviderLookup,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   getOrganizationGroupPolicyContext,
   type OrganizationGroupPolicyContext,
@@ -66,7 +69,7 @@ function isSelectedModelAccessPolicy(
 export function evaluateEffectiveModelAccessPolicy(
   context: OrganizationGroupPolicyContext
 ): EffectiveOrganizationModelPolicy {
-  const organizationRestrictionsEnabled = context.organization.plan === 'enterprise';
+  const organizationRestrictionsEnabled = hasEnforcedModelRestrictions(context.organization);
   const organizationModelDenyList = organizationRestrictionsEnabled
     ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
     : [];
@@ -402,7 +405,7 @@ export async function getModelAccessPolicyEditorData(organizationId: string) {
   if (!organization) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
-  if (organization.plan !== 'enterprise') {
+  if (!hasEnforcedModelRestrictions(organization)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,

@@ -4,7 +4,10 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { modelsByProvider } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  MODEL_RESTRICTIONS_PLAN,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
@@ -242,7 +245,7 @@ export async function preserveModelAccessOnCatalogChange(
     sql`${JSON.stringify([...(previous ?? current)])}::jsonb`,
     denials
   );
-  const forgottenExpression = sql`CASE WHEN org.plan = 'enterprise' AND org.deleted_at IS NULL AND ${pinned} AND ${hasList} THEN ${catalogExcept(
+  const forgottenExpression = sql`CASE WHEN org.plan = ${MODEL_RESTRICTIONS_PLAN} AND org.deleted_at IS NULL AND ${pinned} AND ${hasList} THEN ${catalogExcept(
     sql`${JSON.stringify([...removed])}::jsonb`,
     sql`(org.settings->'model_allow_list') || (${denials})`
   )} ELSE '[]'::jsonb END`;
@@ -263,7 +266,7 @@ export async function preserveModelAccessOnCatalogChange(
         ELSE org.settings - 'model_allow_list' END AS settings
       FROM organizations AS org
       ${forgottenSource}
-      WHERE org.plan = 'enterprise' AND org.deleted_at IS NULL
+      WHERE org.plan = ${MODEL_RESTRICTIONS_PLAN} AND org.deleted_at IS NULL
         AND CASE WHEN ${pinned} THEN NOT ${hasList} OR ${forgotten} <> '[]'::jsonb
           ELSE ${hasList} AND org.settings->'model_allow_list' <> '[]'::jsonb END
       ORDER BY org.id FOR NO KEY UPDATE OF org

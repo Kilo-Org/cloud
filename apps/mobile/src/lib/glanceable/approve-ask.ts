@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- shared answer path for Live Activity, Live Update, and notification approvals */
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 

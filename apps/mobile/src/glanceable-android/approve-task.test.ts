@@ -443,6 +443,29 @@ describe('handleApproveTask', () => {
     expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
     expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
   });
+
+  it('answers the recorded ask when a legacy caller omits the task input', async () => {
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+
+    await expect(handleApproveTask()).resolves.toBeUndefined();
+
+    expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u1',
+      organizationId: 'org_1',
+      answeredKiloSessionId: 'ses_1',
+      askEnded: true,
+    });
+  });
+
+  it('refuses an aggregate Approve that does not name a complete request', async () => {
+    await expect(handleApproveTask({ session_id: 'ses_1' })).resolves.toBeUndefined();
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+  });
 });
 
 /** The injected approval: resolved or rejected, never reaching the outcome. */

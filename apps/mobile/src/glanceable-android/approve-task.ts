@@ -175,6 +175,25 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
   if (await isBiometricAppLockBlocking()) {
     return;
   }
+  // A legacy no-argument call answers the recorded ask it mirrored. Android's
+  // task bridge always supplies a data map, so an explicit empty or malformed
+  // map still fails closed below instead of acting on whatever ask is recorded.
+  if (arguments.length === 0) {
+    const recorded = await readWaitingAsk().catch(() => null);
+    if (recorded?.boundPermissionId) {
+      // eslint-disable-next-line no-param-reassign -- the aggregate parser below reads this binding
+      input = {
+        session_id: recorded.kiloSessionId,
+        permission_id: recorded.boundPermissionId,
+      };
+    }
+  }
+  if (!isKnownApproveTaskInput(input)) {
+    // An explicit tap must name either a session decision or the exact
+    // aggregate request it shows; anything else fails closed instead of
+    // answering whatever ask happens to be recorded.
+    return;
+  }
   // A session notification's Approve names its own session and request: the
   // same revalidating answer the aggregate card runs, for that exact session.
   const sessionTarget = readSessionApproveTarget(input);
@@ -319,4 +338,21 @@ async function approveTask(): Promise<void> {
  */
 export function registerApproveTask(): void {
   AppRegistry.registerHeadlessTask(APPROVE_AGENT_TASK_KEY, () => approveTask);
+}
+
+/**
+ * A legacy no-argument task call is bound to the recorded ask by the caller
+ * above; every other task input must name a session decision or the exact
+ * aggregate request it shows.
+ */
+const aggregateApproveInputSchema = z.object({
+  session_id: z.string().min(1),
+  permission_id: z.string().min(1),
+});
+
+function isKnownApproveTaskInput(input: unknown): boolean {
+  return (
+    sessionApproveTargetSchema.safeParse(input).success ||
+    aggregateApproveInputSchema.safeParse(input).success
+  );
 }

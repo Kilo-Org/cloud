@@ -27,7 +27,9 @@ export type SshHostKeyAwaiting = {
   readonly algorithm: string;
   readonly publicKeyBase64: string;
   readonly fingerprintSha256: string;
-  /** What the store already trusts for this host and algorithm, on a mismatch. */
+  /** The algorithm the store trusts for this host, on a mismatch. */
+  readonly knownAlgorithm: string | null;
+  /** What the store already trusts for this host, on a mismatch. */
   readonly knownFingerprintSha256: string | null;
 };
 
@@ -43,6 +45,12 @@ export type SshPromptsAwaiting = {
   readonly name: string;
   readonly instructions: string;
   readonly prompts: readonly SshPrompt[];
+  /**
+   * The client-verified `user@host:port` of the hop that is connecting. Absent
+   * on rounds from before the target was tracked; the sheet then falls back to
+   * the session's own target.
+   */
+  readonly hostTarget?: string | null;
 };
 
 export type SshSessionPhase =

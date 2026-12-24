@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one module owns the attempt lifecycle, hop-chain auth, and interruption handling. */
 import { SSH_ERROR_CODES } from '../../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
@@ -8,6 +9,7 @@ import { trackSshConnectSucceeded, trackSshReconnect } from '../analytics';
 import { type SshDatabase } from '../database';
 import { listForwardsForHost } from '../forwards';
 import { autoStartForwards } from '../forwards-runtime';
+import { hostTarget } from '../host-target';
 import { getHost, type SshHost, updateHost } from '../hosts';
 import { getKey } from '../keys';
 import { nativeErrorCode, sshPackage } from '../native';
@@ -45,6 +47,18 @@ type AuthResult =
   | { readonly kind: 'auth'; readonly auth: SshPackage.SshAuth }
   | { readonly kind: 'interrupted' }
   | { readonly kind: 'cancelled' };
+
+/**
+ * Whether authenticating `host` sends a credential stored with the host rather
+ * than one typed for this session: a stored key, or a saved password without an
+ * in-session override.
+ */
+function usesStoredCredential(entry: LiveSession, host: SshHost): boolean {
+  if (host.authMethod === 'key') {
+    return true;
+  }
+  return host.authMethod === 'password' && host.password !== null && !entry.passwords.has(host.id);
+}
 
 function forgetOpeningIds(opened: readonly string[]): void {
   for (const id of opened) {
@@ -88,6 +102,7 @@ async function openChain(
   }
   const { auth } = result;
   entry.connectAttemptId = newId();
+  entry.connectAttemptTarget = hostTarget(hop);
   const options: SshPackage.ConnectOptions = {
     // Only the session the person opened carries its row's id: a jump hop's
     // connection has no screen of its own, so a reload must not adopt it.
@@ -103,6 +118,7 @@ async function openChain(
       via === null ? ssh.connect(options) : ssh.connectVia(via, options)
     );
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
     opened.push(nativeSessionId);
     openingNativeSessionIds.set(nativeSessionId, {
       appSessionId: entry.id,
@@ -149,7 +165,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
       return;
     }
     entry.host = host;
-    if (reconnecting && chain.some(hop => hop.authMethod === 'key')) {
+    if (reconnecting && chain.some(hop => usesStoredCredential(entry, hop))) {
       const foreground = waitForForeground(cancellation.signal);
       if (foreground !== null && !(await foreground)) {
         return;
@@ -227,6 +243,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
     entry.attemptAbort = null;
     entry.connecting = false;
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
   }
 }
 
@@ -272,6 +289,23 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
       });
       finishReconnect(entry, 'requires_input');
       return { kind: 'cancelled' };
+    }
+    if (usesStoredCredential(entry, host)) {
+      // No key is sent here, so the prompt asks for the device unlock only.
+      if (
+        !(await requireKeyAccess(i18n.t('ssh.storage.lockedTitle'), entry.attemptAbort?.signal))
+      ) {
+        if (!canProceedWithSessionWork(entry)) {
+          return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
+        }
+        if (!entry.attemptAbort?.signal.aborted) {
+          fail(entry, 'AuthCancelled');
+        }
+        return { kind: 'cancelled' };
+      }
+      if (!canProceedWithSessionWork(entry)) {
+        return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
+      }
     }
     return { kind: 'auth', auth: { type: 'password', password } };
   }

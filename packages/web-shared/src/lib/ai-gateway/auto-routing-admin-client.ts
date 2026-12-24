@@ -7,6 +7,7 @@ import {
   AutoRoutingModeResponseSchema,
   type AutoRoutingModeOwnerQuery,
   type UpdateAutoRoutingModeRequest,
+  type UpdateClassifierModelRequest,
   type AutoRoutingAnalyticsPeriod,
 } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
@@ -32,14 +33,14 @@ export function getAutoRoutingClassifierModel() {
   );
 }
 
-export function updateAutoRoutingClassifierModel(model: string | null) {
+export function updateAutoRoutingClassifierModel(update: UpdateClassifierModelRequest) {
   return fetchAutoRoutingAdmin(
     'adminWrite',
     AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
     {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model }),
+      body: JSON.stringify(update),
     },
     AutoRoutingClassifierModelResponseSchema
   );

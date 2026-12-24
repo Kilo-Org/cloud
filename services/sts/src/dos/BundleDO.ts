@@ -68,7 +68,7 @@ import {
   type VersionedWorkloadBundle,
 } from '../types';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
-import { ensureSchemaVersion, errorName } from './common';
+import { AlarmRuns, ensureSchemaVersion, errorName, retryAfterSeconds } from './common';
 import { bundleObjectName, getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -320,7 +320,15 @@ export class BundleDO extends DurableObject<Env> {
    */
   static maxUnrelayedRows = 250_000;
 
+  /**
+   * Full deliveries one workload can audit per minute: the rate the relay drains (at most 2,000
+   * rows every 5 s), so no caller can grow the backlog or crowd the shared audit queue past it.
+   */
+  static maxDeliveriesPerMinute = 24_000;
+
   readonly #config: StsConfig;
+  readonly #alarmRuns = new AlarmRuns();
+  #deliveryWindow = { minute: 0, count: 0 };
   readonly #alarm: AlarmTracker;
   readonly #db: BundleDatabase;
   readonly #audit: AuditLog;
@@ -659,6 +667,23 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
+    const deliveryAt = Date.now();
+    const minute = Math.floor(deliveryAt / 60_000);
+    if (this.#deliveryWindow.minute !== minute) this.#deliveryWindow = { minute, count: 0 };
+    this.#deliveryWindow.count += 1;
+    if (this.#deliveryWindow.count > BundleDO.maxDeliveriesPerMinute) {
+      // One log per window: the refusals themselves can arrive at any rate.
+      if (this.#deliveryWindow.count === BundleDO.maxDeliveriesPerMinute + 1) {
+        console.error('sts: delivery refused; the workload is past its per-minute budget', {
+          workload: target.workload,
+        });
+      }
+      return {
+        status: 'unavailable',
+        reason: 'internal',
+        retryAfterSeconds: retryAfterSeconds((minute + 1) * 60_000 - deliveryAt),
+      };
+    }
     let committedAt: number | undefined;
     try {
       await this.#audit.appendBundleDelivery(
@@ -838,6 +863,16 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    await this.#alarmRuns.run(async () => {
+      // The runtime clears the stored alarm before it calls this handler. A future one means a
+      // stub called early (or newer work re-armed it), and that alarm does this work when due.
+      const armedAt = await this.ctx.storage.getAlarm();
+      if (armedAt !== null && armedAt > Date.now()) return;
+      await this.#runAlarm();
+    });
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
     const row = this.#readBundle();
     const startNow = Date.now();

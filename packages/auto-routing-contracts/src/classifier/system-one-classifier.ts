@@ -1,9 +1,11 @@
+import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import * as z from 'zod';
 import {
   ClassifierOutputSchema,
   type ClassifierOutput,
   type ClassifierProvider,
   type NormalizedClassifierInput,
+  type RegionalClassifiers,
 } from '../index';
 import { classifierTaxonomy } from './taxonomy';
 
@@ -13,6 +15,8 @@ import { classifierTaxonomy } from './taxonomy';
 export const DEFAULT_CLASSIFIER_MODEL = 'typesafe/jev-1.13';
 export const OPENROUTER_SYSTEM_ONE_URL = 'https://openrouter.ai/api/v1/systemone';
 
+export const VERCEL_SYSTEM_ONE_URL = 'https://ai-gateway.vercel.sh/typesafe/v1/systemone';
+
 export type SystemOneClient = {
   apiKey: string;
   // OpenRouter app attribution (HTTP-Referer, X-Title).
@@ -21,6 +25,8 @@ export type SystemOneClient = {
 
 export type ClassifierRunResult = {
   cost: number | null;
+  /** The inference provider that served the request, when the response names it. */
+  inferenceProvider?: string;
   classifierModel: string;
   classification: ClassifierOutput;
 };
@@ -29,6 +35,7 @@ export type ClassifierFailureStage = 'transport' | `http_${number}` | 'invalid_r
 
 export type ClassifierRunFailureMetadata = {
   cost: number | null;
+  inferenceProvider?: string;
   classifierModel: string;
   failureStage: ClassifierFailureStage;
   schemaIssueSummary?: string[];
@@ -36,6 +43,7 @@ export type ClassifierRunFailureMetadata = {
 
 export class ClassifierRunError extends Error {
   readonly cost: number | null;
+  readonly inferenceProvider: string | undefined;
   readonly classifierModel: string;
   readonly failureStage: ClassifierFailureStage;
   readonly schemaIssueSummary: string[];
@@ -44,6 +52,7 @@ export class ClassifierRunError extends Error {
     super(message);
     this.name = 'ClassifierRunError';
     this.cost = metadata.cost;
+    this.inferenceProvider = metadata.inferenceProvider;
     this.classifierModel = metadata.classifierModel;
     this.failureStage = metadata.failureStage;
     this.schemaIssueSummary = metadata.schemaIssueSummary ?? [];
@@ -194,15 +203,21 @@ export function buildClassifierRequest(
   };
 }
 
+// A full answer is a few KiB: one probability per criterion of each question.
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const MAX_PROBABILITIES = 256;
+
 const probability = z.number().min(0).max(1);
 const choiceAnswer = z.object({
   type: z.literal('choice'),
   choice: z.string(),
   confidence: probability,
-  probabilities: z.record(z.string(), probability),
+  probabilities: z
+    .record(z.string(), probability)
+    .refine(probabilities => Object.keys(probabilities).length <= MAX_PROBABILITIES),
 });
 
-const SystemOneClassifierResponseSchema = z.object({
+const SystemOneAnswersSchema = z.object({
   answers: z.object({
     routeKey: choiceAnswer,
     contextComplexity: choiceAnswer,
@@ -211,10 +226,51 @@ const SystemOneClassifierResponseSchema = z.object({
     executionMode: choiceAnswer,
     requiresTools: z.object({ type: z.literal('noul'), noul: probability }),
   }),
-  usage: z.object({ cost: z.number().nonnegative() }),
 });
 
-type ClassifierAnswers = z.infer<typeof SystemOneClassifierResponseSchema>['answers'];
+type ClassifierAnswers = z.infer<typeof SystemOneAnswersSchema>['answers'];
+
+type SystemOneBilling = { cost: number; inferenceProvider?: string };
+
+const OpenRouterBillingSchema = z
+  .object({ usage: z.object({ cost: z.number().nonnegative() }) })
+  .transform(({ usage }): SystemOneBilling => ({ cost: usage.cost }));
+
+const vercelUsd = z
+  .string()
+  .regex(/^\d+(\.\d+)?(e[+-]?\d+)?$/i)
+  .transform(Number)
+  .refine(Number.isFinite)
+  .optional()
+  .catch(undefined);
+
+// Vercel serves some requests on a provider key stored in Kilo's Vercel team. It then reports
+// `cost: "0"` and the price only as `marketCost`, so a zero `cost` alone is not a known cost.
+const VercelBillingSchema = z
+  .object({
+    provider_metadata: z.object({
+      gateway: z.object({
+        cost: vercelUsd,
+        marketCost: vercelUsd,
+        routing: z
+          .object({ finalProvider: z.string().min(1) })
+          .optional()
+          .catch(undefined),
+      }),
+    }),
+  })
+  .transform(({ provider_metadata: { gateway } }, ctx): SystemOneBilling => {
+    const cost = gateway.marketCost ?? (gateway.cost || undefined);
+    if (cost === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['provider_metadata', 'gateway', 'marketCost'],
+        message: 'Missing cost',
+      });
+      return z.NEVER;
+    }
+    return { cost, inferenceProvider: gateway.routing?.finalProvider };
+  });
 
 // Pick the task type by its summed route-key probability, then the most likely
 // subtype under it. On close calls this keeps the task type, which drives most
@@ -257,9 +313,14 @@ function issuePaths(error: z.ZodError): string[] {
   return error.issues.map(issue => `${issue.path.join('.')}:${issue.code}`);
 }
 
-function billedCost(body: unknown): number | null {
-  const parsed = z.object({ usage: z.object({ cost: z.number() }) }).safeParse(body);
-  return parsed.success ? parsed.data.usage.cost : null;
+/** The parsed JSON body, or `null` when it is oversized, malformed, or cannot be read. */
+async function readResponseBody(response: Response): Promise<unknown> {
+  try {
+    const text = await readBoundedResponseText(response, MAX_RESPONSE_BYTES);
+    return text === null ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 const TRANSIENT_RETRY_DELAY_MS = 250;
@@ -271,23 +332,21 @@ const ATTEMPT_TIMEOUT_MS = 2_000;
 // caller's remaining budget for no useful chance of an answer.
 const MIN_RETRY_ATTEMPT_MS = 500;
 
+type SystemOneEndpoint = { url: string; headers: Record<string, string> };
+
 async function postSystemOne(
-  client: SystemOneClient,
+  endpoint: SystemOneEndpoint,
   body: string,
   classifierModel: string,
   timeoutMs: number
 ): Promise<Response | ClassifierRunError> {
   try {
-    return await fetch(OPENROUTER_SYSTEM_ONE_URL, {
+    return await fetch(endpoint.url, {
       method: 'POST',
       // Both routing Workers reject 'error' without fetch_redirect_error. Let requestSystemOne
       // reject the 3xx response without forwarding credentials or the prompt to another URL.
       redirect: 'manual',
-      headers: {
-        ...client.attributionHeaders,
-        Authorization: `Bearer ${client.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { ...endpoint.headers, 'Content-Type': 'application/json' },
       body,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -305,11 +364,30 @@ function isTransientFailure(response: Response | ClassifierRunError): boolean {
   );
 }
 
-export async function requestSystemOne(
+type SystemOneRequestOptions = { timeoutMs?: number; maxTotalMs?: number };
+
+export function requestSystemOne(
   client: SystemOneClient,
   request: unknown,
   model: string,
-  options: { timeoutMs?: number; maxTotalMs?: number } = {}
+  options: SystemOneRequestOptions = {}
+): Promise<Response> {
+  return sendSystemOne(
+    {
+      url: OPENROUTER_SYSTEM_ONE_URL,
+      headers: { ...client.attributionHeaders, Authorization: `Bearer ${client.apiKey}` },
+    },
+    request,
+    model,
+    options
+  );
+}
+
+async function sendSystemOne(
+  endpoint: SystemOneEndpoint,
+  request: unknown,
+  model: string,
+  options: SystemOneRequestOptions
 ): Promise<Response> {
   const body = JSON.stringify(request);
   const timeoutMs = options.timeoutMs ?? ATTEMPT_TIMEOUT_MS;
@@ -317,7 +395,7 @@ export async function requestSystemOne(
   const firstAttemptTimeoutMs = Math.floor(
     options.maxTotalMs === undefined ? timeoutMs : Math.min(timeoutMs, options.maxTotalMs)
   );
-  let response = await postSystemOne(client, body, model, firstAttemptTimeoutMs);
+  let response = await postSystemOne(endpoint, body, model, firstAttemptTimeoutMs);
   // One quick retry absorbs a rate-limit or provider blip; the gateway waits on
   // this decision, so the retry stays single and short. Failed HTTP calls are
   // not billed, so no cost is carried over.
@@ -335,7 +413,7 @@ export async function requestSystemOne(
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS);
       await promise;
-      response = await postSystemOne(client, body, model, retryTimeoutMs);
+      response = await postSystemOne(endpoint, body, model, retryTimeoutMs);
     }
   }
   if (response instanceof ClassifierRunError) throw response;
@@ -366,26 +444,79 @@ export async function classifyWithSystemOne(
     options
   );
 
-  const responseBody: unknown = await response.json().catch(() => null);
-  const parsed = SystemOneClassifierResponseSchema.safeParse(responseBody);
-  if (!parsed.success) {
+  return readClassification(response, classifierModel, OpenRouterBillingSchema);
+}
+
+export type RegionalClassifierTarget = {
+  /** The model's Vercel ID. */
+  model: string;
+  /** The Vercel provider IDs that may serve it. */
+  only: string[];
+  region: RegionalClassifiers['region'];
+};
+
+/**
+ * Classifies on Kilo's Vercel AI Gateway, pinned to the region. Vercel rejects the request when no
+ * permitted provider serves the model there, and every retry repeats the same pinned request.
+ * https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
+ */
+export async function classifyInRegion(
+  apiKey: string,
+  input: NormalizedClassifierInput,
+  { model, only, region }: RegionalClassifierTarget,
+  policy?: ClassifierProvider,
+  options: { maxTotalMs?: number } = {}
+): Promise<ClassifierRunResult> {
+  const request = {
+    ...buildClassifierRequest(input, model),
+    providerOptions: {
+      gateway: {
+        only,
+        inferenceRegion: { scope: 'zone', geoRegion: region },
+        ...(policy?.zdr && { zeroDataRetention: true }),
+        ...(policy?.data_collection === 'deny' && { disallowPromptTraining: true }),
+      },
+    },
+  };
+  const response = await sendSystemOne(
+    { url: VERCEL_SYSTEM_ONE_URL, headers: { Authorization: `Bearer ${apiKey}` } },
+    request,
+    model,
+    options
+  );
+  return readClassification(response, model, VercelBillingSchema);
+}
+
+async function readClassification(
+  response: Response,
+  classifierModel: string,
+  billingSchema: z.ZodType<SystemOneBilling>
+): Promise<ClassifierRunResult> {
+  const responseBody = await readResponseBody(response);
+  const answers = SystemOneAnswersSchema.safeParse(responseBody);
+  const billing = billingSchema.safeParse(responseBody);
+  if (!answers.success || !billing.success) {
     throw new ClassifierRunError('System One returned an invalid classifier response', {
-      cost: billedCost(responseBody),
+      cost: billing.data?.cost ?? null,
+      inferenceProvider: billing.data?.inferenceProvider,
       classifierModel,
       failureStage: 'invalid_response',
-      schemaIssueSummary: issuePaths(parsed.error),
+      schemaIssueSummary: [answers, billing].flatMap(({ error }) =>
+        error ? issuePaths(error) : []
+      ),
     });
   }
 
-  const classification = decodeClassification(parsed.data.answers);
+  const classification = decodeClassification(answers.data.answers);
   if (!classification.success) {
     throw new ClassifierRunError('System One answers do not form a valid classification', {
-      cost: parsed.data.usage.cost,
+      cost: billing.data.cost,
+      inferenceProvider: billing.data.inferenceProvider,
       classifierModel,
       failureStage: 'invalid_response',
       schemaIssueSummary: issuePaths(classification.error),
     });
   }
 
-  return { cost: parsed.data.usage.cost, classifierModel, classification: classification.data };
+  return { ...billing.data, classifierModel, classification: classification.data };
 }

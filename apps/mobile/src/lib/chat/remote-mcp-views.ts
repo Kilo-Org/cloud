@@ -9,6 +9,8 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 import { Effect } from 'effect';
 
+import { utf8ByteLength } from '@/lib/utf8-utils';
+
 import { contentSecurityPolicy, MAX_VIEW_BYTES, viewDocument } from './remote-mcp-app';
 import { type RemoteMcpToolView } from './remote-mcp-state';
 
@@ -72,7 +74,7 @@ export async function readViewDocument(
     if (html === undefined || html.trim() === '') {
       return { kind: 'empty' };
     }
-    if (html.length > MAX_VIEW_BYTES) {
+    if (utf8ByteLength(html) > MAX_VIEW_BYTES) {
       return { kind: 'tooLarge' };
     }
     return {

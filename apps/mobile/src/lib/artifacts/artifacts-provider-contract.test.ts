@@ -27,6 +27,7 @@ const MODULE_DIRECTORY = new URL('../../../modules/artifacts-provider/', import.
 const PROVIDER_PACKAGE = 'com.kilocode.artifactsprovider';
 const PROVIDER_MODULE_CLASS = `${PROVIDER_PACKAGE}.ArtifactsProviderModule`;
 const PROVIDER_CLASS = `${PROVIDER_PACKAGE}.ArtifactsDocumentsProvider`;
+const LOCK_STORE_CLASS = `${PROVIDER_PACKAGE}.ArtifactsLockStore`;
 const APP_PACKAGE = 'com.kilocode.kiloapp';
 const READ_ONLY_ENTRY_POINTS = [
   'createDocument',
@@ -79,6 +80,7 @@ const moduleConfig: {
 } = JSON.parse(readModuleFile('expo-module.config.json'));
 const manifestXml = readModuleFile('android/src/main/AndroidManifest.xml');
 const providerSource = readModuleFile(kotlinSourcePath(PROVIDER_CLASS));
+const lockStoreSource = readModuleFile(kotlinSourcePath(LOCK_STORE_CLASS));
 const moduleSource = readModuleFile(kotlinSourcePath(PROVIDER_MODULE_CLASS));
 const appConfigSource = readFileSync(
   fileURLToPath(new URL('../../../app.config.ts', import.meta.url)),
@@ -141,12 +143,112 @@ describe('artifacts DocumentsProvider contract', () => {
 
   it('notifies the roots URI from the JS bridge', () => {
     expect(moduleSource).toContain('Function("notifyArtifactsChanged")');
+    expect(moduleSource).toContain('notifyRoots(context)');
     expect(moduleSource).toContain(
-      'context.contentResolver.notifyChange(ArtifactsDocumentsProvider.rootsUri(context), null)'
+      'notifyChange(ArtifactsDocumentsProvider.rootsUri(current), null)'
     );
     expect(providerSource).toContain(
       'fun rootsUri(context: Context): Uri = DocumentsContract.buildRootsUri(authority(context))'
     );
+  });
+
+  it('withholds every read behind Biometric App Lock', () => {
+    // All read entry points (queryChildDocuments, queryDocument,
+    // getDocumentType, openDocument) resolve the mirror through readSessions;
+    // the lock guard must run before the cache or the manifest can answer.
+    const body = functionBody(providerSource, 'readSessions');
+    const guard = body.indexOf('ArtifactsLockStore.isWithheld(current)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(body.indexOf('manifest.isFile'));
+    expect(guard).toBeLessThan(body.indexOf('cachedManifestStamp'));
+    // Withheld reads clear the cache and return an empty location.
+    expect(body).toMatch(
+      /if \(ArtifactsLockStore\.isWithheld\(current\)\) \{[\s\S]*?cachedSessions = null[\s\S]*?cachedManifestStamp = null[\s\S]*?return emptyList\(\)/
+    );
+  });
+
+  it('starts hidden and withholds absent or unsettled lock terms', () => {
+    // The visibility flag is process-local and starts false, so a headless
+    // DocumentsProvider query cannot expose the mirror before the app reports
+    // an unlocked launch.
+    expect(lockStoreSource).toContain('private var visible = false');
+    expect(lockStoreSource).not.toMatch(/putBoolean\([^)]*visible/);
+    expect(lockStoreSource).toContain('private const val KEY_LOCK_ENABLED = "lock_enabled"');
+    expect(lockStoreSource).toContain(
+      'private const val KEY_LOCK_INTERVAL_MS = "lock_interval_ms"'
+    );
+    expect(lockStoreSource).toContain(
+      'private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"'
+    );
+    // An absent persisted switch is unsettled, not disabled: withhold until
+    // the app pushes settled terms. Lock off serves unchanged; lock on
+    // withholds until this launch is marked visible, and once backgrounded
+    // withholds for a negative clock or elapsed interval.
+    const loadBody = functionBody(lockStoreSource, 'ensureLoadedLocked');
+    expect(loadBody).toContain('if (prefs.contains(KEY_LOCK_ENABLED)) {');
+    expect(loadBody).toContain('} else {\n      null\n    }');
+    expect(lockStoreSource).toContain('val enabled = lockEnabled ?: return true');
+    expect(lockStoreSource).toContain('if (!enabled) {');
+    expect(lockStoreSource).toContain('if (!visible) {');
+    expect(lockStoreSource).toContain('return elapsed < 0 || elapsed >= lockIntervalMs');
+  });
+
+  it('keeps the background window owned by the foreground lifecycle and lock terms', () => {
+    // A foreground visibility update may close a leftover window, but only
+    // after confirming the app is foregrounded: a late `true` that lands just
+    // after the activity backgrounds must not erase the running window. No
+    // disk commit happens on the calling thread.
+    const visibleBody = functionBody(lockStoreSource, 'setVisible');
+    expect(visibleBody).toContain('if (visible && foreground && backgroundedAtMs != null) {');
+    expect(visibleBody).toContain('backgroundedAtMs = null');
+    expect(visibleBody).not.toContain('commit');
+
+    // The foreground return closes the window without changing visibility;
+    // the JS status edge re-pushes visibility on the foreground transition.
+    const foregroundBody = functionBody(lockStoreSource, 'onForeground');
+    expect(foregroundBody).toContain('foreground = true');
+    expect(foregroundBody).toContain('backgroundedAtMs = null');
+    expect(foregroundBody).not.toContain('visible = false');
+
+    // Every background transition records the timestamp even while the lock is
+    // off or unsettled, and enabling the lock while backgrounded starts a
+    // window if none exists.
+    const backgroundBody = functionBody(lockStoreSource, 'recordBackgrounded');
+    expect(backgroundBody).not.toContain('getBoolean(KEY_LOCK_ENABLED, false)');
+    expect(backgroundBody).toContain('foreground = false');
+    expect(backgroundBody).toContain('backgroundedAtMs = now');
+    const lockBody = functionBody(lockStoreSource, 'setLock');
+    expect(lockBody).toContain('!foreground -> if (backgroundedAtMs == null) {');
+    expect(lockBody).toContain('backgroundedAtMs = System.currentTimeMillis()');
+  });
+
+  it('writes lock terms off the main thread and fails closed on a rejected write', () => {
+    const lockBody = functionBody(lockStoreSource, 'setLock');
+    expect(lockBody).not.toContain('.commit()');
+    expect(lockBody).toContain('persistLocked(context)');
+    expect(lockStoreSource).toContain('Executors.newSingleThreadExecutor');
+    expect(lockStoreSource).toContain('writes.execute');
+    expect(lockStoreSource).toContain('val persisted = writeSnapshot(appContext, snapshot)');
+    expect(lockStoreSource).toContain(
+      'persistenceFailed = !persisted && snapshot.enabled != false'
+    );
+    expect(lockStoreSource).toContain('if (persistenceFailed) {');
+    const writeBody = functionBody(lockStoreSource, 'writeSnapshot');
+    expect(writeBody).toContain('if (editor.commit()) {');
+  });
+
+  it('exposes the lock bridge and follows the Android activity lifecycle', () => {
+    expect(moduleSource).toContain('Function("setArtifactsProviderLock")');
+    expect(moduleSource).toContain('Function("setArtifactsProviderVisible")');
+    expect(moduleSource).toContain(
+      'ArtifactsLockStore.setLock(current, enabled, intervalMs.toLong())'
+    );
+    expect(moduleSource).toContain('ArtifactsLockStore.setVisible(current, visible)');
+    expect(moduleSource).toContain('OnActivityEntersBackground');
+    expect(moduleSource).toContain('ArtifactsLockStore.recordBackgrounded(current)');
+    expect(moduleSource).toContain('OnActivityEntersForeground');
+    expect(moduleSource).toContain('ArtifactsLockStore.onForeground(current)');
+    expect(moduleSource).not.toContain('if (ArtifactsLockStore.onForeground(current))');
   });
 });
 
@@ -173,11 +275,12 @@ describe('artifacts manifest cache', () => {
     expect(body).toMatch(/stamp == cachedManifestStamp[\s\S]*?return cached/);
   });
 
-  it('never serves a stale cache for a missing or unreadable manifest', () => {
-    // Both failure paths invalidate the cache before returning `emptyList()`: a
-    // missing or unreadable index is an empty location, never a stale one.
-    expect(body.match(/cachedSessions = null/g)).toHaveLength(2);
-    expect(body.match(/cachedManifestStamp = null/g)).toHaveLength(2);
+  it('never serves a stale cache for a missing, locked or unreadable manifest', () => {
+    // The lock path and both failure paths invalidate the cache before
+    // returning `emptyList()`: a missing, locked or unreadable index is an empty
+    // location, never a stale one.
+    expect(body.match(/cachedSessions = null/g)).toHaveLength(3);
+    expect(body.match(/cachedManifestStamp = null/g)).toHaveLength(3);
     expect(body).toContain('if (!manifest.isFile)');
     expect(body).toContain('Log.w(TAG, "Ignoring unreadable artifact manifest", error)');
   });

@@ -86,6 +86,16 @@ export const SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES: Readonly<Record<string, strin
   [SIGN_IN_METHOD_COPY_PENDING_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
 };
 
+/**
+ * The message for a page error code, or undefined for any other string. The code
+ * can come from the URL, where `__proto__` or `constructor` names an inherited value.
+ */
+export function signInMethodChangeErrorMessage(code: string): string | undefined {
+  return Object.hasOwn(SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES, code)
+    ? SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[code]
+    : undefined;
+}
+
 const PAGE_ERROR_FOR_UPSTREAM_CODE: Readonly<Record<string, string>> = {
   [SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.browserSessionRequired]:
     SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,

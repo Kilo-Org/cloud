@@ -88,6 +88,18 @@ describe('web search proxy contract', () => {
     });
   });
 
+  it('caps the metadata of a result', () => {
+    const long = 'x'.repeat(10_000);
+    const entry = normalizeWebSearchResultEntry({
+      url: `https://example.org/${long}`,
+      title: long,
+      publishedDate: long,
+    });
+    expect(entry.url).toHaveLength(2048);
+    expect(entry.title).toHaveLength(300);
+    expect(entry.publishedDate).toHaveLength(64);
+  });
+
   it('caps results and formats an empty result set explicitly', () => {
     const results = Array.from({ length: 8 }, (_, index) => ({
       url: `https://example.org/${String(index)}`,

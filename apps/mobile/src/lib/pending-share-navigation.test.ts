@@ -21,6 +21,9 @@ const ready = {
   needsConsent: false,
   onConsentRoute: false,
   onConsentReviewRoute: false,
+  appUnlocked: true,
+  isSigningOut: false,
+  accountBlocked: false,
 } as const;
 
 describe('isShellReadyForShare', () => {
@@ -76,6 +79,18 @@ describe('isShellReadyForShare', () => {
         onConsentReviewRoute: false,
       })
     ).toBe(false);
+  });
+
+  it('is false while App Lock is not unlocked', () => {
+    expect(isShellReadyForShare({ ...ready, appUnlocked: false })).toBe(false);
+  });
+
+  it('is false while signing out', () => {
+    expect(isShellReadyForShare({ ...ready, isSigningOut: true })).toBe(false);
+  });
+
+  it('is false while the blocked-account overlay is shown', () => {
+    expect(isShellReadyForShare({ ...ready, accountBlocked: true })).toBe(false);
   });
 
   it('is true on the consent review route when other guards pass', () => {

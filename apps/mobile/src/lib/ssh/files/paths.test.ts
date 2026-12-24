@@ -5,6 +5,7 @@ import {
   breadcrumbTrail,
   fileNameOf,
   joinRemotePath,
+  MAX_IMAGE_PREVIEW_BYTES,
   MAX_PREVIEW_BYTES,
   parentRemotePath,
   previewKindOf,
@@ -73,6 +74,11 @@ describe('preview choice', () => {
 
   it('refuses a text file above the preview limit', () => {
     expect(previewKindOf(entry('dump.log', 'file', MAX_PREVIEW_BYTES + 1))).toBeNull();
+  });
+
+  it('refuses an image above its own preview limit', () => {
+    expect(previewKindOf(entry('photo.png', 'file', MAX_IMAGE_PREVIEW_BYTES))).toBe('image');
+    expect(previewKindOf(entry('photo.png', 'file', MAX_IMAGE_PREVIEW_BYTES + 1))).toBeNull();
   });
 
   it('refuses directories and unknown extensions', () => {

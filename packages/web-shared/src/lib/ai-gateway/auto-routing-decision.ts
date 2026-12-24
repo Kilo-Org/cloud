@@ -131,6 +131,7 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
       ? { classifierProvider: params.classifierProvider }
       : {}),
     ...(params.allowedClassifiers ? { allowedClassifiers: params.allowedClassifiers } : {}),
+    ...(params.regionalClassifiers ? { regionalClassifiers: params.regionalClassifiers } : {}),
     userId: params.userId,
     organizationId: params.organizationId,
     sessionId: params.sessionId,

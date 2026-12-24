@@ -3,7 +3,6 @@ import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
-import { isOpenclawAdvisorCallback } from '@/lib/signup-source';
 import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-campaigns';
 
 export type CompleteAccountVerificationOptions = {
@@ -68,18 +67,14 @@ export async function completeAccountVerification(
   // phantom `credit-campaign` PostHog tag or triggering a useless grant call.
   let signupSource: SignupSource = null;
   if (isValidCallback && isFirstValidation) {
-    if (isOpenclawAdvisorCallback(callbackPath)) {
-      signupSource = { kind: 'openclaw-security-advisor' };
-    } else {
-      const campaignMatch = isCreditCampaignCallback(callbackPath);
-      if (campaignMatch) {
-        const campaign = await lookupCampaignBySlug(campaignMatch.slug);
-        if (campaign) {
-          signupSource = {
-            kind: 'credit-campaign',
-            slug: campaignMatch.slug,
-          };
-        }
+    const campaignMatch = isCreditCampaignCallback(callbackPath);
+    if (campaignMatch) {
+      const campaign = await lookupCampaignBySlug(campaignMatch.slug);
+      if (campaign) {
+        signupSource = {
+          kind: 'credit-campaign',
+          slug: campaignMatch.slug,
+        };
       }
     }
   }

@@ -3212,7 +3212,12 @@
       "discardReviewTitle": "An t-athbhreithniú seo a chur i leataobh?",
       "discardReviewMessage": "Caillfear do thráchtanna.",
       "readOnlyReason": "Níl aon Cloud Agent ag an seisiún seo, mar sin tá tráchtanna athbhreithnithe múchta.",
-      "noAgentModelReason": "Níl aon ghníomhaire ná samhail ag an seisiún seo chun athbhreithniú a fháil."
+      "noAgentModelReason": "Níl aon ghníomhaire ná samhail ag an seisiún seo chun athbhreithniú a fháil.",
+      "commentVerifying": "Ag seiceáil an trácht seo i gcoinne an diff is déanaí…",
+      "commentUnapplied": "Ní thagann an trácht seo leis an diff is déanaí a thuilleadh. Bain é nó nuashonraigh é sula seolann tú é.",
+      "commentUnverified": "Níorbh fhéidir an trácht seo a sheiceáil i gcoinne an diff is déanaí.",
+      "commentsNotApplied": "Bain nó nuashonraigh tráchtanna nach dtagann leis an diff is déanaí a thuilleadh sula seolann tú iad.",
+      "commentsUnverified": "Níorbh fhéidir gach trácht a sheiceáil i gcoinne an diff is déanaí. Bain triail as arís sula seolann tú iad."
     },
     "autoApprove": {
       "title": "Ceadaigh go huathoibríoch",

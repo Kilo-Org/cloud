@@ -104,19 +104,14 @@ function parseAllCustomLlmRows(rows: readonly CustomLlm2[]): CustomLlm[] {
   });
 }
 
-/** Reads and parses every custom_llm2 row, partners included. */
-async function readAllCustomLlmRows(): Promise<CustomLlm[]> {
+/** Every enabled, valid custom LLM, partners included. */
+export async function fetchCustomLlmsFromDatabase(): Promise<CustomLlm[]> {
   return parseAllCustomLlmRows(await readDb.select().from(custom_llm2));
 }
 
 /** The custom LLMs that own their id, without partners, parsed from raw rows. */
 export function parseCustomLlmRows(rows: readonly CustomLlm2[]): CustomLlm[] {
   return parseAllCustomLlmRows(rows).filter(customLlm => !isPartnerCustomLlm(customLlm));
-}
-
-export async function fetchCustomLlmsFromDatabase(): Promise<CustomLlm[]> {
-  const customLlms = await readAllCustomLlmRows();
-  return customLlms.filter(customLlm => !isPartnerCustomLlm(customLlm));
 }
 
 /** Admin edits take effect when this expires: every serverless instance keeps
@@ -145,7 +140,7 @@ const EMPTY_CATALOG: CustomLlmMaps = {
 async function loadCustomLlmsById(): Promise<CustomLlmMaps> {
   const byId = new Map<string, CustomLlm>();
   const partnersById = new Map<string, PartnerCustomLlm>();
-  for (const customLlm of await readAllCustomLlmRows()) {
+  for (const customLlm of await fetchCustomLlmsFromDatabase()) {
     const key = customLlm.public_id.toLowerCase();
     if (isPartnerCustomLlm(customLlm)) partnersById.set(key, customLlm);
     else byId.set(key, customLlm);
@@ -210,6 +205,11 @@ export async function findCustomLlm(modelId: string): Promise<CustomLlm | null> 
 /** The partner for the catalog model id, or null when there is none or the catalog is unavailable. */
 export async function findPartnerCustomLlm(modelId: string): Promise<PartnerCustomLlm | null> {
   return (await getCustomLlmCatalog()).partnersById.get(modelId.trim().toLowerCase()) ?? null;
+}
+
+/** Partners keyed by the lowercased catalog model id they serve. Empty while the catalog is unavailable. */
+export async function getPartnerCustomLlmsById(): Promise<ReadonlyMap<string, PartnerCustomLlm>> {
+  return (await getCustomLlmCatalog()).partnersById;
 }
 
 export async function isCustomLlm(modelId: string): Promise<boolean> {

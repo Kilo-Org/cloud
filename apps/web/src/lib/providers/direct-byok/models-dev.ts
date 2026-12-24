@@ -52,7 +52,14 @@ export const ModelsDevModelSchema = z.object({
   cost: modelsDevPricing.optional().catch(undefined),
   name: z.string().optional(),
   reasoning: z.boolean().optional(),
-  reasoning_options: z.array(ReasoningOptionSchema).optional().catch(undefined),
+  // Unsupported options, such as token budgets, must not hide the toggle or efforts next to them.
+  reasoning_options: z
+    .array(z.unknown())
+    .transform(options =>
+      options.flatMap(option => ReasoningOptionSchema.safeParse(option).data ?? [])
+    )
+    .optional()
+    .catch(undefined),
   status: z.enum(['alpha', 'beta', 'deprecated']).optional().catch(undefined),
   limit: z
     .object({
@@ -244,9 +251,9 @@ export function shortenDisplayName(id: string | undefined) {
   return slash >= 0 ? id.slice(slash + 1).trim() : id;
 }
 
-// models.dev `[]` and effort values the gateway cannot send are treated as unknown, so that
-// reasoning models fall back to the model-name defaults when served.
-function supportedReasoningOptions(
+// models.dev `[]` (no reasoning control) and effort values the gateway cannot send offer no choice.
+// The gateway's own `[]` would still give older clients a `thinking` variant, so store nothing.
+export function supportedReasoningOptions(
   options: ReasoningOption[] | undefined
 ): ReasoningOption[] | undefined {
   return options?.length && toLegacyVariants(options, undefined) ? options : undefined;
@@ -259,6 +266,25 @@ export function isUsableModelsDevModel(model: ModelsDevModel) {
     model.tool_call !== false &&
     (!model.modalities?.input || model.modalities.input.includes('text'))
   );
+}
+
+/**
+ * Selects the representative models.dev model ID for a canonical model. The ID equal to the
+ * canonical ID wins, then the shortest ID, then the lexicographically smallest, so selection is
+ * independent of catalog key order.
+ */
+export function preferredCanonicalModelId(
+  current: string | undefined,
+  candidate: string,
+  canonicalId: string
+): string {
+  if (current === undefined) return candidate;
+  if (current === canonicalId) return current;
+  if (candidate === canonicalId) return candidate;
+  if (candidate.length !== current.length) {
+    return candidate.length < current.length ? candidate : current;
+  }
+  return candidate < current ? candidate : current;
 }
 
 export function toRawModel(model: ModelsDevModel): RawModel {

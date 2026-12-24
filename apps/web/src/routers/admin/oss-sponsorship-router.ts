@@ -72,7 +72,7 @@ export function extractRepoNameFromUrl(githubUrl: string): string | null {
   }
 }
 
-const ProcessOssCsvInputSchema = z.array(OssCsvRowSchema);
+const ProcessOssCsvInputSchema = z.array(OssCsvRowSchema).max(1000);
 
 type ProcessOssCsvResult = {
   email: string;
@@ -99,27 +99,6 @@ async function processOssRow(
       };
     }
 
-    const [existingOssOrg] = await db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(
-        and(
-          eq(organizations.name, orgName),
-          sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
-          isNull(organizations.deleted_at)
-        )
-      )
-      .limit(1);
-
-    if (existingOssOrg) {
-      return {
-        email,
-        orgId: null,
-        success: false,
-        error: `Organization "${orgName}" already exists in OSS program`,
-      };
-    }
-
     const [existingUser] = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
@@ -131,6 +110,25 @@ async function processOssRow(
     const creditsMicrodollars = creditsDollars > 0 ? creditsDollars * 1_000_000 : null;
 
     const result = await withWebAuthorityWriter(async (tx: DrizzleTransaction) => {
+      // Two uploads naming the same repository must not both create and fund an organization.
+      // GitHub names ignore case, so the lock and the lookup do too.
+      const repositoryKey = orgName.toLowerCase();
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`oss-sponsorship:${repositoryKey}`}, 0))`
+      );
+      const [existingOssOrg] = await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(
+          and(
+            sql`lower(${organizations.name}) = ${repositoryKey}`,
+            sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
+            isNull(organizations.deleted_at)
+          )
+        )
+        .limit(1);
+      if (existingOssOrg) return null;
+
       const [organization] = await tx
         .insert(organizations)
         .values({
@@ -197,6 +195,14 @@ async function processOssRow(
       return { organization, inviteToken };
     });
 
+    if (result === null) {
+      return {
+        email,
+        orgId: null,
+        success: false,
+        error: `Organization "${orgName}" already exists in OSS program`,
+      };
+    }
     const { organization, inviteToken } = result;
 
     try {

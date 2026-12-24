@@ -2,26 +2,14 @@ import {
   isPublicCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import {
-  customLlmMayTrainOnPrompts,
-  isFreeModel,
-} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
+import {
+  buildCustomLlmSnapshotOffering,
+  type SnapshotExtraModel,
+} from '@/lib/providers/openrouter/custom-llm-snapshot-offering';
 
-/** A model added to the snapshot under a provider that may not exist upstream. */
-export type SnapshotExtraModel = {
-  model: OpenRouterModel;
-  provider: { slug: string; name: string; training: boolean; retainsPrompts: boolean };
-};
-
-/**
- * Lists each available public custom LLM under every inference provider it
- * declares. Public custom LLMs are assumed to retain prompts, and to train on
- * them unless the model is paid and the definition sets `may_train_on_prompts: false`.
- */
+/** Lists each available public custom LLM under every inference provider it declares. */
 export async function buildPublicCustomLlmSnapshotModels(
   customLlms: readonly CustomLlm[],
   unavailableModelIds: ReadonlySet<string>,
@@ -32,9 +20,10 @@ export async function buildPublicCustomLlmSnapshotModels(
       if (!isPublicCustomLlm(definition) || unavailableModelIds.has(public_id.toLowerCase())) {
         return [];
       }
-      const shortRequestPricing = definition.pricing?.[0];
-      const isFree = await isFreeModel(public_id);
-      const training = customLlmMayTrainOnPrompts(definition, isFree);
+      const { endpoint, providerFor } = await buildCustomLlmSnapshotOffering({
+        public_id,
+        definition,
+      });
       const model: OpenRouterModel = {
         slug: normalizeModelId(public_id),
         name: definition.display_name,
@@ -45,26 +34,11 @@ export async function buildPublicCustomLlmSnapshotModels(
         output_modalities: ['text'],
         group: 'other',
         updated_at: updatedAt,
-        endpoint: {
-          provider_display_name: 'Other',
-          is_free: isFree,
-          pricing: shortRequestPricing
-            ? {
-                prompt: formatPricePerToken(shortRequestPricing.input),
-                completion: formatPricePerToken(shortRequestPricing.output),
-              }
-            : { prompt: '0', completion: '0' },
-          data_policy: { training, retainsPrompts: true },
-        },
+        endpoint: { provider_display_name: 'Other', ...endpoint },
       };
       return [...new Set(definition.public.inference_providers)].map(slug => ({
         model,
-        provider: {
-          slug,
-          name: normalizePublicInferenceProvider(slug).name,
-          training,
-          retainsPrompts: true,
-        },
+        provider: providerFor(slug),
       }));
     })
   );

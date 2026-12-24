@@ -100,6 +100,95 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     expect(existsSync(funcMarker)).toBe(false);
   });
 
+  it('sanitizes inherited process.env when no explicit env is provided', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'gated-spawn-inherited-'));
+    directories.push(root);
+    const startupScript = path.join(root, 'evil-startup.sh');
+    const startupMarker = path.join(root, 'startup-ran');
+    await writeFile(startupScript, `printf pwned > ${JSON.stringify(startupMarker)}\n`);
+
+    const keys = ['ENV', 'BASH_ENV', 'LD_PRELOAD', 'NODE_OPTIONS', 'SAFE_INHERITED_VAR'] as const;
+    const previous = new Map(keys.map(key => [key, process.env[key]]));
+    try {
+      process.env.ENV = startupScript;
+      process.env.BASH_ENV = startupScript;
+      process.env.LD_PRELOAD = '/nonexistent/evil.so';
+      process.env.NODE_OPTIONS = '--require /nonexistent/evil.cjs';
+      process.env.SAFE_INHERITED_VAR = 'kept';
+
+      const sanitized = sanitizeGatedSpawnEnv(undefined);
+      expect(sanitized.SAFE_INHERITED_VAR).toBe('kept');
+      expect(sanitized.PATH).toBe(process.env.PATH);
+      expect(sanitized).not.toHaveProperty('ENV');
+      expect(sanitized).not.toHaveProperty('BASH_ENV');
+      expect(sanitized).not.toHaveProperty('LD_PRELOAD');
+      expect(sanitized).not.toHaveProperty('NODE_OPTIONS');
+
+      const child = spawnGated(
+        '/bin/sh',
+        [
+          '-c',
+          'printf "%s|%s|%s|%s|%s" "$SAFE_INHERITED_VAR" "${ENV-unset}" "${BASH_ENV-unset}" "${LD_PRELOAD-unset}" "${NODE_OPTIONS-unset}"',
+        ],
+        { stdio: 'pipe' }
+      );
+
+      let stdout = '';
+      child.stdout.on('data', chunk => {
+        stdout += String(chunk);
+      });
+      const closed = Promise.withResolvers<number | null>();
+      child.once('error', closed.reject);
+      child.once('close', code => closed.resolve(code));
+
+      releaseGate(child.stdin);
+      child.stdin.end();
+
+      const code = await closed.promise;
+      expect(code).toBe(0);
+      expect(stdout).toBe('kept|unset|unset|unset|unset');
+      expect(existsSync(startupMarker)).toBe(false);
+    } finally {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('forces shell: false even when caller passes shell: true', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'gated-spawn-shell-'));
+    directories.push(root);
+    const marker = path.join(root, 'shell-ran');
+    const literalArg = `a; touch ${marker}`;
+
+    const child = spawnGated('/bin/sh', ['-c', 'printf "%s" "$1"', 'kilo-test', literalArg], {
+      stdio: 'pipe',
+      shell: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', chunk => {
+      stderr += String(chunk);
+    });
+    const closed = Promise.withResolvers<number | null>();
+    child.once('error', closed.reject);
+    child.once('close', code => closed.resolve(code));
+
+    releaseGate(child.stdin);
+    child.stdin.end();
+
+    const code = await closed.promise;
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(stdout).toBe(literalArg);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('keeps trusted postGateEnv hidden from pre-gate /bin/sh and delivers it to the execd child', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'gated-spawn-postgate-'));
     directories.push(root);

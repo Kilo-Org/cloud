@@ -42,6 +42,11 @@ import { PULL_REQUEST_UPSERT_ACTIONS } from './webhook-handlers/upsert-cli-sessi
 import { PULL_REQUEST_CODE_REVIEW_ACTIONS } from './webhook-handlers/pull-request-handler';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
+  MAX_GITHUB_WEBHOOK_BODY_BYTES,
+  readBoundedRawBody,
+  WebhookBodyTooLargeError,
+} from '@/lib/webhook-body';
+import {
   isSecretUnavailableError,
   secretUnavailableResponse,
 } from '@kilocode/web-shared/lib/server-secret';
@@ -181,7 +186,15 @@ async function processGitHubWebhook(
   let deliveryAction: string | undefined;
 
   try {
-    const rawBody = await request.text();
+    let rawBody: string;
+    try {
+      rawBody = new TextDecoder().decode(
+        await readBoundedRawBody(request, MAX_GITHUB_WEBHOOK_BODY_BYTES)
+      );
+    } catch (error) {
+      if (!(error instanceof WebhookBodyTooLargeError)) throw error;
+      return new NextResponse('Payload too large', { status: 413 });
+    }
     state.rawBody = rawBody;
     const signature = request.headers.get('x-hub-signature-256') || '';
 

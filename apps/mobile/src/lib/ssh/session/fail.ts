@@ -37,6 +37,7 @@ export function fail(entry: LiveSession, reason: SshCloseReason, options: FailOp
     entry.hostKey = null;
     const failedHost = options.hop ?? entry.host;
     entry.connectAttemptId = null;
+    entry.connectAttemptTarget = null;
     if (reason === 'AuthFailed' && failedHost.authMethod === 'password') {
       entry.passwords.delete(failedHost.id);
       entry.authHostId = failedHost.id;

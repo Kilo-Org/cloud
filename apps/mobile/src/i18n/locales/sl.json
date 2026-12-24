@@ -3152,7 +3152,12 @@
       "discardReviewTitle": "Želite zavreči ta pregled?",
       "discardReviewMessage": "Vaši komentarji bodo izgubljeni.",
       "readOnlyReason": "Ta seja nima storitve Cloud Agent, zato so komentarji pregleda izklopljeni.",
-      "noAgentModelReason": "Ta seja nima agenta in modela, ki bi prejela pregled."
+      "noAgentModelReason": "Ta seja nima agenta in modela, ki bi prejela pregled.",
+      "commentVerifying": "Preverjanje tega komentarja z najnovejšimi spremembami…",
+      "commentUnapplied": "Ta komentar se ne ujema več z najnovejšimi spremembami. Odstrani ga ali posodobi, preden ga pošlješ.",
+      "commentUnverified": "Tega komentarja ni bilo mogoče preveriti z najnovejšimi spremembami.",
+      "commentsNotApplied": "Pred pošiljanjem odstrani ali posodobi komentarje, ki se ne ujemajo več z najnovejšimi spremembami.",
+      "commentsUnverified": "Vseh komentarjev ni bilo mogoče preveriti z najnovejšimi spremembami. Pred pošiljanjem poskusi znova."
     },
     "autoApprove": {
       "title": "Samodejna odobritev",

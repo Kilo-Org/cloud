@@ -15,6 +15,10 @@ import { linkAccountToExistingUser } from './index';
 
 const dialect = new PgDialect();
 
+/** Every profile write is refused once the account is erased or blocked. */
+const STILL_ADMITTED_SQL =
+  '("kilocode_users"."id" = $1 and "kilocode_users"."blocked_at" is null and "kilocode_users"."blocked_reason" is null)';
+
 function compileSql(expr: SQL | undefined) {
   if (!expr) return { sql: '', params: [] as unknown[] };
   const { sql, params } = dialect.sqlToQuery(expr);
@@ -56,9 +60,10 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     selectQueue.push([], []);
     // Locked row inside linkAuthProviderToUser transaction
     txSelectQueue.push([mockExistingUser]);
+    // Guarded hosted_domain UPDATE succeeds (the account is still admitted)
     // Guarded google_user_name UPDATE returns 0 rows (concurrent user.updateProfile won)
     // Guarded google_user_image_url UPDATE succeeds (avatar_edited_at is still null)
-    returningQueue.push([], [{ id: 'user-1' }]);
+    returningQueue.push([{ id: 'user-1' }], [], [{ id: 'user-1' }]);
 
     const result = await linkAccountToExistingUser('user-1', {
       provider: 'google',
@@ -80,21 +85,21 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
       hosted_domain: 'acme.test',
     });
     expect(compileSql(domainUpdate.where)).toEqual({
-      sql: '"kilocode_users"."id" = $1',
+      sql: STILL_ADMITTED_SQL,
       params: ['user-1'],
     });
 
     expect(nameUpdate.table).toBe(kilocode_users);
     expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
     expect(compileSql(nameUpdate.where)).toEqual({
-      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" is null)',
+      sql: `(${STILL_ADMITTED_SQL} and "kilocode_users"."display_name_edited_at" is null)`,
       params: ['user-1'],
     });
 
     expect(imageUpdate.table).toBe(kilocode_users);
     expect(imageUpdate.values).toEqual({ google_user_image_url: 'https://example.com/new.png' });
     expect(compileSql(imageUpdate.where)).toEqual({
-      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."avatar_edited_at" is null)',
+      sql: `(${STILL_ADMITTED_SQL} and "kilocode_users"."avatar_edited_at" is null)`,
       params: ['user-1'],
     });
 
@@ -127,7 +132,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     expect(nameUpdate.table).toBe(kilocode_users);
     expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
     expect(compileSql(nameUpdate.where)).toEqual({
-      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" is null)',
+      sql: `(${STILL_ADMITTED_SQL} and "kilocode_users"."display_name_edited_at" is null)`,
       params: ['user-1'],
     });
     expect(result.user.google_user_name).toBe('Ada Lovelace');
@@ -142,7 +147,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     );
     selectQueue.push([], []);
     txSelectQueue.push([mockExistingUser]);
-    returningQueue.push([{ id: 'user-1' }]);
+    returningQueue.push([{ id: 'user-1' }], [{ id: 'user-1' }]);
 
     const result = await linkAccountToExistingUser('user-1', {
       provider: 'google',
@@ -162,7 +167,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
       google_user_image_url: 'https://example.com/new.png',
     });
     expect(compileSql(capturedUpdates[1].where)).toEqual({
-      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."avatar_edited_at" is null)',
+      sql: `(${STILL_ADMITTED_SQL} and "kilocode_users"."avatar_edited_at" is null)`,
       params: ['user-1'],
     });
     expect(result.user.google_user_name).toBe('ada');
@@ -196,7 +201,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     expect(nameUpdate.table).toBe(kilocode_users);
     expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
     expect(compileSql(nameUpdate.where)).toEqual({
-      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" = $2 and "kilocode_users"."google_user_name" = $3)',
+      sql: `(${STILL_ADMITTED_SQL} and "kilocode_users"."display_name_edited_at" = $2 and "kilocode_users"."google_user_name" = $3)`,
       params: ['user-1', '2026-12-17T19:00:00.000Z', 'ada@acme.test'],
     });
     expect(result.user.google_user_name).toBe('Ada Lovelace');
@@ -230,7 +235,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     expect(nameUpdate.table).toBe(kilocode_users);
     expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
     expect(compileSql(nameUpdate.where)).toEqual({
-      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" = $2 and "kilocode_users"."google_user_name" = $3)',
+      sql: `(${STILL_ADMITTED_SQL} and "kilocode_users"."display_name_edited_at" = $2 and "kilocode_users"."google_user_name" = $3)`,
       params: ['user-1', '2026-12-17T19:00:00.000Z', '\u3164\u2800'],
     });
     expect(result.user.google_user_name).toBe('\u3164\u2800');

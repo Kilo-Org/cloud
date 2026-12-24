@@ -9,6 +9,7 @@ import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
 import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { Organization } from '@kilocode/db/schema';
 import { redirect } from 'next/navigation';
@@ -45,14 +46,16 @@ export async function OrganizationByPageLayout({
   /** When true, skip the PageContainer wrapper. */
   fullBleed?: boolean;
 }) {
-  const { id } = await params;
+  const [{ id }, auth] = await Promise.all([params, getServerComponentAuth()]);
   const organizationId = decodeURIComponent(id);
   const result = supportRead
     ? await getAuthorizedOrgContextOrSupport(organizationId, supportRead, roles, {
         surface: 'server-component',
+        resolvedAuth: auth,
       })
     : await getAuthorizedOrgContext(organizationId, roles, {
         surface: 'server-component',
+        resolvedAuth: auth,
       });
   if (!result.success) {
     if (result.nextResponse.status === 401) {

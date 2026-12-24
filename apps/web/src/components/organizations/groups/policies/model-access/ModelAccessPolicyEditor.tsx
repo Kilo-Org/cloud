@@ -29,6 +29,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { fromStoredProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { ModelAccessPolicyTarget } from './model-access.definition.client';
 import { getProviderGrants, isVirtualProviderAlone } from './providerGrants';
@@ -73,7 +74,10 @@ export function ModelAccessPolicyEditor({
   const showOpenRouterRequired = gateway?.available === true;
   const editorData =
     editorDataQuery.data?.policyType === 'model_access' ? editorDataQuery.data : undefined;
-  const providers = useMemo(() => editorData?.catalog.providers ?? [], [editorData]);
+  const providers = useMemo(
+    () => editorData?.catalog.providers.map(fromStoredProvider) ?? [],
+    [editorData]
+  );
   const models = useMemo(() => {
     const modelsBySlug = new Map<string, (typeof providers)[number]['models'][number]>();
     providers.forEach(provider =>
@@ -180,8 +184,8 @@ export function ModelAccessPolicyEditor({
       if (
         !matchesPolicyFilters(
           {
-            trains: row.trains,
-            retainsPrompts: row.retainsPrompts,
+            noTraining: row.noTraining,
+            zdr: row.zdr,
             inferenceRegions: undefined,
             requirements: byokRules && {
               openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,

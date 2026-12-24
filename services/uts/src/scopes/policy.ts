@@ -32,6 +32,27 @@ export type MintClient = {
 };
 
 /**
+ * Whether `client` may hold `scope` through a grant: a first-party client must be named in the
+ * entry's `allowedClients`, and a third-party client must be named through `THIRD_PARTY_CLIENTS`
+ * with a third-party-safe entry. A pre-registered third-party client additionally holds only the
+ * scopes in `UTS_PREREGISTERED_THIRD_PARTY_SCOPES`.
+ */
+export function clientAllowsScope(
+  entry: UtsScopeEntry,
+  scope: string,
+  client: MintClient
+): boolean {
+  const preregistered =
+    client.kind === 'third_party' && isPreregisteredThirdPartyClientId(client.clientId);
+  if (preregistered && !UTS_PREREGISTERED_THIRD_PARTY_SCOPES.some(allowed => allowed === scope)) {
+    return false;
+  }
+  return client.kind === 'third_party'
+    ? entry.thirdPartySafe && entry.allowedClients.includes(THIRD_PARTY_CLIENTS)
+    : entry.allowedClients.includes(client.clientId);
+}
+
+/**
  * The first of `scopes` that `client` may not hold through a grant, or null when it may hold every
  * one (design 5.3, 5.9): a scope the registry does not list; a scope only the broker exchange
  * mints (`issuance: 'token_exchange'`); for a first-party client, a scope whose `allowedClients`
@@ -45,19 +66,10 @@ export function clientScopeRefusal(
   client: MintClient,
   registry: ScopeRegistry
 ): string | null {
-  const preregistered =
-    client.kind === 'third_party' && isPreregisteredThirdPartyClientId(client.clientId);
   for (const scope of scopes) {
     const entry = registry(scope);
     if (entry === null || entry.issuance !== 'grant') return scope;
-    if (preregistered && !UTS_PREREGISTERED_THIRD_PARTY_SCOPES.some(allowed => allowed === scope)) {
-      return scope;
-    }
-    const allowed =
-      client.kind === 'third_party'
-        ? entry.thirdPartySafe && entry.allowedClients.includes(THIRD_PARTY_CLIENTS)
-        : entry.allowedClients.includes(client.clientId);
-    if (!allowed) return scope;
+    if (!clientAllowsScope(entry, scope, client)) return scope;
   }
   return null;
 }
@@ -145,8 +157,8 @@ export function orgScopeRefusal(
  * it may hold every one: a scope the registry does not list; one that changes credentials, needs a
  * passkey step-up, is privileged, is staff-only or belongs to the UTS account API (an unattended
  * grant must never mint those); one that needs an organization when the grant names none; one
- * that is account-only when the grant names an organization; and one that is neither `delegable`
- * nor a first-party scope `kilo-web` may hold through a grant.
+ * that is account-only or forbids an organization binding when the grant names an organization;
+ * and one that is neither `delegable` nor a first-party scope `kilo-web` may hold through a grant.
  */
 export function workflowGrantScopeRefusal(
   scopes: readonly string[],
@@ -155,11 +167,10 @@ export function workflowGrantScopeRefusal(
 ): string | null {
   for (const scope of scopes) {
     const entry = registry(scope);
+    if (entry === null || !workflowScopeEligible(scope, entry)) return scope;
     if (
-      entry === null ||
-      !workflowScopeEligible(scope, entry) ||
-      (entry.requiresOrgClaim && orgId === null) ||
-      (entry.accountOnly === true && orgId !== null)
+      orgScopeRefusal([scope], orgId, undefined, registry) !== null ||
+      accountOnlyRefusal([scope], orgId, registry) !== null
     ) {
       return scope;
     }

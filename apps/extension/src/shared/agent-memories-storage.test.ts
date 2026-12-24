@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_MEMORY_COUNT,
   MAX_MEMORY_NOTE_LENGTH,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
   sanitizeMemoryPageTitle,
+  storedAgentMemoriesSchema,
 } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
@@ -204,5 +205,22 @@ describe('agent memories storage', () => {
 
     await expect(loadPendingAgentMemoryDraft(storage)).resolves.toBeUndefined();
     expect(storage.values.has(PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY)).toBe(false);
+  });
+
+  it('does not revalidate the full list when adding or deleting a memory', async () => {
+    const storage = createStorage();
+    const safeParse = vi.spyOn(storedAgentMemoriesSchema, 'safeParse');
+    try {
+      const added = await addAgentMemory(storage, baseInput);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact parse count is the assertion
+      expect(safeParse).toHaveBeenCalledTimes(1);
+
+      safeParse.mockClear();
+      await deleteAgentMemory(storage, added.id);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact parse count is the assertion
+      expect(safeParse).toHaveBeenCalledTimes(1);
+    } finally {
+      safeParse.mockRestore();
+    }
   });
 });

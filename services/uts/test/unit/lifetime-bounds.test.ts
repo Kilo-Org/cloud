@@ -4,12 +4,15 @@ import {
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
+  UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
   UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_TICKET_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
+import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
@@ -20,10 +23,14 @@ import {
   orgBotKeys,
   personalAccessTokens,
   refreshGrants,
+  signInFlows,
   tickets,
   webauthnChallenges,
 } from '../../src/db/tables';
 import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../src/grants/refresh-lifetimes';
+import { flowCookie } from '../../src/signin/flows';
+import { createEmailChallenge } from '../../src/signin/native/email-challenge';
+import { startFlow } from '../../src/signin/providers/flow-store';
 
 const dialect = new PgDialect();
 
@@ -94,5 +101,50 @@ describe('lifetime bounds derive from shared contracts', () => {
     expect(checkSql(authorizationCodes, 'authorization_codes_lifetime')).toContain(
       clockBound(UTS_NATIVE_CODE_LIFETIME_SECONDS)
     );
+    expect(checkSql(signInFlows, 'sign_in_flows_lifetime')).toContain(
+      clockBound(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS)
+    );
+  });
+
+  it('derives the sign-in flow cookie and SQL expiries from the shared flow lifetime', async () => {
+    expect(flowCookie('__Host-uts_flow_test', 'binder')).toContain(
+      `Max-Age=${UTS_SIGN_IN_FLOW_LIFETIME_SECONDS};`
+    );
+
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        statements.push(dialect.sqlToQuery(query as SQL));
+        return { rowCount: 0, rows: [] };
+      },
+    };
+
+    await createEmailChallenge(tx as unknown as Parameters<typeof createEmailChallenge>[0], {
+      stateHash: new Uint8Array([1]),
+      binderHash: new Uint8Array([2]),
+      returnTo: '/signed-in',
+    });
+    await startFlow(
+      tx as unknown as Parameters<typeof startFlow>[0],
+      {
+        environment: 'production',
+        stateHash: new Uint8Array([3]),
+        binderHash: new Uint8Array([4]),
+        provider: 'google',
+        intent: { kind: 'sign_in' },
+        ssoDomain: null,
+        ssoConnectionId: null,
+        ssoConfirmed: null,
+        returnTo: '/signed-in',
+      },
+      null,
+      null
+    );
+
+    expect(statements).toHaveLength(2);
+    expect(statements[0]!.sql).toContain('make_interval(secs => $');
+    expect(statements[0]!.params).toContain(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS);
+    expect(statements[1]!.sql).toContain('make_interval(secs => $');
+    expect(statements[1]!.params).toContain(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
   });
 });

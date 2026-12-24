@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Vill du förkasta granskningen?",
       "discardReviewMessage": "Dina kommentarer går förlorade.",
       "readOnlyReason": "Den här sessionen har ingen Cloud Agent, så granskningskommentarer är avstängda.",
-      "noAgentModelReason": "Den här sessionen har ingen agent och modell som kan ta emot en granskning."
+      "noAgentModelReason": "Den här sessionen har ingen agent och modell som kan ta emot en granskning.",
+      "commentVerifying": "Kontrollerar den här kommentaren mot den senaste diffen…",
+      "commentUnapplied": "Den här kommentaren matchar inte längre den senaste diffen. Ta bort den eller uppdatera den innan du skickar.",
+      "commentUnverified": "Det gick inte att kontrollera den här kommentaren mot den senaste diffen.",
+      "commentsNotApplied": "Ta bort eller uppdatera kommentarer som inte längre matchar den senaste diffen innan du skickar.",
+      "commentsUnverified": "Det gick inte att kontrollera alla kommentarer mot den senaste diffen. Försök igen innan du skickar."
     },
     "autoApprove": {
       "title": "Automatiskt godkännande",

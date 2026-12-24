@@ -262,6 +262,141 @@ describe('projectPrivateWorktreePaths', () => {
     expect(value).toEqual(original);
   });
 
+  it.each([
+    ['a repeated separator', '/private/', '//private/', 'file.txt'],
+    ['a dot segment', '/private/', '/./private/', 'file.txt'],
+    ['a parent segment', '/private/', '/other/../private/', 'file.txt'],
+  ])('projects a directory spelled with %s', (_name, canonical, spelled, file) => {
+    const text = `Read file://${privateDirectory.replace(canonical, spelled)}/${file} now`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read file://${publicDirectory}/${file} now` });
+  });
+
+  it('projects a URI-encoded directory', () => {
+    const text = `?path=${encodeURIComponent(`${privateDirectory}/file.txt`)}`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `?path=${encodeURIComponent(`${publicDirectory}/file.txt`)}` });
+  });
+
+  it.each([
+    ['a repeated separator', '%2F%2Fprivate%2F'],
+    ['a dot segment', '%2F.%2Fprivate%2F'],
+    ['a parent segment', '%2Fother%2F..%2Fprivate%2F'],
+    ['encoded dots', '%2Fother%2F%2E%2E%2Fprivate%2F'],
+    ['lower-case escapes', '%2fother%2f%2e%2e%2fprivate%2f'],
+  ])('projects a URI-encoded directory spelled with %s', (_name, spelled) => {
+    const encoded = encodeURIComponent(`${privateDirectory}/a b.txt`);
+    const text = `?path=${encoded.replace('%2Fprivate%2F', spelled)}&next=/x//y`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `?path=${encodeURIComponent(`${publicDirectory}/a b.txt`)}&next=/x//y` });
+  });
+
+  it('projects a directory that mixes plain and URI-encoded separators', () => {
+    const text = `Read ${privateDirectory.replace('/private/', '%2F..%2Fworkspace/private%2F')}/a.ts`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${publicDirectory}/a.ts` });
+  });
+
+  it.each(['%FF', '%C3%28', '%C0%AF', '%ED%A0%80', '%E2%82', '%F0%9F%98'])(
+    'keeps malformed percent run %s verbatim beside a projected directory',
+    run => {
+      const encodedSeparatorPath = privateDirectory.replace(
+        '/private/',
+        '%2F..%2Fworkspace/private%2F'
+      );
+      const text = `Read ${encodedSeparatorPath}/${run}/a.ts`;
+      expect(
+        projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+      ).toEqual({ text: `Read ${publicDirectory}/${run}/a.ts` });
+    }
+  );
+
+  it('decodes valid escapes next to a malformed percent byte without throwing', () => {
+    const encodedSeparatorPath = privateDirectory.replace(
+      '/private/',
+      '%2F..%2Fworkspace/private%2F'
+    );
+    const text = `Read ${encodedSeparatorPath}/%FF%2Fa.ts`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${publicDirectory}/%FF/a.ts` });
+  });
+
+  it('decodes valid multi-byte escapes beside a mixed encoded directory', () => {
+    const encodedSeparatorPath = privateDirectory.replace(
+      '/private/',
+      '%2F..%2Fworkspace/private%2F'
+    );
+    const suffix = '/caf%C3%A9%E2%82%AC%F0%9F%98%80.txt';
+    const text = `Read ${encodedSeparatorPath}${suffix}`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${publicDirectory}${suffix}` });
+  });
+
+  it.each(['worktree%5F', '%77orktree%5F'])(
+    'projects a directory whose worktree prefix is encoded as %s',
+    encodedPrefix => {
+      const spelled = privateDirectory.replace('worktree_', encodedPrefix);
+      const text = `Read ${spelled}/file.txt`;
+      expect(
+        projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+      ).toEqual({ text: `Read ${publicDirectory}/file.txt` });
+    }
+  );
+
+  it('projects a fully URI-encoded directory with an encoded worktree prefix', () => {
+    const encoded = encodeURIComponent(`${privateDirectory}/file.txt`).replace(
+      'worktree_',
+      '%77orktree%5F'
+    );
+    const text = `Read ${encoded}`;
+    expect(
+      projectPrivateWorktreePaths({ text }, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual({ text: `Read ${encodeURIComponent(`${publicDirectory}/file.txt`)}` });
+  });
+
+  it('leaves another URI-encoded worktree unchanged', () => {
+    const value = {
+      text: `?path=%2Fworkspace%2F%2Fother%2Fworktrees%2Fworktree_${generatedUuid(9)}%2Fa.ts`,
+    };
+    expect(
+      projectPrivateWorktreePaths(value, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual(value);
+  });
+
+  it('projects object keys in order and keeps every value when names collide', () => {
+    const projected = projectPrivateWorktreePaths(
+      {
+        files: {
+          [`${privateDirectory}/a.ts`]: 1,
+          [`${publicDirectory}/a.ts`]: 2,
+          [`${privateDirectory.toUpperCase()}/a.ts`]: 3,
+          other: 4,
+        },
+      },
+      [{ directory: privateDirectory }],
+      publicDirectory
+    );
+    expect(Object.entries(projected.files)).toEqual([
+      [`${publicDirectory}/a.ts#2`, 1],
+      [`${publicDirectory}/a.ts`, 2],
+      [`${publicDirectory}/a.ts#3`, 3],
+      ['other', 4],
+    ]);
+  });
+
+  it('leaves another worktree spelled with extra separators unchanged', () => {
+    const value = { text: `Read /workspace//other/worktrees/worktree_${generatedUuid(9)}/a.ts` };
+    expect(
+      projectPrivateWorktreePaths(value, [{ directory: privateDirectory }], publicDirectory)
+    ).toEqual(value);
+  });
+
   it('projects string occurrences with different letter casing', () => {
     const mixedCase = privateDirectory
       .split('')

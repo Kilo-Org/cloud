@@ -2600,6 +2600,15 @@ describe('normalize', () => {
       expect(result).toEqual({ type: 'commands.available', commands, catalogStatus });
     });
 
+    it.each([
+      ['commands', Array.from({ length: 4097 }, (_, index) => ({ name: `skill-${index}` }))],
+      ['hints', [{ name: 'skill', hints: Array.from({ length: 257 }, () => 'hint') }]],
+      ['characters', [{ name: 'skill', description: 'x'.repeat(4 * 1024 * 1024) }]],
+    ])('rejects an over-limit catalog with too many %s', (_name, commands) => {
+      const catalogStatus = { dropped: 0, overLimit: true };
+      expect(normalize(createRaw('commands.available', { commands, catalogStatus }))).toBeNull();
+    });
+
     it('still rejects an over-limit catalog whose catalogStatus is malformed', () => {
       const commands = Array.from({ length: REMOTE_COMMAND_MAX_COMMANDS + 1 }, (_, index) => ({
         name: `skill-${index}`,

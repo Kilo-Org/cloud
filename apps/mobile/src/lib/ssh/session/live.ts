@@ -33,6 +33,8 @@ export type LiveSession = {
   connecting: boolean;
   attemptAbort: AbortController | null;
   connectAttemptId: string | null;
+  /** The client-verified `user@host:port` of the hop whose connection is opening. */
+  connectAttemptTarget?: string | null;
 };
 
 /** The sessions with a screen somewhere in the app, by the id that screen holds. */

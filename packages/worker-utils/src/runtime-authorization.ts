@@ -5,6 +5,7 @@ import { device_sessions } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
+import { isBlockedAccount } from './account-access.js';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import { sha256Hex } from './sha256.js';
 import type {
@@ -131,10 +132,6 @@ async function digest(value: string | null): Promise<string> {
   return sha256Hex(value);
 }
 
-function isBlocked(principal: RuntimeAuthorizationPrincipal): boolean {
-  return principal.blockedAt !== null || principal.blockedReason !== null;
-}
-
 type PrincipalLookup = Pick<CommonInput, 'connectionString' | 'adapters'>;
 
 async function getPrincipal(
@@ -250,7 +247,7 @@ async function requireBindings(
       ? user
       : await getPrincipal(input, record.authorizationUserId);
   if (user === null || authorizationUser === null) return rejectBinding(input, 'principal_missing');
-  if (isBlocked(user) || isBlocked(authorizationUser))
+  if (isBlockedAccount(user) || isBlockedAccount(authorizationUser))
     return rejectBinding(input, 'principal_blocked');
   if (
     (await digest(user.apiTokenPepper)) !== record.bindings.userPepperDigest ||
@@ -370,8 +367,8 @@ export async function createRuntimeAuthorization(
   if (
     user === null ||
     authorizationUser === null ||
-    isBlocked(user) ||
-    isBlocked(authorizationUser) ||
+    isBlockedAccount(user) ||
+    isBlockedAccount(authorizationUser) ||
     (admission.factoryGrantId !== undefined && user.isBot) ||
     user.apiTokenPepper !== claims.apiTokenPepper ||
     authorizationUser.apiTokenPepper !== admission.authorizationPepper ||
@@ -422,7 +419,7 @@ async function requireAdmittedPrincipal(
   const user = await getPrincipal(input, input.admission.userId);
   if (
     user === null ||
-    isBlocked(user) ||
+    isBlockedAccount(user) ||
     input.admission.pepper === null ||
     user.apiTokenPepper !== input.admission.pepper
   ) {

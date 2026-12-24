@@ -3,7 +3,7 @@ import {
   fetchLatestModelsByProviderSnapshotFromDb,
   MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
-import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import type { StoredModelsByProvider } from '@kilocode/db/schema-types';
 
 /** Re-exported for callers that only need the shared snapshot TTL. */
 export { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS };
@@ -15,7 +15,7 @@ export { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS };
  * The cached value is the raw snapshot only. A per-caller subset, such as the
  * organization-filtered catalog, must never be written here.
  */
-export const getModelsByProviderSnapshot = createCachedFetch<NormalizedOpenRouterResponse | null>(
+export const getModelsByProviderSnapshot = createCachedFetch<StoredModelsByProvider | null>(
   async () => {
     const snapshot = await fetchLatestModelsByProviderSnapshotFromDb();
     if (!snapshot) {

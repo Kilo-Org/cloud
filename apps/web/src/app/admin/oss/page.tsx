@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
+import { downloadCsv } from '@/lib/admin-csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -29,6 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
 import {
   Upload,
   FileSpreadsheet,
@@ -50,27 +52,6 @@ type ImportResult = {
   success: boolean;
   error?: string;
 };
-
-function generateSkippedRowsCsv(skippedRows: SkippedRow[]): string {
-  const header = 'Line Number,Raw Line,Reason';
-  const rows = skippedRows.map(
-    row =>
-      `${row.lineNumber},"${row.rawLine.replace(/"/g, '""')}","${row.reason.replace(/"/g, '""')}"`
-  );
-  return [header, ...rows].join('\n');
-}
-
-function downloadCsv(content: string, filename: string) {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
 
 function CsvUploadSection() {
   const trpc = useTRPC();
@@ -150,8 +131,7 @@ function CsvUploadSection() {
 
   const handleDownloadSkipped = () => {
     if (skippedRows.length === 0) return;
-    const csvContent = generateSkippedRowsCsv(skippedRows);
-    downloadCsv(csvContent, 'skipped-rows.csv');
+    downloadCsv(skippedRowsCsv(skippedRows), 'skipped-rows.csv');
   };
 
   const getRepoName = (githubUrl: string) => extractRepoName(githubUrl) || 'Unknown';
@@ -595,13 +575,6 @@ type Filters = {
   tier: 'all' | 1 | 2 | 3;
 };
 
-function getTierName(tier: number | null): string {
-  if (tier === 1) return 'Premier';
-  if (tier === 2) return 'Growth';
-  if (tier === 3) return 'Seed';
-  return 'Unknown';
-}
-
 function SponsorshipsTable() {
   const trpc = useTRPC();
 
@@ -734,44 +707,10 @@ function SponsorshipsTable() {
   };
 
   const handleExportCsv = () => {
-    const headers = [
-      'Organization Name',
-      'Organization ID',
-      'Owner Email',
-      'Kilo User ID',
-      'Has Kilo Account',
-      'GitHub Integration',
-      'Code Reviews Enabled',
-      'Onboarding Complete',
-      'Has Completed Code Review',
-      'Has KiloClaw Instance',
-      'Last Code Review Date',
-      'Tier',
-      'Monthly Credits (USD)',
-      'Current Balance (USD)',
-      'Created At',
-    ];
-
-    const rows = filteredAndSortedSponsorships.map(s => [
-      `"${s.organizationName.replace(/"/g, '""')}"`,
-      s.organizationId,
-      s.email || '',
-      s.kiloUserId || '',
-      s.hasKiloAccount ? 'Yes' : 'No',
-      s.hasGitHubIntegration ? 'Yes' : 'No',
-      s.hasCodeReviewsEnabled ? 'Yes' : 'No',
-      s.isOnboardingComplete ? 'Yes' : 'No',
-      s.hasCompletedCodeReview ? 'Yes' : 'No',
-      s.hasKiloClawInstance ? 'Yes' : 'No',
-      s.lastCodeReviewDate ? new Date(s.lastCodeReviewDate).toISOString() : '',
-      getTierName(s.tier),
-      s.monthlyCreditsUsd?.toFixed(2) || '0',
-      s.currentBalanceUsd?.toFixed(2) || '0',
-      new Date(s.createdAt).toISOString(),
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
-    downloadCsv(csvContent, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
+    downloadCsv(
+      sponsorshipsCsv(filteredAndSortedSponsorships),
+      `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
+    );
     toast.success(`Exported ${filteredAndSortedSponsorships.length} sponsorships`);
   };
 

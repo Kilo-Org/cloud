@@ -6,6 +6,8 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 
+import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
+
 // The two surfaces deliberately differ, so a case proves which one the diagram
 // page paints: only `diagramSurface` reaches the page and picks the theme, while
 // `codeSurface` keeps serving code fences on the bubble.
@@ -29,11 +31,33 @@ type HostProps = {
   onLoadStart?: () => void;
   onLoadEnd?: () => void;
   onMessage?: (event: { nativeEvent: { data: string } }) => void;
+  onShouldStartLoadWithRequest?: (request: { url: string }) => boolean;
   style?: { height: number };
 };
 
 export const WebViewType = 'WebView' as never;
 export const FenceType = 'MarkdownCodeFence' as never;
+
+export const DARK_THEME_VARIABLES = darkPieThemeVariables();
+export const LIGHT_THEME_VARIABLES = lightPieThemeVariables();
+
+/** What a dark diagram's render call carries: the theme alongside the source and
+ * the card it paints. */
+export function darkRenderState(source: string, background = '#101010') {
+  return { source, dark: true, background, themeVariables: DARK_THEME_VARIABLES };
+}
+
+/** What a light diagram's render call carries: the same shape with the light
+ * page's own measured fills. */
+export function lightRenderState(source: string, background = '#f4f4f4') {
+  return { source, dark: false, background, themeVariables: LIGHT_THEME_VARIABLES };
+}
+
+export function unmount(renderer: TestRenderer.ReactTestRenderer) {
+  act(() => {
+    renderer.unmount();
+  });
+}
 
 // Host preparation crosses several awaits, so let the task queue drain before
 // asserting what the effect settled on.
@@ -131,4 +155,13 @@ export async function deliver(renderer: TestRenderer.ReactTestRenderer, data: un
     onMessage({ nativeEvent: { data: JSON.stringify(data) } });
     await Promise.resolve();
   });
+}
+
+/** Ask the WebView's navigation check whether a URL may load. */
+export function navigationAllowed(renderer: TestRenderer.ReactTestRenderer, url: string): boolean {
+  const { onShouldStartLoadWithRequest } = webViewProps(renderer.root);
+  if (!onShouldStartLoadWithRequest) {
+    throw new Error('WebView has no onShouldStartLoadWithRequest');
+  }
+  return onShouldStartLoadWithRequest({ url });
 }

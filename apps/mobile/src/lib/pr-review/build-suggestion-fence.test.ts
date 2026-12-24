@@ -18,6 +18,13 @@ describe('buildSuggestionFence', () => {
     );
   });
 
+  it('fences code that holds a fence of its own one backtick longer', () => {
+    const selectedText = ['```js', 'run();', '````', '![x](https://example.com/x.png)'].join('\n');
+    expect(buildSuggestionFence(selectedText)).toBe(
+      ['`````suggestion', selectedText, '`````'].join('\n')
+    );
+  });
+
   it('preserves leading and trailing blank lines', () => {
     const selectedText = '\n  indented\n';
     expect(buildSuggestionFence(selectedText)).toBe('```suggestion\n\n  indented\n\n```');

@@ -3,6 +3,11 @@ import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
   KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
 } from '@kilocode/app-shared/commerce';
+import {
+  SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
+  securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
+} from '@kilocode/app-shared/security-agent';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -77,6 +82,9 @@ import {
   normalizeOrganizationBrowserOrigin,
   SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedActionSchema,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
   SecurityFindingAnalysisSchema,
   SecurityFindingSandboxAnalysisSchema,
   SecurityFindingTriageSchema,
@@ -98,6 +106,48 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('security finding notification kind contract', () => {
+  it('re-exports the canonical kind object, tuple and schema by reference', () => {
+    expect(SecurityFindingNotificationKind).toBe(APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND);
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS
+    );
+    expect(securityFindingNotificationKindSchema).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+  });
+
+  it('preserves the stored kind keys, values and ordering', () => {
+    expect(SecurityFindingNotificationKind).toEqual({
+      NewFinding: 'new_finding',
+      SlaWarning: 'sla_warning',
+      SlaBreach: 'sla_breach',
+    });
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toEqual([
+      'new_finding',
+      'sla_warning',
+      'sla_breach',
+    ]);
+  });
+
+  it('accepts exactly the kinds rendered by the database check', () => {
+    const config = getTableConfig(schema.security_finding_notifications);
+    const constraint = config.checks.find(
+      check => check.name === 'security_finding_notifications_kind_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    for (const kind of SECURITY_FINDING_NOTIFICATION_KINDS) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(true);
+      expect(rendered).toContain(`'${kind}'`);
+    }
+    for (const kind of ['unknown', 'NewFinding', '']) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(false);
+    }
   });
 });
 
@@ -206,7 +256,7 @@ describe('CodeReviewCouncilConfigSchema', () => {
 });
 
 describe('OpenRouterProvider', () => {
-  it('keeps terms and privacy links from the OpenRouter provider catalog', () => {
+  it('turns OpenRouter risks into guarantees and keeps terms and privacy links', () => {
     const parsed = OpenRouterProvider.parse({
       name: 'Anthropic',
       displayName: 'Anthropic',
@@ -221,11 +271,25 @@ describe('OpenRouterProvider', () => {
       },
     });
 
+    expect(parsed.dataPolicy).toMatchObject({ noTraining: true, zdr: false });
+    expect(parsed.dataPolicy).not.toHaveProperty('training');
+    expect(parsed.dataPolicy).not.toHaveProperty('retainsPrompts');
     expect(parsed.dataPolicy.termsOfServiceURL).toBe(
       'https://www.anthropic.com/legal/commercial-terms'
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+
+  it('rejects a provider that does not report a flag instead of assuming a guarantee', () => {
+    const provider = { name: 'A', displayName: 'A', slug: 'a' };
+    for (const dataPolicy of [
+      { training: false, canPublish: false },
+      { retainsPrompts: false, canPublish: false },
+      { noTraining: true, zdr: true, canPublish: false },
+    ]) {
+      expect(OpenRouterProvider.safeParse({ ...provider, dataPolicy }).success).toBe(false);
+    }
   });
 });
 
@@ -264,7 +328,13 @@ describe('NormalizedProvider', () => {
     expect(parsed.byokOnly).toBe(true);
     expect(parsed.headquarters).toBe('US');
     expect(parsed.datacenters).toEqual(['us-east-1']);
-    expect(parsed.dataPolicy).toStrictEqual(provider.dataPolicy);
+    expect(parsed.dataPolicy).toStrictEqual({
+      noTraining: true,
+      zdr: false,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    });
     expect(parsed.models).toEqual([]);
   });
 });
@@ -1621,6 +1691,9 @@ describe('CustomLlmDefinitionSchema partner', () => {
   });
 
   it('rejects an inference provider that is not a lowercase slug', () => {
+    expect(issuePaths({ partner: { inference_provider: 'virtual' }, pricing })).toEqual([
+      'partner.inference_provider',
+    ]);
     expect(issuePaths({ partner: { inference_provider: 'Acme AI' }, pricing })).toEqual([
       'partner.inference_provider',
     ]);

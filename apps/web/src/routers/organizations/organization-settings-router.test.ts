@@ -12,6 +12,7 @@ import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { toStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { buildOpenRouterSnapshot as buildCatalogSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 import {
   type User,
@@ -23,6 +24,7 @@ import {
   organization_group_policy_settings,
   organization_groups,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
@@ -121,11 +123,13 @@ const actualOrganizationAutoModelLib = jest.requireActual<typeof OrganizationAut
 
 async function storeCatalogSnapshot() {
   await db.insert(modelsByProvider).values({
-    data: buildCatalogSnapshot([
-      { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
-      { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
-      { slug: 'byok-only', models: ['byok/only-model'], byokOnly: true },
-    ]),
+    data: toStoredModelsByProvider(
+      buildCatalogSnapshot([
+        { slug: 'openai', models: ['openai/gpt-4o', 'openai/gpt-4.1'] },
+        { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
+        { slug: 'byok-only', models: ['byok/only-model'], byokOnly: true },
+      ])
+    ),
   });
 }
 
@@ -1017,9 +1021,9 @@ describe('organizations settings trpc router', () => {
 
       it('rejects a model edit when a snapshot has no routable models', async () => {
         await db.insert(modelsByProvider).values({
-          data: buildCatalogSnapshot([
-            { slug: 'byok-only', models: ['byok/model'], byokOnly: true },
-          ]),
+          data: toStoredModelsByProvider(
+            buildCatalogSnapshot([{ slug: 'byok-only', models: ['byok/model'], byokOnly: true }])
+          ),
         });
         const caller = await createCallerForUser(owner.id);
 
@@ -2114,15 +2118,15 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 100,
-        minimum_balance_alert_email: ['alert@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email],
       });
 
       expect(result.settings.minimum_balance).toBe(100);
-      expect(result.settings.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(result.settings.minimum_balance_alert_email).toEqual([owner.google_user_email]);
 
       const updatedOrg = await getOrganizationById(testOrganization.id);
       expect(updatedOrg?.settings?.minimum_balance).toBe(100);
-      expect(updatedOrg?.settings?.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(updatedOrg?.settings?.minimum_balance_alert_email).toEqual([owner.google_user_email]);
     });
 
     it('should enable minimum balance alert with multiple emails', async () => {
@@ -2132,13 +2136,13 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 50,
-        minimum_balance_alert_email: ['alert1@example.com', 'alert2@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email, member.google_user_email],
       });
 
       expect(result.settings.minimum_balance).toBe(50);
       expect(result.settings.minimum_balance_alert_email).toEqual([
-        'alert1@example.com',
-        'alert2@example.com',
+        owner.google_user_email,
+        member.google_user_email,
       ]);
     });
 
@@ -2149,7 +2153,7 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 100,
-        minimum_balance_alert_email: ['alert@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email],
       });
 
       const result = await caller.organizations.settings.updateMinimumBalanceAlert({
@@ -2237,6 +2241,55 @@ describe('organizations settings trpc router', () => {
       ).rejects.toThrow();
     });
 
+    it('refuses alert recipients the organization cannot speak for', async () => {
+      const mailboxMember = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@mailbox-provider.test`,
+      });
+      await addUserToOrganization(testOrganization.id, mailboxMember.id, 'member');
+      await mutateOrganizationSettings(testOrganization.id, () => ({
+        minimum_balance: 5,
+        minimum_balance_alert_email: ['saved@outside.test'],
+      }));
+      const caller = await createCallerForUser(owner.id);
+      const save = (recipients: string[]) =>
+        caller.organizations.settings.updateMinimumBalanceAlert({
+          organizationId: testOrganization.id,
+          enabled: true,
+          minimum_balance: 100,
+          minimum_balance_alert_email: recipients,
+        });
+
+      for (const recipient of [
+        'victim@outside.test',
+        'stranger@mailbox-provider.test',
+        'stranger@example.com',
+      ]) {
+        await expect(save([recipient])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      const tooMany = Array.from({ length: 51 }, (_, index) => `alert${index}@example.com`);
+      await expect(save(tooMany)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(
+        (await getOrganizationById(testOrganization.id))?.settings.minimum_balance_alert_email
+      ).toEqual(['saved@outside.test']);
+
+      const verifiedDomain = `${crypto.randomUUID()}.balance-alerts.test`;
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: testOrganization.id, domain: verifiedDomain });
+      try {
+        const allowed = [
+          'saved@outside.test',
+          mailboxMember.google_user_email,
+          `ops@${verifiedDomain}`,
+        ];
+        expect((await save(allowed)).settings.minimum_balance_alert_email).toEqual(allowed);
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.domain, verifiedDomain));
+      }
+    });
+
     it('should throw UNAUTHORIZED error for non-owner users', async () => {
       const caller = await createCallerForUser(member.id);
 
@@ -2262,13 +2315,13 @@ describe('organizations settings trpc router', () => {
         organizationId: testOrganization.id,
         enabled: true,
         minimum_balance: 100,
-        minimum_balance_alert_email: ['alert@example.com'],
+        minimum_balance_alert_email: [owner.google_user_email],
       });
 
       expect(result.settings.model_deny_list).toEqual(['gpt-4']);
       expect(result.settings.data_collection).toBe('allow');
       expect(result.settings.minimum_balance).toBe(100);
-      expect(result.settings.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(result.settings.minimum_balance_alert_email).toEqual([owner.google_user_email]);
     });
 
     it('should preserve other settings when disabling minimum balance alert', async () => {
@@ -2618,9 +2671,9 @@ describe('organizations settings trpc router', () => {
           'openai/gpt-4o',
         ]);
         await db.insert(modelsByProvider).values({
-          data: buildCatalogSnapshot([
-            { slug: 'openai', models: ['openai/gpt-4o', 'openai/later'] },
-          ]),
+          data: toStoredModelsByProvider(
+            buildCatalogSnapshot([{ slug: 'openai', models: ['openai/gpt-4o', 'openai/later'] }])
+          ),
         });
         const retry = await caller.organizations.settings.updateNewModelsPolicy(input);
         expect(retry.settings).toEqual(pinned.settings);
@@ -2954,7 +3007,7 @@ describe('organizations settings trpc router', () => {
           organizationId: testOrganization.id,
           enabled: true,
           minimum_balance: 100,
-          minimum_balance_alert_email: ['alert@example.com'],
+          minimum_balance_alert_email: [owner.google_user_email],
         })
       );
 
@@ -2962,7 +3015,7 @@ describe('organizations settings trpc router', () => {
       expect(result.settings.provider_allow_list).toEqual(['anthropic']);
 
       const stored = await getOrganizationById(testOrganization.id);
-      expect(stored?.settings.minimum_balance_alert_email).toEqual(['alert@example.com']);
+      expect(stored?.settings.minimum_balance_alert_email).toEqual([owner.google_user_email]);
       expect(stored?.settings.provider_allow_list).toEqual(['anthropic']);
     });
 

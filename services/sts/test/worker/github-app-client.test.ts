@@ -566,6 +566,68 @@ describe('installation token revocation', () => {
     });
   });
 
+  it.each([
+    [403, { 'retry-after': '30' }, 30_000],
+    [403, {}, null],
+    [429, { 'retry-after': '45' }, 45_000],
+    [429, {}, 60_000],
+  ] as const)(
+    'classifies a %s revocation whose body disconnects mid-read (headers %j) with retryAfterMs %s',
+    async (status, headers, expectedWait) => {
+      const disconnecting = () => {
+        let pulled = false;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!pulled) {
+                pulled = true;
+                controller.enqueue(
+                  new TextEncoder().encode('{"message":"You have exceeded a secondary rate limit.')
+                );
+                return;
+              }
+              controller.error(new Error('connection reset'));
+            },
+          }),
+          { status, headers }
+        );
+      };
+      const { tokens } = client(disconnecting);
+      expect(await tokens.revokeInstallationTokenWithOutcome('synthetic_credential')).toEqual({
+        status: 'unavailable',
+        retryAfterMs: expectedWait,
+        httpStatus: status,
+        cause: 'transport',
+      });
+    }
+  );
+
+  it.each([403, 429] as const)(
+    'answers false when a %s revocation response body disconnects mid-read',
+    async status => {
+      const disconnecting = () => {
+        let pulled = false;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!pulled) {
+                pulled = true;
+                controller.enqueue(
+                  new TextEncoder().encode('{"message":"You have exceeded a secondary rate limit.')
+                );
+                return;
+              }
+              controller.error(new Error('connection reset'));
+            },
+          }),
+          { status }
+        );
+      };
+      const { tokens } = client(disconnecting);
+      expect(await tokens.revokeInstallationToken('synthetic_credential')).toBe(false);
+    }
+  );
+
   it('preserves an explicit Retry-After on a non-rate-limit 403 revocation', async () => {
     const { tokens } = client(() =>
       Response.json(
@@ -785,4 +847,154 @@ describe('organization-only installation token replies', () => {
     });
     expect(seen.map(call => call.method)).toEqual(['POST', 'DELETE']);
   });
+});
+
+describe('Retry-After parsing on 5xx and invalid headers', () => {
+  const invalidRetryAfterValues = [
+    '0',
+    '-5',
+    '',
+    '   ',
+    'soon',
+    'NaN',
+    'Infinity',
+    'Wed, 21 Oct 2015 07:28:00 GMT',
+  ] as const;
+
+  function respondingWith(status: number, headers: Record<string, string>, message?: string) {
+    return () =>
+      message === undefined
+        ? new Response(null, { status, headers })
+        : Response.json({ message }, { status, headers });
+  }
+
+  async function allOutcomes(
+    status: number,
+    retryAfter?: string,
+    message?: string
+  ): Promise<{
+    installation: unknown;
+    mint: unknown;
+    revoke: unknown;
+  }> {
+    const headers: Record<string, string> =
+      retryAfter === undefined ? {} : { 'retry-after': retryAfter };
+    const makeResponse = respondingWith(status, headers, message);
+    const installation = await client(makeResponse).tokens.installation(
+      'app-jwt',
+      'Kilo-Org',
+      'kilo-maintainer'
+    );
+    const mint = await client(makeResponse).tokens.createInstallationToken(
+      'app-jwt',
+      109297838,
+      ['Kilo-Org/kilocode'],
+      { contents: 'read' },
+      Date.now()
+    );
+    const revoke =
+      await client(makeResponse).tokens.revokeInstallationTokenWithOutcome('ghs_synthetic');
+    return { installation, mint, revoke };
+  }
+
+  it.each([
+    [500, '5', 5_000],
+    [502, '12', 12_000],
+    [503, '45', 45_000],
+    [504, '120', 120_000],
+  ] as const)(
+    'preserves a positive Retry-After on %s as %s ms across all calls',
+    async (status, retryAfter, expectedWait) => {
+      const outcomes = await allOutcomes(status, retryAfter);
+      const expected = {
+        status: 'unavailable',
+        retryAfterMs: expectedWait,
+        httpStatus: status,
+        cause: 'other',
+      };
+      expect(outcomes).toEqual({ installation: expected, mint: expected, revoke: expected });
+    }
+  );
+
+  it.each([500, 502, 503, 504] as const)(
+    'returns retryAfterMs null on %s without Retry-After across all calls',
+    async status => {
+      const outcomes = await allOutcomes(status);
+      const expected = {
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: status,
+        cause: 'other',
+      };
+      expect(outcomes).toEqual({ installation: expected, mint: expected, revoke: expected });
+    }
+  );
+
+  it.each(invalidRetryAfterValues)(
+    'ignores invalid Retry-After %j on a 503 across all calls',
+    async retryAfter => {
+      const outcomes = await allOutcomes(503, retryAfter);
+      const expected = {
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 503,
+        cause: 'other',
+      };
+      expect(outcomes).toEqual({ installation: expected, mint: expected, revoke: expected });
+    }
+  );
+
+  it.each(invalidRetryAfterValues)(
+    'falls back to the 60s default for invalid Retry-After %j on a 429 across all calls',
+    async retryAfter => {
+      const outcomes = await allOutcomes(429, retryAfter);
+      const expected = {
+        status: 'unavailable',
+        retryAfterMs: 60_000,
+        httpStatus: 429,
+        cause: 'rate_limit',
+      };
+      expect(outcomes).toEqual({ installation: expected, mint: expected, revoke: expected });
+    }
+  );
+
+  it.each(invalidRetryAfterValues)(
+    'handles invalid Retry-After %j on a 403 revocation by cause',
+    async retryAfter => {
+      const headers = { 'retry-after': retryAfter };
+      const rateLimit = await client(
+        respondingWith(403, headers, 'API rate limit exceeded for app')
+      ).tokens.revokeInstallationTokenWithOutcome('ghs_synthetic');
+      expect(rateLimit).toEqual({
+        status: 'unavailable',
+        retryAfterMs: 60_000,
+        httpStatus: 403,
+        cause: 'rate_limit',
+      });
+
+      const secondaryRateLimit = await client(
+        respondingWith(
+          403,
+          headers,
+          'You have exceeded a secondary rate limit. Please wait a few minutes.'
+        )
+      ).tokens.revokeInstallationTokenWithOutcome('ghs_synthetic');
+      expect(secondaryRateLimit).toEqual({
+        status: 'unavailable',
+        retryAfterMs: 60_000,
+        httpStatus: 403,
+        cause: 'secondary_rate_limit',
+      });
+
+      const forbidden = await client(
+        respondingWith(403, headers, 'Resource not accessible by integration')
+      ).tokens.revokeInstallationTokenWithOutcome('ghs_synthetic');
+      expect(forbidden).toEqual({
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 403,
+        cause: 'forbidden',
+      });
+    }
+  );
 });

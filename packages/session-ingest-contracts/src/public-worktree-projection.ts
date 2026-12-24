@@ -31,6 +31,92 @@ const WORKTREE_MARKER_PATTERN = new RegExp(
   'i'
 );
 
+const WORKTREE_NAME_PATTERN = /worktree_/i;
+const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
+// Ends at a URI delimiter too, so plain paths never swallow query or fragment suffixes.
+const PATH_TOKEN_PATTERN = /\/[^\s"'`<>&?#]*/g;
+const ENCODED_PATH_PATTERN = /%[0-9a-f]{2}/i;
+// Ends at a URI delimiter too, so one query parameter is one token.
+const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
+
+function safeDecodePercent(token: string): string {
+  return token.replace(/(?:%[0-9a-f]{2})+/gi, sequence => {
+    // Decode valid UTF-8 sequences and ASCII escapes (such as %2F next to %FF) while
+    // keeping malformed bytes verbatim so invalid escapes cannot mask path separators.
+    // The lead byte gives the expected sequence length, so malformed runs never throw.
+    let decoded = '';
+    for (let i = 0; i < sequence.length; i += 3) {
+      const byte = Number.parseInt(sequence.slice(i + 1, i + 3), 16);
+      if (byte <= 0x7f) {
+        decoded += String.fromCharCode(byte);
+        continue;
+      }
+      let length: number;
+      let secondMin = 0x80;
+      let secondMax = 0xbf;
+      if (byte >= 0xc2 && byte <= 0xdf) {
+        length = 2;
+      } else if (byte >= 0xe0 && byte <= 0xef) {
+        length = 3;
+        if (byte === 0xe0) secondMin = 0xa0;
+        else if (byte === 0xed) secondMax = 0x9f;
+      } else if (byte >= 0xf0 && byte <= 0xf4) {
+        length = 4;
+        if (byte === 0xf0) secondMin = 0x90;
+        else if (byte === 0xf4) secondMax = 0x8f;
+      } else {
+        decoded += sequence.slice(i, i + 3);
+        continue;
+      }
+      if (i + length * 3 > sequence.length) {
+        decoded += sequence.slice(i, i + 3);
+        continue;
+      }
+      let codePoint = length === 2 ? byte & 0x1f : length === 3 ? byte & 0x0f : byte & 0x07;
+      let valid = true;
+      for (let offset = 1; offset < length; offset++) {
+        const continuation = Number.parseInt(
+          sequence.slice(i + offset * 3 + 1, i + offset * 3 + 3),
+          16
+        );
+        if (
+          continuation < (offset === 1 ? secondMin : 0x80) ||
+          continuation > (offset === 1 ? secondMax : 0xbf)
+        ) {
+          valid = false;
+          break;
+        }
+        codePoint = (codePoint << 6) | (continuation & 0x3f);
+      }
+      if (!valid) {
+        decoded += sequence.slice(i, i + 3);
+        continue;
+      }
+      decoded += String.fromCodePoint(codePoint);
+      i += (length - 1) * 3;
+    }
+    return decoded;
+  });
+}
+
+/** Whether text names a worktree, including a percent-encoded spelling of the prefix. */
+function hasWorktreeName(text: string): boolean {
+  if (WORKTREE_NAME_PATTERN.test(text)) return true;
+  return text.includes('%') && WORKTREE_NAME_PATTERN.test(safeDecodePercent(text));
+}
+
+/** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
+function canonicalPath(path: string): string {
+  const leading = /^\/+/.exec(path)?.[0] ?? '';
+  const segments: string[] = [];
+  const parts = path.slice(leading.length).split('/');
+  for (const [index, part] of parts.entries()) {
+    if (part === '..') segments.pop();
+    else if (part !== '.' && (part !== '' || index === parts.length - 1)) segments.push(part);
+  }
+  return leading + segments.join('/');
+}
+
 function isPrivateWorktreeDirectory(directory: unknown): directory is string {
   return typeof directory === 'string' && PRIVATE_DIRECTORY_PATTERN.test(directory);
 }
@@ -195,37 +281,119 @@ function createPrivateWorktreeMatcher(
   };
 }
 
-function projectStrings(
-  target: object,
-  replace: (text: string) => string,
-  minimumLength: number
-): void {
+/** Projects one string: the path as written, then its URI-encoded and non-canonical spellings. */
+function createTextProjector(
+  directories: readonly string[],
+  publicDirectory: string
+): (text: string) => string {
+  const replace = createPrivateWorktreeMatcher(directories, publicDirectory);
+  const replaceEncoded = createPrivateWorktreeMatcher(
+    directories.map(directory => directory.replaceAll('/', '%2F')),
+    publicDirectory.replaceAll('/', '%2F')
+  );
+  let minimumLength = Number.POSITIVE_INFINITY;
+  for (const directory of directories) {
+    if (directory.length < minimumLength) minimumLength = directory.length;
+  }
+
+  return text => {
+    // Every spelling is at least as long as the directory and names its worktree.
+    if (text.length < minimumLength || !hasWorktreeName(text)) return text;
+    let projected = WORKTREE_MARKER_PATTERN.test(text) ? replace(text) : text;
+    if (projected.includes('%')) projected = replaceEncoded(projected);
+    if (!hasWorktreeName(projected)) return projected;
+    if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
+      projected = projected.replace(PATH_TOKEN_PATTERN, token => {
+        if (!hasWorktreeName(token)) return token;
+        const canonical = canonicalPath(token);
+        const replaced = replace(canonical);
+        return replaced === canonical ? token : replaced;
+      });
+    }
+    if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
+    return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
+      if (!ENCODED_PATH_PATTERN.test(token)) return token;
+      const isMixed = token.includes('/');
+      const decoded = safeDecodePercent(token);
+      const canonical = canonicalPath(decoded);
+      const replaced = replace(canonical);
+      if (replaced === canonical) return token;
+      if (isMixed) {
+        // Preserve original percent-encoding on a clean suffix after the matched worktree segment.
+        const rawMatch = /worktree_[0-9a-f-]+((?:\/[^/]*)*)$/i.exec(token);
+        const rawSuffix = rawMatch?.[1];
+        if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
+          const decodedSuffix = safeDecodePercent(rawSuffix);
+          if (replaced.endsWith(decodedSuffix))
+            return replaced.slice(0, replaced.length - decodedSuffix.length) + rawSuffix;
+        }
+        return replaced;
+      }
+      // Encode only well-formed runs so an unpaired UTF-16 surrogate never throws URIError.
+      return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+    });
+  };
+}
+
+/** Renames own keys in place, keeping their order. A name that is already taken gets a suffix. */
+function renameKeys(target: object, keys: readonly string[], replace: (text: string) => string) {
+  const entries = keys.map(key => ({
+    key,
+    name: replace(key),
+    value: Reflect.get(target, key) as unknown,
+  }));
+  if (entries.every(entry => entry.name === entry.key)) return;
+  const taken = new Set<string>();
+  for (const { key, name } of entries) if (key === name) taken.add(key);
+  const suffixes = new Map<string, number>();
+  for (const key of keys) Reflect.deleteProperty(target, key);
+  for (const { key, name, value } of entries) {
+    let unique = name;
+    if (key !== name) {
+      let suffix = suffixes.get(name) ?? 1;
+      while (taken.has(unique)) {
+        suffix += 1;
+        unique = `${name}#${suffix}`;
+      }
+      suffixes.set(name, suffix);
+      taken.add(unique);
+    }
+    // Defined, not assigned: `__proto__` can be an own key.
+    Object.defineProperty(target, unique, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+}
+
+function projectStrings(target: object, replace: (text: string) => string): void {
   if (Array.isArray(target)) {
     const items: unknown[] = target;
     for (let index = 0; index < items.length; index += 1) {
       const current = items[index];
       if (typeof current === 'string') {
-        if (current.length < minimumLength || !WORKTREE_MARKER_PATTERN.test(current)) continue;
         const replaced = replace(current);
         if (replaced !== current) items[index] = replaced;
       } else if (typeof current === 'object' && current !== null) {
-        projectStrings(current, replace, minimumLength);
+        projectStrings(current, replace);
       }
     }
     return;
   }
 
-  for (const key in target) {
-    if (!Object.hasOwn(target, key)) continue;
+  const keys = Object.keys(target);
+  for (const key of keys) {
     const current = (target as Record<string, unknown>)[key];
     if (typeof current === 'string') {
-      if (current.length < minimumLength || !WORKTREE_MARKER_PATTERN.test(current)) continue;
       const replaced = replace(current);
       if (replaced !== current) (target as Record<string, unknown>)[key] = replaced;
     } else if (typeof current === 'object' && current !== null) {
-      projectStrings(current, replace, minimumLength);
+      projectStrings(current, replace);
     }
   }
+  renameKeys(target, keys, replace);
 }
 
 export function projectPrivateWorktreePaths<T extends object>(
@@ -258,16 +426,6 @@ export function projectPrivateWorktreePaths<T extends object>(
 
   // The directory set is complete before the walk: build the matcher once and
   // reuse it while projecting every candidate string.
-  const directories = [...privateDirectories];
-  let minimumLength = Number.POSITIVE_INFINITY;
-  for (const directory of directories) {
-    if (directory.length < minimumLength) minimumLength = directory.length;
-  }
-
-  projectStrings(
-    projected,
-    createPrivateWorktreeMatcher(directories, publicDirectory),
-    minimumLength
-  );
+  projectStrings(projected, createTextProjector([...privateDirectories], publicDirectory));
   return projected;
 }

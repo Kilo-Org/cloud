@@ -263,6 +263,16 @@ describe('write rejection boundary', () => {
     });
   });
 
+  it('keeps the queued mutation a storage error quotes out of the report', async () => {
+    kvMock.setItem.mockRejectedValueOnce(
+      new Error('Failed query: insert into kv\nparams: outbox:u1,fp,"private words"')
+    );
+    await writeOutboxRow('u1', safeRetryRow());
+
+    const reported = vi.mocked(Sentry.captureException).mock.calls[0]?.[0] as Error;
+    expect(`${reported.message}\n${reported.stack ?? ''}`).not.toContain('private words');
+  });
+
   it('reports and swallows a failed remove', async () => {
     kvMock.removeItem.mockRejectedValueOnce(new Error('kv down'));
     await expect(removeOutboxRow('u1', 'fp')).resolves.toBe(false);

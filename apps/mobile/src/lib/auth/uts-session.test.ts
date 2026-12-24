@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one cohesive grant-ownership suite: restore, refusal, retirement and revocation share the same store mocks */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { chainSave } from '@/lib/hooks/save-chain';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutActive } from './sign-out-state';
 import {
@@ -691,6 +692,23 @@ describe('mobile UTS grant ownership', () => {
     });
   });
 
+  it('reports the local retirement once, before it asks the server to revoke', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const order: string[] = [];
+    deps.revokeMobileGrant.mockImplementationOnce(async () => {
+      order.push('revoke');
+      await Promise.resolve();
+      throw new Error('offline');
+    });
+
+    await retireMobileGrant(() => {
+      order.push('retired');
+    });
+
+    expect(order).toEqual(['retired', 'revoke']);
+  });
+
   it('keeps a durable revoking record when the held grant cannot be revoked offline', async () => {
     const epoch = currentAuthEpoch();
     publishMobileGrant(newSession(), epoch);
@@ -1315,6 +1333,160 @@ describe('mobileUtsTicket', () => {
     await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toMatchObject({
       code: 'resource_not_available',
     });
+    remove();
+  });
+});
+
+describe('ensureMobileGrantRestored grant refusal', () => {
+  const storedGrant = () =>
+    deps.store.set(grantKey, JSON.stringify({ kind: 'grant', key, refreshToken }));
+
+  it.each(['invalid_grant', 'invalid_scope'] as const)(
+    'notifies the refused handler when restore is refused with %s',
+    async code => {
+      storedGrant();
+      const epoch = currentAuthEpoch();
+      let signedOut = false;
+      const refused = vi.fn(async (refusedEpoch: number) => {
+        expect(refusedEpoch).toBe(epoch);
+        // A provider sign-out joins the auth-transition queue; the notification must not hold it.
+        await chainSave('auth-transition', () => {
+          signedOut = true;
+          return Promise.resolve();
+        });
+      });
+      const remove = setMobileGrantRefusedHandler(refused);
+      deps.requestUtsTokens.mockRejectedValue(new MobileUtsError(code));
+
+      await expect(ensureMobileGrantRestored()).resolves.toBe(false);
+      expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+      expect(signedOut).toBe(true);
+      remove();
+    }
+  );
+
+  it('notifies after a lock dropped the active grant and the device unlocked', async () => {
+    const epoch = currentAuthEpoch();
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    publishMobileGrant(newSession(), epoch);
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(ensureMobileGrantRestored()).resolves.toBe(false);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    remove();
+  });
+
+  it.each([
+    ['a transient server error', () => new MobileUtsError('temporarily_unavailable')],
+    ['unavailable protected data', () => new ProtectedDataUnavailableError()],
+  ])('does not notify on %s', async (_label, makeError) => {
+    storedGrant();
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValue(makeError());
+
+    await expect(ensureMobileGrantRestored()).resolves.toBe(false);
+    expect(refused).not.toHaveBeenCalled();
+    remove();
+  });
+
+  it('does not notify when there is no stored grant', async () => {
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+
+    await expect(ensureMobileGrantRestored()).resolves.toBe(false);
+    expect(refused).not.toHaveBeenCalled();
+    remove();
+  });
+
+  it('does not notify when the stored grant is already revoking', async () => {
+    deps.store.set(grantKey, JSON.stringify({ kind: 'revoking', refreshToken }));
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+
+    await expect(ensureMobileGrantRestored()).resolves.toBe(false);
+    expect(refused).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+    remove();
+  });
+
+  it('does not notify when the auth epoch changed during the restore', async () => {
+    storedGrant();
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+    const started = Promise.withResolvers<undefined>();
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return response.promise;
+    });
+
+    const restoring = ensureMobileGrantRestored();
+    await started.promise;
+    bumpAuthEpoch();
+    response.reject(new MobileUtsError('invalid_grant'));
+
+    await expect(restoring).resolves.toBe(false);
+    expect(refused).not.toHaveBeenCalled();
+    remove();
+  });
+
+  it('does not notify when sign-out became active during the restore', async () => {
+    storedGrant();
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+    const started = Promise.withResolvers<undefined>();
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return response.promise;
+    });
+
+    const restoring = ensureMobileGrantRestored();
+    await started.promise;
+    setSignOutActive(true);
+    response.reject(new MobileUtsError('invalid_grant'));
+
+    await expect(restoring).resolves.toBe(false);
+    expect(refused).not.toHaveBeenCalled();
+    remove();
+  });
+
+  it('resolves false when the refused handler rejects', async () => {
+    storedGrant();
+    const refused = vi.fn(() => Promise.reject(new Error('sign-out failed')));
+    const remove = setMobileGrantRefusedHandler(refused);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(ensureMobileGrantRestored()).resolves.toBe(false);
+    expect(refused).toHaveBeenCalledTimes(1);
+    remove();
+  });
+
+  it('notifies the handler once for concurrent coalesced callers', async () => {
+    storedGrant();
+    const epoch = currentAuthEpoch();
+    const refused = vi.fn(() => Promise.resolve());
+    const remove = setMobileGrantRefusedHandler(refused);
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockReturnValue(response.promise);
+
+    const first = ensureMobileGrantRestored();
+    const second = ensureMobileGrantRestored();
+    expect(second).toBe(first);
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    });
+    response.reject(new MobileUtsError('invalid_grant'));
+
+    await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
     remove();
   });
 });

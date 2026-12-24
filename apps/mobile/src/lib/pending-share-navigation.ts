@@ -32,9 +32,10 @@ export function shouldIngestShareIntent(input: {
 }
 
 /**
- * The guards `isShellReadyForShare` conjoins. The root layout builds this
- * object once and feeds it to both the shell-readiness check and the bootstrap
- * decision, so neither restates the guards.
+ * The guards `isShellReadyForShare` conjoins. The root layout builds the
+ * shared bootstrap guards once and derives the shell-only overlay guards
+ * (App Lock, sign-out, blocked account) from their own state, so the bootstrap
+ * decision never re-runs on those transitions.
  */
 export type ShellReadyForShareInput = {
   hasToken: boolean;
@@ -49,6 +50,12 @@ export type ShellReadyForShareInput = {
   needsConsent: boolean;
   onConsentRoute: boolean;
   onConsentReviewRoute: boolean;
+  /** App Lock: false while the preference is loading or the lock screen shows. */
+  appUnlocked: boolean;
+  /** Sign-out teardown: the session is still published while it runs. */
+  isSigningOut: boolean;
+  /** The full-screen blocked-account overlay owns the screen. */
+  accountBlocked: boolean;
 };
 
 /**
@@ -69,7 +76,10 @@ export function isShellReadyForShare(input: ShellReadyForShareInput): boolean {
     input.consentChecked &&
     !input.needsConsent &&
     !input.inAuthGroup &&
-    !(input.onConsentRoute && !input.onConsentReviewRoute)
+    !(input.onConsentRoute && !input.onConsentReviewRoute) &&
+    input.appUnlocked &&
+    !input.isSigningOut &&
+    !input.accountBlocked
   );
 }
 

@@ -125,6 +125,11 @@ export function releaseSessionPreviewStore(): void {
   setSessionPreviewState(releaseSessionPreview(state));
 }
 
+/** Drops the preview at the account boundary: its target is the leaving account's session. */
+export function clearSessionPreviewStore(): void {
+  setSessionPreviewState(CLOSED_SESSION_PREVIEW);
+}
+
 export function useSessionPreview(): SessionPreviewState {
   return useSyncExternalStore(subscribeSessionPreview, getSessionPreviewSnapshot);
 }

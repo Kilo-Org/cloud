@@ -19,7 +19,9 @@ import {
   modelsDevCatalogSource,
   isUsableModelsDevModel,
   normalizeRawModel,
+  preferredCanonicalModelId,
   shortenDisplayName,
+  supportedReasoningOptions,
   toRawModel,
   type ModelsDevCatalog,
   type ModelsDevProvider,
@@ -118,11 +120,6 @@ function getModelsDevId(providerId: DirectUserByokInferenceProviderId): string |
   return directByokProviderList.find(provider => provider.id === providerId)?.models_dev_id;
 }
 
-function isPreferredCatalogModelId(candidate: string, current: string, canonicalId: string) {
-  if (current === canonicalId) return false;
-  return candidate === canonicalId || candidate.length < current.length;
-}
-
 const CatalogModelIdSchema = z.object({
   id: z.string(),
   canonical_model_id: z.string().optional().catch(undefined),
@@ -147,10 +144,10 @@ export function indexCatalogModelIdsByCanonicalId(
     const canonicalId = model.canonical_model_id;
     // Variants such as `:free` are routing options of a catalog model, not separate models.
     if (!canonicalId || model.id.includes(':')) continue;
-    const current = index.get(canonicalId);
-    if (!current || isPreferredCatalogModelId(model.id, current, canonicalId)) {
-      index.set(canonicalId, model.id);
-    }
+    index.set(
+      canonicalId,
+      preferredCanonicalModelId(index.get(canonicalId), model.id, canonicalId)
+    );
   }
   return index;
 }
@@ -171,7 +168,9 @@ export function mapModelsDevModelsToCatalogIds(
 async function getModelsDevMetadata(
   providerId: DirectUserByokInferenceProviderId,
   ctx: SyncContext
-): Promise<ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing'>>> {
+): Promise<
+  ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing' | 'reasoning_options'>>
+> {
   const modelsDevId = getModelsDevId(providerId);
   if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
@@ -179,12 +178,16 @@ async function getModelsDevMetadata(
   const provider = ModelsDevProviderSchema.parse(entry);
   applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
   const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
-  // Some providers list available models via their own API. Match their prices by upstream id,
-  // even when the model has no corresponding OpenRouter catalog entry.
+  // Some providers list available models via their own API. Match their prices and reasoning
+  // options by upstream id, even when the model has no corresponding OpenRouter catalog entry.
   return new Map(
     Object.values(provider.models).map(model => [
       model.id,
-      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+      {
+        catalog_model_id: ids.get(model.id),
+        pricing: model.cost,
+        reasoning_options: supportedReasoningOptions(model.reasoning_options),
+      },
     ])
   );
 }

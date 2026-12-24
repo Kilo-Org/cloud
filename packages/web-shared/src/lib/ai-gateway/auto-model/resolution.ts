@@ -24,7 +24,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
   AUTO_ROUTING_FALLBACK_MODELS,
-  AUTO_SMALL_PAID_FALLBACK_ALIASES,
   AUTO_SMALL_TARGET_MODELS,
   autoModelTier,
   KILO_AUTO_FREE_MODEL,
@@ -289,7 +288,7 @@ export async function resolveCatalogVariant(
   variant: string | null
 ): Promise<ResolvedAutoModel | null> {
   if (variant === null) return { model };
-  const variants = await getModelVariants(model, true);
+  const variants = await getModelVariants(model);
   const variantSettings: OpenCodeVariant | undefined = variants?.[variant];
   if (!variantSettings) {
     return null;
@@ -409,19 +408,19 @@ export async function resolveAutoModel(
     if ((await balancePromise) <= 0) {
       return { kind: 'ok', resolved: { model: AUTO_SMALL_TARGET_MODELS.free } };
     }
-    const paid = AUTO_SMALL_TARGET_MODELS.paid;
     const isAllowed = params.isSmallCandidateAllowed;
-    if (!isAllowed || (await isAllowed(paid))) {
-      return { kind: 'ok', resolved: { model: paid } };
-    }
-    for (const alias of AUTO_SMALL_PAID_FALLBACK_ALIASES) {
-      const candidate = await resolveOpenRouterModelAlias(alias);
+    for (const target of AUTO_SMALL_TARGET_MODELS.paid) {
+      const candidate = await resolveOpenRouterModelAlias(target);
       if (isLatestAliasId(candidate) || isVirtualAutoModelId(candidate)) continue;
-      if (await isAllowed(candidate)) {
+      if (!isAllowed || (await isAllowed(candidate))) {
         return { kind: 'ok', resolved: { model: candidate } };
       }
     }
-    return { kind: 'ok', resolved: { model: paid } };
+    // Nothing is admitted, so admission refuses the preferred model with the specific reason.
+    return {
+      kind: 'ok',
+      resolved: { model: await resolveOpenRouterModelAlias(AUTO_SMALL_TARGET_MODELS.paid[0]) },
+    };
   }
   const tier = autoModelTier(model);
   if (!tier) return { kind: 'auto_routing_unavailable' };

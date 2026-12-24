@@ -141,6 +141,18 @@ function simulatePageshow(persisted: boolean): void {
   mockWindow.dispatchEvent(event);
 }
 
+it('drops an oversized inbound frame before parsing and reports it', () => {
+  const parseMessage = jest.fn(() => null);
+  const onError = jest.fn();
+  const { connection, onEvent } = createTestConnection({ parseMessage, onError });
+  connection.connect();
+  sockets[0].onmessage?.({ data: 'x'.repeat(16 * 1024 * 1024 + 1) } as MessageEvent);
+  expect(parseMessage).not.toHaveBeenCalled();
+  expect(onEvent).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith('Inbound message exceeded the size limit');
+  connection.destroy();
+});
+
 describe('createBaseConnection – stale WebSocket recovery', () => {
   describe('visibility change', () => {
     it('reconnects with reset attempts when tab becomes visible and WS is dead', () => {

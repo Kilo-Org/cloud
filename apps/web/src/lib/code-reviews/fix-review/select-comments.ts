@@ -430,7 +430,6 @@ function needsPermissionLookup(
 ): boolean {
   if (
     isKiloReviewBotAuthor({
-      login: comment.authorLogin,
       type: comment.authorType,
       id: comment.authorId,
     })

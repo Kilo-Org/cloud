@@ -15,6 +15,7 @@ import {
   NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
   StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
   StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
@@ -71,7 +72,10 @@ import {
 } from './attestation';
 import {
   UTS_NATIVE_CHALLENGE_METHODS,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_ERRORS,
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartRequestSchema,
@@ -207,6 +211,8 @@ import {
   CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
   cloudAgentEntryTicketScopeAndAudience,
   ticketMappingOfAudience,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
   UTS_TICKET_SCOPE_MAPPING,
 } from './signin';
 import {
@@ -259,6 +265,7 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   OAuthErrorSchema,
   resourceOriginOf,
+  UTS_RESOURCE_ORIGINS,
   TokenResponseSchema,
 } from './oauth';
 import {
@@ -596,6 +603,14 @@ describe('the account-wide instance roster scope', () => {
       consentText: null,
     });
     expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
+  });
+});
+
+describe('the session-sync resource origin', () => {
+  it('keys the session-sync audience by the canonical production origin', () => {
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+    expect(UTS_RESOURCE_ORIGINS.production[SESSION_SYNC_PRODUCTION_ORIGIN]).toBe('session-sync');
+    expect(resourceOriginOf('production', 'session-sync')).toBe('https://session-sync.kiloapps.io');
   });
 });
 
@@ -1115,6 +1130,8 @@ describe('revocation feed shapes', () => {
         ),
     };
     const sources = feedReaderSources(binding);
+    expectTypeOf<Awaited<ReturnType<typeof sources.jwks>>['age']>().toEqualTypeOf<number>();
+    expectTypeOf<Awaited<ReturnType<typeof sources.jwks>>['oldestAge']>().toEqualTypeOf<number>();
     const signal = new AbortController().signal;
     expect(await sources.feed.head(signal)).toBe('a.b.c');
     expect(await sources.feed.list('known', signal)).toEqual(bytes);
@@ -3082,6 +3099,17 @@ describe('the native email start', () => {
     expect(parsed.method).toBe('email');
   });
 
+  it('derives the native challenge lifetimes from the shared sign-in contracts', () => {
+    expect(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS).toBe(600);
+    expect(UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS).toBe(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(
+      UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS
+    );
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_CODE_LIFETIME_SECONDS).toBe(60);
+  });
+
   it('requires the challenge pair, and one key id only for App Attest', () => {
     const start = {
       client_id: 'kilo-mobile',
@@ -3586,6 +3614,11 @@ describe('client vs server UTS access-token claim schemas', () => {
       'cloud-agent-next:sandboxes.v1.use',
       'cloud-agent-next:sandboxes.v1.config',
     ]);
+    const readonlyScopes = utsPatRecordScopes({
+      scope: 'cloud-agent-next:sandboxes.v1.use',
+      scopes: ['cloud-agent-next:sandboxes.v1.use'] as const,
+    });
+    expect(readonlyScopes).toEqual(['cloud-agent-next:sandboxes.v1.use']);
     expect(parsedExpanded.ssoOrg).toBe('org_workos_123');
     expect(
       UtsPatLookupResultSchema.safeParse({ status: 'found', record: parsedExpanded }).success

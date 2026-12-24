@@ -7,6 +7,7 @@ import type {
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 /**
@@ -20,7 +21,7 @@ export const VIRTUAL_PROVIDER = {
   slug: 'virtual',
   // A placeholder, not a claim: routers pick a provider per request. Screens show the policy as
   // unknown (`getOfferingDataPolicy`), and dispatch enforces privacy settings.
-  dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+  dataPolicy: { noTraining: true, zdr: true, canPublish: false },
   icon: {
     url: 'https://placehold.co/100?text=VI&font=roboto',
     className: 'rounded-sm',
@@ -65,9 +66,36 @@ function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
       ...(variant && { variant }),
       is_free: isFree,
       pricing: { prompt, completion },
-      ...(isFree && { data_policy: { training: true, retainsPrompts: true } }),
+      ...(isFree && { data_policy: { noTraining: false, zdr: false } }),
     },
   };
+}
+
+/** Lists an alias under each provider that serves its target. Returns whether any provider does. */
+function listUnderAliasTarget(
+  providerModelData: ProviderModels,
+  alias: { id: string; name: string; description?: string },
+  aliasTargetSlug: string
+): boolean {
+  const slug = normalizeModelId(alias.id);
+  const variant = alias.id.slice(slug.length + 1);
+  let isListed = false;
+  for (const { models } of providerModelData) {
+    const target = models.find(model => getSnapshotModelVariantId(model) === aliasTargetSlug);
+    if (!target) continue;
+    models.push({
+      ...target,
+      slug,
+      name: alias.name,
+      description: alias.description ?? target.description,
+      // Policy enrichment mutates endpoints. Keep each alias independent of its target.
+      endpoint: target.endpoint
+        ? { ...target.endpoint, variant: variant || null }
+        : target.endpoint,
+    });
+    isListed = true;
+  }
+  return isListed;
 }
 
 /**
@@ -75,6 +103,10 @@ function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
  * list. A latest alias (`~vendor/family-latest`) is listed under each provider
  * that serves its alias target, so provider allow lists and routing treat it
  * like the target. Anything else goes to `VIRTUAL_PROVIDER`.
+ *
+ * `catalogModels` only has text-output models. Aliases of other models, such as
+ * System One models, come from `storedModels` and are listed only under the
+ * providers of their target.
  */
 export function injectVirtualModels(params: {
   providerModelData: ProviderModels;
@@ -89,9 +121,8 @@ export function injectVirtualModels(params: {
   const virtualModels: SnapshotModel[] = [];
 
   for (const catalogModel of catalogModels) {
-    const modelId = normalizeModelId(catalogModel.id);
-    const isAlias = catalogModel.id.startsWith('~');
-    const snapshotId = isAlias ? catalogModel.id : modelId;
+    const isAlias = isLatestAliasId(catalogModel.id);
+    const snapshotId = isAlias ? catalogModel.id : normalizeModelId(catalogModel.id);
     if (
       snapshotModelIds.has(snapshotId) ||
       catalogModel.id.endsWith(':batch') ||
@@ -102,29 +133,25 @@ export function injectVirtualModels(params: {
     snapshotModelIds.add(snapshotId);
 
     const aliasTargetSlug = isAlias ? storedModels[catalogModel.id]?.alias_target?.slug : undefined;
-    let isListedUnderAliasTarget = false;
-    if (aliasTargetSlug) {
-      const variant = catalogModel.id.slice(modelId.length + 1);
-      for (const { models } of providerModelData) {
-        const target = models.find(model => getSnapshotModelVariantId(model) === aliasTargetSlug);
-        if (!target) continue;
-        models.push({
-          ...target,
-          slug: modelId,
-          name: catalogModel.name,
-          description: catalogModel.description,
-          // Policy enrichment mutates endpoints. Keep each alias independent of its target.
-          endpoint: target.endpoint
-            ? { ...target.endpoint, variant: variant || null }
-            : target.endpoint,
-        });
-        isListedUnderAliasTarget = true;
-      }
-    }
-
-    if (!isListedUnderAliasTarget) {
+    if (
+      !aliasTargetSlug ||
+      !listUnderAliasTarget(providerModelData, catalogModel, aliasTargetSlug)
+    ) {
       virtualModels.push(toVirtualSnapshotModel(catalogModel));
     }
+  }
+
+  for (const { id, name, alias_target } of Object.values(storedModels)) {
+    if (
+      !isLatestAliasId(id) ||
+      !alias_target ||
+      snapshotModelIds.has(id) ||
+      id.endsWith(':batch') ||
+      unavailableModelIds.has(id)
+    ) {
+      continue;
+    }
+    listUnderAliasTarget(providerModelData, { id, name }, alias_target.slug);
   }
 
   if (virtualModels.length > 0) {

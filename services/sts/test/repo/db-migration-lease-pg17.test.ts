@@ -1283,6 +1283,14 @@ describe.skipIf(!PG17_SUPER_URL)(
           await admin.query('DROP FUNCTION pgsodium.update_mask(oid, boolean)');
           await admin.query('DROP SCHEMA pgsodium');
 
+          // A type or domain is DDL authority too, though it is no relation, schema or routine.
+          await admin.query(`
+            CREATE DOMAIN public.fixture_domain AS text;
+            ALTER DOMAIN public.fixture_domain OWNER TO sts_fixture_web;
+          `);
+          expect(cutover).toThrow(/sts_fixture_web still owns \d+ database object/);
+          await admin.query('DROP DOMAIN public.fixture_domain');
+
           await admin.query('CREATE SCHEMA pgboss; GRANT CREATE ON SCHEMA pgboss TO PUBLIC');
           expect(cutover).toThrow(/has CREATE on schema pgboss inherited from PUBLIC/);
 

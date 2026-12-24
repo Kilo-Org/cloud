@@ -25,7 +25,7 @@ function snapshot(providerCount: number, modelCount: number, label = 'stored') {
       name: `provider-${index}`,
       displayName: `Provider ${index}`,
       slug: `provider-${index}`,
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
       models: Array.from({ length: modelCount }, (_, modelIndex) => ({
         slug: `${label}/model-${modelIndex}`,
         name: `${label} model ${modelIndex}`,

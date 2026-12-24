@@ -85,7 +85,7 @@ async function loadWeb(runtime: Record<string, string> = PRODUCTION): Promise<We
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client');
   return {
     autoRoutingRead: () => admin.getAutoRoutingClassifierModel(),
-    autoRoutingWrite: () => admin.updateAutoRoutingClassifierModel(null),
+    autoRoutingWrite: () => admin.updateAutoRoutingClassifierModel({ model: null }),
     benchmarkRead: () => benchmark.getBenchmarkConfig('efficient'),
     benchmarkWrite: () => benchmark.cancelBenchmarkRun('run-1', 'efficient'),
     routingTable: () => benchmark.getBenchmarkRoutingTable('efficient'),

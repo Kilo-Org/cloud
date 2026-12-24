@@ -76,7 +76,7 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its four secrets. A shared-key rollback must restore the revoked
+  // auto-routing.yaml grants its secrets. A shared-key rollback must restore the revoked
   // INTERNAL_API_SECRET grant first.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },

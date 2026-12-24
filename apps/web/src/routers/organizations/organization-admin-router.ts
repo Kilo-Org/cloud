@@ -1322,7 +1322,7 @@ export const organizationAdminRouter = createTRPCRouter({
       };
     }),
 
-  clearKiloPassPaymentReview: adminProcedure
+  clearKiloPassPaymentReview: creditManagerProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',

@@ -30,10 +30,13 @@ import {
   EMPTY_SESSION_CHANGES_DRAFT,
   type SessionChangesDraft,
   type SessionChangesFile,
-  sessionChangesStaleCommentIds,
 } from '@/lib/session-changes-review';
 
 export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+  return <SessionChangesScreenContent key={sessionId} sessionId={sessionId} />;
+}
+
+function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
@@ -50,30 +53,14 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     worktreeId: data.cloudSession?.worktreeId,
     draft,
   });
-  const staleCommentIds = useMemo(
-    () =>
-      sessionChangesStaleCommentIds({
-        draft,
-        snapshot: data.snapshot,
-        userId: data.cloudSession?.userId,
-        organizationId: data.organizationId,
-        cloudAgentSessionId: data.cloudAgentSessionId,
-        worktreeId: data.cloudSession?.worktreeId,
-      }),
-    [
-      draft,
-      data.snapshot,
-      data.cloudSession?.userId,
-      data.cloudSession?.worktreeId,
-      data.organizationId,
-      data.cloudAgentSessionId,
-    ]
-  );
   const review = useSessionChangesReview({
     draft,
     setDraft,
+    snapshot: data.snapshot,
     cloudAgentSessionId: data.cloudAgentSessionId,
     organizationId: data.organizationId,
+    userId: data.cloudSession?.userId,
+    worktreeId: data.cloudSession?.worktreeId,
     mode: data.cloudSession?.mode,
     model: data.cloudSession?.model,
     variant: data.cloudSession?.variant,
@@ -81,7 +68,6 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     patchState: file.patchState,
     capture: file.capture,
     commentsForFile: file.commentsForFile,
-    staleCommentIds,
   });
 
   const {
@@ -112,11 +98,13 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     reviewOpen,
     sent,
     sending,
+    commentStatuses,
     reviewBlock,
     initialCommentText,
     setReviewOpen,
     setSendError,
     resetCommentError,
+    retryVerification,
     openComment,
     submitComment,
     cancelComment,
@@ -303,7 +291,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       <SessionChangesReviewSheet
         visible={reviewOpen}
         draft={draft}
-        staleCommentIds={staleCommentIds}
+        commentStatuses={commentStatuses}
         block={reviewBlock}
         error={sendError}
         sending={sending}
@@ -311,9 +299,12 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
           setReviewOpen(false);
           setSendError(undefined);
         }}
-        onSend={sendReview}
+        onSend={() => {
+          void sendReview();
+        }}
         onDiscard={discardReview}
         onRemoveComment={removeComment}
+        onRetryVerification={retryVerification}
       />
       {dialog}
     </View>

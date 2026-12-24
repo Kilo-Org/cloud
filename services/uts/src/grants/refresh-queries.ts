@@ -337,6 +337,16 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${accounts.status} = 'active'
       AND ${thirdPartyClients.status} = 'active'
       AND ${allowsRefreshGrant})`,
+      /** Family auth time in the millisecond precision the approving browser session compares. */
+      authTimeMillis: sql<string>`date_trunc('milliseconds', ${thirdPartyGrantFamilies.authTime})::text`,
+      /** The activation marker the consent pinned; the MCP pending-interactions refresh compares it. */
+      consentActivation: thirdPartyConsents.selectedSsoActivation,
+      /** Whether the joined consent still names this family's account, client, organization and scopes. */
+      consentMatchesFamily: sql<boolean>`(${thirdPartyConsents.status} = 'active'
+      AND ${thirdPartyConsents.accountId} = ${thirdPartyGrantFamilies.accountId}
+      AND ${thirdPartyConsents.clientId} = ${thirdPartyGrantFamilies.clientId}
+      AND ${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${thirdPartyGrantFamilies.orgId}
+      AND ${thirdPartyConsents.scopes} = ${thirdPartyGrantFamilies.scopes})`,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(

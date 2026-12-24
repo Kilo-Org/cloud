@@ -1,12 +1,12 @@
-import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection.js';
-import { sessionIdSchema } from './kilo-session-id.js';
-import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
-import * as mcpLimits from './prepare-session-limits.js';
+import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection';
+import { sessionIdSchema } from './kilo-session-id';
+import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script';
+import * as mcpLimits from './prepare-session-limits';
 import {
   findReservedEnvVarName,
   MAX_ATTACH_ENV_KEYS,
   RESERVED_ENV_VARS_MESSAGE,
-} from './runtime-environment.js';
+} from './runtime-environment';
 import { z } from 'zod';
 
 export const MAX_SANDBOX_CONTROL_FRAME_BYTES = 12 * 1024 * 1024;
@@ -65,6 +65,12 @@ export const terminalPtyIdSchema = z
   .min(1)
   .max(128)
   .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid PTY ID format');
+
+export const TERMINAL_SIZE_PAIR_ERROR_MESSAGE = 'cols and rows must be provided together';
+
+export function hasCompleteTerminalSizePair(data: { cols?: number; rows?: number }): boolean {
+  return (data.cols === undefined) === (data.rows === undefined);
+}
 
 export const sessionRequestIdentitySchema = z.object({
   sessionId: z.string().min(1),
@@ -217,19 +223,35 @@ export const sessionAttachPayloadSchema = z
   })
   .strict();
 
-const terminalSizeSchema = z.object({
+export const terminalSizeSchema = z.object({
   cols: z.number().int().min(2).max(500),
   rows: z.number().int().min(2).max(200),
 });
 
-const terminalPtySchema = z.object({
+export type TerminalSize = z.infer<typeof terminalSizeSchema>;
+
+export const terminalPtyStatusSchema = z.enum(['running', 'exited']);
+
+export type TerminalPtyStatus = z.infer<typeof terminalPtyStatusSchema>;
+
+export const terminalPtySchema = z.object({
   id: terminalPtyIdSchema,
   title: z.string(),
   command: z.string(),
   args: z.array(z.string()),
   cwd: z.string(),
-  status: z.enum(['running', 'exited']),
+  status: terminalPtyStatusSchema,
   pid: z.number().int(),
+});
+
+export type TerminalPty = z.infer<typeof terminalPtySchema>;
+
+export const terminalPtyResultSchema = z.object({
+  pty: terminalPtySchema,
+});
+
+export const terminalCloseResultSchema = z.object({
+  success: z.boolean(),
 });
 
 export const sessionTerminalCreatePayloadSchema = z
@@ -238,15 +260,11 @@ export const sessionTerminalCreatePayloadSchema = z
   })
   .extend(terminalSizeSchema.partial().shape)
   .strict()
-  .refine(data => (data.cols === undefined) === (data.rows === undefined), {
-    message: 'cols and rows must be provided together',
+  .refine(hasCompleteTerminalSizePair, {
+    message: TERMINAL_SIZE_PAIR_ERROR_MESSAGE,
   });
 
-export const sessionTerminalCreateResultSchema = z
-  .object({
-    pty: terminalPtySchema,
-  })
-  .strict();
+export const sessionTerminalCreateResultSchema = terminalPtyResultSchema.strict();
 
 export const sessionTerminalResizePayloadSchema = z
   .object({
@@ -255,11 +273,7 @@ export const sessionTerminalResizePayloadSchema = z
   .extend(terminalSizeSchema.shape)
   .strict();
 
-export const sessionTerminalResizeResultSchema = z
-  .object({
-    pty: terminalPtySchema,
-  })
-  .strict();
+export const sessionTerminalResizeResultSchema = terminalPtyResultSchema.strict();
 
 export const sessionTerminalClosePayloadSchema = z
   .object({
@@ -267,11 +281,7 @@ export const sessionTerminalClosePayloadSchema = z
   })
   .strict();
 
-export const sessionTerminalCloseResultSchema = z
-  .object({
-    success: z.boolean(),
-  })
-  .strict();
+export const sessionTerminalCloseResultSchema = terminalCloseResultSchema.strict();
 
 export const sessionTerminalConnectPayloadSchema = z
   .object({

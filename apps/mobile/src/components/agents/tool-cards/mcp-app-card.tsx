@@ -22,8 +22,8 @@ import {
 } from '@/lib/chat/remote-mcp-app';
 import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
 import { deviceZone } from '@/lib/chat/tool-set';
-import { openExternalUrl } from '@/lib/external-link';
 
+import { confirmAndOpenViewLink } from '../markdown-link-confirm';
 import { GenericToolCard } from './generic-tool-card';
 
 /**
@@ -139,7 +139,7 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
           timeZone: deviceZone(),
           maxHeight: MAX_VIEW_HEIGHT,
         },
-        openLink: uri => void openExternalUrl(uri),
+        openLink: confirmAndOpenViewLink,
       });
       if (app === undefined) {
         if (active) {

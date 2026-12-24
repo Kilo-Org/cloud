@@ -30,6 +30,7 @@ import {
   usage_project,
   usage_provider,
 } from '@kilocode/db/schema';
+import { deterministicUuidV7 } from '@kilocode/worker-utils/usage-id';
 import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -681,10 +682,14 @@ async function insertRawUsage(tx: SeedTransaction, rows: GeneratedRow[]): Promis
     const latencies = splitEvenly(row.latency_ms_sum, row.latency_count);
     const generationTimes = splitEvenly(row.generation_time_ms_sum, row.generation_time_count);
     for (let index = 0; index < requests; index++) {
-      const id = fixtureUuid(`${scope.name}:${row.hour}:${TRAFFIC.indexOf(traffic)}:${index}`);
-      const createdAt = new Date(
-        hourMs + Math.floor(((index + 0.5) * HOUR_MS) / requests)
-      ).toISOString();
+      const createdAtMs = hourMs + Math.floor(((index + 0.5) * HOUR_MS) / requests);
+      const createdAt = new Date(createdAtMs).toISOString();
+      const id = deterministicUuidV7(
+        createdAtMs,
+        createHash('sha256')
+          .update(`${scope.name}:${row.hour}:${TRAFFIC.indexOf(traffic)}:${index}`)
+          .digest('hex')
+      );
       const measured = index < row.latency_count;
       usageValues.push(
         sql`(${id}::uuid, ${scope.userId}, ${scope.organizationId}::uuid, ${costs[index]}::bigint, ${inputTokens[index]}::bigint, ${outputTokens[index]}::bigint, ${cacheWriteTokens[index]}::bigint, ${cacheHitTokens[index]}::bigint, ${createdAt}::timestamptz, ${traffic.provider}, ${traffic.model}, ${traffic.requestedModel ?? traffic.model}, ${index < row.error_count}::boolean, ${traffic.inferenceProvider}, ${traffic.project})`

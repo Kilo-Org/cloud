@@ -15,7 +15,11 @@ import {
   isConcreteModelId,
   isVirtualAutoModelId,
 } from './virtual-auto-model';
-import { AllowedClassifiersSchema, ClassifierProviderSchema } from './classifier-policy';
+import {
+  AllowedClassifiersSchema,
+  ClassifierProviderSchema,
+  RegionalClassifiersSchema,
+} from './classifier-policy';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
 import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
 
@@ -1331,5 +1335,6 @@ export const AutoRoutingDeniedModelsResponseSchema = z.object({
   // Null when no policy restricts the classifier; missing only from an older gateway, which leaves
   // the policy unknown.
   allowedClassifiers: AllowedClassifiersSchema.nullable().optional(),
+  regionalClassifiers: RegionalClassifiersSchema.optional(),
 });
 export type AutoRoutingDeniedModelsResponse = z.infer<typeof AutoRoutingDeniedModelsResponseSchema>;

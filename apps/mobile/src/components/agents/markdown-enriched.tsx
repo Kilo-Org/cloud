@@ -22,6 +22,7 @@ import {
 import {
   findMarkdownImages,
   gateMarkdownImages,
+  htmlImagesToMarkdown,
   isMarkdownImageDisplayable,
   parseImageLoadUrl,
 } from './markdown-image-gate';
@@ -156,7 +157,7 @@ function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
  * them (`markdown-image-gate`), so it never fetches an untrusted image.
  */
 export function MarkdownEnriched({
-  value,
+  value: source,
   palette,
   documentDirection,
   selectable,
@@ -195,6 +196,7 @@ export function MarkdownEnriched({
     }),
     [t]
   );
+  const value = useMemo(() => htmlImagesToMarkdown(source), [source]);
   const images = useMemo(() => findMarkdownImages(value), [value]);
   // One flag per image, so trusting a host or confirming a URI re-renders
   // with the real image and a revoke gates it again.

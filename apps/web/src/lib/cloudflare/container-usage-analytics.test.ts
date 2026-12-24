@@ -650,6 +650,32 @@ describe('queryContainerUsageAnalytics', () => {
     expect(result.rows.map(row => row.applicationId)).toEqual(['app-first', 'app-second']);
   });
 
+  it('stops reading an oversized response at the byte limit', async () => {
+    let pulled = 0;
+    const cancel = jest.fn<(reason?: unknown) => void>();
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(10));
+      },
+      cancel,
+    });
+
+    await expect(
+      postCloudflareAnalyticsGraphql({
+        fetchImpl: jest.fn(async () => new Response(endless)) as typeof globalThis.fetch,
+        token: API_TOKEN,
+        timeoutMs: 1_000,
+        query: 'query {}',
+        variables: {},
+        ErrorClass: ContainerUsageAnalyticsError,
+        responseSizeLimit: { maxBytes: 25, code: 'capped', message: 'response cap exceeded' },
+      })
+    ).rejects.toMatchObject({ code: 'capped' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(pulled).toBeLessThan(10);
+  });
+
   it('enforces the shared transport response and retained byte limits before JSON parsing', async () => {
     const oversizedFetch = jest.fn(
       async () => new Response('x'.repeat(17))

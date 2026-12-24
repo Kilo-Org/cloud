@@ -146,6 +146,7 @@ import {
   inArray,
   min,
   max,
+  getTableColumns,
 } from 'drizzle-orm';
 import type { InferColumnsDataTypes } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -3401,18 +3402,7 @@ export const adminRouter = createTRPCRouter({
         })
       )
       .query(async ({ input }) => {
-        // Check v1 first
-        const [v1] = await db
-          .select({ session_id: cliSessions.session_id })
-          .from(cliSessions)
-          .where(eq(cliSessions.cloud_agent_session_id, input.cloud_agent_session_id))
-          .limit(1);
-
-        if (v1) {
-          return { session_id: v1.session_id };
-        }
-
-        // Then check v2
+        // Check v2 first so a legacy v1 row cannot shadow a v2 cloud agent session.
         const [v2] = await db
           .select({ session_id: cli_sessions_v2.session_id })
           .from(cli_sessions_v2)
@@ -3421,6 +3411,17 @@ export const adminRouter = createTRPCRouter({
 
         if (v2) {
           return { session_id: v2.session_id };
+        }
+
+        // Then check legacy v1
+        const [v1] = await db
+          .select({ session_id: cliSessions.session_id })
+          .from(cliSessions)
+          .where(eq(cliSessions.cloud_agent_session_id, input.cloud_agent_session_id))
+          .limit(1);
+
+        if (v1) {
+          return { session_id: v1.session_id };
         }
 
         throw new TRPCError({
@@ -3433,9 +3434,15 @@ export const adminRouter = createTRPCRouter({
       .input(z.object({ session_id: sessionIdSchema }))
       .query(async ({ input }) => {
         if (isNewSession(input.session_id)) {
-          // V2 session — query cli_sessions_v2
+          // V2 session — query cli_sessions_v2. The generated briefing and live summary quote
+          // the conversation, whose reads are audited content views, so metadata leaves them out.
+          const {
+            briefing_excerpt: _briefingExcerpt,
+            live_summary: _liveSummary,
+            ...metadataColumns
+          } = getTableColumns(cli_sessions_v2);
           const [session] = await db
-            .select()
+            .select(metadataColumns)
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
             .limit(1);

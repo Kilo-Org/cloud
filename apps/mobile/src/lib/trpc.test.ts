@@ -77,6 +77,7 @@ vi.mock('@/lib/config', () => ({
 }));
 
 vi.mock('@/lib/storage-keys', () => ({
+  LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'selected-organization',
 }));
 

@@ -18,7 +18,7 @@ import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-l
 import { currentRouteHref } from './current-route-href';
 import { opensDestination, shellRouteHref } from './deep-link-destination';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
-import { APP_SCHEME, isSystemSearchFamilyLink } from './system-search-families';
+import { hasAppScheme, isSystemSearchFamilyLink } from './system-search-families';
 
 type DeepLinkSource = PendingDeepLinkRecord['source'];
 
@@ -146,6 +146,16 @@ let deferredSystemSearchHref: string | null = null;
 export function setCurrentDeepLinkUserId(userId: string | null): void {
   currentDeepLinkUserId = userId;
   deepLinkUserSettled = true;
+  if (userId !== null) {
+    if (pendingDeepLinkUserId !== null && pendingDeepLinkUserId !== userId) {
+      // A direct account switch: the destination belongs to the account that
+      // left, so it must not open for this one.
+      clearPendingDeepLink();
+    } else if (pendingDeepLinkSessionBound) {
+      // Captured before the account settled: it is this account's from now on.
+      pendingDeepLinkUserId = userId;
+    }
+  }
   // The account is now known: a system-search tap captured during bootstrap is
   // this account's to open, or it is dropped when the launch is signed out.
   const deferred = deferredSystemSearchHref;
@@ -160,6 +170,16 @@ export function setCurrentDeepLinkUserId(userId: string | null): void {
   if (userId === null && pendingDeepLinkSessionBound) {
     clearPendingDeepLink();
   }
+}
+
+/**
+ * Whether a destination that belongs to one signed-in session may be admitted
+ * now. While the account is still settling the answer is yes, because the
+ * settle binds or drops the destination; a settled signed-out app has no session
+ * it could belong to.
+ */
+export function admitsSessionBoundDestination(): boolean {
+  return !deepLinkUserSettled || currentDeepLinkUserId !== null;
 }
 
 // Monotonic epoch bumped on every set, consume, and clear. Restore captures it
@@ -274,7 +294,7 @@ export function setPendingDeepLink(
       deferredSystemSearchHref = href;
       return;
     }
-    if (deepLinkUserSettled && currentDeepLinkUserId === null) {
+    if (!admitsSessionBoundDestination()) {
       return;
     }
   }
@@ -576,7 +596,7 @@ export function captureLaunchDeepLink(): void {
   if (resume && opensDestination(resume.href)) {
     launchCapturedHref = resumeDeepLinkHref(resume);
     setPendingDeepLink(launchCapturedHref, 'universal-link', {
-      fromLaunchAppScheme: url.startsWith(APP_SCHEME),
+      fromLaunchAppScheme: hasAppScheme(url),
       sessionBound: isSystemSearchFamilyLink(url),
       // The OS launched this process with the URL: a replayed Intent, not a
       // gesture someone made in this process.
@@ -591,7 +611,7 @@ export function captureLaunchDeepLink(): void {
     launchCapturedHref = appRoute;
     launchCapturedAppRoute = true;
     setPendingDeepLink(appRoute, 'universal-link', {
-      fromLaunchAppScheme: url.startsWith(APP_SCHEME),
+      fromLaunchAppScheme: hasAppScheme(url),
       // Same as the resume capture: a launch URL is the OS replaying the
       // Intent, not a screen chosen in this process.
       arrival: 'restored',

@@ -4,11 +4,17 @@ import {
   type GlanceableAgentsSnapshot,
   NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
-import { clearHomeWidgetData } from './home-widget-data';
+import {
+  clearHomeWidgetData,
+  rememberHomeWidgetData,
+  setHomeWidgetDetails,
+} from './home-widget-data';
 import { getGlanceableSnapshotForSignedInScope, getLastGlanceableSnapshot } from './persist';
 import { withStatus } from './publisher';
 import { forEachSink, getGlanceableDelivery, guardSink } from './sink-registry';
+import { resetSurfaceExtras } from './surface-extras';
 import { recordWaitingAsk } from './waiting-ask';
 
 // Monotonic epoch bumped on every terminal blank (signed-out or privacy). The
@@ -113,7 +119,10 @@ export function subscribeGlanceableTerminalEnd(end: () => void): () => void {
   };
 }
 
-function writeTerminalAndEnd(status: 'signed_out' | 'privacy'): void {
+function writeTerminalAndEnd(
+  status: 'signed_out' | 'privacy',
+  options: { preserveNativeWidgetFence?: boolean } = {}
+): GlanceableAgentsSnapshot {
   // Arm the publisher gate before any sink writes.
   terminalBlankEpoch += 1;
   // The ask names a session and an organization of the scope that is ending.
@@ -121,10 +130,20 @@ function writeTerminalAndEnd(status: 'signed_out' | 'privacy'): void {
   // record at draw time, so a record left behind would keep naming the previous
   // scope's session to whoever picks up the device next.
   recordWaitingAsk(null);
-  clearHomeWidgetData();
+  const snapshot = buildTerminalSnapshot(status);
+  if (options.preserveNativeWidgetFence === true) {
+    // A native terminal response keeps a non-null terminal record so
+    // subscribeHomeWidgetData does not clear the native terminal fence before
+    // the remaining widget redraw finishes.
+    setHomeWidgetDetails(emptyHomeWidgetDetails(), null);
+    rememberHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
+  } else {
+    clearHomeWidgetData();
+  }
+  // The newest session's title belongs to the ending scope too.
+  resetSurfaceExtras();
   // The scope cleanup also deletes the followed session card tokens.
   getGlanceableDelivery().cleanupTokens('scope');
-  const snapshot = buildTerminalSnapshot(status);
   // Write the snapshot first, then end: the surface shows the terminal copy
   // before the native activity ends. The 8 s terminal window is skipped —
   // logout, account switch, org switch, and confirmed lost org must blank at
@@ -138,6 +157,7 @@ function writeTerminalAndEnd(status: 'signed_out' | 'privacy'): void {
   for (const end of terminalEnds) {
     guardSink('terminal_end', end);
   }
+  return snapshot;
 }
 
 /** Blank on logout or direct account switch. */
@@ -148,6 +168,15 @@ export function writeSignedOutSnapshotAndEnd(): void {
 /** Blank on an intentional org switch. The next org may publish at once. */
 export function writePrivacySnapshotAndEnd(): void {
   writeTerminalAndEnd('privacy');
+}
+
+/**
+ * Handle a native Home-widget privacy terminal response. Runs the full terminal
+ * teardown while preserving the native terminal fence for the remaining placed
+ * widget redraws, and returns the terminal snapshot for the persist fallback.
+ */
+export function writeNativePrivacySnapshotAndEnd(): GlanceableAgentsSnapshot {
+  return writeTerminalAndEnd('privacy', { preserveNativeWidgetFence: true });
 }
 
 /** Blank on a confirmed lost org, and latch publication off until it returns. */

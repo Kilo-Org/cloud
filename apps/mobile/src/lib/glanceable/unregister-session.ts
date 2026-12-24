@@ -75,19 +75,19 @@ export function observedRegistrationVersions(
   return versions;
 }
 
-/** Every observed version of `token`: the session's own row, or all of them for a scope cleanup. */
-function observationsFor(token: string, sessionId: string | undefined): ObservedRegistration[] {
-  if (sessionId !== undefined) {
-    const exact = observedRegistrations.get(observationKey(token, sessionId));
-    return exact === undefined ? [] : [exact];
+/**
+ * The observed version of one session's row. A cleanup of the whole token names no session, and the
+ * observations of this process may cover only some of its rows, so it answers none.
+ */
+function observationFor(token: string, sessionId: string | undefined): ObservedRegistration[] {
+  if (sessionId === undefined) {
+    return [];
   }
-  const prefix = `${token}\u0000`;
-  return [...observedRegistrations.entries()]
-    .filter(([key]) => key.startsWith(prefix))
-    .map(([, registration]) => registration);
+  const exact = observedRegistrations.get(observationKey(token, sessionId));
+  return exact === undefined ? [] : [exact];
 }
 
-/** Forgets the versions a successful delete retired. */
+/** Forgets the versions a delete retired, or was refused for. */
 function forgetObservations(token: string, sessionId: string | undefined): void {
   if (sessionId !== undefined) {
     observedRegistrations.delete(observationKey(token, sessionId));
@@ -154,11 +154,13 @@ export async function deleteActivityTokens(
   const results = await Promise.all(
     tokens.map(async token => {
       try {
-        let observed = observationsFor(token, sessionId);
+        let observed = observationFor(token, sessionId);
         if (observed.length === 0) {
-          // A restart empties the observation map, and a UTS delivery grant
-          // retires only the registration version it names: read the current
-          // versions for this token (and session, when one is named) first.
+          // A UTS delivery grant retires only the registration version it
+          // names, and this process may not have observed every row: a restart
+          // empties the map, and one device token names a row per followed
+          // session. Read the current versions, so a token's cleanup retires
+          // every row the server holds for it.
           const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
             activityTokens: [token],
           });
@@ -177,12 +179,12 @@ export async function deleteActivityTokens(
           registrations: observed,
         });
         /* A versioned delete answers `success: false` when the row moved since it was observed.
-           The token and its observation stay, so the caller keeps it for the reconciliation retry
-           that reads the current version. */
+           The token stays for the retry; its observation is stale, so the retry reads the current
+           version instead of sending the refused one again. */
+        forgetObservations(token, sessionId);
         if (!answer.success) {
           return false;
         }
-        forgetObservations(token, sessionId);
         for (const record of records) {
           record.delete(token);
         }

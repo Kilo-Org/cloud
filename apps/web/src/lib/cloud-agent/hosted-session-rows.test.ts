@@ -5,6 +5,7 @@
  */
 const listHostedSessionSummaries = jest.fn();
 const getHostedSessionSummaries = jest.fn();
+const lookupHostedSessionSummary = jest.fn();
 const readAccessibleOrganizationIds = jest.fn();
 const readWorkspaceRegistryRows = jest.fn();
 const readWorkspacePullRequests = jest.fn();
@@ -15,6 +16,8 @@ jest.mock('./session-sync-summaries', () => ({
     listHostedSessionSummaries(...args),
   getHostedSessionSummaries: (...args: Parameters<typeof getHostedSessionSummaries>) =>
     getHostedSessionSummaries(...args),
+  lookupHostedSessionSummary: (...args: Parameters<typeof lookupHostedSessionSummary>) =>
+    lookupHostedSessionSummary(...args),
 }));
 
 jest.mock('./worktree-session-manifest', () => ({
@@ -30,7 +33,18 @@ jest.mock('./worktree-session-manifest', () => ({
     `${gitUrl ?? ''}\u0000${gitBranch ?? ''}`,
 }));
 
-import { readHostedSessionCandidates } from './hosted-session-rows';
+import { readHostedSessionCandidates, readHostedSessionRow } from './hosted-session-rows';
+
+it('answers a missing session with one lookup for all tenants', async () => {
+  lookupHostedSessionSummary.mockResolvedValue({ ok: true, value: null });
+  const database = {} as Parameters<typeof readHostedSessionRow>[0];
+
+  await expect(
+    readHostedSessionRow(database, 'user-1', { sessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' })
+  ).resolves.toBeNull();
+  expect(lookupHostedSessionSummary).toHaveBeenCalledTimes(1);
+  expect(readAccessibleOrganizationIds).not.toHaveBeenCalled();
+});
 
 const USER_ID = 'user-1';
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';

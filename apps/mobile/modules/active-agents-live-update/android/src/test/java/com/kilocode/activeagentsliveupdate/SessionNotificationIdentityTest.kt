@@ -131,6 +131,22 @@ class SessionNotificationIdentityTest {
   }
 
   @Test
+  fun `an aggregate ask names its own record and never a followed session's ask`() {
+    val sessionId = "ses_01JQ8ZK4M2XW3T7YB6NCV0000"
+    val first = SessionNotificationIdentity.aggregateAskData(sessionId, "perm_1")
+    val second = SessionNotificationIdentity.aggregateAskData(sessionId, "perm_2")
+    assertNotEquals(first, second)
+    assertNotEquals(
+      first,
+      SessionNotificationIdentity.aggregateAskData("ses_01JQ8ZK4M2XW3T7YB6NCV2662", "perm_1")
+    )
+    // The aggregate URI cannot collide with a followed session card's records,
+    // even when the same text is used as an approval key.
+    assertNotEquals(first, SessionNotificationIdentity.askData(sessionId, "perm_1"))
+    assertNotEquals(first, SessionNotificationIdentity.sessionData(sessionId))
+  }
+
+  @Test
   fun `the same ask is stable, and a session with no ask keeps the session's record`() {
     val sessionId = "ses_01JQ8ZK4M2XW3T7YB6NCV0000"
     assertEquals(

@@ -6,6 +6,7 @@ import {
   sessionSyncTenantSchema,
   type LiveEnvelope,
 } from '@kilocode/session-ingest-contracts';
+import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import { z } from 'zod';
 import {
   fetchNativeSnapshot,
@@ -31,10 +32,14 @@ import { NativeSnapshotBlobCache } from './native-snapshot-blobs';
 import { isNativeCommand } from './native-command';
 import {
   NATIVE_SNAPSHOT_BLOB_CACHE_BYTES,
+  NATIVE_SYNC_ERROR_MAX_BYTES,
+  NATIVE_SYNC_EVENT_RING_BYTES,
+  NATIVE_SYNC_JSON_MAX_BYTES,
   NATIVE_SYNC_REQUEST_DEADLINE_MS,
   NATIVE_SYNC_RETAINED_WORK_BYTES,
   NATIVE_SYNC_RETAINED_WORK_FRAMES,
   NATIVE_SYNC_TICKET_MINT_DEADLINE_MS,
+  NATIVE_SYNC_TRACKED_COMMANDS,
 } from './limits';
 
 const tenantSchema = sessionSyncTenantSchema;
@@ -219,6 +224,15 @@ function raceAbort<T>(
       }
     );
   });
+}
+
+async function readJson(
+  response: Response,
+  maxBytes: number = NATIVE_SYNC_JSON_MAX_BYTES
+): Promise<unknown> {
+  const text = await readBoundedResponseText(response, maxBytes);
+  if (text === null) throw new NativeSyncError('response_too_large', response.status);
+  return JSON.parse(text);
 }
 
 /** Read one authorized asset body, bounded to the advertised blob size and never left locked. */
@@ -535,7 +549,7 @@ export class NativeSyncClient {
             headers: { Authorization: `Bearer ${credential}` },
             body: JSON.stringify({ version: 1, ...(organizationID ? { organizationID } : {}) }),
           },
-          response => response.json()
+          readJson
         )
       );
     })();
@@ -605,7 +619,7 @@ export class NativeSyncClient {
           await raceAbort(
             controller.signal,
             () => failure,
-            () => response.json().catch(() => null)
+            () => readJson(response, NATIVE_SYNC_ERROR_MAX_BYTES).catch(() => null)
           )
         );
         const error = record(body['error']);
@@ -679,7 +693,7 @@ export class NativeSyncClient {
   async request<T>(path: string, init?: RequestInit, organizationID?: string): Promise<T> {
     // Snapshot parsing lives at its canonical boundary; other callers validate below.
     try {
-      return (await this.authorized(path, init, organizationID, response => response.json())) as T;
+      return (await this.authorized(path, init, organizationID, readJson)) as T;
     } catch (error) {
       if (init?.signal?.aborted) throw new NativeSyncError('request_canceled');
       throw error;
@@ -1125,33 +1139,37 @@ export class NativeSyncClient {
      * leaves it untouched.
      */
     let known = new Map<string, NativeSnapshotMessage>();
-    /** Chronological live frames once the ring is full, oldest-first from `ringStart`. */
-    const ring: NativeEvent[] = [];
-    let ringStart = 0;
+    /** The retained live frames, oldest first, bounded by count and by raw frame bytes. */
+    const ring: { frame: NativeEvent; bytes: number }[] = [];
+    let ringBytes = 0;
+    /** Commands this client issued or asked about; the service cannot add any other. */
+    const trackedCommands = new Set<string>();
+    /** Active POST/poll requests per command id so one failing poll never untracks another. */
+    const inFlightCommands = new Map<string, number>();
     const indexPublished = (messages: NativeSnapshotMessage[]) => {
       known = indexNativeMessages(messages);
       return messages;
     };
     /** The published ring: the current remote state, then the retained live frames. */
     const publishedEvents = (): NativeEvent[] => {
-      const recent =
-        ring.length < EVENT_RING_LIMIT
-          ? ring.slice()
-          : [...ring.slice(ringStart), ...ring.slice(0, ringStart)];
+      const recent = ring.map(item => item.frame);
       return remoteState ? [remoteState, ...recent] : recent;
     };
-    const recordEvent = (frame: NativeEvent) => {
+    const recordEvent = (frame: NativeEvent, bytes: number) => {
       if (frame.type === 'remote.state') {
         ring.length = 0;
-        ringStart = 0;
+        ringBytes = 0;
         remoteState = frame;
         return;
       }
-      if (ring.length < EVENT_RING_LIMIT) ring.push(frame);
-      else {
-        ring[ringStart] = frame;
-        ringStart = (ringStart + 1) % EVENT_RING_LIMIT;
-      }
+      ring.push({ frame, bytes });
+      ringBytes += bytes;
+      // The newest frame always stays, whatever its size.
+      while (
+        ring.length > 1 &&
+        (ring.length > EVENT_RING_LIMIT || ringBytes > NATIVE_SYNC_EVENT_RING_BYTES)
+      )
+        ringBytes -= ring.shift()?.bytes ?? 0;
     };
     const publish = (patch: Partial<NativeSessionState>) => {
       if (closed) return;
@@ -1163,15 +1181,66 @@ export class NativeSyncClient {
       state = { ...state, ...patch, error };
       listener(state);
     };
+    const pruneTrackedCommands = (keepID?: string) => {
+      if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) return;
+      // Only a settled command with no active request leaves: dropping one in flight loses its outcome.
+      const commands = { ...state.commands };
+      let evicted = false;
+      for (const id of trackedCommands) {
+        if (trackedCommands.size <= NATIVE_SYNC_TRACKED_COMMANDS) break;
+        const status = commands[id];
+        if (
+          id === keepID ||
+          (inFlightCommands.get(id) ?? 0) > 0 ||
+          status === undefined ||
+          status === 'queued'
+        )
+          continue;
+        trackedCommands.delete(id);
+        delete commands[id];
+        evicted = true;
+      }
+      if (evicted) publish({ commands });
+    };
+    const trackCommand = (commandID: string) => {
+      trackedCommands.add(commandID);
+      inFlightCommands.set(commandID, (inFlightCommands.get(commandID) ?? 0) + 1);
+      pruneTrackedCommands(commandID);
+    };
+    const releaseCommandRequest = (commandID: string) => {
+      const remaining = (inFlightCommands.get(commandID) ?? 1) - 1;
+      if (remaining > 0) {
+        inFlightCommands.set(commandID, remaining);
+        return remaining;
+      }
+      inFlightCommands.delete(commandID);
+      pruneTrackedCommands(commandID);
+      return 0;
+    };
+    /** A command whose request failed has no status to wait for, so it must not hold a place. */
+    const untrackFailedCommand = (commandID: string) => {
+      if (releaseCommandRequest(commandID) === 0 && state.commands[commandID] === undefined)
+        trackedCommands.delete(commandID);
+    };
+    /** An acknowledgement of another command says nothing about the one that was asked. */
+    const readCommandAck = (value: unknown, commandID: string) => {
+      const ack = commandAckSchema.parse(value);
+      if (ack.commandID !== commandID) throw new NativeSyncError('invalid_command_ack');
+      return ack;
+    };
     // Status moves only forward: a late POST/poll answer must not regress a frame-reported delivery.
     const recordCommandStatus = (
       commandID: string,
       status: z.infer<typeof commandStatusSchema>
     ): z.infer<typeof commandStatusSchema> => {
+      if (!trackedCommands.has(commandID)) return status;
       const current = state.commands[commandID];
-      if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status])
+      if (current !== undefined && commandStatusRank[current] >= commandStatusRank[status]) {
+        if (current !== 'queued') pruneTrackedCommands();
         return current;
+      }
       publish({ commands: { ...state.commands, [commandID]: status } });
+      if (status !== 'queued') pruneTrackedCommands(commandID);
       return status;
     };
     /**
@@ -1636,7 +1705,7 @@ export class NativeSyncClient {
         if (fast && changed) {
           for (const item of changed) known.set(item.message.id, item);
         } else indexPublished(messages);
-        recordEvent(frame);
+        recordEvent(frame, bytes);
         // The frame is retained: acknowledge the cursor before notifying a consumer, so a
         // throwing listener cannot replay the same sequence for ever.
         lastSeq = frame.seq;
@@ -1685,18 +1754,26 @@ export class NativeSyncClient {
       if (options.liveOnly && (state.connection !== 'connected' || !state.runnerConnected))
         throw new NativeSyncError('runner_offline');
       const commandID = cloudAgentSdkRuntime.randomUUID();
-      const result = commandAckSchema.parse(
-        await this.request(
-          `${path}/commands`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ channel: 'commands', commandID, type, body, ...options }),
-          },
-          organizationID
-        )
-      );
-      recordCommandStatus(result.commandID, result.status);
-      return result.commandID;
+      trackCommand(commandID);
+      try {
+        const result = readCommandAck(
+          await this.request(
+            `${path}/commands`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ channel: 'commands', commandID, type, body, ...options }),
+            },
+            organizationID
+          ),
+          commandID
+        );
+        releaseCommandRequest(commandID);
+        recordCommandStatus(result.commandID, result.status);
+        return result.commandID;
+      } catch (error) {
+        untrackFailedCommand(commandID);
+        throw error;
+      }
     };
     const live = (type: string, body: Record<string, unknown> = {}) => {
       if (!identity?.runID)
@@ -1743,14 +1820,22 @@ export class NativeSyncClient {
         );
       },
       getCommandStatus: async (commandID: string) => {
-        const result = commandAckSchema.parse(
-          await this.request(
-            `${path}/commands/${encodeURIComponent(commandID)}`,
-            undefined,
-            organizationID
-          )
-        );
-        return recordCommandStatus(result.commandID, result.status);
+        trackCommand(commandID);
+        try {
+          const result = readCommandAck(
+            await this.request(
+              `${path}/commands/${encodeURIComponent(commandID)}`,
+              undefined,
+              organizationID
+            ),
+            commandID
+          );
+          releaseCommandRequest(commandID);
+          return recordCommandStatus(result.commandID, result.status);
+        } catch (error) {
+          untrackFailedCommand(commandID);
+          throw error;
+        }
       },
       requestRecovery: async () => {
         if (closed) return;
@@ -1823,7 +1908,9 @@ export class NativeSyncClient {
         known.clear();
         remoteState = undefined;
         ring.length = 0;
-        ringStart = 0;
+        ringBytes = 0;
+        trackedCommands.clear();
+        inFlightCommands.clear();
         identity = undefined;
         liveEpoch = undefined;
       },

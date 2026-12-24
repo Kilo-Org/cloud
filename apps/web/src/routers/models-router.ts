@@ -17,7 +17,10 @@ import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { getCloudAgentModelAvailability } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
-import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  resolveOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 
 async function loadSelectorList(
   input: {
@@ -26,6 +29,7 @@ async function loadSelectorList(
   },
   ctx: TRPCContext
 ): Promise<OpenRouterModelsResponse> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   if (!input.organizationId) {
     return getPersonalModelList({
       user: ctx.user,

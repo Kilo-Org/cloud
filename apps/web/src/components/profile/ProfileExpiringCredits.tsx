@@ -6,17 +6,16 @@ import { formatDollars } from '@/lib/utils';
 import { Clock, ChevronRight } from 'lucide-react';
 import { CardLinkFooter } from '@/components/ui/card.client';
 import { useTRPC } from '@/lib/trpc/utils';
-import { getExpiringCreditGroups } from '@/lib/getExpiringCreditGroups';
 
 export default function ProfileExpiringCredits() {
   const trpc = useTRPC();
-  const { isPending, error, data } = useQuery(trpc.user.getCreditBlocks.queryOptions({}));
+  const { isPending, error, data } = useQuery(trpc.user.getCreditSummary.queryOptions({}));
 
   if (isPending || error) {
     return null;
   }
 
-  const expiringCreditGroups = getExpiringCreditGroups(data.creditBlocks);
+  const expiringCreditGroups = data.expiringCreditGroups;
 
   if (expiringCreditGroups.length === 0) {
     return null;

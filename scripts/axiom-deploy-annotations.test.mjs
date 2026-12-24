@@ -280,6 +280,83 @@ describe('axiom-deploy-annotation script', () => {
     }
   });
 
+  test('an empty or unset version is omitted without a trailing space', () => {
+    const unsetVersion = { ...BASE_ENV };
+    delete unsetVersion.INPUT_VERSION;
+    const unsetBoth = { ...BASE_ENV };
+    delete unsetBoth.INPUT_VERSION;
+    delete unsetBoth.INPUT_URL;
+    const cases = [
+      { env: { ...BASE_ENV, INPUT_VERSION: '' }, url: true },
+      { env: { ...unsetVersion, INPUT_URL: '' }, url: false },
+      { env: unsetVersion, url: true },
+      { env: unsetBoth, url: false },
+    ];
+    for (const { env, url } of cases) {
+      const { result, args, count } = runAnnotate(env);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(count, '1');
+      const payload = JSON.parse(args.split('\n').find(line => line.startsWith('{')));
+      assert.equal(payload.description, `service=kilo-app sha=${SHA}`);
+      assert.doesNotMatch(payload.description, /version=| $/);
+      assert.equal(Object.hasOwn(payload, 'url'), url);
+    }
+  });
+
+  test('sends authorization, organization and content-type headers through curl config', () => {
+    const unsetOrg = { ...BASE_ENV };
+    delete unsetOrg.AXIOM_ORG_ID;
+    for (const env of [{ ...BASE_ENV, AXIOM_ORG_ID: '' }, unsetOrg]) {
+      const { result, stdin, count } = runAnnotate(env);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(count, '1');
+      assert.equal(
+        stdin,
+        [
+          'header = "Authorization: Bearer test-token"',
+          'header = "X-Axiom-Org-Id: kilo-code-nvjh"',
+          'header = "Content-Type: application/json"',
+          '',
+        ].join('\n')
+      );
+    }
+
+    const overridden = runAnnotate({ ...BASE_ENV, AXIOM_ORG_ID: 'custom-org' });
+    assert.equal(overridden.result.status, 0, overridden.result.stdout + overridden.result.stderr);
+    assert.equal(overridden.count, '1');
+    assert.match(overridden.stdin, /^header = "X-Axiom-Org-Id: custom-org"$/m);
+    assert.match(overridden.stdin, /^header = "Content-Type: application\/json"$/m);
+    assert.match(overridden.stdin, /^header = "Authorization: Bearer test-token"$/m);
+  });
+
+  test('invokes curl with -q first and hardened request flags', () => {
+    const { result, args, count } = runAnnotate(BASE_ENV);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(count, '1');
+    const argv = args.split('\n').filter(Boolean);
+    const payload = argv[argv.indexOf('--data') + 1];
+    assert.ok(payload?.startsWith('{'), `payload missing from curl args: ${args}`);
+    assert.deepEqual(argv, [
+      '-q',
+      '--fail-with-body',
+      '--silent',
+      '--show-error',
+      '--config',
+      '-',
+      '--connect-timeout',
+      '10',
+      '--max-time',
+      '30',
+      '--proto',
+      '=https',
+      '--request',
+      'POST',
+      '--data',
+      payload,
+      'https://api.axiom.co/v2/annotations',
+    ]);
+  });
+
   test('an invalid dataset name skips without calling Axiom', () => {
     const { result, count } = runAnnotate({ ...BASE_ENV, INPUT_DATASETS: 'bad dataset!' });
     assert.equal(result.status, 0);

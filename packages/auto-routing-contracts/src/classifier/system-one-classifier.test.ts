@@ -3,8 +3,10 @@ import type { NormalizedClassifierInput } from '../index';
 import {
   buildClassifierRequest,
   ClassifierRunError,
+  classifyInRegion,
   classifyWithSystemOne,
   OPENROUTER_SYSTEM_ONE_URL,
+  VERCEL_SYSTEM_ONE_URL,
 } from './system-one-classifier';
 
 const input = {
@@ -63,6 +65,35 @@ describe('classifyWithSystemOne', () => {
     expect(url).toBe(OPENROUTER_SYSTEM_ONE_URL);
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
     expect(body?.provider).toEqual({ data_collection: 'deny' });
+  });
+
+  it('rejects an oversized response even when it is otherwise valid', async () => {
+    mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1 }),
+        usage: { cost: 0.000265 },
+        padding: 'x'.repeat(64 * 1024),
+      })
+    );
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: null,
+    });
+  });
+
+  it('rejects an answer with too many probabilities', async () => {
+    const probabilities = Object.fromEntries(
+      Array.from({ length: 257 }, (_, index) => [`implementation/feature_${index}`, 0])
+    );
+    mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1, ...probabilities }),
+        usage: { cost: 0.000265 },
+      })
+    );
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+    });
   });
 
   it('keeps the policy on the retry', async () => {
@@ -279,6 +310,137 @@ describe('classifyWithSystemOne', () => {
       failureStage: 'transport',
       cost: null,
       message: 'fetch failed',
+    });
+  });
+});
+
+describe('classifyInRegion', () => {
+  const target = { model: 'lab/decider', only: ['vertex'], region: 'eu' as const };
+  const pinned = { only: ['vertex'], inferenceRegion: { scope: 'zone', geoRegion: 'eu' } };
+  const answered = answers({ 'debugging/bug_fixing': 1 });
+
+  function sentRequests(fetchMock: ReturnType<typeof mockFetch>) {
+    return fetchMock.mock.calls.map(([url, init]) => ({
+      url,
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
+    }));
+  }
+
+  function vercelResponse(gateway: object) {
+    return Response.json({
+      model: 'lab/decider',
+      answers: answered,
+      usage: { input_tokens: 10, output_tokens: 0 },
+      provider_metadata: { gateway },
+    });
+  }
+
+  it.each([
+    [undefined, {}],
+    [{ data_collection: 'allow' as const, zdr: false }, {}],
+    [
+      { data_collection: 'deny' as const, zdr: true },
+      { disallowPromptTraining: true, zeroDataRetention: true },
+    ],
+  ])('pins the Vercel request to the region under %j', async (policy, dataHandling) => {
+    const fetchMock = mockFetch(
+      vercelResponse({
+        cost: '0.0000132',
+        marketCost: '0.0000132',
+        routing: { finalProvider: 'vertex' },
+      })
+    );
+
+    await expect(classifyInRegion('vck-test', input, target, policy)).resolves.toMatchObject({
+      cost: 0.0000132,
+      inferenceProvider: 'vertex',
+      classification: { taskType: 'debugging', subtaskType: 'bug_fixing' },
+    });
+
+    const [{ url, body }] = sentRequests(fetchMock);
+    expect(url).toBe(VERCEL_SYSTEM_ONE_URL);
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer vck-test' });
+    expect(body).toEqual({
+      ...JSON.parse(JSON.stringify(buildClassifierRequest(input, 'lab/decider'))),
+      providerOptions: { gateway: { ...pinned, ...dataHandling } },
+    });
+  });
+
+  it.each([
+    ['an unserved region', async () => new Response(null, { status: 400 }), 1, 'http_400'],
+    ['a rejected key', async () => new Response(null, { status: 401 }), 1, 'http_401'],
+    ['an outage', async () => new Response(null, { status: 503 }), 2, 'http_503'],
+    ['a timeout', () => Promise.reject(new Error('timed out')), 2, 'transport'],
+  ])('never leaves the pinned route after %s', async (_name, respond, attempts, failureStage) => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => respond());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage,
+      cost: null,
+    });
+
+    const sent = sentRequests(fetchMock);
+    expect(sent).toHaveLength(attempts);
+    for (const { url, body } of sent) {
+      expect(url).toBe(VERCEL_SYSTEM_ONE_URL);
+      expect(body.providerOptions.gateway).toEqual(pinned);
+    }
+  });
+
+  it('bills the market cost when a provider key of the Vercel team served the request', async () => {
+    mockFetch(vercelResponse({ cost: '0', marketCost: '0.00000891' }));
+    await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+      cost: 0.00000891,
+    });
+  });
+
+  it.each([{ finalProvider: null }, null, 'vertex'])(
+    'keeps the cost when the routing metadata is %j',
+    async routing => {
+      mockFetch(vercelResponse({ marketCost: '0.00001', routing }));
+      await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+        cost: 0.00001,
+        inferenceProvider: undefined,
+      });
+    }
+  );
+
+  it('uses the market cost when the other cost is malformed', async () => {
+    mockFetch(vercelResponse({ cost: 'n/a', marketCost: '0.00001' }));
+    await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+      cost: 0.00001,
+    });
+  });
+
+  it.each([
+    {},
+    { marketCost: '1e999' },
+    { cost: '0' },
+    { cost: '' },
+    { marketCost: 'NaN' },
+    { cost: 0.1 },
+  ])('reports an unknown cost instead of zero for %j', async gateway => {
+    mockFetch(vercelResponse(gateway));
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: null,
+    });
+  });
+
+  it('keeps the billed cost of an answer it cannot use', async () => {
+    mockFetch(
+      Response.json({
+        answers: {},
+        provider_metadata: {
+          gateway: { marketCost: '0.00002', routing: { finalProvider: 'vertex' } },
+        },
+      })
+    );
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: 0.00002,
+      inferenceProvider: 'vertex',
     });
   });
 });

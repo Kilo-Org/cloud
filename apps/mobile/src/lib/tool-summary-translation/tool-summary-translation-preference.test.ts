@@ -158,6 +158,24 @@ describe('tool summary translation model', () => {
   });
 });
 
+describe('account boundary', () => {
+  it('returns the opt-in and the model to their defaults in the runtime and on disk', async () => {
+    store.set(ENABLED_KEY, 'true');
+    store.set(MODEL_KEY, JSON.stringify({ id: 'kilo-auto/frontier', name: 'Auto Frontier' }));
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const runtime = await import('./tool-summary-translation-runtime');
+    expect(runtime.getConfig().enabled).toBe(true);
+
+    mod.clearToolSummaryTranslationPreference();
+    await flushPreferences();
+
+    expect(runtime.getConfig()).toEqual({ enabled: false, model: DEFAULT_MODEL });
+    expect(store.has(ENABLED_KEY)).toBe(false);
+    expect(store.has(MODEL_KEY)).toBe(false);
+  });
+});
+
 describe('cold-start hydration ordering', () => {
   it('keeps the runtime disabled until the persisted model read also settles', async () => {
     const persistedModel = { id: 'kilo-auto/frontier', name: 'Auto Frontier' };

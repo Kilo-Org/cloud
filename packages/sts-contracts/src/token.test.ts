@@ -89,6 +89,7 @@ import {
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
   USAGE_INGEST_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
@@ -1062,5 +1063,12 @@ describe('production origins', () => {
     expect(origin.protocol).toBe('https:');
     expect(origin.origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
     expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe('https://usage-ingest.engineering-e11.workers.dev');
+  });
+
+  it('names the session-sync production origin', () => {
+    const origin = new URL(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
   });
 });

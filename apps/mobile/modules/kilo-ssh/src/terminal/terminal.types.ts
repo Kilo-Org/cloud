@@ -52,6 +52,7 @@ export type TerminalViewProps = Omit<ViewProps, 'children'> & {
   onTitleChange?: (title: string | null) => void;
   onSelectionChange?: (selecting: boolean) => void;
   onFontSizeChange?: (fontSize: number) => void;
+  onPasteRequest?: () => void;
   onClosed?: (notice: TerminalCloseNotice) => void;
 };
 
@@ -64,6 +65,7 @@ export type NativeTerminalViewProps = Omit<
   | 'onTitleChange'
   | 'onSelectionChange'
   | 'onFontSizeChange'
+  | 'onPasteRequest'
   | 'onClosed'
   | 'theme'
 > & {
@@ -75,5 +77,6 @@ export type NativeTerminalViewProps = Omit<
   onTitleChange?: (event: { nativeEvent: { title: string | null } }) => void;
   onSelectionChange?: (event: { nativeEvent: { selecting: boolean } }) => void;
   onFontSizeChange?: (event: { nativeEvent: { fontSize: number } }) => void;
+  onPasteRequest?: () => void;
   onClosed?: (event: { nativeEvent: TerminalCloseNotice }) => void;
 };

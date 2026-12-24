@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { applyMergeSuccessEffects } from './merge-success-effects';
 import {
-  __resetMergePartialSuccessStoreForTests,
+  clearAllMergePartialSuccess,
   consumeMergePartialSuccess,
 } from './merge-result-banner-store';
 
 const REF = { owner: 'octocat', repo: 'hello', number: 1 };
 
 beforeEach(() => {
-  __resetMergePartialSuccessStoreForTests();
+  clearAllMergePartialSuccess();
 });
 
 describe('applyMergeSuccessEffects', () => {

@@ -2,8 +2,13 @@ import {
   agent_environment_profiles,
   agent_environment_profile_repo_bindings,
 } from '@kilocode/db/schema';
-import { eq, and, sql, isNotNull } from 'drizzle-orm';
-import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
+import { eq, and, count, sql, isNotNull } from 'drizzle-orm';
+import type {
+  ProfileDatabase,
+  ProfileOwner,
+  ProfileTransaction,
+  RepositoryPlatform,
+} from './types';
 
 export function canonicalRepoFullName(repoFullName: string): string {
   return repoFullName.trim().toLowerCase();
@@ -69,6 +74,29 @@ export async function upsertBinding(
         set: { profile_id: profileId },
       });
   }
+}
+
+/**
+ * Serialize the bindings of one owner until the transaction ends, so a binding count cannot
+ * move before the insert it guards. Takes a transaction for that reason.
+ */
+export async function lockOwnerBindings(
+  db: ProfileTransaction,
+  owner: ProfileOwner
+): Promise<void> {
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `agent-environment-profile-repo-bindings:${owner.type}:${ownerId}`;
+  await db.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
+  );
+}
+
+export async function countBindings(db: ProfileDatabase, owner: ProfileOwner): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(agent_environment_profile_repo_bindings)
+    .where(buildBindingOwnerCondition(owner));
+  return Number(row.n);
 }
 
 /**

@@ -2984,7 +2984,12 @@
       "discardReviewTitle": "Pa àyẹ̀wò yìí tì?",
       "discardReviewMessage": "Àwọn àsọyé rẹ yóò sọnù.",
       "readOnlyReason": "Ìjíròrò yìí kò ní Cloud Agent, nítorí náà àsọyé àyẹ̀wò kò ṣiṣẹ́.",
-      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò."
+      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò.",
+      "commentVerifying": "Ń ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun…",
+      "commentUnapplied": "Ọ̀rọ̀ ìtọ́ni yìí kò bá ìyàtọ̀ tuntun mu mọ́. Yọ ọ́ kúrò tàbí ṣe ìmúdójú rẹ̀ kí o tó ránṣẹ́.",
+      "commentUnverified": "A kò lè ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun.",
+      "commentsNotApplied": "Yọ àwọn ọ̀rọ̀ ìtọ́ni tí kò bá ìyàtọ̀ tuntun mu mọ́ kúrò tàbí ṣe ìmúdójú wọn kí o tó ránṣẹ́.",
+      "commentsUnverified": "A kò lè ṣàyẹ̀wò gbogbo àwọn ọ̀rọ̀ ìtọ́ni pẹ̀lú ìyàtọ̀ tuntun. Gbìyànjú lẹ́ẹ̀kan sí i kí o tó ránṣẹ́."
     },
     "autoApprove": {
       "title": "Ìfọwọ́sí aládàáṣiṣẹ́",

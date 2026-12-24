@@ -221,25 +221,36 @@ describe('parseModelsDevProviderModels', () => {
     ]);
   });
 
-  test('ignores reasoning option types that are not supported locally', () => {
+  test('ignores unsupported options but keeps the ones listed next to them', () => {
+    const budget = { type: 'budget_tokens', min: 0, max: 32_000 };
+    const efforts = { type: 'effort', values: ['low', 'high'] };
     const models = parseModelsDevProviderModels({
       models: {
-        futureControl: {
-          id: 'future-control',
+        budgetOnly: { id: 'budget-only', reasoning: true, reasoning_options: [budget] },
+        toggle: { id: 'toggle', reasoning: true, reasoning_options: [{ type: 'toggle' }, budget] },
+        effort: { id: 'effort', reasoning: true, reasoning_options: [efforts, budget] },
+        future: {
+          id: 'future',
           reasoning: true,
-          reasoning_options: [{ type: 'budget_tokens', min: 0, max: 32_000 }],
+          reasoning_options: [
+            { type: 'toggle' },
+            { type: 'future' },
+            { type: 'effort', values: ['future'] },
+          ],
         },
       },
     });
 
-    expect(models[0]).toMatchObject({
-      id: 'future-control',
-      flags: ['reasoning'],
-    });
-    expect(models[0].reasoning_options).toBeUndefined();
+    expect(models.map(model => model.reasoning_options)).toEqual([
+      undefined,
+      [{ type: 'toggle' }],
+      [efforts],
+      [{ type: 'toggle' }],
+    ]);
+    expect(models.every(model => model.flags?.includes('reasoning'))).toBe(true);
   });
 
-  test('leaves reasoning options without sendable controls to the model-name fallback', () => {
+  test('drops reasoning options without sendable controls', () => {
     const models = parseModelsDevProviderModels({
       models: {
         alwaysOn: { id: 'always-on', reasoning: true, reasoning_options: [] },
@@ -353,6 +364,27 @@ describe('indexCatalogModelIdsByCanonicalId', () => {
       'deepseek/deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash',
       'zhipuai/glm-5.2': 'z-ai/glm-5.2',
     });
+  });
+
+  test('breaks equal-length ties lexicographically independent of catalog order', () => {
+    const catalog = (ids: string[]) => ({
+      openrouter: {
+        models: Object.fromEntries(
+          ids.map(id => [id, { id, canonical_model_id: 'zhipuai/glm-5.2' }])
+        ),
+      },
+    });
+
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-b', 'z-ai/glm-5.2-a']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-a', 'z-ai/glm-5.2-b']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
   });
 
   test('returns an empty index when models.dev lacks the openrouter provider', () => {
@@ -525,6 +557,31 @@ describe('syncDirectByokModels database snapshots', () => {
       .from(direct_byok_model_lists)
       .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
     expect(row.models.map(model => model.pricing?.[0].input)).toEqual([2, undefined]);
+  });
+
+  test("adds models.dev reasoning options to models from a provider's own list", async () => {
+    chutesModels = [{ id: 'effort' }, { id: 'budget' }, { id: 'always-on' }, { id: 'unmatched' }];
+    chutesModelsDevModels = {
+      effort: { id: 'effort', reasoning_options: [{ type: 'effort', values: ['low', 'high'] }] },
+      budget: {
+        id: 'budget',
+        reasoning_options: [{ type: 'toggle' }, { type: 'budget_tokens' }],
+      },
+      alwaysOn: { id: 'always-on', reasoning_options: [] },
+    };
+    await syncDirectByokModels();
+    const [row] = await db
+      .select()
+      .from(direct_byok_model_lists)
+      .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
+    expect(
+      Object.fromEntries(row.models.map(model => [model.id, model.reasoning_options]))
+    ).toStrictEqual({
+      effort: [{ type: 'effort', values: ['low', 'high'] }],
+      budget: [{ type: 'toggle' }],
+      'always-on': undefined,
+      unmatched: undefined,
+    });
   });
 
   test('persists the OpenRouter catalog model ID that models.dev identifies', async () => {

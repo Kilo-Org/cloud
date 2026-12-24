@@ -249,8 +249,8 @@ import type {
   SecurityFindingAnalysis,
   SecurityFindingNotificationKind as SecurityFindingNotificationKindType,
   SecurityFindingNotificationStatus as SecurityFindingNotificationStatusType,
-  NormalizedOpenRouterResponse,
   OpenRouterModel,
+  StoredModelsByProvider,
   StripeSubscriptionStatus,
   ContributorChampionTier,
 } from './schema-types';
@@ -3288,12 +3288,13 @@ export const microdollar_usage_v2 = pgTable(
   },
   table => [
     primaryKey({ columns: [table.id, table.created_at] }),
-    // Organization request logs use a leaf-local (organization_numeric_id, created_at)
-    // index so existing partitions can be indexed concurrently. See usage-partitions.ts.
     index('IDX_microdollar_usage_v2_created_at').using('brin', table.created_at),
     index('IDX_microdollar_usage_v2_user_created_at')
       .on(table.user_numeric_id, table.created_at)
       .where(isNotNull(table.user_numeric_id)),
+    index('IDX_microdollar_usage_v2_org_numeric_created_at')
+      .on(table.organization_numeric_id, table.created_at)
+      .where(isNotNull(table.organization_numeric_id)),
     index('IDX_microdollar_usage_v2_session')
       .on(table.session_numeric_id)
       .where(isNotNull(table.session_numeric_id)),
@@ -7583,7 +7584,7 @@ export type ContributorChampionSyncState = typeof contributor_champion_sync_stat
 
 export const modelsByProvider = pgTable('models_by_provider', {
   id: serial().notNull().primaryKey(),
-  data: jsonb('data').$type<NormalizedOpenRouterResponse>().notNull(),
+  data: jsonb('data').$type<StoredModelsByProvider>().notNull(),
 });
 
 export const ai_gateway_config = pgTable(

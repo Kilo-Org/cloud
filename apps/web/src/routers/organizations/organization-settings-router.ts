@@ -82,6 +82,8 @@ import {
   validateOrganizationAutoTarget,
   type OrganizationAutoTargetValidationContext,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+import { enforceProcedureRateLimit } from '../procedure-rate-limit';
+import { assertBalanceAlertRecipientsAllowed } from './balance-alert-recipients';
 
 /**
  * Allowlist of organization IDs that are allowed to modify experimental settings
@@ -472,7 +474,7 @@ const UpdateProjectsUIEnabledInputSchema = OrganizationIdInputSchema.extend({
 const UpdateMinimumBalanceAlertInputSchema = OrganizationIdInputSchema.extend({
   enabled: z.boolean(),
   minimum_balance: z.number().positive().optional(),
-  minimum_balance_alert_email: z.array(z.string().email()).optional(),
+  minimum_balance_alert_email: z.array(z.string().max(254).email()).max(50).optional(),
 }).refine(
   data => {
     if (data.enabled) {
@@ -1439,6 +1441,20 @@ export const organizationsSettingsRouter = createTRPCRouter({
           code: 'NOT_FOUND',
           message: 'Organization not found',
         });
+      }
+
+      if (enabled && minimum_balance_alert_email) {
+        await enforceProcedureRateLimit({
+          operation: 'organization-balance-alert',
+          subject: organizationId,
+          limit: 20,
+          windowSeconds: 3600,
+        });
+        await assertBalanceAlertRecipientsAllowed(
+          { id: existingOrg.id, parentOrganizationId: existingOrg.parent_organization_id },
+          minimum_balance_alert_email,
+          existingOrg.settings?.minimum_balance_alert_email ?? []
+        );
       }
 
       const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {

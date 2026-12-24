@@ -3226,14 +3226,11 @@ export function isLocalKiloManualCodeReview(
 
 export { DependabotAlertState, SecuritySeverity };
 
-export const SecurityFindingNotificationKind = {
-  NewFinding: 'new_finding',
-  SlaWarning: 'sla_warning',
-  SlaBreach: 'sla_breach',
-} as const;
-
-export type SecurityFindingNotificationKind =
-  (typeof SecurityFindingNotificationKind)[keyof typeof SecurityFindingNotificationKind];
+export {
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
+} from '@kilocode/app-shared/security-agent';
 
 export const SecurityFindingNotificationStatus = {
   Staged: 'staged',
@@ -3467,6 +3464,82 @@ export const OpenRouterBaseModel = z.object({
   updated_at: z.string().nullable(),
 });
 
+/**
+ * A data policy as OpenRouter sends it, where `true` is a risk. The stored `models_by_provider`
+ * snapshot and the public catalog endpoints keep these names: OpenRouter-compatible clients,
+ * separately deployed apps and open browser tabs read them. Parsing turns them into guarantees.
+ */
+type CatalogModelDataPolicy = z.infer<typeof CatalogModelDataPolicy>;
+const CatalogModelDataPolicy = z.object({
+  training: z.boolean().optional(),
+  retainsPrompts: z.boolean().optional(),
+  safetyRetention: z.boolean().optional(),
+});
+
+type CatalogProviderDataPolicy = z.infer<typeof CatalogProviderDataPolicy>;
+export const CatalogProviderDataPolicy = z.object({
+  training: z.boolean(),
+  retainsPrompts: z.boolean(),
+  canPublish: z.boolean(),
+  termsOfServiceURL: z.string().optional(),
+  privacyPolicyURL: z.string().optional(),
+});
+
+/** Guarantees of one model at one provider. Absent means unknown: the provider's policy applies. */
+type ModelDataPolicy = {
+  /** Does not store prompts for feedback or training; see the `data_collection` preference. */
+  noTraining?: boolean | undefined;
+  /**
+   * Does not routinely store prompts. This is what the provider offers, not the `provider.zdr`
+   * request preference.
+   */
+  zdr?: boolean | undefined;
+  /** Qualifies `zdr: true`: prompts may still be kept for abuse monitoring ("Safety only"). */
+  safetyRetention?: boolean | undefined;
+};
+
+type ProviderDataPolicy = Omit<CatalogProviderDataPolicy, 'training' | 'retainsPrompts'> & {
+  noTraining: boolean;
+  zdr: boolean;
+};
+
+function negate(flag: boolean | undefined): boolean | undefined {
+  return typeof flag === 'boolean' ? !flag : undefined;
+}
+
+export function fromCatalogModelDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogModelDataPolicy): ModelDataPolicy {
+  return { ...rest, noTraining: negate(training), zdr: negate(retainsPrompts) };
+}
+
+export function toCatalogModelDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ModelDataPolicy): CatalogModelDataPolicy {
+  return { ...rest, training: negate(noTraining), retainsPrompts: negate(zdr) };
+}
+
+/** Only an explicit `false` is a guarantee, also for stored data that was never parsed. */
+export function fromCatalogProviderDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogProviderDataPolicy): ProviderDataPolicy {
+  return { ...rest, noTraining: training === false, zdr: retainsPrompts === false };
+}
+
+export function toCatalogProviderDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ProviderDataPolicy): CatalogProviderDataPolicy {
+  return { ...rest, training: noTraining !== true, retainsPrompts: zdr !== true };
+}
+
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
 export const OpenRouterEndpoint = z.object({
   provider_display_name: z.string(),
@@ -3475,20 +3548,15 @@ export const OpenRouterEndpoint = z.object({
   variant: z.string().nullish(),
   is_free: z.boolean(),
   pricing: OpenRouterPricing,
-  data_policy: z
-    .object({
-      training: z.boolean().optional(),
-      retainsPrompts: z.boolean().optional(),
-      safetyRetention: z.boolean().optional(),
-    })
-    .nullish(),
+  data_policy: CatalogModelDataPolicy.transform(fromCatalogModelDataPolicy).nullish(),
   /**
    * The inference regions Vercel AI Gateway can pin the model to at this provider, in a fixed
    * order. Absent when Vercel does not serve the model through the provider or has no regional
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
-  /** Only OpenRouter serves this model at this provider. Older snapshots omit the flag. */
+  /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
+   * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
 });
 
@@ -3509,13 +3577,7 @@ export const OpenRouterProvider = z.object({
   name: z.string(),
   displayName: z.string(),
   slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
+  dataPolicy: CatalogProviderDataPolicy.transform(fromCatalogProviderDataPolicy),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
@@ -3565,6 +3627,22 @@ export const NormalizedOpenRouterResponse = z.object({
   total_models: z.number(),
   generated_at: z.string(),
 });
+
+export type StoredCatalogModel = Omit<OpenRouterModel, 'endpoint'> & {
+  endpoint:
+    | (Omit<OpenRouterEndpoint, 'data_policy'> & { data_policy?: CatalogModelDataPolicy | null })
+    | null;
+};
+
+export type StoredCatalogProvider = Omit<NormalizedProvider, 'dataPolicy' | 'models'> & {
+  dataPolicy: CatalogProviderDataPolicy;
+  models: StoredCatalogModel[];
+};
+
+/** `NormalizedOpenRouterResponse` before parsing, as stored in `models_by_provider`. */
+export type StoredModelsByProvider = Omit<NormalizedOpenRouterResponse, 'providers'> & {
+  providers: StoredCatalogProvider[];
+};
 
 export const EnkryptScoreSchema = z.object({
   model_name: z.string().min(1),
@@ -4380,7 +4458,7 @@ export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
   serve_catalog_models: z.boolean().optional(),
   /**
    * The reasoning options clients offer for the model, for models with the `reasoning` flag.
-   * Without them, they are guessed from the model id.
+   * Without them, clients offer no effort choice.
    */
   reasoning_options: z
     .array(ReasoningOptionSchema)
@@ -4659,7 +4737,8 @@ export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
 
 export const CustomLlmInferenceProviderSlugSchema = z
   .string()
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"');
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"')
+  .refine(slug => slug !== 'virtual', 'virtual is reserved for models without a provider');
 
 /**
  * Makes a custom LLM available to every user, including anonymous ones when it
@@ -4693,7 +4772,9 @@ export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
  * outside them, after `reasoning_effort_map` applies, skips the partner up front.
  */
 export const CustomLlmPartnerSchema = z.object({
-  /** The provider slug the partner serves the model as. Organization provider allow
+  /** The provider slug the partner serves the model as. When some provider already lists the
+   * model, the models-by-provider snapshot also lists it under this one, synthesizing the provider
+   * when it does not exist. Organization provider allow
    * lists and request provider settings decide whether the partner may serve. */
   inference_provider: CustomLlmInferenceProviderSlugSchema,
 });

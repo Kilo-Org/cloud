@@ -48,6 +48,7 @@ import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gat
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -103,6 +104,12 @@ const SubscriptionActionResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
 });
+
+/** Keeps the page the caller names but never its origin, so checkout only ever returns to the app. */
+function appCancelUrl(cancelUrl: string): string {
+  const { pathname, search } = new URL(cancelUrl);
+  return `${APP_URL}${pathname.startsWith('/') ? pathname : '/'}${search}`;
+}
 
 /** The single answer for a checkout that is not resolvable or not paid. */
 function checkoutSessionNotFound(): TRPCError {
@@ -337,6 +344,13 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'Manage the seat subscription through the parent organization.',
         });
       }
+      const { used } = await getOrganizationSeatUsage(organizationId);
+      if (used > seats) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Cannot subscribe with fewer seats: organization is using ${used} seats, but only ${seats} were requested.`,
+        });
+      }
       const customerId = await getOrCreateStripeCustomerIdForOrganization(org.id);
       const subscriptions = await getSubscriptionsForStripeCustomerId(customerId);
 
@@ -360,7 +374,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         stripeCustomerId: customerId,
         quantity: seats,
         organizationId,
-        cancelUrl: input.cancelUrl,
+        cancelUrl: appCancelUrl(input.cancelUrl),
         plan: plan ?? org.plan,
         billingCycle: input.billingCycle,
         attempt: {

@@ -30,6 +30,33 @@ describe('support access allowlists', () => {
     }
   });
 
+  test('providers and models summary is readable by support read like available models', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.settings.getProvidersAndModelsSummary',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.settings.getProvidersAndModelsSummary');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+    expect(
+      findSupportAllowEntry({
+        surface: 'trpc',
+        key: 'organizations.settings.getProvidersAndModelsSummary',
+        actionClass: 'support_write',
+      })
+    ).toBeUndefined();
+  });
+
+  test('organization expiring credits reuse the member stand-in beside credit blocks', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.getExpiringCredits',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.getExpiringCredits');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+  });
+
   test('lookup is exact and action-class aware', () => {
     expect(
       findSupportAllowEntry({

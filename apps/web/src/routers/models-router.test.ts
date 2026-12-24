@@ -39,6 +39,7 @@ jest.mock(
   })
 );
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  assertSignedOrganizationScope: jest.fn(),
   resolveOrganizationAccess: (...args: unknown[]) => mockResolveOrganizationAccess(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => ({

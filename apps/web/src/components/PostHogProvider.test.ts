@@ -43,6 +43,12 @@ jest.mock('posthog-js/react', () => {
 
 let mockPathname = '/pricing';
 let mockSearchParams = '';
+let mockBrowserViewer: {
+  status: string;
+  kiloUserId?: string;
+  email: string | null;
+  name: string | null;
+} = { status: 'unauthenticated', kiloUserId: undefined, email: null, name: null };
 
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
@@ -50,13 +56,15 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ status: 'unauthenticated', email: null, name: null }),
+  useBrowserViewer: () => mockBrowserViewer,
 }));
 
 const mockPostHog = posthog as unknown as {
+  __loaded: boolean;
   init: jest.Mock;
   capture: jest.Mock;
   identify: jest.Mock;
+  reset: jest.Mock;
   opt_out_capturing: jest.Mock;
   set_config: jest.Mock;
   setPersonProperties: jest.Mock;
@@ -189,8 +197,15 @@ function initOptions(): Record<string, any> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockPostHog.__loaded = false;
   mockPathname = '/pricing';
   mockSearchParams = '';
+  mockBrowserViewer = {
+    status: 'unauthenticated',
+    kiloUserId: undefined,
+    email: null,
+    name: null,
+  };
   process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test_key';
   setNodeEnv('production');
 });
@@ -366,5 +381,104 @@ describe('PostHogProvider', () => {
         /\/organizations\/acme\/security\/audit-report\?tab=findings$/
       ),
     });
+  });
+
+  it('identifies authenticated viewers by opaque account id without egressing email or name canaries', () => {
+    const opaqueAccountId = 'test-account-opaque-7f3a9c';
+    const emailCanary = 'canary.pii.email.marker@example.invalid';
+    const nameCanary = 'Canary PII Display Name Marker';
+    mockPostHog.__loaded = true;
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: opaqueAccountId,
+      email: emailCanary,
+      name: nameCanary,
+    };
+
+    mountProvider('/pricing');
+    const options = initOptions();
+
+    expect(mockPostHog.identify).toHaveBeenCalledTimes(1);
+    expect(mockPostHog.identify).toHaveBeenCalledWith(opaqueAccountId);
+    expect(mockPostHog.setPersonProperties).not.toHaveBeenCalled();
+
+    const sanitized = options.before_send({
+      uuid: 'test-event',
+      event: '$identify',
+      properties: {
+        email: emailCanary,
+        $email: emailCanary,
+        name: nameCanary,
+        $name: nameCanary,
+        plan: 'pro',
+      },
+      $set: { email: emailCanary, name: nameCanary, plan: 'pro' },
+      $set_once: { email: emailCanary, name: nameCanary },
+    });
+    const egressCalls = JSON.stringify([
+      mockPostHog.init.mock.calls,
+      mockPostHog.identify.mock.calls,
+      mockPostHog.capture.mock.calls,
+      mockPostHog.setPersonProperties.mock.calls,
+      sanitized,
+    ]);
+    expect(egressCalls).not.toContain(emailCanary);
+    expect(egressCalls).not.toContain(nameCanary);
+  });
+
+  it('defers identification until an opaque account id resolves and never falls back to email', () => {
+    const opaqueAccountId = 'test-account-opaque-2b8e4d';
+    const emailCanary = 'canary.unresolved.id@example.invalid';
+    const nameCanary = 'Canary Unresolved Display Name';
+    mockPostHog.__loaded = true;
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      email: emailCanary,
+      name: nameCanary,
+    };
+
+    const entry = mountProvider('/pricing');
+    expect(mockPostHog.identify).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(emailCanary);
+
+    mockBrowserViewer = { ...mockBrowserViewer, kiloUserId: opaqueAccountId };
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+    });
+
+    expect(mockPostHog.identify).toHaveBeenCalledTimes(1);
+    expect(mockPostHog.identify).toHaveBeenCalledWith(opaqueAccountId);
+    expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(emailCanary);
+    expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(nameCanary);
+  });
+
+  it('resets analytics identity only on authenticated-to-unauthenticated transitions', () => {
+    mockPostHog.__loaded = true;
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: 'test-account-opaque-5c1f2a',
+      email: 'canary.logout@example.invalid',
+      name: 'Canary Logout Name',
+    };
+    const entry = mountProvider('/pricing');
+    expect(mockPostHog.reset).not.toHaveBeenCalled();
+
+    mockBrowserViewer = { ...mockBrowserViewer, kiloUserId: undefined };
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+    });
+    expect(mockPostHog.reset).not.toHaveBeenCalled();
+
+    mockBrowserViewer = {
+      status: 'unauthenticated',
+      kiloUserId: undefined,
+      email: null,
+      name: null,
+    };
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+    });
+    expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
   });
 });

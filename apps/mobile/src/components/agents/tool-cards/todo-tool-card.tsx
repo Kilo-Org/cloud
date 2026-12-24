@@ -13,6 +13,7 @@ import { toolStatusLabel } from '../tool-status-label';
 import { buildTodoListModel } from '../tool-list-model';
 import { useToolDisplay } from '../use-tool-display';
 import { TodoTaskRows } from './todo-task-rows';
+import { ToolErrorText } from './tool-error-text';
 
 /**
  * Sheet body for a todoread/todowrite tool part: one row per task with its
@@ -40,7 +41,7 @@ export function TodoToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
       {!todoModel && output ? (
         <MonoScrollBlock content={output} textClassName="text-foreground" />
       ) : null}
-      {error ? <SelectableText className="text-xs text-destructive">{error}</SelectableText> : null}
+      <ToolErrorText error={error} />
     </View>
   );
 }

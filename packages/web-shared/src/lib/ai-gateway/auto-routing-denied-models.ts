@@ -291,8 +291,8 @@ export type PrivacyCandidateOptions = {
  * Denies candidates that cannot satisfy effective privacy (`data_collection: 'deny'` or `zdr: true`).
  * Under `zdr: true`, custom LLMs and free models are denied by `isDeniedByProviderPrivacy`, and
  * managed candidates are intersected against non-training providers (downstream OpenRouter/Vercel
- * `zdr: true` enforces prompt retention because `models_by_provider` stores worst-case
- * `retainsPrompts`). Direct BYOK strips `provider` flags before sending upstream, so direct BYOK
+ * `zdr: true` enforces prompt retention because the snapshot's `zdr` is the worst case across
+ * routes). Direct BYOK strips `provider` flags before sending upstream, so direct BYOK
  * keys never rescue a privacy-denied candidate; only Vercel/gateway BYOK keys that preserve
  * `provider` privacy flags can rescue a candidate when managed Kilo routes are filtered or exhausted.
  */
@@ -512,37 +512,39 @@ async function routeDeniedCandidatesForMember(
   const { organizationId, userId, apiKind } = request;
   const effectivePrivacy = getEffectiveProviderPrivacy(undefined, policy?.dataCollection);
   const botId = request.organizationBot ? ORGANIZATION_BOT_ID : undefined;
-  // Built-in previews already refused a disabled gateway before requesting candidate checks.
   // Saved custom pools (CLI) keep their existing policy and region checks only.
-  if (apiKind) {
-    return byokOnlyIneligibleCandidates(
-      {
-        apiKind,
-        policy,
-        requestProvider: undefined,
-        effectivePrivacy,
-        ...(memo && { getModelDecision: memo.getDecision }),
-        ...(providerLookup && { providerLookup }),
-        caller: { userId, organizationId: organizationId ?? undefined, botId },
-        loadStoredByokKeys,
-      },
-      async () => candidateIds
-    );
-  }
+  const byokOnlyDenials = async () =>
+    apiKind
+      ? await byokOnlyIneligibleCandidates(
+          {
+            apiKind,
+            policy,
+            requestProvider: undefined,
+            effectivePrivacy,
+            ...(memo && { getModelDecision: memo.getDecision }),
+            ...(providerLookup && { providerLookup }),
+            caller: { userId, organizationId: organizationId ?? undefined, botId },
+            loadStoredByokKeys,
+          },
+          async () => candidateIds
+        )
+      : [];
+  if (!organizationId) return byokOnlyDenials();
   const [organization] = await readDb
     .select({ id: organizations.id, plan: organizations.plan, settings: organizations.settings })
     .from(organizations)
     .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
     .limit(1);
-  if (!organization) return [];
+  if (!organization) return byokOnlyDenials();
   const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(organization);
-  if (!openRouterDisabled) return [];
+  // With OpenRouter off, the check below already applies the BYOK-only rules.
+  if (!openRouterDisabled) return byokOnlyDenials();
   let isNonTrialEnterprise: Promise<boolean> | undefined;
   return gatewaySettingsIneligibleCandidates(
     {
       region: dataRegion,
       // A CLI decision names its candidates before the request, so its API is not known yet.
-      apiKind: null,
+      apiKind: apiKind ?? null,
       policy,
       settings: organization.settings,
       requestProvider: undefined,

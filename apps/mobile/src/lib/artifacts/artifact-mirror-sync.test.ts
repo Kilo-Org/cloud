@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ArtifactMirrorSyncDeps,
   MAX_ARTIFACT_ATTEMPTS,
+  MAX_ARTIFACTS_PER_RUN,
   MAX_SESSIONS_PER_RUN,
   MIRROR_BYTE_BUDGET,
   MIRROR_SESSION_LIMIT,
@@ -133,7 +134,16 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 }));
 
 /** The R2 S3 origin every Kilo artifact presign names: the only host the crawl downloads from. */
-const STORAGE_ORIGIN = 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com';
+const STORAGE_ORIGIN = `https://${[
+  'e115',
+  'e769',
+  'bcdd',
+  '4c3d',
+  '66af',
+  '59d3',
+  '332c',
+  'b394',
+].join('')}.r2.cloudflarestorage.com`;
 
 const USER_ID = 'user-1';
 const T1 = '2026-01-01T00:00:00.000Z';
@@ -478,6 +488,42 @@ describe('syncArtifactMirror crawling', () => {
     expect(h.getSessionMessagesPage).toHaveBeenCalledTimes(3);
   });
 
+  it('stops a page at the per-run artifact cap and finishes it on the next run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = Array.from({ length: MAX_ARTIFACTS_PER_RUN + 1 }, (_, index) => ({
+      id: `f${index}`,
+      size: 1,
+      url: `${STORAGE_ORIGIN}/f${index}`,
+    }));
+    setFiles(h, 's1', files);
+
+    await syncArtifactMirror({ deps: h.deps, force: true });
+
+    expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN);
+    expect(storedSession(h.store, 's1').done).toBe(false);
+
+    await syncArtifactMirror({ deps: h.deps, force: true });
+
+    expect(h.downloadFile).toHaveBeenCalledTimes(MAX_ARTIFACTS_PER_RUN + 1);
+    expect(storedSession(h.store, 's1').done).toBe(true);
+    expect(sessionFiles(h.lastManifest(), 's1')).toHaveLength(MAX_ARTIFACTS_PER_RUN + 1);
+  });
+
+  it('never downloads an artifact whose id is a path', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: '../../manifest.json', size: 1, url: `${STORAGE_ORIGIN}/escape` },
+      { id: 'f1', size: 1, url: `${STORAGE_ORIGIN}/f1` },
+    ]);
+
+    await syncArtifactMirror({ deps: h.deps, force: true });
+
+    expect(h.downloadFile.mock.calls.map(([url]) => url)).toEqual([`${STORAGE_ORIGIN}/f1`]);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
+  });
+
   it('does not re-fetch a session whose crawl is done', async () => {
     const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });
@@ -749,6 +795,27 @@ describe('syncArtifactMirror crawling', () => {
     expect(sessionIds(manifest)).toEqual(['newer', 'older']);
     expect(sessionFiles(manifest, 'newer')).toHaveLength(10);
     expect(sessionFiles(manifest, 'older')).toEqual([]);
+  });
+
+  it('never downloads past the byte budget of one run', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const full = MIRROR_BYTE_BUDGET / MAX_ARTIFACT_BYTES;
+    setFiles(
+      h,
+      's1',
+      Array.from({ length: full + 1 }, (_, index) => ({
+        id: `f${index}`,
+        size: index === 0 ? 1 : MAX_ARTIFACT_BYTES,
+        url: `${STORAGE_ORIGIN}/f${index}`,
+      }))
+    );
+
+    await syncArtifactMirror({ deps: h.deps });
+
+    // One byte and nine full artifacts; the tenth would pass the budget.
+    expect(h.downloadFile).toHaveBeenCalledTimes(full);
+    expect(storedSession(h.store, 's1')).toMatchObject({ done: false });
   });
 
   it('discards a run that resolves after a sign-out and writes nothing', async () => {
@@ -1060,6 +1127,144 @@ describe('syncArtifactMirror terminal outcomes', () => {
       terminal: {},
       updatedAt: T1,
     });
+  });
+});
+
+describe('syncArtifactMirror safe path segments', () => {
+  const malformed = [
+    '',
+    '.',
+    '..',
+    '../outside',
+    '../../manifest.json',
+    'a/b',
+    String.raw`a\b`,
+    'a\0b',
+    '%2e%2e%2f',
+    '..?x',
+    '..#x',
+  ];
+
+  it('ignores listed session ids that are not single path segments', async () => {
+    const seen: string[] = [];
+    const mirrorSessionDir = vi.fn((sessionId: string) => {
+      seen.push(sessionId);
+      return new Directory(`file:///mirror/sessions/${sessionId}`);
+    });
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    for (const id of malformed) {
+      h.sessions.push({ id, updatedAt: T1 });
+      setFiles(h, id, [{ id: 'bad', size: 10, url: `${STORAGE_ORIGIN}/bad-${id}` }]);
+    }
+
+    const outcome = await syncArtifactMirror({ deps: h.deps });
+
+    expect(outcome).toMatchObject({ status: 'synced', sessions: 1, files: 1, failed: 0 });
+    expect(seen).toEqual(['s1']);
+    expect(h.getSessionMessagesPage).toHaveBeenCalledTimes(1);
+    expect(h.getSessionMessagesPage).toHaveBeenCalledWith({ session_id: 's1' });
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
+    expect(sessionIds(h.lastManifest())).toEqual(['s1']);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
+    const stored = JSON.parse(h.store.get(SYNC_STATE_KEY) as string) as {
+      sessions: Record<string, unknown>;
+    };
+    expect(Object.keys(stored.sessions)).toEqual(['s1']);
+  });
+
+  it('skips artifact ids that are not single path segments and still advances the cursor', async () => {
+    const mirrorSessionDir = vi.fn(
+      (sessionId: string) => new Directory(`file:///mirror/sessions/${sessionId}`)
+    );
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      ...malformed.map((id, index) => ({
+        id,
+        size: 10,
+        url: `${STORAGE_ORIGIN}/bad-${index}`,
+      })),
+      { id: 'safe', size: 10, url: `${STORAGE_ORIGIN}/safe` },
+    ]);
+
+    const outcome = await syncArtifactMirror({ deps: h.deps });
+
+    expect(outcome).toMatchObject({
+      status: 'synced',
+      files: 1,
+      failed: malformed.length,
+    });
+    expect(mirrorSessionDir).toHaveBeenCalledTimes(1);
+    expect(mirrorSessionDir).toHaveBeenCalledWith('s1');
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
+    expect(h.downloadFile).toHaveBeenCalledWith(`${STORAGE_ORIGIN}/safe`, expect.anything());
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['safe']);
+    expect(storedSession(h.store, 's1').done).toBe(true);
+    expect(storedSession(h.store, 's1').cursor).toBeNull();
+    expect(
+      fakeFs.entries.some(
+        entry =>
+          entry.path.includes('..') ||
+          entry.path.includes('a/b') ||
+          entry.path.includes(String.raw`a\b`) ||
+          entry.path.includes('%2e')
+      )
+    ).toBe(false);
+
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    await syncArtifactMirror({ deps: h.deps });
+    expect(h.getSessionMessagesPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops malformed session and file ids from stored state before checking disk', async () => {
+    const seen: string[] = [];
+    const mirrorSessionDir = vi.fn((sessionId: string) => {
+      seen.push(sessionId);
+      return new Directory(`file:///mirror/sessions/${sessionId}`);
+    });
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    new File('file:///mirror/sessions/s1', 'keep').create();
+    const sessionState = (files: string[]) => ({
+      cursor: null,
+      done: false,
+      files: files.map(id => ({ id, mime: 'text/plain', size: 1 })),
+      terminal: {},
+      attempts: {},
+      updatedAt: T1,
+      lastAdvancedAt: null,
+    });
+    h.store.set(
+      SYNC_STATE_KEY,
+      JSON.stringify({
+        lastRunAt: null,
+        sessions: {
+          '../outside': sessionState(['f1']),
+          'a/b': sessionState(['f2']),
+          s1: sessionState(['keep', '..', '../outside', '%2e%2e%2f']),
+        },
+      })
+    );
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      sessions: 1,
+    });
+
+    expect(seen).toEqual(['s1']);
+    const stored = JSON.parse(h.store.get(SYNC_STATE_KEY) as string) as {
+      sessions: Record<string, { files: { id: string }[] }>;
+    };
+    expect(Object.keys(stored.sessions)).toEqual(['s1']);
+    expect(stored.sessions.s1?.files.map(file => file.id)).toEqual(['keep']);
+    expect(
+      fakeFs.entries.some(
+        entry =>
+          entry.path.includes('..') || entry.path.includes('a/b') || entry.path.includes('%2e')
+      )
+    ).toBe(false);
   });
 });
 

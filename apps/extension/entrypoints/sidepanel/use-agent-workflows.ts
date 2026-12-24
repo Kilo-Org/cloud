@@ -1,20 +1,20 @@
 import { storage } from '#imports';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { StorageItemKey } from '#imports';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
 import { scopedStoreKey } from '@/src/shared/account-scope';
 import {
   AGENT_WORKFLOWS_STORAGE_KEY,
   loadAgentWorkflows,
 } from '@/src/shared/agent-workflows-storage';
-import { createLatestOnlyRefresh } from './latest-only-refresh';
+import { useWatchedStorage } from './use-watched-storage';
 
-const INITIAL_LOAD_RETRY_MS = 1000;
+const EMPTY_WORKFLOWS: AgentWorkflow[] = [];
 
-const waitMs = (ms: number): Promise<void> =>
-  // eslint-disable-next-line promise/avoid-new -- timer bridge for initial-load retry
-  new Promise(resolve => {
-    setTimeout(resolve, ms);
-  });
+const loadWorkflows = (): Promise<AgentWorkflow[]> => loadAgentWorkflows(storage);
+
+const getWorkflowWatchKeys = (): readonly StorageItemKey[] => [
+  scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY),
+];
 
 export interface UseAgentWorkflowsResult {
   readonly workflows: AgentWorkflow[];
@@ -24,77 +24,16 @@ export interface UseAgentWorkflowsResult {
 }
 
 export const useAgentWorkflows = (): UseAgentWorkflowsResult => {
-  const [workflows, setWorkflows] = useState<AgentWorkflow[]>([]);
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [loadError, setLoadError] = useState(false);
-  const refreshControlRef = useRef(createLatestOnlyRefresh());
-  const initialRetryUsedRef = useRef(false);
-
-  const refresh = useCallback(async (): Promise<'applied' | 'failed' | 'stale'> => {
-    const result = await refreshControlRef.current.run(async () => {
-      const nextWorkflows = await loadAgentWorkflows(storage);
-      return nextWorkflows;
-    });
-
-    if (result.status === 'stale') {
-      return 'stale';
-    }
-
-    if (result.status === 'failed') {
-      return 'failed';
-    }
-
-    setWorkflows(result.value);
-    setLoadError(false);
-    setIsLoaded(true);
-    return 'applied';
-  }, []);
-
-  const refreshWithFailureHandling = useCallback(
-    async ({ isInitialLoad }: { isInitialLoad: boolean }): Promise<void> => {
-      const outcome = await refresh();
-
-      if (outcome === 'applied' || outcome === 'stale') {
-        return;
-      }
-
-      if (isInitialLoad && !initialRetryUsedRef.current) {
-        initialRetryUsedRef.current = true;
-        await waitMs(INITIAL_LOAD_RETRY_MS);
-        const retryOutcome = await refresh();
-        if (retryOutcome === 'applied' || retryOutcome === 'stale') {
-          return;
-        }
-      }
-
-      setLoadError(true);
-      setIsLoaded(true);
-    },
-    [refresh]
-  );
-
-  const reload = useCallback(() => {
-    setIsLoaded(false);
-    setLoadError(false);
-    void refreshWithFailureHandling({ isInitialLoad: false });
-  }, [refreshWithFailureHandling]);
-
-  useEffect(() => {
-    void refreshWithFailureHandling({ isInitialLoad: true });
-
-    const unwatch = storage.watch(scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY), () => {
-      void refreshWithFailureHandling({ isInitialLoad: false });
-    });
-
-    return () => {
-      unwatch();
-    };
-  }, [refreshWithFailureHandling]);
+  const { isLoaded, loadError, reload, value } = useWatchedStorage<AgentWorkflow[]>({
+    getWatchKeys: getWorkflowWatchKeys,
+    initialValue: EMPTY_WORKFLOWS,
+    load: loadWorkflows,
+  });
 
   return {
     isLoaded,
     loadError,
     reload,
-    workflows,
+    workflows: value,
   };
 };

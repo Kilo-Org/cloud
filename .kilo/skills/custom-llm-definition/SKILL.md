@@ -21,7 +21,7 @@ correct in platform admin UI and code.
 | Public-id claim checks | `assertPublicIdIsClaimable` in `apps/web/src/routers/admin/custom-llm-router.ts` |
 | Request body rewriting; URL, auth, and signing | `providers/build-direct-provider.ts`; `providers/upstream-request.ts` (under `packages/web-shared/src/lib/ai-gateway/`) |
 | Reasoning request and response transforms | `providers/reasoning-effort.ts`; `applyReasoningDetailsTransform` in `providers/apply-provider-specific-logic.ts`; `replaceReasoningObjectWithReasoningEffort` in `providers/request-helpers.ts`; `applyReasoningDetailsResponseTransform` in `reasoning-details-transform.ts` |
-| Variants that clients receive | `packages/app-shared/src/model-variants.ts`; per-family options in `providers/reasoning-options.ts` |
+| Variants that clients receive | `packages/app-shared/src/model-variants.ts` |
 | Secure proxy | `apps/ai-gateway-secure-proxy/AGENTS.md`; `providers/secure-proxy-sender.ts` |
 
 Read the schema before writing JSON; fields change. The rules below are the behavior the schema
@@ -208,9 +208,8 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   `reasoning_effort_map`, for example `{ "xhigh": "high" }`. The gateway rewrites recognized
   effort values in each API's effort fields before
   `remove_from_body` and `extra_body` apply.
-- Custom LLMs get no family fallback; with neither `reasoning_options` nor `variants`, clients get
-  no variants. Start from the family's options in `reasoning-options.ts` and adjust to the probe
-  results.
+- With neither `reasoning_options` nor `variants`, clients get no variants. Start from the options
+  that OpenRouter or models.dev list for the model and adjust to the probe results.
 
 ## Access
 
@@ -230,7 +229,9 @@ also drops `none` from an effort list. An effort list yields one variant per acc
   requests from those countries.
 - **Partner:** `partner: { inference_provider }` plus `pricing`, without `public`,
   `organization_ids`, `group_ids`, or `country_deny_list`. The `public_id` is the existing
-  OpenRouter catalog id it serves, which the admin page requires. Kilo-paid requests try an
+  OpenRouter catalog id it serves, which the admin page requires. When some provider already
+  lists the model, the provider sync also lists it under `inference_provider`, so use the OpenRouter provider slug when one exists; an unknown
+  slug becomes a synthesized provider. Kilo-paid requests try an
   eligible partner first (`resolvePartnerRoute` in `providers/get-provider.ts` lists the skip
   reasons) and fall back to the regular route on an unsuccessful status, unless the client went
   away or the time budget is spent, so an upstream rejection shows up only as a fallback in the

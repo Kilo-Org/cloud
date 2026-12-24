@@ -89,7 +89,7 @@ describe('auto routing admin client', () => {
       json: () => Promise.resolve(classifierModelResponse),
     });
 
-    await updateAutoRoutingClassifierModel('google/gemini-2.5-flash-lite');
+    await updateAutoRoutingClassifierModel({ model: 'google/gemini-2.5-flash-lite' });
 
     expect(mockFetch).toHaveBeenCalledWith(
       'https://auto-routing.example.com/admin/classifier-model',
@@ -113,7 +113,7 @@ describe('auto routing admin client', () => {
       json: () => Promise.resolve(classifierModelResponse),
     });
 
-    await updateAutoRoutingClassifierModel(null);
+    await updateAutoRoutingClassifierModel({ model: null });
 
     expect(mockFetch).toHaveBeenCalledWith(
       'https://auto-routing.example.com/admin/classifier-model',

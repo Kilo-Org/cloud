@@ -171,7 +171,7 @@ entries=$(printf '%s\n' ${kept_dirs[@]+"${kept_dirs[@]}"} | node -e '
 rows=""
 while IFS=$'\t' read -r name dir; do
   [ -n "$dir" ] || continue
-  test_file=$(find "$dir" -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' -o -name '*.test.jsx' -o -name '*.spec.ts' -o -name '*.spec.tsx' -o -name '*.spec.js' -o -name '*.spec.jsx' \) -print -quit 2>/dev/null)
+  test_file=$(find "$dir" -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' -o -name '*.test.jsx' -o -name '*.test.mjs' -o -name '*.spec.ts' -o -name '*.spec.tsx' -o -name '*.spec.js' -o -name '*.spec.jsx' -o -name '*.spec.mjs' \) -print -quit 2>/dev/null)
   [ -n "$test_file" ] || continue
   rows+="${name}"$'\t'"${dir}"$'\n'
 done <<< "$entries"

@@ -19,6 +19,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import { SESSION_SYNC_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
@@ -40,7 +41,6 @@ import {
 
 const childSessions = alias(cli_sessions_v2, 'cli_sessions_v2_child');
 const SESSION_SYNC_ERASURE_ACCEPTED = 'session-sync:accepted';
-const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 
 /**
  * The credential of Session Sync's `POST /internal/users/:userID/erase`. The route admits only a

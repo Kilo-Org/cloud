@@ -1,3 +1,4 @@
+import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import { WebAssertionAlgorithmSchema } from '@kilocode/sts-contracts/assertion-keys';
 import {
   BrowserRecoveryBindingSchema,
@@ -34,7 +35,7 @@ import { sha256 } from '../token/credentials';
  */
 
 /** Clock skew the checks allow, as the verifier library does (design 7). */
-export const CLIENT_ASSERTION_SKEW_SECONDS = 60;
+export const CLIENT_ASSERTION_SKEW_SECONDS = TOKEN_CLOCK_SKEW_SECONDS;
 
 /** One `kilo-web` public key, imported, with its thumbprint as the 32 bytes a jti row stores. */
 type ClientKey = {

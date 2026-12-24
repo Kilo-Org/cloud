@@ -106,6 +106,10 @@ export const USAGE_BACKFILL_HEALTH_KEY = redisKey('microdollar-usage-backfill:in
 export const kiloPassCheckoutLockRedisKey = (userId: string) =>
   redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
 
+/** Held while organization seat quantities for one Stripe subscription are being updated. */
+export const stripeSeatUpdateLockRedisKey = (subscriptionStripeId: string) =>
+  redisKey(`stripe:seat-update-lock:v1:${subscriptionStripeId}`);
+
 /**
  * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
  * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.
@@ -128,10 +132,13 @@ export const adminSessionViewAuditRedisKey = (input: {
 export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
 
+/** Fixed-window counter for one limited tRPC procedure; `digest` is a hex SHA-256 of the subject. */
+export const procedureRateLimitRedisKey = (operation: string, digest: string, bucket: number) =>
+  redisKey(`procedure-rate-limit:v1:${operation}:${digest}:${bucket}`);
+
 /** One fixed-window counter; `digest` is a hex SHA-256 over the subject. See `fixed-window-rate-limit.ts`. */
 export const fixedWindowRateLimitRedisKey = (name: string, digest: string, bucket: number) =>
   redisKey(`rate-limit:v1:${name}:${digest}:${bucket}`);
-
 /** Per-user fixed-window counter for GitHub signing-key generation (AWS KMS CreateKey). */
 export const githubUserSigningKeyGenerationRateLimitRedisKey = (userId: string, bucket: number) =>
   redisKey(`user:github-signing-key-generation:v1:${userId}:${bucket}`);

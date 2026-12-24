@@ -33,14 +33,16 @@ export function useRestoredAccountId(fence: number, restoredFromStorage: boolean
   // Only a restored session reads the hint, so only one asks for `user.getMe`
   // here. A signed-out launch must not start that request from the root layout.
   const { userId } = useCurrentUserId({ enabled: restoredFromStorage });
-  const [hintedUserId, setHintedUserId] = useState<string | null>(null);
+  // The hint keeps the epoch it was read under: a render between an account
+  // switch and the effect below must not answer with the previous account.
+  const [hint, setHint] = useState<{ fence: number; userId: string } | null>(null);
 
   useEffect(() => {
     // The confirmed account already answered: there is no hint to read. A
     // fresh sign-in's credentials must be confirmed before the hint may scope
     // anything, so the read is skipped entirely until the session is restored.
     if (userId !== undefined || !restoredFromStorage) {
-      setHintedUserId(null);
+      setHint(null);
       return undefined;
     }
     let cancelled = false;
@@ -51,18 +53,21 @@ export function useRestoredAccountId(fence: number, restoredFromStorage: boolean
         if (cancelled) {
           return;
         }
-        setHintedUserId(stored === null || stored === '' ? null : stored);
+        setHint(stored === null || stored === '' ? null : { fence, userId: stored });
       } catch {
         // A keystore failure leaves the live or restored id to answer.
       }
     };
 
-    setHintedUserId(null);
+    setHint(null);
     void readHint();
     return () => {
       cancelled = true;
     };
   }, [fence, userId, restoredFromStorage]);
 
-  return userId ?? hintedUserId ?? null;
+  if (userId !== undefined) {
+    return userId;
+  }
+  return restoredFromStorage && hint?.fence === fence ? hint.userId : null;
 }

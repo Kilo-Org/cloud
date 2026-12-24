@@ -69,6 +69,7 @@ import {
   isValidOpenRouterModelId,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { RESOLVED_MODEL_HEADER } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
@@ -9108,6 +9109,61 @@ describe('auto routing with organization gateway settings', () => {
     expect(deniedModelIds).toEqual([outOfRegionModel]);
     expect(deniedModelIds).not.toContain(inRegionModel);
   });
+
+  it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
+    'sends %s the classifiers of the region beside an empty OpenRouter list',
+    async model => {
+      const classifier = 'google/gemini-decision-2';
+      regionEnabled();
+      jest.mocked(evaluateEffectiveModelAccessPolicy).mockReturnValue({
+        ...groupPolicy,
+        requireModelInCurrentSnapshot: false,
+        memberGrant: { mode: 'unrestricted' },
+      });
+      jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
+      jest
+        .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+        .mockResolvedValue(new Set([classifier, 'lab/us-only']));
+      getOpenRouterSystemOneModelIdsFromDatabase.getWithSource = async () => ({
+        value: new Set([classifier, 'lab/us-only']),
+        coldDefault: false,
+      });
+      jest
+        .mocked(getCachedVercelModelEndpointsForModelWithSource)
+        .mockImplementation(async (id, type) => ({
+          endpoints: [
+            {
+              providerId: 'vertex',
+              hasNoTraining: true,
+              hasZdr: true,
+              regions: new Set(
+                type === 'evaluation' && id === classifier ? (['us', 'eu'] as const) : ['us']
+              ),
+            },
+          ],
+          coldDefault: false,
+        }));
+
+      const readOverrides = getVercelModelIdOverrides.getWithSource;
+      getVercelModelIdOverrides.getWithSource = async () => ({
+        value: new Map(),
+        coldDefault: false,
+      });
+      try {
+        await handleLlmProxyRequest(makeRequest(makeBody(model)));
+      } finally {
+        getVercelModelIdOverrides.getWithSource = readOverrides;
+      }
+
+      expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0]).toMatchObject({
+        allowedClassifiers: {},
+        regionalClassifiers: {
+          region: 'eu',
+          models: { [classifier]: { model: classifier, only: ['vertex'] } },
+        },
+      });
+    }
+  );
 
   it('filters personal classifier candidates and rechecks a pick outside the cached table', async () => {
     const newModel = 'vendor/new-model';

@@ -41,17 +41,14 @@ beforeEach(() => vi.clearAllMocks());
 
 describe('analysisAttemptState', () => {
   it.each([
-    ['running', 'running', PROOF, 'running'],
-    ['running', 'running', OTHER_PROOF, 'inactive'],
-    ['running', 'running', null, 'inactive'],
-    ['running', 'pending', PROOF, 'inactive'],
-    ['running', 'completed', PROOF, 'inactive'],
-    ['running', 'failed', PROOF, 'inactive'],
-    ['pending', 'pending', PROOF, 'not-yet-running'],
-    ['pending', 'pending', OTHER_PROOF, 'inactive'],
-    ['pending', 'pending', null, 'inactive'],
-  ])('queue %s, finding %s, claim %s -> %s', async (queueStatus, findingStatus, claim, state) => {
-    const db = database([{ queueStatus, findingStatus, claimToken: claim }]);
+    ['running', PROOF, 'running'],
+    ['running', OTHER_PROOF, 'inactive'],
+    ['running', null, 'inactive'],
+    ['pending', PROOF, 'not-yet-running'],
+    ['pending', OTHER_PROOF, 'inactive'],
+    ['pending', null, 'inactive'],
+  ])('queue %s, claim %s -> %s', async (queueStatus, claim, state) => {
+    const db = database([{ queueStatus, claimToken: claim }]);
     await expect(analysisAttemptState(env, ID, PROOF)).resolves.toBe(state);
     expectOneLiveRead(db);
   });
@@ -87,6 +84,18 @@ describe('verifyAnalysisCallbackAttempt', () => {
       status: 'running',
       db: expect.anything(),
       finding,
+      activeAttemptToken: PROOF,
+    });
+    expectOneLiveRead(db);
+  });
+
+  it('authorizes from canonical queue status even when the finding projection lags', async () => {
+    const laggingFinding = { ...finding, analysis_status: 'pending' };
+    const db = database([{ queueStatus: 'running', claimToken: PROOF, finding: laggingFinding }]);
+    await expect(verifyAnalysisCallbackAttempt(env, ID, PROOF)).resolves.toEqual({
+      status: 'running',
+      db: expect.anything(),
+      finding: laggingFinding,
       activeAttemptToken: PROOF,
     });
     expectOneLiveRead(db);

@@ -389,16 +389,40 @@ describe('ToolPartRenderer routing', () => {
     expect(findByType(root, GenericToolCard)).toHaveLength(1);
   });
 
-  it('routes a completed remote tool that carries a view to the view card', () => {
+  it('routes a completed remote tool to the view card when a caller supplies its view', () => {
+    const view = {
+      serverId: 'alpha',
+      serverToolName: 'chart',
+      resourceUri: 'ui://alpha/chart.html',
+    };
+    const resolveRemoteMcpView = vi.fn((tool: string) =>
+      tool === 'mcp_alpha_chart' ? view : undefined
+    );
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartRenderer({ part: makeToolPart('mcp_alpha_chart', completedState) });
+    const root = ToolPartRenderer({
+      part: makeToolPart('mcp_alpha_chart', completedState),
+      resolveRemoteMcpView,
+    });
+    expect(resolveRemoteMcpView).toHaveBeenCalledWith('mcp_alpha_chart');
     expect(findByType(root, McpAppToolCard)).toHaveLength(1);
     expect(findByType(root, GenericToolCard)).toHaveLength(0);
+    expect(findByType(root, McpAppToolCard)[0]?.props).toMatchObject({ view });
+  });
+
+  it('keeps the plain row for a matching tool name when no caller supplies its view', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartRenderer({ part: makeToolPart('mcp_alpha_chart', completedState) });
+    expect(findByType(root, McpAppToolCard)).toHaveLength(0);
+    expect(findByType(root, GenericToolCard)).toHaveLength(1);
   });
 
   it('keeps the plain row for a remote tool whose server attached no view', () => {
+    const resolveRemoteMcpView = vi.fn(() => undefined);
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartRenderer({ part: makeToolPart('mcp_alpha_read', completedState) });
+    const root = ToolPartRenderer({
+      part: makeToolPart('mcp_alpha_read', completedState),
+      resolveRemoteMcpView,
+    });
     expect(findByType(root, McpAppToolCard)).toHaveLength(0);
     expect(findByType(root, GenericToolCard)).toHaveLength(1);
   });
@@ -409,8 +433,17 @@ describe('ToolPartRenderer routing', () => {
       input: {},
       time: { start: 1 },
     };
+    const resolveRemoteMcpView = vi.fn(() => ({
+      serverId: 'alpha',
+      serverToolName: 'chart',
+      resourceUri: 'ui://alpha/chart.html',
+    }));
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ToolPartRenderer({ part: makeToolPart('mcp_alpha_chart', running) });
+    const root = ToolPartRenderer({
+      part: makeToolPart('mcp_alpha_chart', running),
+      resolveRemoteMcpView,
+    });
+    expect(resolveRemoteMcpView).not.toHaveBeenCalled();
     expect(findByType(root, McpAppToolCard)).toHaveLength(0);
     expect(findByType(root, GenericToolCard)).toHaveLength(1);
   });

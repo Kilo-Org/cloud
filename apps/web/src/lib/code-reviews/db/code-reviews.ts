@@ -795,6 +795,8 @@ export async function listDispatchableCodeReviewOwnerCandidates(
               ${kilocode_users.total_microdollars_acquired},
               0
             ) - COALESCE(${kilocode_users.microdollars_used}, 0) > ${FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS}
+              -- The stored balance still counts credits whose due expiration is unprocessed.
+              AND COALESCE(${kilocode_users.next_credit_expiration_at} > now(), true)
               THEN ${MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER}::bigint
             ELSE ${MAX_CONCURRENT_CODE_REVIEWS_PER_DEFAULT_USER}::bigint
           END AS capacity_limit

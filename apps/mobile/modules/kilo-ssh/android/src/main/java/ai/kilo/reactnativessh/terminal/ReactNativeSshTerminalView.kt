@@ -169,9 +169,9 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     }
   }
 
-  fun sendText(text: String) {
+  fun paste(text: String) {
     onMain {
-      session.write(text)
+      session.emulator?.paste(text)
     }
   }
 
@@ -263,11 +263,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   }
 
   internal fun pasteFromClipboard() {
+    // Clipboard text reaches the session through the JavaScript paste flow so
+    // the selection menu, the paste key, and the view handle share one path.
     onMain {
-      val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@onMain
-      val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-      if (text.isEmpty()) return@onMain
-      session.write(text)
+      TerminalViewEvents.emit(this, "onPasteRequest")
     }
   }
 

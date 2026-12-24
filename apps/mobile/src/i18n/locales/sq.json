@@ -3032,7 +3032,12 @@
       "discardReviewTitle": "Ta hedhësh poshtë këtë rishikim?",
       "discardReviewMessage": "Komentet e tua do të humbasin.",
       "readOnlyReason": "Ky sesion nuk ka Cloud Agent, ndaj komentet e rishikimit janë të çaktivizuara.",
-      "noAgentModelReason": "Ky sesion nuk ka agjent dhe model për të marrë një rishikim."
+      "noAgentModelReason": "Ky sesion nuk ka agjent dhe model për të marrë një rishikim.",
+      "commentVerifying": "Duke e kontrolluar këtë koment me diff-in më të fundit…",
+      "commentUnapplied": "Ky koment nuk përputhet më me diff-in më të fundit. Hiqe ose përditësoje para se ta dërgosh.",
+      "commentUnverified": "Nuk u kontrollua ky koment me diff-in më të fundit.",
+      "commentsNotApplied": "Hiq ose përditëso komentet që nuk përputhen më me diff-in më të fundit para se t'i dërgosh.",
+      "commentsUnverified": "Nuk u kontrolluan të gjitha komentet me diff-in më të fundit. Provo përsëri para se të dërgosh."
     },
     "autoApprove": {
       "title": "Miratim automatik",

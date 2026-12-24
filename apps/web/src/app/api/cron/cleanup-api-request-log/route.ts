@@ -11,6 +11,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { api_request_log_2 } from '@kilocode/db/schema';
 import { asc, inArray, lt, sql } from 'drizzle-orm';
 import { deleteExpiredRequestLoggingOptIns } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
+import {
+  apiRequestLogBlobKey,
+  deleteApiRequestLogBlobs,
+} from '@kilocode/web-shared/lib/r2/api-request-log';
 
 export const maxDuration = 300;
 
@@ -60,13 +64,19 @@ async function deleteExpiredBatch(cutoffDate: string, remainingMs: number): Prom
     );
 
     const expiredRows = await tx
-      .select({ id: api_request_log_2.id })
+      .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
       .from(api_request_log_2)
       .where(lt(api_request_log_2.created_at, cutoffDate))
       .orderBy(asc(api_request_log_2.created_at))
       .limit(BATCH_SIZE + 1);
 
-    const batchIds = expiredRows.slice(0, BATCH_SIZE).map(row => row.id);
+    const batchRows = expiredRows.slice(0, BATCH_SIZE);
+    const batchIds = batchRows.map(row => row.id);
+    if (batchRows.length > 0) {
+      // Delete bodies before rows so a storage failure rolls the batch back
+      // and a later run retries instead of orphaning objects.
+      await deleteApiRequestLogBlobs(batchRows.map(apiRequestLogBlobKey));
+    }
     const result =
       batchIds.length > 0
         ? await tx.delete(api_request_log_2).where(inArray(api_request_log_2.id, batchIds))

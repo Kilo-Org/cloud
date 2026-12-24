@@ -21,6 +21,7 @@ import {
 } from 'drizzle-orm';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 import {
+  auditActorEmailFilter,
   logSecurityAudit,
   maskKiloAdminActors,
 } from '@/lib/security-agent/services/audit-log-service';
@@ -79,7 +80,11 @@ export const securityAuditLogRouter = createTRPCRouter({
           whereConditions.push(inArray(security_audit_log.action, action));
         }
       }
-      if (actorEmail) whereConditions.push(eq(security_audit_log.actor_email, actorEmail));
+      if (actorEmail) {
+        whereConditions.push(
+          auditActorEmailFilter(security_audit_log.actor_email, actorEmail, false)
+        );
+      }
       if (resourceType) whereConditions.push(eq(security_audit_log.resource_type, resourceType));
       if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
       if (fuzzySearch) {

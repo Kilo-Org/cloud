@@ -8,6 +8,7 @@ import { isMarkdownPath, resolveReadCodeBody } from './read-tool-markdown';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getToolDisplay } from './tool-card-display';
 import { buildResultRowsModel, buildTodoListModel } from './tool-list-model';
+import { toolPartInput } from './tool-part-input';
 
 const stringSchema = z.string();
 
@@ -28,9 +29,9 @@ export function shouldCenterPartDetail(
   }
 
   const { state, tool } = part;
-  const { input } = state;
+  const input = toolPartInput(part);
   const output = state.status === 'completed' ? state.output : '';
-  const hasState = hasAttachments || (state.status === 'error' && state.error.length > 0);
+  const hasState = hasAttachments || (state.status === 'error' && Boolean(state.error));
 
   switch (tool) {
     case 'read': {

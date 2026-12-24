@@ -4,6 +4,11 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import {
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+  OrganizationSsoRequiredError,
+} from '@/lib/integrations/oauth/common';
 import { getPlatformOAuthConnectPath } from '@/lib/integrations/oauth/paths';
 
 type RouteContext = {
@@ -12,16 +17,23 @@ type RouteContext = {
 
 export async function GET(request: NextRequest, context: RouteContext) {
   const { id } = await context.params;
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-  if (authFailedResponse || !user) {
+  const auth = await getUserFromAuth({ adminOnly: false });
+  if (auth.authFailedResponse || !auth.user) {
     const signInUrl = new URL('/users/sign_in', request.url);
     signInUrl.searchParams.set('callbackPath', request.nextUrl.pathname);
     return NextResponse.redirect(signInUrl);
   }
+  const { user } = auth;
 
   try {
     await ensureMemberOrganizationAccess(user, id, ORGANIZATION_MANAGE_ROLES);
-  } catch {
+    await assertOAuthOrganizationSso(buildInteractiveOrganizationSsoContext(auth), id);
+  } catch (error) {
+    if (error instanceof OrganizationSsoRequiredError) {
+      return NextResponse.redirect(
+        new URL(`/organizations/${id}/integrations/slack?error=sso_required`, request.url)
+      );
+    }
     return NextResponse.redirect(
       new URL(`/organizations/${id}/integrations/slack?error=permission_required`, request.url)
     );

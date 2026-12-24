@@ -25,6 +25,7 @@ import {
   parseGcpKmsEnvelope,
   parseRetryAfterMs,
   type GcpFederatedBinding,
+  type GcpKmsDekCache,
   type GcpKmsDekCacheOptions,
   type GcpKmsEnvelope,
 } from './gcp-kms';
@@ -243,7 +244,10 @@ function federatedBinding(mock: KmsMock): GcpFederatedBinding {
   return binding;
 }
 
-function decrypter(mock: KmsMock, options: { dekCache?: GcpKmsDekCacheOptions } = {}) {
+function decrypter(
+  mock: KmsMock,
+  options: { dekCache?: GcpKmsDekCacheOptions; dekCacheStore?: GcpKmsDekCache } = {}
+) {
   return createGcpKmsDecrypter({
     keyName: KEY_NAME,
     getAccessToken: tokenSource(),
@@ -251,6 +255,21 @@ function decrypter(mock: KmsMock, options: { dekCache?: GcpKmsDekCacheOptions } 
     baseRetryDelayMs: 0,
     ...options,
   });
+}
+
+function memoryDekCacheStore() {
+  const entries = new Map<string, Uint8Array<ArrayBuffer>>();
+  let setCalls = 0;
+  const store: GcpKmsDekCache = {
+    get(key) {
+      return entries.get(key)?.slice();
+    },
+    set(key, dek) {
+      setCalls += 1;
+      entries.set(key, dek.slice());
+    },
+  };
+  return { entries, store, setCalls: () => setCalls };
 }
 
 async function sampleEnvelope(mock: KmsMock, plaintext = 'secret-token', aad = AAD) {
@@ -1067,6 +1086,102 @@ describe('bounded DEK cache', () => {
     await expect(decrypt.decrypt(first.raw, AAD)).resolves.toBe('first');
 
     expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(3);
+  });
+
+  test('shares an unwrapped DEK across decrypter instances through dekCacheStore', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const shared = memoryDekCacheStore();
+
+    await decrypter(mock, { dekCacheStore: shared.store }).decrypt(raw, AAD);
+    await decrypter(mock, { dekCacheStore: shared.store }).decrypt(raw, AAD);
+
+    expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(1);
+    expect(shared.setCalls()).toBe(1);
+    expect(shared.entries.size).toBe(1);
+  });
+
+  test('rejects combining dekCache and dekCacheStore, and malformed stores', async () => {
+    const mock = createKmsMock();
+    const shared = memoryDekCacheStore();
+    expect(() =>
+      createGcpKmsDecrypter({
+        keyName: KEY_NAME,
+        getAccessToken: tokenSource(),
+        fetch: mock.fetch,
+        dekCache: { ttlMs: 1_000, maxEntries: 1 },
+        dekCacheStore: shared.store,
+      })
+    ).toThrow(GcpKmsConfigurationError);
+    expect(() =>
+      createGcpKmsDecrypter({
+        keyName: KEY_NAME,
+        getAccessToken: tokenSource(),
+        fetch: mock.fetch,
+        dekCacheStore: { get: () => undefined } as unknown as GcpKmsDekCache,
+      })
+    ).toThrow(GcpKmsConfigurationError);
+  });
+
+  test('rejects a store that returns a DEK of the wrong length and zeroes it', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const wrongLength = new Uint8Array(16).fill(5);
+    const decrypt = decrypter(mock, {
+      dekCacheStore: {
+        get: () => wrongLength,
+        set: () => undefined,
+      },
+    });
+    mock.calls.length = 0;
+
+    await expect(decrypt.decrypt(raw, AAD)).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(Array.from(wrongLength)).toEqual(Array.from({ length: 16 }, () => 0));
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('rejects a store that returns a non-Uint8Array DEK', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const decrypt = decrypter(mock, {
+      dekCacheStore: {
+        get: () => 'not-a-dek' as unknown as Uint8Array<ArrayBuffer>,
+        set: () => undefined,
+      },
+    });
+    mock.calls.length = 0;
+
+    await expect(decrypt.decrypt(raw, AAD)).rejects.toBeInstanceOf(GcpKmsFormatError);
+    expect(mock.calls).toEqual([]);
+  });
+
+  test('does not fail a valid decrypt when the DEK cache write throws', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const decrypt = decrypter(mock, {
+      dekCacheStore: {
+        get: () => undefined,
+        set: () => {
+          throw new Error('cache store unavailable');
+        },
+      },
+    });
+
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(1);
+  });
+
+  test('does not cache a DEK when local AES-GCM authentication fails', async () => {
+    const mock = createKmsMock();
+    const { raw, envelope } = await sampleEnvelope(mock);
+    const shared = memoryDekCacheStore();
+    const decrypt = decrypter(mock, { dekCacheStore: shared.store });
+    const tampered = JSON.stringify({ ...envelope, ciphertext: flipLastByte(envelope.ciphertext) });
+
+    await expect(decrypt.decrypt(tampered, AAD)).rejects.toBeInstanceOf(GcpKmsIntegrityError);
+    expect(shared.setCalls()).toBe(0);
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBeTruthy();
+    expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(2);
   });
 
   test('refuses a DEK cache when the runtime timer cannot unref', () => {

@@ -202,7 +202,7 @@ describe('UTS panel account lifecycle', () => {
 
     renderApp();
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.ops).toStrictEqual([]);
     expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
   });
@@ -214,7 +214,7 @@ describe('UTS panel account lifecycle', () => {
 
     renderApp();
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.ops).toStrictEqual([]);
     expect(state.storageValues.has('local:kiloLegacyAccountFence')).toBe(false);
     expect(state.storageValues.has('local:kiloAuth')).toBe(true);
@@ -227,7 +227,7 @@ describe('UTS panel account lifecycle', () => {
 
     renderApp();
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence', 'remove:local:kiloAuth']);
     expect(state.storageValues.get('local:kiloLegacyAccountFence')).toBe(true);
     expect(state.storageValues.has('local:kiloAuth')).toBe(false);
@@ -306,7 +306,11 @@ describe('UTS panel account lifecycle', () => {
 
     state.channel?.dispatchEvent(new Event('message'));
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Switching Kilo accounts');
+    expect(status.textContent).toContain("Removing the previous account's data before switching.");
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     settled.resolve();
     expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
@@ -319,10 +323,11 @@ describe('UTS panel account lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
 
-    expect(await screen.findByRole('heading', { name: 'Signing out of Kilo' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Signing out of Kilo');
     expect(state.signOutUts).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     const revocations = state.signOutUts.mock.calls.length;
     expect(revocations).toBe(1);
   });
@@ -360,7 +365,7 @@ describe('UTS panel account lifecycle', () => {
     await screen.findByText('signed in as synthetic@example.test');
     state.clearAccountScopedState.mockRejectedValueOnce(new Error('storage unavailable'));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await screen.findByRole('heading', { name: 'Signing out of Kilo' });
+    await screen.findByRole('button', { name: 'Retry' });
 
     expect(JSON.parse(String(state.storageValues.get('local:kiloAccountCleanup')))).toStrictEqual({
       grant: GRANT_1,
@@ -373,7 +378,7 @@ describe('UTS panel account lifecycle', () => {
     state.stored = undefined;
     renderApp();
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
     const revocations = state.signOutUts.mock.calls.length;
@@ -389,22 +394,26 @@ describe('UTS panel account lifecycle', () => {
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
   });
 
-  it('runs one cleanup and one revocation when Retry is pressed during a cleanup', async () => {
+  it('hides Retry during an in-progress cleanup and ignores concurrent session changes', async () => {
     const settled = Promise.withResolvers<void>();
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
-    state.clearAccountScopedState.mockReturnValue(settled.promise);
-
+    state.clearAccountScopedState.mockRejectedValueOnce(new Error('storage unavailable'));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await screen.findByRole('heading', { name: 'Signing out of Kilo' });
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+
+    state.clearAccountScopedState.mockReturnValueOnce(settled.promise);
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+    state.channel?.dispatchEvent(new Event('message'));
 
     settled.resolve();
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     const cleanups = state.clearAccountScopedState.mock.calls.length;
     const revocations = state.signOutUts.mock.calls.length;
-    expect(cleanups).toBe(1);
+    expect(cleanups).toBe(2);
     expect(revocations).toBe(1);
   });
 
@@ -420,7 +429,7 @@ describe('UTS panel account lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
 
     settled.resolve({ kind: 'signedOut' });
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
   });
 
@@ -446,7 +455,8 @@ describe('UTS panel account lifecycle', () => {
 
     renderApp();
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Switching Kilo accounts');
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
@@ -461,7 +471,8 @@ describe('UTS panel account lifecycle', () => {
     state.failingRemovals.add('local:kiloAccountCleanup');
     renderApp();
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Switching Kilo accounts');
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
@@ -517,7 +528,7 @@ describe('UTS panel account lifecycle', () => {
     expect(await screen.findByRole('heading', { name: 'Sign-out not confirmed' })).toBeTruthy();
     expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     expect(state.signOutUts.mock.calls).toStrictEqual([[GRANT_1], [GRANT_1]]);
     expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
   });
@@ -535,7 +546,7 @@ describe('UTS panel account lifecycle', () => {
     );
     renderApp();
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
     expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
   });
@@ -544,7 +555,7 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
 
     expect(state.lockNames).toContain('kilo-account-stores');
     expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
@@ -562,7 +573,7 @@ describe('UTS panel account lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.revokeOrgSessions).toHaveBeenCalled();
     expect(lockHeldAtRevoke).toStrictEqual([false]);
     pending.resolve();
@@ -608,7 +619,7 @@ describe('UTS panel account lifecycle', () => {
     await vi.waitFor(() => {
       expect(state.writeSession).toHaveBeenCalled();
     });
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
   });
 
   it('does not clear a session Reset re-reads as intact', async () => {
@@ -622,7 +633,7 @@ describe('UTS panel account lifecycle', () => {
     expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.writeSession).not.toHaveBeenCalled();
   });
 
@@ -633,7 +644,7 @@ describe('UTS panel account lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
 
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
     expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
     expect(state.revokeOrgSessions).toHaveBeenCalled();
   });
@@ -644,7 +655,7 @@ describe('UTS panel account lifecycle', () => {
 
     expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     expect(state.signOutUts.mock.calls).toStrictEqual([[GRANT_1]]);
     const subjects = state.clearAccountScopedState.mock.calls.map(call => call[1]);
     expect(subjects).toContain(SUBJECT);
@@ -681,7 +692,7 @@ describe('UTS panel account lifecycle', () => {
 
     expect(await screen.findByRole('heading', { name: 'Sign-out not confirmed' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
   });
 
@@ -692,8 +703,147 @@ describe('UTS panel account lifecycle', () => {
 
     expect(await screen.findByRole('heading', { name: 'Sign-out not confirmed' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
-    await screen.findByRole('button', { name: 'Sign in' });
+    await screen.findByRole('button', { name: 'Sign in with Kilo' });
     expect(state.signOutUts.mock.calls).toStrictEqual([[null]]);
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+  });
+
+  it('frames the resting signed-out flow in a raised card with one primary sign-in action', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    renderApp();
+
+    const heading = await screen.findByRole('heading', { name: 'Sign in to Kilo' });
+    const card = screen.getByRole('region', { name: 'Sign in to Kilo' });
+    expect(heading).toBeTruthy();
+    expect(card.className).toContain('bg-surface-raised');
+    expect(card.className).toContain('border-border');
+    expect(card.className).toContain('rounded-xl');
+    expect(card.className).toContain('p-6');
+    expect(
+      screen.getByText(
+        'Inspect the active tab, run approval-gated workflows, and continue in Cloud Agent sessions.'
+      )
+    ).toBeTruthy();
+
+    const signIn = screen.getByRole('button', { name: 'Sign in with Kilo' });
+    expect(signIn.className).toContain('bg-brand-primary');
+    expect(signIn.className).toContain('text-brand-primary-foreground');
+    expect(signIn.className).toContain('hover:bg-brand-primary-hover');
+    expect(signIn.className).toContain('min-h-11');
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('Sign in to Kilo');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows onboarding capabilities and the browser sign-in expectation outside the live region', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    renderApp();
+
+    await screen.findByRole('heading', { name: 'Sign in to Kilo' });
+    const cues = screen.getByRole('list', { name: 'Kilo browser capabilities' });
+    expect(cues.className).toContain('border-t');
+    expect(cues.className).toContain('border-border');
+    expect(cues.querySelectorAll('li')).toHaveLength(3);
+    expect(cues.textContent).toContain('Inspect the active tab in safe read-only mode');
+    expect(cues.textContent).toContain('Run reusable site workflows with approval');
+    expect(cues.textContent).toContain('Switch between browser chat and Cloud Agent sessions');
+    expect(
+      Array.from(cues.querySelectorAll('svg'), icon => icon.getAttribute('aria-hidden'))
+    ).toStrictEqual(['true', 'true', 'true']);
+    expect(cues.closest('[role="status"]')).toBeNull();
+
+    const expectation = screen.getByText(
+      'Sign-in opens a browser window and returns you to the side panel when complete.'
+    );
+    expect(expectation.closest('[role="status"]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in with Kilo' }).textContent).toBe(
+      'Sign in with Kilo'
+    );
+  });
+
+  it('keeps one persistent live region from the resting card through authorizing', async () => {
+    state.session = { kind: 'signedOut' };
+    state.stored = undefined;
+    renderApp();
+
+    await screen.findByRole('heading', { name: 'Sign in to Kilo' });
+    const status = screen.getByRole('status');
+    const pendingSignIn = Promise.withResolvers<unknown>();
+    state.session = pendingSignIn.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Kilo' }));
+
+    const authorizing = await screen.findByRole('status');
+    expect(authorizing).toBe(status);
+    expect(authorizing.textContent).toContain('Complete sign in');
+    expect(authorizing.textContent).toContain('Continue in the browser sign-in window.');
+    pendingSignIn.resolve({ kind: 'signedOut' });
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
+  });
+
+  it('announces checking and authorizing states as status with a reduced-motion-safe spinner', async () => {
+    const pendingCheck = Promise.withResolvers<unknown>();
+    const pendingSignIn = Promise.withResolvers<unknown>();
+    state.nextChecks = [pendingCheck.promise];
+    state.session = pendingSignIn.promise;
+    state.stored = undefined;
+    renderApp();
+
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Checking session...');
+    const spinner = status.querySelector('svg');
+    expect(spinner?.getAttribute('aria-hidden')).toBe('true');
+    expect(spinner?.getAttribute('class')).toContain('animate-spin');
+    expect(spinner?.getAttribute('class')).toContain('motion-reduce:animate-none');
+
+    pendingCheck.resolve({ kind: 'signedOut' });
+    const signIn = await screen.findByRole('button', { name: 'Sign in with Kilo' });
+    fireEvent.click(signIn);
+
+    const authorizing = await screen.findByRole('status');
+    expect(authorizing.textContent).toContain('Complete sign in');
+    expect(authorizing.textContent).toContain('Continue in the browser sign-in window.');
+
+    pendingSignIn.resolve({ kind: 'signedOut' });
+    expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
+  });
+
+  it('announces retryable errors as alerts with a non-color icon cue and secondary recovery controls', async () => {
+    state.nextChecks = [{ canSignOut: false, kind: 'unavailable' }];
+    renderApp();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Session check failed');
+    expect(alert.textContent).toContain('Kilo could not confirm your session.');
+    const icon = alert.querySelector('svg');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect(icon?.getAttribute('class')).toContain('text-status-red-300');
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(retry.className).toContain('bg-surface-overlay');
+    expect(retry.className).toContain('min-h-11');
+    expect(retry.className).not.toContain('bg-brand-primary');
+  });
+
+  it('announces a signed-out failure reason as an alert while keeping Sign in primary', async () => {
+    state.session = { kind: 'signedOut', reason: 'expired' };
+    state.stored = undefined;
+    renderApp();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Sign in to Kilo');
+    expect(alert.textContent).toContain('Your Kilo session ended. Sign in again.');
+    expect(screen.queryByRole('list', { name: 'Kilo browser capabilities' })).toBeNull();
+    expect(screen.queryByText(/Sign-in opens a browser window/)).toBeNull();
+    expect(
+      screen.queryByText(
+        'Inspect the active tab, run approval-gated workflows, and continue in Cloud Agent sessions.'
+      )
+    ).toBeNull();
+    const signIn = screen.getByRole('button', { name: 'Sign in with Kilo' });
+    expect(signIn.className).toContain('bg-brand-primary');
+    expect(signIn.className).toContain('min-h-11');
   });
 });

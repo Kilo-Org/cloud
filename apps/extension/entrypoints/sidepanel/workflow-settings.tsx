@@ -1,17 +1,17 @@
-import { storage } from '#imports';
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { JSX } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { runningConversationIdsAtom } from './agent-chat-atoms';
-import {
-  deleteAgentWorkflow,
-  loadWorkflowSettings,
-  saveWorkflowSettings,
-} from '@/src/shared/agent-workflows-storage';
 import { DEFAULT_WORKFLOW_SETTINGS } from '@/src/shared/agent-workflows';
 import type { AgentWorkflowSettings } from '@/src/shared/agent-workflows';
 import { useAgentWorkflows } from './use-agent-workflows';
+import { useOptimisticSettings } from './use-optimistic-settings';
 import { WorkflowRow } from './workflow-row';
+import {
+  deleteWorkflowFromStorage,
+  loadWorkflowSettingsFromStorage,
+  saveWorkflowSettingsToStorage,
+} from './workflow-settings-storage';
 import { deriveWorkflowSettingsView, workflowRunRequestAtom } from './workflow-settings-state';
 import {
   activeConversationIdAtom,
@@ -53,6 +53,8 @@ const SETTINGS_TOGGLE_ROWS = [
 
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background';
+
+const INITIAL_SETTINGS: AgentWorkflowSettings = { ...DEFAULT_WORKFLOW_SETTINGS };
 
 /** Shared with the Memories settings section. */
 export const SettingsToggle = ({
@@ -114,85 +116,37 @@ export const WorkflowSettings = (): JSX.Element => {
       ? runningConversationIds.length > 0
       : runningConversationIds.includes(activeConversationId);
 
-  const [settings, setSettings] = useState<AgentWorkflowSettings>({
-    ...DEFAULT_WORKFLOW_SETTINGS,
+  const {
+    isLoaded: settingsLoaded,
+    loadError: settingsLoadError,
+    reload: loadSettings,
+    retrySave: retrySaveSettings,
+    saveErrorValue: saveErrorSettings,
+    saveValue: saveSettings,
+    saving: settingsSaving,
+    value: settings,
+  } = useOptimisticSettings<AgentWorkflowSettings>({
+    initialValue: INITIAL_SETTINGS,
+    load: loadWorkflowSettingsFromStorage,
+    save: saveWorkflowSettingsToStorage,
   });
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
-  const [settingsLoadError, setSettingsLoadError] = useState(false);
-  const [settingsSaving, setSettingsSaving] = useState(false);
-  const [saveErrorSettings, setSaveErrorSettings] = useState<AgentWorkflowSettings | undefined>();
   const [deleteError, setDeleteError] = useState(false);
 
   const setRunRequest = useSetAtom(workflowRunRequestAtom);
   const setIsSettingsOpen = useSetAtom(settingsDialogOpenAtom);
 
-  const loadSettings = useCallback(async () => {
-    setSettingsLoadError(false);
-    setSettingsLoaded(false);
-    setSaveErrorSettings(undefined);
-    try {
-      setSettings(await loadWorkflowSettings(storage));
-      setSettingsLoaded(true);
-    } catch {
-      /* Keep the toggles disabled and surface the failure instead of silently
-         presenting defaults as the loaded settings. */
-      setSettingsLoadError(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadSettings();
-  }, [loadSettings]);
-
-  const persistSettings = useCallback(
-    async (next: AgentWorkflowSettings, prior: AgentWorkflowSettings): Promise<void> => {
-      setSaveErrorSettings(undefined);
-      setSettingsSaving(true);
-      setSettings(next);
-
-      try {
-        await saveWorkflowSettings(storage, next);
-      } catch {
-        /* Keep the prior value visible and surface the failure so the user can
-           retry saving the intended value. */
-        setSettings(prior);
-        setSaveErrorSettings(next);
-      } finally {
-        setSettingsSaving(false);
-      }
-    },
-    []
-  );
-
   const onToggle = useCallback(
     (key: keyof AgentWorkflowSettings) => {
-      if (settingsSaving) {
-        return;
-      }
-
-      const prior = settings;
-      const next: AgentWorkflowSettings = {
-        ...prior,
-        [key]: !prior[key],
-      };
-      void persistSettings(next, prior);
+      saveSettings({ ...settings, [key]: !settings[key] });
     },
-    [persistSettings, settings, settingsSaving]
+    [saveSettings, settings]
   );
-
-  const retrySaveSettings = useCallback(() => {
-    if (saveErrorSettings === undefined || settingsSaving) {
-      return;
-    }
-    // Settings still holds the value rolled back after the failed save.
-    void persistSettings(saveErrorSettings, settings);
-  }, [persistSettings, saveErrorSettings, settings, settingsSaving]);
 
   const handleDelete = useCallback((id: string) => {
     setDeleteError(false);
     void (async () => {
       try {
-        await deleteAgentWorkflow(storage, id);
+        await deleteWorkflowFromStorage(id);
       } catch {
         setDeleteError(true);
       }
@@ -234,9 +188,7 @@ export const WorkflowSettings = (): JSX.Element => {
               <button
                 aria-label="Retry loading workflow settings"
                 className={secondaryButtonClass}
-                onClick={() => {
-                  void loadSettings();
-                }}
+                onClick={loadSettings}
                 type="button"
               >
                 Retry

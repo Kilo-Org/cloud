@@ -5,6 +5,7 @@ import { type ReactNode } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type ReviewConfigData } from '@/lib/code-reviewer-config';
 import {
   useReviewConfig,
@@ -210,5 +211,36 @@ describe('code reviewer config writes while the device is offline', () => {
     expect(toastError).toHaveBeenCalledTimes(1);
     view.unmount();
     onlineManager.setOnline(true);
+  });
+
+  it('never sends a queued save once the account changed', async () => {
+    respondWith();
+    const { view, holder } = await mountConfig();
+    const firstResponse = Promise.withResolvers<undefined>();
+    transport.mockImplementation(async input => {
+      if (procedureOf(input) !== 'personalReviewAgent.patchReviewConfig') {
+        return Response.json({ result: { data: CONFIG } });
+      }
+      await firstResponse.promise;
+      return Response.json({ result: { data: CONFIG_SUCCESS } });
+    });
+
+    await act(async () => {
+      const saves = Promise.allSettled([
+        holder.save?.({ gateThreshold: 'critical' }),
+        holder.save?.({ gateThreshold: 'critical' }),
+      ]);
+      await vi.waitFor(() => {
+        expect(callsTo('personalReviewAgent.patchReviewConfig')).toBe(1);
+      });
+      bumpAuthEpoch();
+      firstResponse.resolve(undefined);
+      const [, queued] = await saves;
+      expect(queued.status).toBe('rejected');
+    });
+
+    expect(callsTo('personalReviewAgent.patchReviewConfig')).toBe(1);
+    expect(toastError).not.toHaveBeenCalled();
+    view.unmount();
   });
 });

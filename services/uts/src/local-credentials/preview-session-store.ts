@@ -112,15 +112,19 @@ export async function inspectPreviewEntry(
   resource: string,
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  prefetched?: { accountId: string; orgId: string | null }
 ) {
   // Only immutable ticket identifiers are read before the selected-organization fence. Mutable
   // session/account/revocation state must be read afterwards, under a fresh snapshot, so a
   // concurrent hold or revocation cannot land between the read and the authority lock.
-  const [bound] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(tickets)
-    .where(eq(tickets.ticketHash, hash));
+  let bound = prefetched;
+  if (bound === undefined) {
+    [bound] = await db
+      .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+      .from(tickets)
+      .where(eq(tickets.ticketHash, hash));
+  }
   if (!bound) return null;
   if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, authority);
   const [owner] = await db
@@ -138,7 +142,10 @@ export async function inspectPreviewEntry(
         sql`${parentDeadline} > statement_timestamp()`
       )
     );
-  return owner && canPreview(owner, authority, sessionSso, personal)
+  return owner &&
+    owner.accountId === bound.accountId &&
+    (owner.organizationId ?? null) === bound.orgId &&
+    canPreview(owner, authority, sessionSso, personal)
     ? PreviewSessionOwnerSchema.parse({
         userId: owner.accountId,
         organizationId: owner.organizationId ?? undefined,

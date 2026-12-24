@@ -5,8 +5,10 @@ import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { sql, type SQL } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
+import { ingestItems } from './sqlite-schema';
 import { createPreviousPartLayoutChecker } from '../dos/kilo-sdk-materialization';
 import { readStoredRunningAssistantCostUsd } from '../dos/running-cost-seed';
+import { exportMessagePageWhere, ingestOrderCursor } from '../dos/export-cursor';
 
 type Probe = { sql: string; plan: string };
 
@@ -65,8 +67,11 @@ function sqliteDrizzle(sqlite: DatabaseSync, probes: Probe[]): DrizzleSqliteDODa
           condition = next;
           return query;
         },
-        orderBy: (next: SQL) => {
-          order = next;
+        orderBy: (...next: unknown[]) => {
+          order = sql.join(
+            next.map(item => sql`${item as SQL}`),
+            sql`, `
+          );
           return query;
         },
         limit: (next: number) => {
@@ -218,6 +223,53 @@ describe('running cost seed', () => {
       expect(pageProbes.length).toBeGreaterThanOrEqual(2);
       for (const probe of pageProbes) {
         expect(probe.plan).toContain('USING INDEX ingest_items_inline_message_id_idx');
+        expect(probe.plan).not.toMatch(/TEMP B-TREE/);
+        expect(probe.plan).not.toContain('ingest_items_item_type_item_id_idx');
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('session export message seek', () => {
+  it('walks ingest_items_ingested_at_id_idx without a temp B-tree sort across pages', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyMigrations(sqlite);
+      const insert = sqlite.prepare(
+        'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)'
+      );
+      for (let i = 1; i <= 25; i++) {
+        insert.run(`message/msg_${i}`, 'message', '{}', i * 10);
+        insert.run(`part/msg_${i}/prt_1`, 'part', '{}', i * 10 + 1);
+      }
+
+      const probes: Probe[] = [];
+      const db = sqliteDrizzle(sqlite, probes);
+      let cursor: ReturnType<typeof ingestOrderCursor> | undefined;
+      const seen: string[] = [];
+      while (true) {
+        const batch = db
+          .select({
+            id: ingestItems.id,
+            ingested_at: ingestItems.ingested_at,
+            item_id: ingestItems.item_id,
+          })
+          .from(ingestItems)
+          .where(exportMessagePageWhere(undefined, cursor))
+          .orderBy(ingestItems.ingested_at, ingestItems.id)
+          .limit(10)
+          .all();
+        if (batch.length === 0) break;
+        for (const row of batch) seen.push(row.item_id);
+        cursor = ingestOrderCursor(batch[batch.length - 1]);
+      }
+
+      expect(seen).toHaveLength(25);
+      expect(probes.length).toBeGreaterThanOrEqual(3);
+      for (const probe of probes) {
+        expect(probe.plan).toContain('USING INDEX ingest_items_ingested_at_id_idx');
         expect(probe.plan).not.toMatch(/TEMP B-TREE/);
         expect(probe.plan).not.toContain('ingest_items_item_type_item_id_idx');
       }

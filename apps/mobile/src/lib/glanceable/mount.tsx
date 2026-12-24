@@ -7,6 +7,7 @@ import {
   buildActiveSessionsTrayInput,
   type CachedActiveSessionsData,
 } from '@/lib/active-sessions-live';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganization } from '@/lib/organization-context';
@@ -46,6 +47,7 @@ export function GlanceablePublisherMount(): null {
   const { organizationId, isLoaded } = useOrganization();
   const { hasSession, isLoading: authLoading, restoreFailed } = useAuth();
   const { userId } = useCurrentUserId();
+  const appUnlocked = useAppUnlocked();
 
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
   const queryKey = useMemo(() => trpc.activeSessions.list.queryKey(input), [trpc, input]);
@@ -99,7 +101,7 @@ export function GlanceablePublisherMount(): null {
   }, []);
 
   useEffect(() => {
-    if (!isLoaded || !signedIn || userId === undefined || !restored) {
+    if (!appUnlocked || !isLoaded || !signedIn || userId === undefined || !restored) {
       return undefined;
     }
 
@@ -163,6 +165,7 @@ export function GlanceablePublisherMount(): null {
     queryClient,
     queryKey,
     targetHash,
+    appUnlocked,
     isLoaded,
     signedIn,
     userId,
@@ -200,6 +203,9 @@ export function GlanceablePublisherMount(): null {
       void clearHomeWidgetRefresh();
       return undefined;
     }
+    if (!appUnlocked) {
+      return undefined;
+    }
     const context = { userId, organizationId };
     const sync = () => {
       const data = getLastHomeWidgetData();
@@ -227,6 +233,7 @@ export function GlanceablePublisherMount(): null {
     isLoaded,
     authLoading,
     restoreFailed,
+    appUnlocked,
     signedIn,
     userId,
     organizationId,

@@ -10,6 +10,7 @@ import {
   findOrganizationMemberBalanceRow,
   findOrganizationMemberDisplayBalanceRow,
   findOrganizationPayerFamily,
+  isBlockedAccount,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
   requestOrganizationId,
@@ -18,6 +19,37 @@ import {
 const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000 };
 
 describe('account access rules', () => {
+  it('treats an account as blocked when either blocked column is set', () => {
+    expect(isBlockedAccount({ blocked_at: null, blocked_reason: null })).toBe(false);
+    expect(isBlockedAccount({ blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: null })).toBe(
+      true
+    );
+    expect(
+      isBlockedAccount({ blocked_at: new Date('2026-01-01T00:00:00.000Z'), blocked_reason: null })
+    ).toBe(true);
+    expect(isBlockedAccount({ blocked_at: null, blocked_reason: 'abuse' })).toBe(true);
+    expect(
+      isBlockedAccount({
+        blocked_at: '2026-01-01T00:00:00.000Z',
+        blocked_reason: 'abuse',
+      })
+    ).toBe(true);
+  });
+
+  it('reads camelCase account projections with the same blocked rule', () => {
+    expect(isBlockedAccount({ blockedAt: null, blockedReason: null })).toBe(false);
+    expect(isBlockedAccount({ blockedAt: '2026-01-01T00:00:00.000Z', blockedReason: null })).toBe(
+      true
+    );
+    expect(isBlockedAccount({ blockedAt: null, blockedReason: 'abuse' })).toBe(true);
+    expect(
+      isBlockedAccount({
+        blockedAt: '2026-01-01T00:00:00.000Z',
+        blockedReason: 'abuse',
+      })
+    ).toBe(true);
+  });
+
   it('lets a signed organization claim win over the mutable header', () => {
     expect(requestOrganizationId('signed-org', 'header-org')).toBe('signed-org');
     expect(requestOrganizationId(undefined, 'header-org')).toBe('header-org');

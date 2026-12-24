@@ -1,0 +1,1750 @@
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import type { KFactoryBlobStore } from './blob-store';
+import { createKFactoryConfiguration } from './configurations';
+import type { KFactoryDatabase } from './database';
+import {
+  createKFactoryDocument,
+  downloadKFactoryDocumentRevision,
+  retireKFactoryDocument,
+  reviseKFactoryDocument,
+} from './documents';
+import { readKFactoryJournalPage } from './journal';
+import { applyKFactoryMigrations } from './migrate';
+import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
+import { createKFactoryTask } from './tasks';
+import type { KFactoryWorkflowDefinition } from './workflows';
+import { prdDrivenWorkflow } from './workflows.fixture';
+import {
+  KFactoryArtifactCursorError,
+  acceptKFactoryArtifact,
+  acknowledgeKFactoryArtifactConsumption,
+  getKFactoryArtifact,
+  getKFactoryArtifactConsumption,
+  getKFactoryArtifactConsumers,
+  listKFactoryArtifactConsumptions,
+  listKFactoryArtifacts,
+  publishKFactoryArtifact,
+  recordKFactoryArtifactConsumption,
+  withdrawKFactoryArtifact,
+} from './artifacts';
+import { readKFactoryArtifactAcceptance, readKFactoryHandoffPresence } from './conditions';
+import {
+  createKFactoryContextLink,
+  getKFactoryContextLink,
+  listKFactoryContextLinks,
+} from './context-links';
+import {
+  KFactoryHandoffCursorError,
+  getKFactoryHandoff,
+  getKFactoryHandoffRevision,
+  getKFactoryUnitDiscovery,
+  listKFactoryHandoffs,
+  publishKFactoryHandoff,
+} from './handoffs';
+import { handoffRevisions, handoffs } from './handoff-schema';
+
+jest.setTimeout(120_000);
+
+function memoryStore(options: { failPutText?: string } = {}) {
+  const objects = new Map<string, string>();
+  const store: KFactoryBlobStore = {
+    put: async (key, text) => {
+      objects.set(key, text);
+      if (options.failPutText === text) throw new Error('Blob write confirmation failed');
+    },
+    get: async key => {
+      const text = objects.get(key);
+      return text === undefined ? null : new Response(text).body;
+    },
+    delete: async key => {
+      objects.delete(key);
+    },
+  };
+  return { objects, store };
+}
+
+async function createConfigurationPin(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  workflow: KFactoryWorkflowDefinition
+) {
+  const result = await createKFactoryConfiguration(db, store, {
+    ownerId,
+    idempotencyKey: `cfg-${randomUUID()}`,
+    workflow,
+  });
+  if (result.status !== 'applied') throw new Error('Expected applied configuration create');
+  return {
+    configurationId: result.response.id,
+    configurationRevisionId: result.response.currentRevisionId,
+  };
+}
+
+async function createTask(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  workflow: KFactoryWorkflowDefinition,
+  units: Array<{
+    id: string;
+    conditions?: Array<{
+      condition: 'builtin:work_item_state';
+      workItemId: string;
+      state: string;
+    }>;
+  }> = [{ id: 'A' }, { id: 'B' }, { id: 'C' }]
+) {
+  const pin = await createConfigurationPin(db, store, ownerId, workflow);
+  const result = await createKFactoryTask(db, store, {
+    ownerId,
+    idempotencyKey: `task-${randomUUID()}`,
+    input: {
+      ...pin,
+      prompt: 'Task for KFactory handoff tests.',
+      units: units.map(unit => ({
+        id: unit.id,
+        description: `Work unit ${unit.id}.`,
+        ...(unit.conditions !== undefined ? { conditions: unit.conditions } : {}),
+      })),
+    },
+  });
+  if (result.status !== 'applied') throw new Error('Expected applied task create');
+  return result.response;
+}
+
+async function createDocument(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  taskId: string,
+  input: {
+    name: string;
+    unitId?: string | null;
+    role?: string | null;
+    content: string;
+  }
+) {
+  const result = await createKFactoryDocument(db, store, {
+    ownerId,
+    taskId,
+    idempotencyKey: `doc-${randomUUID()}`,
+    input: {
+      name: input.name,
+      ...(input.unitId !== undefined ? { unitId: input.unitId } : {}),
+      ...(input.role !== undefined ? { role: input.role } : {}),
+      content: input.content,
+    },
+  });
+  if (result.status !== 'applied') {
+    throw new Error(`Expected applied document create, got ${result.status}`);
+  }
+  return result.response;
+}
+
+async function reviseDocument(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  expectedVersion: number,
+  content: string
+) {
+  const result = await reviseKFactoryDocument(db, store, {
+    ownerId,
+    taskId,
+    documentId,
+    idempotencyKey: `doc-revise-${randomUUID()}`,
+    input: { expectedVersion, content },
+  });
+  if (result.status !== 'applied') {
+    throw new Error(`Expected applied document revise, got ${result.status}`);
+  }
+  return result.response;
+}
+
+async function downloadText(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+) {
+  const download = await downloadKFactoryDocumentRevision(
+    db,
+    store,
+    ownerId,
+    taskId,
+    documentId,
+    revisionId
+  );
+  if (!download) throw new Error('Expected document revision download');
+  const bytes = new Uint8Array(await new Response(download.stream).arrayBuffer());
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
+async function pendingContentCount(db: KFactoryDatabase, ownerId: string) {
+  const rows = await db
+    .select({ id: contentVersions.id, state: contentVersions.state })
+    .from(contentVersions)
+    .where(eq(contentVersions.ownerId, ownerId));
+  return rows.filter(row => row.state !== 'ready').length;
+}
+
+describe('KFactory artifacts, handoffs and context links with real PostgreSQL', () => {
+  const databaseName = `factory_handoffs_test_${randomUUID().replaceAll('-', '')}`;
+  let admin: pg.Client | undefined;
+  let client: pg.Client | undefined;
+  let pool: pg.Pool | undefined;
+  let db: KFactoryDatabase;
+  let created = false;
+
+  beforeAll(async () => {
+    const url = new URL(process.env.POSTGRES_URL ?? '');
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      throw new Error('KFactory handoff tests require loopback PostgreSQL');
+    }
+    const config = {
+      host: url.hostname,
+      port: url.port ? Number(url.port) : 5432,
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+    };
+    admin = new pg.Client({ ...config, database: 'postgres', query_timeout: 0 });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${databaseName}"`);
+    created = true;
+    client = new pg.Client({ ...config, database: databaseName });
+    await client.connect();
+    await applyKFactoryMigrations(client);
+    await applyKFactoryMigrations(client);
+    pool = new pg.Pool({ ...config, database: databaseName });
+    pool.on('error', () => console.error('Idle KFactory test connection failed'));
+    db = drizzle(pool);
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await client?.end();
+    try {
+      if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
+    } finally {
+      await admin?.end();
+    }
+  });
+
+  it('publishes v1, lets two consumers pin it, then supersedes handoff and publication to v2 without accepting or repinning', async () => {
+    const { store } = memoryStore();
+    const ownerId = `handoff-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      { id: 'B' },
+      { id: 'C' },
+    ]);
+
+    const documentV1 = await createDocument(db, store, ownerId, task.id, {
+      name: 'contracts/api.md',
+      role: 'contract',
+      content: 'contract v1 bytes',
+    });
+    const publicationV1 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: documentV1.currentRevision.id },
+    });
+    if (publicationV1.status !== 'applied') throw new Error('Expected applied v1 publication');
+    expect(publicationV1.response.version).toBe(1);
+    expect(publicationV1.response.supersedesPublicationId).toBeNull();
+    expect(publicationV1.response.acceptance).toEqual({
+      accepted: false,
+      status: 'pending',
+      version: 0,
+      decidedAt: null,
+      decidedBy: null,
+    });
+
+    const handoffV1 = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'handoff v1 summary secret',
+        notes: 'handoff v1 notes secret',
+        outputPublicationIds: [publicationV1.response.id],
+      },
+    });
+    if (handoffV1.status !== 'applied') throw new Error('Expected applied handoff v1');
+    expect(handoffV1.response.version).toBe(1);
+    expect(handoffV1.response.currentRevision.kind).toBe('intermediate');
+    expect(handoffV1.response.currentRevision.outputPublicationIds).toEqual([
+      publicationV1.response.id,
+    ]);
+
+    const pinB = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    const pinC = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'C', expectedConsumptionVersion: 0 },
+    });
+    if (pinB.status !== 'applied' || pinC.status !== 'applied') {
+      throw new Error('Expected applied consumer pins');
+    }
+    expect(pinB.response.publicationId).toBe(publicationV1.response.id);
+    expect(pinB.response.documentRevisionId).toBe(documentV1.currentRevision.id);
+    expect(pinB.response.version).toBe(1);
+
+    const acceptedV1 = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    if (acceptedV1.status !== 'applied') throw new Error('Expected applied v1 acceptance');
+    expect(acceptedV1.response.acceptance).toMatchObject({
+      accepted: true,
+      status: 'accepted',
+      version: 1,
+    });
+
+    const revised = await reviseDocument(
+      db,
+      store,
+      ownerId,
+      task.id,
+      documentV1.id,
+      1,
+      'contract v2 bytes'
+    );
+    const documentV2RevisionId = revised.currentRevision.id;
+    const publicationV2 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: documentV2RevisionId },
+    });
+    if (publicationV2.status !== 'applied') throw new Error('Expected applied v2 publication');
+    expect(publicationV2.response.version).toBe(2);
+    expect(publicationV2.response.supersedesPublicationId).toBe(publicationV1.response.id);
+    expect(publicationV2.response.acceptance.status).toBe('pending');
+    expect(publicationV2.response.acceptance.version).toBe(0);
+
+    const handoffV2 = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 1,
+        kind: 'final',
+        summary: 'handoff v2 summary secret',
+        notes: 'handoff v2 notes secret',
+        outputPublicationIds: [publicationV2.response.id],
+        implementationRefs: [{ kind: 'branch', value: 'sf/demo' }],
+      },
+    });
+    if (handoffV2.status !== 'applied') throw new Error('Expected applied handoff v2');
+    expect(handoffV2.response.id).toBe(handoffV1.response.id);
+    expect(handoffV2.response.version).toBe(2);
+    expect(handoffV2.response.currentRevision.kind).toBe('final');
+    expect(handoffV2.response.currentRevision.outputPublicationIds).toEqual([
+      publicationV2.response.id,
+    ]);
+
+    const oldHandoff = await getKFactoryHandoffRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      handoffV1.response.id,
+      handoffV1.response.currentRevision.id
+    );
+    expect(oldHandoff?.summary).toBe('handoff v1 summary secret');
+    expect(oldHandoff?.notes).toBe('handoff v1 notes secret');
+    expect(oldHandoff?.outputPublicationIds).toEqual([publicationV1.response.id]);
+    const currentHandoff = await getKFactoryHandoff(
+      db,
+      store,
+      ownerId,
+      task.id,
+      handoffV1.response.id
+    );
+    expect(currentHandoff?.currentRevision.summary).toBe('handoff v2 summary secret');
+    expect(currentHandoff?.currentRevision.notes).toBe('handoff v2 notes secret');
+    expect(currentHandoff?.revisions.map(revision => revision.version)).toEqual([1, 2]);
+    expect(currentHandoff?.currentRevision.outputs[0]?.id).toBe(publicationV2.response.id);
+    expect(currentHandoff?.currentRevision.implementationRefs).toEqual([
+      { kind: 'branch', value: 'sf/demo' },
+    ]);
+
+    const [v1Detail, v2Detail] = await Promise.all([
+      getKFactoryArtifact(db, ownerId, task.id, publicationV1.response.id),
+      getKFactoryArtifact(db, ownerId, task.id, publicationV2.response.id),
+    ]);
+    expect(v1Detail?.acceptance).toMatchObject({
+      accepted: true,
+      status: 'accepted',
+      version: 1,
+    });
+    expect(v1Detail?.acceptanceHistory).toHaveLength(1);
+    expect(v2Detail?.acceptance).toMatchObject({
+      accepted: false,
+      status: 'pending',
+      version: 0,
+    });
+
+    const affected = await getKFactoryArtifactConsumers(
+      db,
+      ownerId,
+      task.id,
+      publicationV2.response.id,
+      { affectedOnly: true }
+    );
+    expect(affected?.policy).toBe('revalidate');
+    expect(affected?.affectedCount).toBe(2);
+    expect(affected?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['B', 'C']);
+    for (const consumer of affected?.consumers ?? []) {
+      expect(consumer.affected).toBe(true);
+      expect(consumer.relation).toBe('affected');
+      expect(consumer.requiredAction).toBe('revalidate');
+      expect(consumer.acknowledged).toBe(false);
+      expect(consumer.pinned).toMatchObject({
+        publicationId: publicationV1.response.id,
+        publicationVersion: 1,
+        documentRevisionId: documentV1.currentRevision.id,
+      });
+      expect(consumer.target).toMatchObject({
+        publicationId: publicationV2.response.id,
+        publicationVersion: 2,
+        documentRevisionId: documentV2RevisionId,
+      });
+      expect(consumer.pinned.revisionUrl).toBe(
+        `/api/kfactory/tasks/${task.id}/documents/${documentV1.id}/revisions/${documentV1.currentRevision.id}`
+      );
+      expect(consumer.pinned.downloadUrl).toBe(`${consumer.pinned.revisionUrl}/download`);
+    }
+
+    const freshList = await listKFactoryArtifacts(db, ownerId, task.id, {
+      consumerUnitId: 'B',
+    });
+    expect(freshList.status).toBe('ok');
+    if (freshList.status === 'ok') {
+      expect(freshList.artifacts.map(artifact => artifact.id)).toEqual([publicationV1.response.id]);
+    }
+    const freshConsumptions = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+      currentOnly: true,
+    });
+    expect(freshConsumptions.status).toBe('ok');
+    if (freshConsumptions.status === 'ok') {
+      expect(freshConsumptions.consumptions).toHaveLength(2);
+      expect(
+        freshConsumptions.consumptions.every(
+          consumption => consumption.publicationId === publicationV1.response.id
+        )
+      ).toBe(true);
+    }
+    expect(
+      await downloadText(db, store, ownerId, task.id, documentV1.id, documentV1.currentRevision.id)
+    ).toBe('contract v1 bytes');
+    expect(
+      await downloadText(db, store, ownerId, task.id, documentV1.id, documentV2RevisionId)
+    ).toBe('contract v2 bytes');
+
+    if (pinB.status !== 'applied') throw new Error('Expected applied pin B');
+    const acknowledged = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV2.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    if (acknowledged.status !== 'applied') throw new Error('Expected applied acknowledgment');
+    expect(acknowledged.response.publicationVersion).toBe(2);
+
+    const duplicateAck = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV2.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(duplicateAck.status).toBe('already_acknowledged');
+    const staleAck = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV2.response.id,
+        expectedConsumptionVersion: 0,
+      },
+    });
+    expect(staleAck.status).toBe('stale_version');
+
+    const afterAck = await getKFactoryArtifactConsumers(
+      db,
+      ownerId,
+      task.id,
+      publicationV2.response.id
+    );
+    const consumerB = afterAck?.consumers.find(consumer => consumer.consumerUnitId === 'B');
+    const consumerC = afterAck?.consumers.find(consumer => consumer.consumerUnitId === 'C');
+    expect(consumerB?.acknowledged).toBe(true);
+    expect(consumerB?.requiredAction).toBe('revalidate');
+    expect(consumerB?.acknowledgment?.publicationVersion).toBe(2);
+    expect(consumerC?.acknowledged).toBe(false);
+
+    const repinB = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 1 },
+    });
+    if (repinB.status !== 'applied') throw new Error('Expected applied repin');
+    expect(repinB.response.version).toBe(2);
+    const afterRepin = await getKFactoryArtifactConsumers(
+      db,
+      ownerId,
+      task.id,
+      publicationV2.response.id,
+      { affectedOnly: true }
+    );
+    expect(afterRepin?.affectedCount).toBe(1);
+    expect(afterRepin?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['C']);
+    const receiptB = await getKFactoryArtifactConsumption(db, ownerId, task.id, pinB.response.id);
+    expect(receiptB?.current).toBe(false);
+    const supersededAckTarget = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV2.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(supersededAckTarget.status).toBe('stale_version');
+    const supersededAckPinned = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pinB.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: publicationV1.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(supersededAckPinned.status).toBe('stale_version');
+
+    const graphBefore = await db
+      .select({
+        taskVersion: tasks.version,
+        currentRevisionId: tasks.currentRevisionId,
+      })
+      .from(tasks)
+      .where(eq(tasks.id, task.id));
+    const conditionsBefore = await db
+      .select({
+        unitId: taskRevisionUnitConditions.unitId,
+        prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+        prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+      })
+      .from(taskRevisionUnitConditions)
+      .where(eq(taskRevisionUnitConditions.revisionId, task.currentRevisionId));
+    const unitsBefore = await db
+      .select({
+        unitId: taskRevisionUnits.unitId,
+        state: taskRevisionUnits.state,
+        position: taskRevisionUnits.position,
+      })
+      .from(taskRevisionUnits)
+      .where(eq(taskRevisionUnits.revisionId, task.currentRevisionId));
+    expect(conditionsBefore).toEqual([]);
+    const linkAB = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'A', targetKind: 'unit', targetUnitId: 'B' },
+    });
+    const linkBA = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'B', targetKind: 'unit', targetUnitId: 'A' },
+    });
+    const linkArtifact = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: {
+        sourceUnitId: 'A',
+        targetKind: 'artifact',
+        targetPublicationId: publicationV2.response.id,
+      },
+    });
+    if (
+      linkAB.status !== 'applied' ||
+      linkBA.status !== 'applied' ||
+      linkArtifact.status !== 'applied'
+    ) {
+      throw new Error('Expected applied context links');
+    }
+    expect(linkArtifact.response.targetDocumentId).toBe(documentV1.id);
+    expect(linkArtifact.response.targetDocumentRevisionId).toBe(documentV2RevisionId);
+    const duplicateLink = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'A', targetKind: 'unit', targetUnitId: 'B' },
+    });
+    expect(duplicateLink.status).toBe('link_conflict');
+    const selfLink = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'A', targetKind: 'unit', targetUnitId: 'A' },
+    });
+    expect(selfLink.status).toBe('invalid_request');
+    const linksFromA = await listKFactoryContextLinks(db, ownerId, task.id, {
+      sourceUnitId: 'A',
+    });
+    expect(linksFromA.status).toBe('ok');
+    if (linksFromA.status === 'ok') {
+      expect(linksFromA.contextLinks.map(link => link.targetKind).sort()).toEqual([
+        'artifact',
+        'unit',
+      ]);
+    }
+    const linksFromB = await listKFactoryContextLinks(db, ownerId, task.id, {
+      sourceUnitId: 'B',
+    });
+    expect(linksFromB.status).toBe('ok');
+    if (linksFromB.status === 'ok') {
+      expect(linksFromB.contextLinks).toHaveLength(1);
+      expect(linksFromB.contextLinks[0]?.targetUnitId).toBe('A');
+    }
+    const fetchedLink = await getKFactoryContextLink(db, ownerId, task.id, linkAB.response.id);
+    expect(fetchedLink?.id).toBe(linkAB.response.id);
+    expect(
+      await db
+        .select({
+          taskVersion: tasks.version,
+          currentRevisionId: tasks.currentRevisionId,
+        })
+        .from(tasks)
+        .where(eq(tasks.id, task.id))
+    ).toEqual(graphBefore);
+    expect(
+      await db
+        .select({
+          unitId: taskRevisionUnitConditions.unitId,
+          prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+          prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+        })
+        .from(taskRevisionUnitConditions)
+        .where(eq(taskRevisionUnitConditions.revisionId, task.currentRevisionId))
+    ).toEqual(conditionsBefore);
+    expect(
+      await db
+        .select({
+          unitId: taskRevisionUnits.unitId,
+          state: taskRevisionUnits.state,
+          position: taskRevisionUnits.position,
+        })
+        .from(taskRevisionUnits)
+        .where(eq(taskRevisionUnits.revisionId, task.currentRevisionId))
+    ).toEqual(unitsBefore);
+
+    const notAccepted = await withdrawKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.response.id,
+      idempotencyKey: `withdraw-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    expect(notAccepted.status).toBe('not_accepted');
+    const withdrawn = await withdrawKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `withdraw-${randomUUID()}`,
+      input: { expectedVersion: 1 },
+    });
+    if (withdrawn.status !== 'applied') throw new Error('Expected applied withdrawal');
+    expect(withdrawn.response.acceptance).toMatchObject({
+      accepted: false,
+      status: 'withdrawn',
+      version: 2,
+    });
+    const staleWithdraw = await withdrawKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `withdraw-${randomUUID()}`,
+      input: { expectedVersion: 1 },
+    });
+    expect(staleWithdraw.status).toBe('stale_acceptance');
+    const staleAccept = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 1 },
+    });
+    expect(staleAccept.status).toBe('stale_acceptance');
+    const reaccept = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 2 },
+    });
+    if (reaccept.status !== 'applied') throw new Error('Expected applied re-acceptance');
+    expect(reaccept.response.acceptance.version).toBe(3);
+
+    const retired = await retireKFactoryDocument(db, {
+      ownerId,
+      taskId: task.id,
+      documentId: documentV1.id,
+      idempotencyKey: `retire-${randomUUID()}`,
+      input: { expectedVersion: 2 },
+    });
+    if (retired.status !== 'applied') throw new Error('Expected applied retirement');
+    expect(
+      await downloadText(db, store, ownerId, task.id, documentV1.id, documentV1.currentRevision.id)
+    ).toBe('contract v1 bytes');
+    const publishRetired = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: documentV2RevisionId },
+    });
+    expect(publishRetired.status).toBe('document_retired');
+  });
+
+  it('denies wrong producer, foreign task, foreign owner and unverified attempts', async () => {
+    const { store } = memoryStore();
+    const ownerId = `deny-owner-${randomUUID()}`;
+    const otherOwnerId = `deny-other-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow);
+    const otherTask = await createTask(db, store, ownerId, prdDrivenWorkflow);
+    const foreignTask = await createTask(db, store, otherOwnerId, prdDrivenWorkflow);
+
+    const unitDocument = await createDocument(db, store, ownerId, task.id, {
+      name: 'unit/contract.md',
+      unitId: 'A',
+      role: 'contract',
+      content: 'unit contract',
+    });
+    const taskDocument = await createDocument(db, store, ownerId, task.id, {
+      name: 'shared/contract.md',
+      role: 'contract',
+      content: 'shared contract',
+    });
+    const foreignDocument = await createDocument(db, store, ownerId, otherTask.id, {
+      name: 'other/contract.md',
+      role: 'contract',
+      content: 'other contract',
+    });
+    const foreignOwnerDocument = await createDocument(db, store, otherOwnerId, foreignTask.id, {
+      name: 'foreign/contract.md',
+      role: 'contract',
+      content: 'foreign contract',
+    });
+
+    const wrongUnitProducer = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'B', documentRevisionId: unitDocument.currentRevision.id },
+    });
+    expect(wrongUnitProducer.status).toBe('wrong_producer');
+
+    const sharedPublication = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: taskDocument.currentRevision.id },
+    });
+    if (sharedPublication.status !== 'applied') throw new Error('Expected applied publication');
+    const wrongSharedProducer = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'B', documentRevisionId: taskDocument.currentRevision.id },
+    });
+    expect(wrongSharedProducer.status).toBe('wrong_producer');
+
+    const foreignTaskPublish = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: foreignDocument.currentRevision.id },
+    });
+    expect(foreignTaskPublish.status).toBe('not_found');
+
+    const foreignOwnerPublish = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: {
+        producerUnitId: 'A',
+        documentRevisionId: foreignOwnerDocument.currentRevision.id,
+      },
+    });
+    expect(foreignOwnerPublish.status).toBe('not_found');
+
+    const unknownUnitPublish = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'missing', documentRevisionId: taskDocument.currentRevision.id },
+    });
+    expect(unknownUnitPublish.status).toBe('invalid_request');
+
+    const otherTaskPublication = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: otherTask.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: foreignDocument.currentRevision.id },
+    });
+    if (otherTaskPublication.status !== 'applied') {
+      throw new Error('Expected applied other-task publication');
+    }
+
+    const handoffWrongProducer = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'B',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'summary',
+        notes: 'notes',
+        outputPublicationIds: [sharedPublication.response.id],
+      },
+    });
+    expect(handoffWrongProducer.status).toBe('wrong_producer');
+
+    const handoffForeignTask = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'summary',
+        notes: 'notes',
+        outputPublicationIds: [otherTaskPublication.response.id],
+      },
+    });
+    expect(handoffForeignTask.status).toBe('not_found');
+
+    const handoffUnverified = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'attempt',
+        summary: 'summary',
+        notes: 'notes',
+        attemptId: 'attempt-1',
+      },
+    });
+    expect(handoffUnverified.status).toBe('unverified_attempt');
+
+    const handoffOk = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'summary',
+        notes: 'notes',
+      },
+    });
+    if (handoffOk.status !== 'applied') throw new Error('Expected applied handoff');
+
+    const pinUnverified = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: sharedPublication.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: {
+        consumerUnitId: 'B',
+        expectedConsumptionVersion: 0,
+        attemptId: 'attempt-1',
+      },
+    });
+    expect(pinUnverified.status).toBe('unverified_attempt');
+
+    const pinForeignTask = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: otherTaskPublication.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    expect(pinForeignTask.status).toBe('not_found');
+
+    const pin = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: sharedPublication.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    if (pin.status !== 'applied') throw new Error('Expected applied pin');
+    const staleRepin = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: sharedPublication.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    expect(staleRepin.status).toBe('stale_version');
+
+    const secondPublication = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: taskDocument.currentRevision.id },
+    });
+    if (secondPublication.status !== 'applied') throw new Error('Expected second publication');
+    const ackCurrent = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pin.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: sharedPublication.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(ackCurrent.status).toBe('already_current');
+    const otherDocumentPublication = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: unitDocument.currentRevision.id },
+    });
+    if (otherDocumentPublication.status !== 'applied') {
+      throw new Error('Expected unit document publication');
+    }
+    const ackWrongDocument = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pin.response.id,
+      idempotencyKey: `ack-${randomUUID()}`,
+      input: {
+        publicationId: otherDocumentPublication.response.id,
+        expectedConsumptionVersion: 1,
+      },
+    });
+    expect(ackWrongDocument.status).toBe('invalid_request');
+
+    const foreignOwnerViews = await Promise.all([
+      getKFactoryArtifact(db, otherOwnerId, task.id, sharedPublication.response.id),
+      getKFactoryHandoff(db, store, otherOwnerId, task.id, handoffOk.response.id),
+      getKFactoryArtifactConsumption(db, otherOwnerId, task.id, pin.response.id),
+      getKFactoryUnitDiscovery(db, otherOwnerId, task.id, 'A'),
+      getKFactoryContextLink(db, otherOwnerId, task.id, randomUUID()),
+      listKFactoryArtifacts(db, otherOwnerId, task.id),
+      listKFactoryHandoffs(db, otherOwnerId, task.id),
+      acceptKFactoryArtifact(db, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        publicationId: sharedPublication.response.id,
+        idempotencyKey: `accept-${randomUUID()}`,
+        input: { expectedVersion: 0 },
+      }),
+      acknowledgeKFactoryArtifactConsumption(db, {
+        ownerId: otherOwnerId,
+        taskId: task.id,
+        consumptionId: pin.response.id,
+        idempotencyKey: `ack-${randomUUID()}`,
+        input: {
+          publicationId: secondPublication.response.id,
+          expectedConsumptionVersion: 1,
+        },
+      }),
+    ]);
+    expect(foreignOwnerViews[0]).toBeNull();
+    expect(foreignOwnerViews[1]).toBeNull();
+    expect(foreignOwnerViews[2]).toBeNull();
+    expect(foreignOwnerViews[3]).toBeNull();
+    expect(foreignOwnerViews[4]).toBeNull();
+    expect(foreignOwnerViews[5]).toEqual({ status: 'not_found' });
+    expect(foreignOwnerViews[6]).toEqual({ status: 'not_found' });
+    expect(foreignOwnerViews[7]).toEqual({ status: 'not_found' });
+    expect(foreignOwnerViews[8]).toEqual({ status: 'not_found' });
+
+    const linkUnknownUnit = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'A', targetKind: 'unit', targetUnitId: 'missing' },
+    });
+    expect(linkUnknownUnit.status).toBe('invalid_request');
+    const linkForeignArtifact = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: {
+        sourceUnitId: 'A',
+        targetKind: 'artifact',
+        targetPublicationId: otherTaskPublication.response.id,
+      },
+    });
+    expect(linkForeignArtifact.status).toBe('not_found');
+  });
+
+  it('replays idempotent writes, rolls back stale and Blob-failed writes, and retains output references after retirement', async () => {
+    const { store } = memoryStore();
+    const ownerId = `idem-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow);
+    const document = await createDocument(db, store, ownerId, task.id, {
+      name: 'deliverable.md',
+      role: 'contract',
+      content: 'output v1',
+    });
+
+    const publishKey = `publish-${randomUUID()}`;
+    const publishInput = {
+      producerUnitId: 'A',
+      documentRevisionId: document.currentRevision.id,
+    };
+    const published = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: publishKey,
+      input: publishInput,
+    });
+    if (published.status !== 'applied') throw new Error('Expected applied publication');
+    const replayPublish = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: publishKey,
+      input: publishInput,
+    });
+    expect(replayPublish.status).toBe('replayed');
+    if (replayPublish.status === 'replayed') {
+      expect(replayPublish.response).toEqual(published.response);
+    }
+    const conflictPublish = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: publishKey,
+      input: { producerUnitId: 'A', documentRevisionId: randomUUID() },
+    });
+    expect(conflictPublish.status).toBe('conflict');
+    const artifactsAfterReplay = await listKFactoryArtifacts(db, ownerId, task.id);
+    expect(artifactsAfterReplay.status).toBe('ok');
+    if (artifactsAfterReplay.status === 'ok') {
+      expect(artifactsAfterReplay.artifacts).toHaveLength(1);
+    }
+
+    const acceptKey = `accept-${randomUUID()}`;
+    const accepted = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: published.response.id,
+      idempotencyKey: acceptKey,
+      input: { expectedVersion: 0 },
+    });
+    if (accepted.status !== 'applied') throw new Error('Expected applied acceptance');
+    const replayAccept = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: published.response.id,
+      idempotencyKey: acceptKey,
+      input: { expectedVersion: 0 },
+    });
+    expect(replayAccept.status).toBe('replayed');
+
+    const consumeKey = `consume-${randomUUID()}`;
+    const pin = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: published.response.id,
+      idempotencyKey: consumeKey,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    if (pin.status !== 'applied') throw new Error('Expected applied pin');
+    const replayPin = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: published.response.id,
+      idempotencyKey: consumeKey,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    expect(replayPin.status).toBe('replayed');
+
+    const revised = await reviseDocument(db, store, ownerId, task.id, document.id, 1, 'output v2');
+    const publicationV2 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: revised.currentRevision.id },
+    });
+    if (publicationV2.status !== 'applied') throw new Error('Expected applied v2 publication');
+
+    const ackKey = `ack-${randomUUID()}`;
+    const ackInput = {
+      publicationId: publicationV2.response.id,
+      expectedConsumptionVersion: 1,
+    };
+    const ack = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pin.response.id,
+      idempotencyKey: ackKey,
+      input: ackInput,
+    });
+    if (ack.status !== 'applied') throw new Error('Expected applied acknowledgment');
+    const replayAck = await acknowledgeKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      consumptionId: pin.response.id,
+      idempotencyKey: ackKey,
+      input: ackInput,
+    });
+    expect(replayAck.status).toBe('replayed');
+
+    const handoffKey = `handoff-${randomUUID()}`;
+    const handoffInput = {
+      unitId: 'A',
+      expectedVersion: 0,
+      kind: 'intermediate' as const,
+      summary: 'secret summary text',
+      notes: 'secret notes text',
+      outputPublicationIds: [published.response.id],
+    };
+    const handoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: handoffInput,
+    });
+    if (handoff.status !== 'applied') throw new Error('Expected applied handoff');
+    const replayHandoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: handoffInput,
+    });
+    expect(replayHandoff.status).toBe('replayed');
+    const conflictHandoff = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: handoffKey,
+      input: { ...handoffInput, summary: 'different secret summary' },
+    });
+    expect(conflictHandoff.status).toBe('conflict');
+
+    const linkKey = `link-${randomUUID()}`;
+    const linkInput = { sourceUnitId: 'A', targetKind: 'unit' as const, targetUnitId: 'B' };
+    const link = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: linkKey,
+      input: linkInput,
+    });
+    if (link.status !== 'applied') throw new Error('Expected applied link');
+    const replayLink = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: linkKey,
+      input: linkInput,
+    });
+    expect(replayLink.status).toBe('replayed');
+
+    const journalBeforeReplay = await readKFactoryJournalPage(db, {
+      ownerId,
+      taskId: task.id,
+      limit: 100,
+    });
+    await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: publishKey,
+      input: publishInput,
+    });
+    await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: published.response.id,
+      idempotencyKey: acceptKey,
+      input: { expectedVersion: 0 },
+    });
+    const journalAfterReplay = await readKFactoryJournalPage(db, {
+      ownerId,
+      taskId: task.id,
+      limit: 100,
+    });
+    expect(journalAfterReplay.entries).toHaveLength(journalBeforeReplay.entries.length);
+    expect(journalAfterReplay.entries.map(entry => entry.action).sort()).toEqual(
+      expect.arrayContaining([
+        'publish_artifact',
+        'accept_artifact',
+        'record_consumption',
+        'acknowledge_consumption',
+        'publish_handoff',
+        'create_context_link',
+      ])
+    );
+    const journalText = JSON.stringify(journalAfterReplay);
+    expect(journalText).not.toContain('secret summary text');
+    expect(journalText).not.toContain('secret notes text');
+    const idempotencyRows = await db.execute(
+      `select response::text as response from factory.idempotency_records where owner_id = '${ownerId}'`
+    );
+    const idempotencyText = JSON.stringify(idempotencyRows.rows);
+    expect(idempotencyText).not.toContain('secret summary text');
+    expect(idempotencyText).not.toContain('secret notes text');
+
+    const failingStore = memoryStore({ failPutText: 'notes that fail blob put' }).store;
+    const handoffRowsBefore = await db
+      .select({ id: handoffs.id })
+      .from(handoffs)
+      .where(eq(handoffs.ownerId, ownerId));
+    const revisionRowsBefore = await db
+      .select({ id: handoffRevisions.id })
+      .from(handoffRevisions)
+      .where(eq(handoffRevisions.taskId, task.id));
+    await expect(
+      publishKFactoryHandoff(db, failingStore, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `handoff-${randomUUID()}`,
+        input: {
+          unitId: 'B',
+          expectedVersion: 0,
+          kind: 'intermediate',
+          summary: 'summary that stages before failure',
+          notes: 'notes that fail blob put',
+        },
+      })
+    ).rejects.toThrow('Blob write confirmation failed');
+    expect(
+      await db.select({ id: handoffs.id }).from(handoffs).where(eq(handoffs.ownerId, ownerId))
+    ).toHaveLength(handoffRowsBefore.length);
+    expect(
+      await db
+        .select({ id: handoffRevisions.id })
+        .from(handoffRevisions)
+        .where(eq(handoffRevisions.taskId, task.id))
+    ).toHaveLength(revisionRowsBefore.length);
+    expect(await pendingContentCount(db, ownerId)).toBe(0);
+
+    const { store: concurrentStore, objects: concurrentObjects } = memoryStore();
+    const handoffTextA = 'concurrent A handoff summary';
+    const handoffTextB = 'concurrent B handoff summary';
+    const concurrent = await Promise.all([
+      publishKFactoryHandoff(db, concurrentStore, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `handoff-${randomUUID()}`,
+        input: {
+          unitId: 'C',
+          expectedVersion: 0,
+          kind: 'intermediate',
+          summary: handoffTextA,
+          notes: 'concurrent A notes',
+        },
+      }),
+      publishKFactoryHandoff(db, concurrentStore, {
+        ownerId,
+        taskId: task.id,
+        idempotencyKey: `handoff-${randomUUID()}`,
+        input: {
+          unitId: 'C',
+          expectedVersion: 0,
+          kind: 'intermediate',
+          summary: handoffTextB,
+          notes: 'concurrent B notes',
+        },
+      }),
+    ]);
+    const concurrentStatuses = concurrent.map(result => result.status).sort();
+    expect(concurrentStatuses).toEqual(['applied', 'stale_version']);
+    const unitCHandoffs = await db
+      .select({ id: handoffs.id })
+      .from(handoffs)
+      .where(eq(handoffs.ownerId, ownerId));
+    expect(unitCHandoffs).toHaveLength(2);
+    const objectsAfterConcurrent = [...concurrentObjects.values()];
+    expect(
+      objectsAfterConcurrent.filter(text => text === handoffTextA || text === handoffTextB)
+    ).toHaveLength(1);
+    expect(await pendingContentCount(db, ownerId)).toBe(0);
+
+    const retire = await retireKFactoryDocument(db, {
+      ownerId,
+      taskId: task.id,
+      documentId: document.id,
+      idempotencyKey: `retire-${randomUUID()}`,
+      input: { expectedVersion: 2 },
+    });
+    if (retire.status !== 'applied') throw new Error('Expected retirement');
+    const retainedHandoff = await getKFactoryHandoff(
+      db,
+      store,
+      ownerId,
+      task.id,
+      handoff.response.id
+    );
+    expect(retainedHandoff?.currentRevision.outputs[0]).toMatchObject({
+      id: published.response.id,
+      documentId: document.id,
+      revision: { id: document.currentRevision.id },
+      documentRetiredAt: expect.any(String),
+    });
+    expect(
+      await downloadText(db, store, ownerId, task.id, document.id, document.currentRevision.id)
+    ).toBe('output v1');
+    expect(await getKFactoryArtifact(db, ownerId, task.id, published.response.id)).not.toBeNull();
+  });
+
+  it('supports cursor pagination, unit discovery and condition evaluator reads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `discovery-owner-${randomUUID()}`;
+    const task = await createTask(db, store, ownerId, prdDrivenWorkflow, [
+      { id: 'A' },
+      {
+        id: 'B',
+        conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+      },
+      { id: 'C' },
+    ]);
+
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: task.id,
+        unitId: 'A',
+        kind: 'intermediate',
+      })
+    ).toEqual({
+      satisfies: false,
+      handoffId: null,
+      revisionId: null,
+      revisionVersion: null,
+      kind: null,
+    });
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: task.id,
+        unitId: 'A',
+        kind: 'intermediate',
+      })
+    ).not.toBeNull();
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: randomUUID(),
+        unitId: 'A',
+        kind: 'intermediate',
+      })
+    ).toBeNull();
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: task.id,
+        unitId: 'missing',
+        kind: 'intermediate',
+      })
+    ).toBeNull();
+
+    const document = await createDocument(db, store, ownerId, task.id, {
+      name: 'contract.md',
+      unitId: 'A',
+      role: 'contract',
+      content: 'accepted contract bytes',
+    });
+    expect(
+      await readKFactoryArtifactAcceptance(db, {
+        ownerId,
+        taskId: task.id,
+        role: 'contract',
+      })
+    ).toEqual({
+      satisfies: false,
+      role: 'contract',
+      latestPublicationId: null,
+      latestPublicationVersion: null,
+      latestPublicationAccepted: false,
+      acceptedPublicationId: null,
+      acceptedPublicationVersion: null,
+      acceptedDocumentRevisionId: null,
+      acceptanceVersion: null,
+      acceptedAt: null,
+    });
+
+    const publicationV1 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: document.currentRevision.id },
+    });
+    if (publicationV1.status !== 'applied') throw new Error('Expected applied publication v1');
+    const acceptedV1 = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    if (acceptedV1.status !== 'applied') throw new Error('Expected applied acceptance v1');
+
+    const handoffV1 = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'discovery summary one',
+        notes: 'discovery notes one',
+        outputPublicationIds: [publicationV1.response.id],
+      },
+    });
+    if (handoffV1.status !== 'applied') throw new Error('Expected handoff v1');
+    const presence = await readKFactoryHandoffPresence(db, {
+      ownerId,
+      taskId: task.id,
+      unitId: 'A',
+      kind: 'intermediate',
+    });
+    expect(presence).toMatchObject({
+      satisfies: true,
+      handoffId: handoffV1.response.id,
+      revisionVersion: 1,
+      kind: 'intermediate',
+    });
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: task.id,
+        unitId: 'A',
+        kind: 'final',
+      })
+    ).toMatchObject({
+      satisfies: false,
+      handoffId: handoffV1.response.id,
+      revisionVersion: 1,
+      kind: 'intermediate',
+    });
+
+    const revised = await reviseDocument(
+      db,
+      store,
+      ownerId,
+      task.id,
+      document.id,
+      1,
+      'pending contract bytes'
+    );
+    const publicationV2 = await publishKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `publish-${randomUUID()}`,
+      input: { producerUnitId: 'A', documentRevisionId: revised.currentRevision.id },
+    });
+    if (publicationV2.status !== 'applied') throw new Error('Expected publication v2');
+    const pendingAcceptance = await readKFactoryArtifactAcceptance(db, {
+      ownerId,
+      taskId: task.id,
+      role: 'contract',
+    });
+    expect(pendingAcceptance).toMatchObject({
+      satisfies: true,
+      latestPublicationId: publicationV2.response.id,
+      latestPublicationVersion: 2,
+      latestPublicationAccepted: false,
+      acceptedPublicationId: publicationV1.response.id,
+      acceptedPublicationVersion: 1,
+      acceptedDocumentRevisionId: document.currentRevision.id,
+    });
+
+    const handoffV2 = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'A',
+        expectedVersion: 1,
+        kind: 'final',
+        summary: 'discovery summary two',
+        notes: 'discovery notes two',
+        outputPublicationIds: [publicationV2.response.id],
+      },
+    });
+    if (handoffV2.status !== 'applied') throw new Error('Expected handoff v2');
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: task.id,
+        unitId: 'A',
+        kind: 'final',
+      })
+    ).toMatchObject({
+      satisfies: true,
+      handoffId: handoffV1.response.id,
+      revisionVersion: 2,
+      kind: 'final',
+    });
+    expect(
+      await readKFactoryHandoffPresence(db, {
+        ownerId,
+        taskId: task.id,
+        unitId: 'A',
+        kind: 'intermediate',
+      })
+    ).toMatchObject({
+      satisfies: false,
+      revisionVersion: 2,
+      kind: 'final',
+    });
+
+    const acceptedV2 = await acceptKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.response.id,
+      idempotencyKey: `accept-${randomUUID()}`,
+      input: { expectedVersion: 0 },
+    });
+    if (acceptedV2.status !== 'applied') throw new Error('Expected acceptance v2');
+    expect(
+      await readKFactoryArtifactAcceptance(db, {
+        ownerId,
+        taskId: task.id,
+        role: 'contract',
+      })
+    ).toMatchObject({
+      satisfies: true,
+      latestPublicationId: publicationV2.response.id,
+      latestPublicationAccepted: true,
+      acceptedPublicationId: publicationV2.response.id,
+      acceptedPublicationVersion: 2,
+    });
+    const withdrawV2 = await withdrawKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV2.response.id,
+      idempotencyKey: `withdraw-${randomUUID()}`,
+      input: { expectedVersion: 1 },
+    });
+    if (withdrawV2.status !== 'applied') throw new Error('Expected withdrawal v2');
+    expect(
+      await readKFactoryArtifactAcceptance(db, {
+        ownerId,
+        taskId: task.id,
+        role: 'contract',
+      })
+    ).toMatchObject({
+      satisfies: true,
+      acceptedPublicationId: publicationV1.response.id,
+      acceptedPublicationVersion: 1,
+    });
+    const withdrawV1 = await withdrawKFactoryArtifact(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `withdraw-${randomUUID()}`,
+      input: { expectedVersion: 1 },
+    });
+    if (withdrawV1.status !== 'applied') throw new Error('Expected withdrawal v1');
+    expect(
+      await readKFactoryArtifactAcceptance(db, {
+        ownerId,
+        taskId: task.id,
+        role: 'contract',
+      })
+    ).toMatchObject({
+      satisfies: false,
+      latestPublicationId: publicationV2.response.id,
+      acceptedPublicationId: null,
+    });
+
+    const discovery = await getKFactoryUnitDiscovery(db, ownerId, task.id, 'B');
+    expect(discovery?.unitId).toBe('B');
+    expect(discovery?.dependencies).toHaveLength(1);
+    expect(discovery?.dependencies[0]).toMatchObject({
+      unitId: 'A',
+      expectedState: 'done',
+    });
+    expect(discovery?.dependencies[0]?.handoff?.id).toBe(handoffV1.response.id);
+    expect(discovery?.dependencies[0]?.handoff?.currentRevision.kind).toBe('final');
+    expect(discovery?.dependencies[0]?.outputs.map(output => output.id)).toEqual([
+      publicationV2.response.id,
+    ]);
+    expect(discovery?.unitResults.map(unit => unit.unitId)).toEqual(['A', 'B', 'C']);
+    expect(discovery?.unitResults.find(unit => unit.unitId === 'B')?.handoff).toBeNull();
+    expect(JSON.stringify(discovery)).not.toContain('discovery summary one');
+    expect(JSON.stringify(discovery)).not.toContain('discovery notes two');
+
+    const discoveryA = await getKFactoryUnitDiscovery(db, ownerId, task.id, 'A');
+    expect(discoveryA?.handoff?.currentRevision.version).toBe(2);
+    expect(discoveryA?.revisions.map(revision => revision.version)).toEqual([1, 2]);
+    expect(JSON.stringify(discoveryA)).not.toContain('discovery summary two');
+
+    const handoffC = await publishKFactoryHandoff(db, store, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `handoff-${randomUUID()}`,
+      input: {
+        unitId: 'C',
+        expectedVersion: 0,
+        kind: 'intermediate',
+        summary: 'discovery summary C',
+        notes: 'discovery notes C',
+      },
+    });
+    if (handoffC.status !== 'applied') throw new Error('Expected handoff C');
+    const handoffsPage1 = await listKFactoryHandoffs(db, ownerId, task.id, { limit: 1 });
+    expect(handoffsPage1.status).toBe('ok');
+    if (handoffsPage1.status === 'ok') {
+      expect(handoffsPage1.handoffs).toHaveLength(1);
+      expect(handoffsPage1.nextCursor).toBe(handoffsPage1.handoffs[0]?.id);
+      if (handoffsPage1.nextCursor) {
+        const handoffsPage2 = await listKFactoryHandoffs(db, ownerId, task.id, {
+          limit: 1,
+          cursor: handoffsPage1.nextCursor,
+        });
+        expect(handoffsPage2.status).toBe('ok');
+        if (handoffsPage2.status === 'ok') {
+          expect(handoffsPage2.handoffs).toHaveLength(1);
+          expect(handoffsPage2.handoffs[0]?.id).not.toBe(handoffsPage1.handoffs[0]?.id);
+        }
+      }
+    }
+    const artifactPage1 = await listKFactoryArtifacts(db, ownerId, task.id, { limit: 1 });
+    expect(artifactPage1.status).toBe('ok');
+    if (artifactPage1.status === 'ok' && artifactPage1.nextCursor) {
+      const artifactPage2 = await listKFactoryArtifacts(db, ownerId, task.id, {
+        limit: 1,
+        cursor: artifactPage1.nextCursor,
+      });
+      expect(artifactPage2.status).toBe('ok');
+      if (artifactPage2.status === 'ok') {
+        expect(artifactPage2.artifacts).toHaveLength(1);
+        expect(artifactPage2.artifacts[0]?.id).not.toBe(artifactPage1.artifacts[0]?.id);
+      }
+    }
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, { cursor: 'not-a-uuid', limit: 1 })
+    ).rejects.toThrow(KFactoryArtifactCursorError);
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, {
+        consumerUnitId: 'C',
+        cursor: 'not-a-uuid',
+        limit: 1,
+      })
+    ).rejects.toThrow(KFactoryArtifactCursorError);
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, {
+        consumerUnitId: 'C',
+        cursor: randomUUID(),
+        limit: 1,
+      })
+    ).rejects.toThrow(KFactoryArtifactCursorError);
+    await expect(
+      listKFactoryArtifacts(db, ownerId, task.id, { consumerUnitId: 'C' })
+    ).resolves.toEqual({ status: 'ok', artifacts: [], nextCursor: null });
+    await expect(
+      listKFactoryHandoffs(db, ownerId, task.id, { cursor: 'not-a-uuid', limit: 1 })
+    ).rejects.toThrow(KFactoryHandoffCursorError);
+
+    const link1 = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'A', targetKind: 'unit', targetUnitId: 'B' },
+    });
+    const link2 = await createKFactoryContextLink(db, {
+      ownerId,
+      taskId: task.id,
+      idempotencyKey: `link-${randomUUID()}`,
+      input: { sourceUnitId: 'A', targetKind: 'unit', targetUnitId: 'C' },
+    });
+    if (link1.status !== 'applied' || link2.status !== 'applied') {
+      throw new Error('Expected applied links');
+    }
+    const linkPage1 = await listKFactoryContextLinks(db, ownerId, task.id, { limit: 1 });
+    expect(linkPage1.status).toBe('ok');
+    if (linkPage1.status === 'ok') {
+      expect(linkPage1.contextLinks).toHaveLength(1);
+      expect(linkPage1.nextCursor).toBe(linkPage1.contextLinks[0]?.id);
+    }
+    const consumptionPin = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'B', expectedConsumptionVersion: 0 },
+    });
+    expect(consumptionPin.status).toBe('applied');
+    const consumptionPinC = await recordKFactoryArtifactConsumption(db, {
+      ownerId,
+      taskId: task.id,
+      publicationId: publicationV1.response.id,
+      idempotencyKey: `consume-${randomUUID()}`,
+      input: { consumerUnitId: 'C', expectedConsumptionVersion: 0 },
+    });
+    expect(consumptionPinC.status).toBe('applied');
+    const consumptionPage1 = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+      limit: 1,
+    });
+    expect(consumptionPage1.status).toBe('ok');
+    if (consumptionPage1.status === 'ok') {
+      expect(consumptionPage1.consumptions).toHaveLength(1);
+      expect(consumptionPage1.nextCursor).toBe(consumptionPage1.consumptions[0]?.id);
+      if (consumptionPage1.nextCursor) {
+        const consumptionPage2 = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+          limit: 1,
+          cursor: consumptionPage1.nextCursor,
+        });
+        expect(consumptionPage2.status).toBe('ok');
+        if (consumptionPage2.status === 'ok') {
+          expect(consumptionPage2.consumptions).toHaveLength(1);
+          expect(consumptionPage2.consumptions[0]?.id).not.toBe(
+            consumptionPage1.consumptions[0]?.id
+          );
+        }
+      }
+    }
+  });
+});

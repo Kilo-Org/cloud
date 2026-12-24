@@ -1,4 +1,5 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { SecurityFindingNotificationKind } from '@kilocode/db/schema-types';
 import {
   agent_configs,
   security_findings,
@@ -14,6 +15,7 @@ import {
   meetsSecurityNotificationSeverityMinimum,
   type SecurityNotificationDispatchResponse,
   type SecurityNotificationPolicy,
+  type SlaNotificationKind,
 } from '@kilocode/worker-utils/security-notification-policy';
 import {
   classifySlaNotificationKindSql,
@@ -82,7 +84,7 @@ type NotificationFindingRow = {
   notificationId: string;
   findingId: string;
   recipientUserId: string;
-  kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+  kind: SecurityFindingNotificationKind;
   status: 'staged' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
   attemptCount: number;
   ownedByOrganizationId: string | null;
@@ -95,7 +97,7 @@ type NotificationFindingRow = {
 };
 
 type KindCount = {
-  kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+  kind: SecurityFindingNotificationKind;
   status: 'staged' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
   count: number;
 };
@@ -114,9 +116,9 @@ type SweepResult = {
   dispatchCapReached: boolean;
   materializationCapReached: boolean;
   countsByKindAndStatus: KindCount[];
-  oldestStagedAgeMsByKind: Partial<Record<'new_finding' | 'sla_warning' | 'sla_breach', number>>;
-  oldestPendingAgeMsByKind: Partial<Record<'new_finding' | 'sla_warning' | 'sla_breach', number>>;
-  oldestEligibleSlaCandidateAgeMsByKind: Partial<Record<'sla_warning' | 'sla_breach', number>>;
+  oldestStagedAgeMsByKind: Partial<Record<SecurityFindingNotificationKind, number>>;
+  oldestPendingAgeMsByKind: Partial<Record<SecurityFindingNotificationKind, number>>;
+  oldestEligibleSlaCandidateAgeMsByKind: Partial<Record<SlaNotificationKind, number>>;
   durationMs: number;
 };
 
@@ -169,7 +171,7 @@ async function loadBacklogObservability(
   >
 > {
   const result = await db.execute<{
-    kind: 'new_finding' | 'sla_warning' | 'sla_breach';
+    kind: SecurityFindingNotificationKind;
     status: 'staged' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
     count: number;
     oldestCreatedAt: string | Date | null;
@@ -569,7 +571,7 @@ async function materializeSlaNotifications(
       const result = await db.execute<{
         findingId: string;
         recipientUserId: string;
-        kind: 'sla_warning' | 'sla_breach';
+        kind: SlaNotificationKind;
         notificationId: string | null;
         slaDueAt: string | Date;
       }>(sql`

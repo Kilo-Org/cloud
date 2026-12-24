@@ -208,7 +208,7 @@ describe('organizations active OSS sponsorship index', () => {
       );
       expect(source).toContain('isNull(organizations.deleted_at)');
     }
-    expect(routerSource).toContain('eq(organizations.name, orgName)');
+    expect(routerSource).toContain('sql`lower(${organizations.name}) = ${repositoryKey}`');
 
     const ossIndex = indexDefinitions(schema.organizations).get(INDEX_NAME);
     const indexed =

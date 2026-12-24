@@ -566,6 +566,68 @@ describe('installation token revocation', () => {
     });
   });
 
+  it.each([
+    [403, { 'retry-after': '30' }, 30_000],
+    [403, {}, null],
+    [429, { 'retry-after': '45' }, 45_000],
+    [429, {}, 60_000],
+  ] as const)(
+    'classifies a %s revocation whose body disconnects mid-read with retryAfterMs %s',
+    async (status, headers, expectedWait) => {
+      const disconnecting = () => {
+        let pulled = false;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!pulled) {
+                pulled = true;
+                controller.enqueue(
+                  new TextEncoder().encode('{"message":"You have exceeded a secondary rate limit.')
+                );
+                return;
+              }
+              controller.error(new Error('connection reset'));
+            },
+          }),
+          { status, headers }
+        );
+      };
+      const { tokens } = client(disconnecting);
+      expect(await tokens.revokeInstallationTokenWithOutcome('synthetic_credential')).toEqual({
+        status: 'unavailable',
+        retryAfterMs: expectedWait,
+        httpStatus: status,
+        cause: 'transport',
+      });
+    }
+  );
+
+  it.each([403, 429] as const)(
+    'answers false when a %s revocation response body disconnects mid-read',
+    async status => {
+      const disconnecting = () => {
+        let pulled = false;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!pulled) {
+                pulled = true;
+                controller.enqueue(
+                  new TextEncoder().encode('{"message":"You have exceeded a secondary rate limit.')
+                );
+                return;
+              }
+              controller.error(new Error('connection reset'));
+            },
+          }),
+          { status }
+        );
+      };
+      const { tokens } = client(disconnecting);
+      expect(await tokens.revokeInstallationToken('synthetic_credential')).toBe(false);
+    }
+  );
+
   it('preserves an explicit Retry-After on a non-rate-limit 403 revocation', async () => {
     const { tokens } = client(() =>
       Response.json(

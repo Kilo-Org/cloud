@@ -6,7 +6,13 @@ import { handlePrompts } from './server-requests';
 
 type ConnectingSession = Pick<
   LiveSession,
-  'attempt' | 'connecting' | 'connectAttemptId' | 'prompts' | 'id' | 'nativeSessionId'
+  | 'attempt'
+  | 'connecting'
+  | 'connectAttemptId'
+  | 'connectAttemptTarget'
+  | 'prompts'
+  | 'id'
+  | 'nativeSessionId'
 >;
 
 const state = vi.hoisted(() => ({
@@ -40,6 +46,7 @@ function connect(attemptId: string): ConnectingSession {
     attempt: 1,
     connecting: true,
     connectAttemptId: attemptId,
+    connectAttemptTarget: null,
     prompts: null,
     nativeSessionId: `native-${attemptId}`,
   };
@@ -100,11 +107,25 @@ describe('keyboard-interactive rounds', () => {
     handlePrompts(request(prompts));
 
     expect(entry.prompts?.prompts).toEqual(prompts);
+    expect(entry.prompts?.hostTarget).toBeNull();
     expect(state.setPhase).toHaveBeenCalledWith(entry, {
       kind: 'awaiting-prompts',
       prompts: entry.prompts,
     });
     expect(state.answerPrompts).not.toHaveBeenCalled();
+  });
+
+  it('attributes a round to the hop whose connection is opening', () => {
+    const entry = connect('attempt-1');
+    entry.connectAttemptTarget = 'jump@bastion.example:2222';
+
+    handlePrompts(request([{ text: 'Password', echo: false }]));
+
+    expect(entry.prompts?.hostTarget).toBe('jump@bastion.example:2222');
+    expect(state.setPhase).toHaveBeenCalledWith(entry, {
+      kind: 'awaiting-prompts',
+      prompts: entry.prompts,
+    });
   });
 
   it.each(['', 'previous-attempt'])('cancels an unowned round %j', async attemptId => {

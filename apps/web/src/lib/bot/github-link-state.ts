@@ -2,9 +2,8 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
+import { OAUTH_STATE_TTL_SECONDS } from '@/lib/integrations/oauth-state';
 import { z } from 'zod';
-
-const STATE_TTL_SECONDS = 10 * 60;
 
 export type VerifiedGitHubBotLinkState = {
   userId: string;
@@ -66,7 +65,7 @@ export async function verifyGitHubBotLinkState(
   state: string | null
 ): Promise<VerifiedGitHubBotLinkState | null> {
   return await verifySignedToken(state, {
-    ttlSeconds: STATE_TTL_SECONDS,
+    ttlSeconds: OAUTH_STATE_TTL_SECONDS,
     parse: parseGitHubBotLinkState,
   });
 }
@@ -94,7 +93,7 @@ export async function rememberGitHubBotConsent(
   await redis.set(
     `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`,
     JSON.stringify({ organizationId }),
-    { ex: STATE_TTL_SECONDS }
+    { ex: OAUTH_STATE_TTL_SECONDS }
   );
 }
 

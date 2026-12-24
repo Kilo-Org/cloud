@@ -16,6 +16,7 @@ import {
   addUserToOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
@@ -282,6 +283,61 @@ describe('organization auto-top-up router', () => {
         where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
       });
       expect(config?.disabled_reason).toBeNull();
+    });
+
+    it('preserves an active in-flight attempt_started_at lock when re-enabling auto-top-up', async () => {
+      const inFlightStartedAt = new Date().toISOString();
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_in_flight_lock',
+        amount_cents: 5000,
+        disabled_reason: 'card_declined',
+        attempt_started_at: inFlightStartedAt,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      const result = await caller.organizations.autoTopUp.toggle({
+        organizationId: testOrg.id,
+        currentEnabled: false,
+      });
+
+      expect(result).toEqual({ enabled: true });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBeNull();
+      expect(config?.attempt_started_at).not.toBeNull();
+      expect(new Date(config!.attempt_started_at!).getTime()).toBe(
+        new Date(inFlightStartedAt).getTime()
+      );
+    });
+
+    it('clears an expired attempt_started_at lock when re-enabling auto-top-up', async () => {
+      const expiredStartedAt = new Date(
+        Date.now() - (AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS + 60) * 1000
+      ).toISOString();
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_expired_lock',
+        amount_cents: 5000,
+        attempt_started_at: expiredStartedAt,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      const result = await caller.organizations.autoTopUp.toggle({
+        organizationId: testOrg.id,
+        currentEnabled: false,
+      });
+
+      expect(result).toEqual({ enabled: true });
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.attempt_started_at).toBeNull();
     });
 
     it('returns redirectUrl when no payment method exists', async () => {

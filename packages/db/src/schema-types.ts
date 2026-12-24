@@ -5247,6 +5247,8 @@ export const ModelSchema = z.object({
  * parse with `ModelSchema` alone.
  */
 export const VercelModelSchema = ModelSchema.extend({
+  /** `router` for a model that picks another model per request, such as `vercel/auto`. */
+  kind: z.string().optional().catch(undefined),
   description: z.string().optional().catch(undefined),
   /** Seconds since the epoch: when Vercel added the model, often a shared backfill date. */
   created: z.number().optional().catch(undefined),

@@ -12,6 +12,7 @@ export type VercelModelIdOverrides = ReadonlyMap<string, string>;
 const vercelModelPrefixMapping: Record<string, string | undefined> = {
   'bytedance-seed': 'bytedance',
   mistralai: 'mistral',
+  mongodb: 'voyage',
   qwen: 'alibaba',
   typesafe: 'typesafe-ai',
   'x-ai': 'spacexai',
@@ -46,6 +47,21 @@ const versionedModelMappings = [
   versionedMapping('cohere/embed-{version}-pro', 'cohere/embed-v{version}.0-pro', /^\d+$/),
 ];
 
+// Embedding and System One models that the gateways name differently. The generated overrides miss
+// them because models.dev does not list these OpenRouter models.
+const exactModelMappings: readonly (readonly [openRouter: string, vercel: string])[] = [
+  ['microsoft/microsoft-decision-1.1', 'microsoft/decision-1.1'],
+  ['mistralai/codestral-embed-2505', 'mistral/codestral-embed'],
+  ['mistralai/mistral-embed-2312', 'mistral/mistral-embed'],
+  ['parallel/decisions-fast', 'parallel/parallel-decisions-fast'],
+  ['scaledown/classify-1', 'scaledown/scaledown-classify-1'],
+];
+
+const exactMappings = {
+  toVercel: new Map(exactModelMappings),
+  toOpenRouter: new Map(exactModelMappings.map(([openRouter, vercel]) => [vercel, openRouter])),
+};
+
 /** Throws on an invalid stored config, so the cached getter keeps its last valid value. */
 export async function readVercelModelIdOverrides(): Promise<VercelModelIdOverrides> {
   const stored = await readVercelModelIdOverridesConfig();
@@ -62,6 +78,8 @@ export const getVercelModelIdOverrides = createCachedFetch<VercelModelIdOverride
 );
 
 function mapBuiltInModelId(modelId: string, direction: 'toVercel' | 'toOpenRouter'): string {
+  const exact = exactMappings[direction].get(modelId);
+  if (exact) return exact;
   for (const mapping of versionedModelMappings) {
     const mapped = mapping[direction](modelId);
     if (mapped) return mapped;

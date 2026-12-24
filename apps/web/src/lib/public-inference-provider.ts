@@ -97,6 +97,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   thinkingmachines: 'Thinking Machines',
   together: 'Together AI',
   typesafe: 'TypeSafe',
+  voyageai: 'Voyage AI',
   wandb: 'Weights & Biases',
   xai: 'SpaceXSI',
   zai: 'Z.ai',

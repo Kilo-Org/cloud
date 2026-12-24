@@ -167,7 +167,13 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     if (gatewayOptions.kind === 'no-eligible-provider') {
       return { rejection: inferenceProvidersNotAllowedResponse(gatewayOptions.providers) };
     }
-    upstreamBody.providerOptions = { gateway: gatewayOptions.gateway };
+    // Vercel ignores `dimensions` for Voyage models and returns their default size.
+    const voyageDimensions = body.model.startsWith('voyage/') ? upstreamBody.dimensions : undefined;
+    if (voyageDimensions !== undefined) delete upstreamBody.dimensions;
+    upstreamBody.providerOptions = {
+      gateway: gatewayOptions.gateway,
+      ...(voyageDimensions !== undefined && { voyage: { outputDimension: voyageDimensions } }),
+    };
     return { body: upstreamBody, inferenceRegion: dataRegion };
   },
 

@@ -28,8 +28,19 @@ export type VercelOnlyModel = {
   storedModel: GatewayModelWithEndpoints;
   contextWindow: number;
   modalities: NonNullable<GatewayModel['modalities']>;
-  pricing: NonNullable<GatewayModel['pricing']>;
+  /** Null for a router, whose price depends on the model it picks. */
+  pricing: NonNullable<GatewayModel['pricing']> | null;
 };
+
+export type VercelOnlyNonChatModel = Pick<VercelOnlyModel, 'id' | 'name' | 'storedModel'>;
+
+/** The endpoints besides chat on which Kilo serves models that only Vercel has. */
+export type VercelOnlyNonChatModelType = 'embedding' | 'evaluation';
+
+/** Whether the model picks another model per request, such as `vercel/auto`. */
+export function isVercelRouterModel(model: Pick<GatewayModel, 'kind'>): boolean {
+  return model.kind === 'router';
+}
 
 function getModelPrefix(modelId: string): string | undefined {
   const slashIndex = modelId.indexOf('/');
@@ -56,8 +67,43 @@ function getVercelOnlyModelName(
   vendorNames: ReadonlyMap<string, string>
 ): string {
   const prefix = getModelPrefix(id);
+  // Vercel calls its own router `Auto`, which is also what Kilo calls its routers.
+  if (prefix === 'vercel') return `Vercel ${storedModel.name}`;
   const vendorName = prefix === undefined ? undefined : vendorNames.get(prefix);
   return vendorName ? `${vendorName}: ${storedModel.name}` : storedModel.name;
+}
+
+type FindVercelOnlyModelsInput = {
+  openRouterModelIds: Iterable<string>;
+  openRouterModels?: Iterable<{ id: string; name: string }>;
+  listedOpenRouterModels?: Iterable<{ name: string }>;
+  vercelMetadata: GatewayModelMap;
+  overrides: VercelModelIdOverrides;
+};
+
+function findUncoveredVercelModels(
+  type: NonNullable<GatewayModel['type']>,
+  {
+    openRouterModelIds,
+    openRouterModels,
+    listedOpenRouterModels = openRouterModels,
+    vercelMetadata,
+    overrides,
+  }: FindVercelOnlyModelsInput
+): VercelOnlyNonChatModel[] {
+  const coveredVercelModelIds = new Set(
+    [...openRouterModelIds].map(id => mapResolvedModelIdToVercel(id, overrides))
+  );
+  const vendorNames = getVendorNamesByModelPrefix(openRouterModels ?? []);
+  const listedNames = new Set([...(listedOpenRouterModels ?? [])].map(model => model.name));
+  return Object.values(vercelMetadata).flatMap(storedModel => {
+    if (storedModel.type !== type || coveredVercelModelIds.has(storedModel.id)) return [];
+    const id = mapVercelModelIdToOpenRouter(storedModel.id, overrides);
+    // The proxy lowercases requested model IDs before routing.
+    if (!id || id !== id.toLowerCase()) return [];
+    const name = getVercelOnlyModelName({ id, storedModel }, vendorNames);
+    return listedNames.has(name) ? [] : [{ id, name, storedModel }];
+  });
 }
 
 /**
@@ -70,43 +116,31 @@ function getVercelOnlyModelName(
  * `openRouterModels` removes the vendor prefix from the compared and displayed name, while the
  * comparison itself still runs whenever `listedOpenRouterModels` yields any names.
  */
-export function findVercelOnlyModels({
-  openRouterModelIds,
-  openRouterModels,
-  listedOpenRouterModels = openRouterModels,
-  vercelMetadata,
-  overrides,
-}: {
-  openRouterModelIds: Iterable<string>;
-  openRouterModels?: Iterable<{ id: string; name: string }>;
-  listedOpenRouterModels?: Iterable<{ name: string }>;
-  vercelMetadata: GatewayModelMap;
-  overrides: VercelModelIdOverrides;
-}): VercelOnlyModel[] {
-  const coveredVercelModelIds = new Set(
-    [...openRouterModelIds].map(id => mapResolvedModelIdToVercel(id, overrides))
-  );
-  const vendorNames = getVendorNamesByModelPrefix(openRouterModels ?? []);
-  const listedNames = new Set([...(listedOpenRouterModels ?? [])].map(model => model.name));
-  return Object.values(vercelMetadata).flatMap(storedModel => {
-    const { context_window, modalities, pricing } = storedModel;
+export function findVercelOnlyModels(input: FindVercelOnlyModelsInput): VercelOnlyModel[] {
+  return findUncoveredVercelModels('language', input).flatMap(model => {
+    const { context_window, modalities, pricing } = model.storedModel;
     if (
-      storedModel.type !== 'language' ||
       !modalities?.output.includes('text') ||
       context_window === undefined ||
-      pricing === undefined ||
-      coveredVercelModelIds.has(storedModel.id)
+      (pricing === undefined && !isVercelRouterModel(model.storedModel))
     ) {
       return [];
     }
-    const id = mapVercelModelIdToOpenRouter(storedModel.id, overrides);
-    // The proxy lowercases requested model IDs before routing.
-    if (!id || id !== id.toLowerCase()) return [];
-    const name = getVercelOnlyModelName({ id, storedModel }, vendorNames);
-    return listedNames.has(name)
-      ? []
-      : [{ id, name, storedModel, contextWindow: context_window, modalities, pricing }];
+    return [{ ...model, contextWindow: context_window, modalities, pricing: pricing ?? null }];
   });
+}
+
+/**
+ * The stored Vercel embedding or System One models that no OpenRouter model routes to, found and
+ * named like the chat models of `findVercelOnlyModels`.
+ */
+export function findVercelOnlyNonChatModels(
+  type: VercelOnlyNonChatModelType,
+  input: FindVercelOnlyModelsInput
+): VercelOnlyNonChatModel[] {
+  return findUncoveredVercelModels(type, input).filter(
+    ({ storedModel }) => storedModel.endpoints.length > 0
+  );
 }
 
 /**

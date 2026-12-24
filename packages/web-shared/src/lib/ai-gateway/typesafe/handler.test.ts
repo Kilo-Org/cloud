@@ -50,6 +50,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
+import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
@@ -221,6 +222,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter'
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes', () => ({
   resolveEmbeddingOrDecisionRoute: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models', () => ({
+  getVercelOnlyNonChatModels: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
   mapModelIdToVercel: jest.fn(),
@@ -510,6 +514,7 @@ describe('handleSystemOneRequest', () => {
     jest
       .mocked(resolveEmbeddingOrDecisionRoute)
       .mockResolvedValue({ provider: OPENROUTER, userByok: null });
+    jest.mocked(getVercelOnlyNonChatModels).mockResolvedValue(new Map());
     jest
       .mocked(mapModelIdToVercel)
       .mockImplementation(async modelId =>
@@ -1247,6 +1252,27 @@ describe('handleSystemOneRequest', () => {
       expect(deferredUsageCallbacks()).toHaveLength(0);
     }
   );
+
+  it('serves a model only Vercel has, bounded by its Vercel price', async () => {
+    const id = 'modaic/mo';
+    const pricing = { prompt: '0.00000004', completion: '0' };
+    jest
+      .mocked(getVercelOnlyNonChatModels)
+      .mockResolvedValue(
+        new Map([
+          [id, { id, name: 'Mo', storedModel: { id, name: 'Mo', endpoints: [{ pricing }] } }],
+        ])
+      );
+    jest
+      .mocked(resolveEmbeddingOrDecisionRoute)
+      .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+    mockedFetch.mockImplementation(async () => Response.json({ ...vercelUpstreamBody, model: id }));
+
+    const response = await handleSystemOneRequest(makeRequest({ ...requestBody, model: id }));
+
+    expect(response.status).toBe(200);
+    expect(upstreamRequest(VERCEL_TYPESAFE_URL).body.model).toBe(id);
+  });
 
   it('answers 503 when the catalog has no metadata for the model', async () => {
     jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());

@@ -104,9 +104,10 @@ import {
   mapModelIdToVercel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
+import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import type { NonChatVercelModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
-import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import {
   getEnhancedOpenRouterModels,
   getOpenRouterTranscriptionModels,
@@ -722,15 +723,15 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   };
 
   // Embeddings and System One use the OpenRouter key, the Vercel AI Gateway key, and provider keys
-  // sent through Vercel, but only for OpenRouter catalog ids Vercel serves under the mapped id.
+  // sent through Vercel, for the models each gateway serves.
   // Direct BYOK keys never serve them. Transcriptions use only the OpenRouter key.
   const addNonChatModel = async (
     model: { id: string; name: string },
-    endpoint: { label: string; vercelType?: NonChatVercelModelType }
+    endpoint: { label: string; vercelType?: NonChatVercelModelType; vercelOnly?: boolean }
   ) => {
     if (!(await isGatewayUserByokEligibleModel(model.id))) return;
     const labelled = { id: model.id, name: `${model.name}, ${endpoint.label}` };
-    addSupportedModel('openrouter', labelled);
+    if (!endpoint.vercelOnly) addSupportedModel('openrouter', labelled);
     if (!endpoint.vercelType) return;
     const vercelModel = vercelModelMetadata[await mapModelIdToVercel(model.id)];
     if (vercelModel?.type !== endpoint.vercelType) return;
@@ -750,8 +751,19 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
       { label: 'System One', vercelType: 'evaluation' }
     );
   }
-  for (const model of (await getKiloEmbeddingModelCatalogFromDatabase())?.models ?? []) {
+  const embeddingModels = (await getOpenRouterEmbeddingModelCatalogFromDatabase())?.models ?? [];
+  for (const model of embeddingModels) {
     await addNonChatModel(model, { label: 'embeddings', vercelType: 'embedding' });
+  }
+  for (const [label, vercelType] of [
+    ['System One', 'evaluation'],
+    ['embeddings', 'embedding'],
+  ] as const) {
+    for (const model of (await getVercelOnlyNonChatModels(vercelType)).values()) {
+      // The two OpenRouter inventories refresh independently, so one can already list a model.
+      if (embeddingModels.some(({ id }) => id === model.id)) continue;
+      await addNonChatModel(model, { label, vercelType, vercelOnly: true });
+    }
   }
   const transcriptionModels = await getOpenRouterTranscriptionModels().catch(() => null);
   for (const model of transcriptionModels?.data ?? []) {

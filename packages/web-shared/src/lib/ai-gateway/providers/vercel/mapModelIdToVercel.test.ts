@@ -122,13 +122,19 @@ describe('mapModelIdToVercel', () => {
   });
 });
 
-describe('versioned model IDs', () => {
+describe('versioned and renamed model IDs', () => {
   it.each([
     ['typesafe/jev-1.16', 'typesafe-ai/jev-1.16.0'],
     ['typesafe/jev-2.0', 'typesafe-ai/jev-2.0.0'],
     ['cohere/embed-v4', 'cohere/embed-v4.0'],
     ['cohere/embed-5-fast', 'cohere/embed-v5.0-fast'],
     ['cohere/embed-5-pro', 'cohere/embed-v5.0-pro'],
+    ['mongodb/voyage-4', 'voyage/voyage-4'],
+    ['mistralai/mistral-embed-2312', 'mistral/mistral-embed'],
+    ['mistralai/codestral-embed-2505', 'mistral/codestral-embed'],
+    ['microsoft/microsoft-decision-1.1', 'microsoft/decision-1.1'],
+    ['parallel/decisions-fast', 'parallel/parallel-decisions-fast'],
+    ['scaledown/classify-1', 'scaledown/scaledown-classify-1'],
   ])('round-trips %s as %s', (openRouterId, vercelId) => {
     expect(mapResolvedModelIdToVercelWithoutOverrides(openRouterId)).toBe(vercelId);
     expect(mapVercelModelIdToOpenRouter(vercelId, new Map())).toBe(openRouterId);

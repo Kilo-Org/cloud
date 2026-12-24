@@ -1226,6 +1226,28 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       });
     });
 
+    it('sends Voyage dimensions as a provider option, since Vercel ignores the field', async () => {
+      setUserAuth();
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: null,
+        isFree: false,
+      });
+      mockedMapModelIdToVercel.mockResolvedValue('voyage/voyage-code-3');
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      await handleEmbeddingsRequest(
+        makeRequest({ model: 'mongodb/voyage-code-3', input: 'hello', dimensions: 256 })
+      );
+
+      const upstreamBody = getUpstreamBody();
+      expect(upstreamBody).not.toHaveProperty('dimensions');
+      expect(upstreamBody.providerOptions).toEqual({
+        gateway: {},
+        voyage: { outputDimension: 256 },
+      });
+    });
+
     it('serves Kilo’s Vercel route when only OpenRouter is disabled, without a region', async () => {
       setUserAuth({ disable_openrouter: true });
       mockedGetEmbeddingProvider.mockResolvedValue({

@@ -26,7 +26,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row',
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
-  getKiloEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
+  getOpenRouterEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache', () => ({
@@ -48,7 +48,7 @@ import {
   getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
@@ -2888,15 +2888,21 @@ describe('BYOK Router', () => {
             endpoints: [{ provider_name: 'openai' }],
           },
           [transcription.id]: { ...transcription, type: 'transcription', endpoints: [] },
+          'acme/vercel-embedding': {
+            id: 'acme/vercel-embedding',
+            name: 'Vercel Embedding',
+            type: 'embedding',
+            endpoints: [{ provider_name: 'openai' }],
+          },
         };
         jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(openRouterMetadata);
         jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(vercelMetadata);
         jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
-        jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue({
+        jest.mocked(getOpenRouterEmbeddingModelCatalogFromDatabase).mockResolvedValue({
           defaultModel: embedding.id,
           models: [embedding, { id: 'acme/embedding-free:free', name: 'Embedding Free' }],
           aliases: {},
-        } as Awaited<ReturnType<typeof getKiloEmbeddingModelCatalogFromDatabase>>);
+        } as Awaited<ReturnType<typeof getOpenRouterEmbeddingModelCatalogFromDatabase>>);
         jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({
           data: [transcription, { id: 'acme/transcription-free:free', name: 'Transcription Free' }],
         } as Awaited<ReturnType<typeof getOpenRouterTranscriptionModels>>);
@@ -2906,7 +2912,7 @@ describe('BYOK Router', () => {
         jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
         jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
         jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
-        jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue(null);
+        jest.mocked(getOpenRouterEmbeddingModelCatalogFromDatabase).mockResolvedValue(null);
         jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({ data: [] });
       });
 
@@ -2938,6 +2944,17 @@ describe('BYOK Router', () => {
         expect(result.openai).toContain(embeddingEntry);
         expect(result.openai).not.toContain(systemOneEntry);
         expect(result.openai).not.toContain(transcriptionEntry);
+      });
+
+      test('lists a model only Vercel serves once, and not under the OpenRouter key', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.byok.listSupportedModels();
+
+        const entry = 'Vercel Embedding, embeddings (acme/vercel-embedding)';
+        expect(result['vercel-ai-gateway']).toContain(entry);
+        expect(result.openai).toContain(entry);
+        expect(result.openrouter).not.toContain(entry);
+        expect(result.openai?.filter(listed => listed === embeddingEntry)).toHaveLength(1);
       });
 
       test('does not offer them for key tests', async () => {

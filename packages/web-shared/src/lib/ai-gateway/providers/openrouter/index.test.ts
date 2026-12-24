@@ -911,6 +911,42 @@ describe('Vercel-only models', () => {
     });
   });
 
+  it('keeps a router’s own price and limits instead of those of the models it can pick', async () => {
+    const router = buildModel({
+      id: 'vercel/auto',
+      name: 'Vercel Auto',
+      pricing: { prompt: '-1', completion: '-1' },
+      context_length: 872_000,
+    });
+    jest
+      .mocked(getVercelOnlyCatalogModels)
+      .mockReset()
+      .mockResolvedValue([])
+      .mockResolvedValueOnce([router]);
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
+      'vercel/auto': {
+        id: 'vercel/auto',
+        name: 'Auto',
+        type: 'language',
+        kind: 'router',
+        endpoints: [
+          {
+            provider_name: 'openai',
+            context_length: 1_050_000,
+            pricing: { prompt: '0.000002', completion: '0.00001' },
+          },
+        ],
+      },
+    });
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+
+    expect(models.data.find(model => model.id === 'vercel/auto')).toMatchObject({
+      pricing: { prompt: '-1', completion: '-1' },
+      context_length: 872_000,
+    });
+  });
+
   it('marks a recently released Vercel-only model as new', async () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue((vercelOnlyModel.created + 3600) * 1000);
     try {

@@ -3,9 +3,15 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { KILO_DEFAULT_EMBEDDING_MODEL } from '@kilocode/web-shared/lib/ai-gateway/embeddings/kilo-embedding-models';
 import {
   getKiloEmbeddingModelCatalogFromDatabase,
+  getOpenRouterEmbeddingModelCatalogFromDatabase,
   openRouterEmbeddingModelsMetadataSource,
   resetKiloEmbeddingModelCatalogCache,
 } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models', () => ({
+  getVercelOnlyNonChatModels: jest.fn(async () => new Map()),
+}));
 
 type StoredRow = { data: unknown; updated_at?: string };
 const mockReadRows = jest.fn<Promise<Array<StoredRow>>, []>();
@@ -73,6 +79,7 @@ function failUpstream(kind: (typeof upstreamFailures)[number]) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockReadRows.mockReset();
+  jest.mocked(getVercelOnlyNonChatModels).mockResolvedValue(new Map());
   store([initialModel]);
   clock = jest.spyOn(Date, 'now').mockReturnValue(START_MS);
   fetchSpy = jest
@@ -135,6 +142,29 @@ describe('getKiloEmbeddingModelCatalogFromDatabase', () => {
     expect(readDb.select).toHaveBeenCalledTimes(1);
     expect(mockReadRows).toHaveBeenCalledTimes(1);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('appends the models only Vercel serves, except to the OpenRouter catalog', async () => {
+    const id = 'mongodb/voyage-code-3';
+    const vercelOnly = new Map(
+      [id, initialModel.id].map(id => [
+        id,
+        { id, name: 'Voyage: Code 3', storedModel: {} as never },
+      ])
+    );
+    jest.mocked(getVercelOnlyNonChatModels).mockResolvedValue(vercelOnly);
+
+    const catalog = await getKiloEmbeddingModelCatalogFromDatabase();
+    expect(catalog).toEqual({
+      defaultModel: initialModel.id,
+      models: [
+        { ...initialModel, scoreThreshold: 0.35 },
+        { id, name: 'Voyage: Code 3', dimension: 1024, scoreThreshold: 0.35, note: 'code' },
+      ],
+      aliases: {},
+    });
+    expect(await getKiloEmbeddingModelCatalogFromDatabase()).toBe(catalog);
+    expect((await getOpenRouterEmbeddingModelCatalogFromDatabase())?.models).toHaveLength(1);
   });
 
   it('uses a stale but valid stored snapshot without fetching upstream, even after cache expiry', async () => {

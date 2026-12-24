@@ -149,6 +149,7 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -364,6 +365,7 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -2727,6 +2729,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -2928,6 +2931,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -3700,6 +3704,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -3811,6 +3816,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -3863,6 +3869,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -4056,6 +4063,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -4120,6 +4128,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -4172,6 +4181,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -4732,6 +4742,7 @@ exports[`the mixed plan benchmark charges 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -6786,6 +6797,7 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -7544,6 +7556,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -7655,6 +7668,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -7707,6 +7721,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -8254,6 +8269,7 @@ exports[`the rollup plan benchmark charges 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -9448,6 +9464,7 @@ exports[`the rollup plan table by day, grouped by user, model and project 1`] = 
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -9851,6 +9868,7 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -9903,6 +9921,7 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -10221,6 +10240,7 @@ exports[`the sales demo plan benchmark charges 1`] = `
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -11442,6 +11462,7 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -12113,6 +12134,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",
@@ -12165,6 +12187,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
+        "vercel/auto",
       ],
       "~",
       "^typesafe-ai\\/(jev-\\d+\\.\\d+)\\.0$",

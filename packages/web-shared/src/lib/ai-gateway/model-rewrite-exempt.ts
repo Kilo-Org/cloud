@@ -6,7 +6,11 @@
 export const LATEST_MODEL_PREFIX = '~';
 export const ROUTER_MODEL_PREFIX = 'openrouter/';
 export const MODEL_REWRITE_EXEMPT_PREFIXES = [LATEST_MODEL_PREFIX, ROUTER_MODEL_PREFIX] as const;
-export const MODEL_REWRITE_EXEMPT_MODELS = ['typesafe/jev-router', 'nvidia/switchyard'] as const;
+export const MODEL_REWRITE_EXEMPT_MODELS = [
+  'typesafe/jev-router',
+  'nvidia/switchyard',
+  'vercel/auto',
+] as const;
 
 export function isModelRewriteExempt(model: string): boolean {
   return (

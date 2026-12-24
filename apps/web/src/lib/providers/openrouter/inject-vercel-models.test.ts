@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  getVercelRouters,
   injectVercelModels,
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
@@ -618,6 +619,59 @@ describe('injectVercelModels with models only Vercel serves', () => {
       },
     ];
   }
+
+  test('lists embedding and System One models by their endpoint, and leaves routers out', async () => {
+    const data = providerModelData();
+    const endpoints: Endpoint[] = [
+      { provider_name: 'voyage', pricing: { prompt: '0.00000018', completion: '0' } },
+    ];
+    const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+      'voyage/voyage-code-3': {
+        id: 'voyage/voyage-code-3',
+        name: 'Voyage Code 3',
+        type: 'embedding',
+        modalities: { input: ['text'], output: ['text'] },
+        endpoints,
+      },
+      'modaic/mo': { id: 'modaic/mo', name: 'Mo', type: 'evaluation', endpoints },
+      'vercel/auto': {
+        id: 'vercel/auto',
+        name: 'Auto',
+        ...described,
+        kind: 'router',
+        pricing: undefined,
+        endpoints: [{ provider_name: 'voyage', inference_regions: [{ geo_region: 'eu' }] }],
+      },
+    };
+    const openRouterModels = [{ id: 'mongodb/voyage-4', name: 'VoyageAI by MongoDB: voyage-4' }];
+    await injectVercelModels({
+      vercelModels,
+      openRouterCatalogModels: [],
+      openRouterModels,
+      openRouterModelIds: ['mongodb/voyage-4'],
+      providerModelData: data,
+      vercelModelIdOverrides: new Map(),
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    });
+
+    expect(
+      data[1]?.models.map(({ slug, name, output_modalities }) => [slug, name, output_modalities])
+    ).toEqual([
+      ['mongodb/voyage-code-3', 'VoyageAI by MongoDB: Voyage Code 3', ['embeddings']],
+      ['modaic/mo', 'Mo', ['decisions']],
+    ]);
+    expect(data[1]?.models[0]?.endpoint?.pricing).toEqual(endpoints[0]?.pricing);
+    expect(
+      getVercelRouters({
+        openRouterModelIds: [],
+        openRouterModels: [],
+        vercelMetadata: vercelModels,
+        overrides: new Map(),
+      })
+    ).toEqual([
+      { model: expect.objectContaining({ id: 'vercel/auto' }), inferenceRegions: ['eu'] },
+    ]);
+  });
 
   test('lists a Vercel-only model under existing and new providers', async () => {
     const data = providerModelData();

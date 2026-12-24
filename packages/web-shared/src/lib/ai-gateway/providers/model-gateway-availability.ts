@@ -1,5 +1,5 @@
 import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterSystemOneModelIdsFromDatabase,
@@ -17,7 +17,7 @@ async function isOpenRouterTranscriptionModel(modelId: string): Promise<boolean>
 }
 
 async function isOpenRouterEmbeddingModel(modelId: string): Promise<boolean> {
-  const catalog = await getKiloEmbeddingModelCatalogFromDatabase();
+  const catalog = await getOpenRouterEmbeddingModelCatalogFromDatabase();
   return catalog?.models.some(model => model.id === modelId) ?? false;
 }
 

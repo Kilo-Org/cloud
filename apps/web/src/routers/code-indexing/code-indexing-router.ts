@@ -47,6 +47,7 @@ import {
   CODE_INDEXING_GONE_MESSAGE,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingSsoContext } from '@/lib/code-indexing/uts';
 import {
   trackCodeIndexingSearch,
   trackCodeIndexingDelete,
@@ -282,14 +283,21 @@ async function resolveCodeIndexOrganization(
   const organizationId = requestedCodeIndexOrganizationId(ctx, input) || undefined;
   assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId) {
-    const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
-      roles: access.roles,
-      auditReason: 'organization_fetch',
-      membershipRows: await loadEffectiveMembershipRowsWithOrganization(
-        ctx.user.id,
-        organizationId
-      ),
-    });
+    // Membership and live SSO policy resolve against the canonical UUID, while the index
+    // namespace keeps the credential's own spelling.
+    const resolvedOrganizationId = organizationId.toLowerCase();
+    const resolved = await resolveOrganizationAccessAndFetchOrg(
+      codeIndexingSsoContext(ctx),
+      resolvedOrganizationId,
+      {
+        roles: access.roles,
+        auditReason: 'organization_fetch',
+        membershipRows: await loadEffectiveMembershipRowsWithOrganization(
+          ctx.user.id,
+          resolvedOrganizationId
+        ),
+      }
+    );
     if (resolved.organization.settings.code_indexing_enabled === false) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -300,7 +308,7 @@ async function resolveCodeIndexOrganization(
     return {
       organizationId,
       staffTarget:
-        resolved.access.kind === 'member' ? null : organizationActionTarget(organizationId),
+        resolved.access.kind === 'member' ? null : organizationActionTarget(resolvedOrganizationId),
     };
   }
 
@@ -420,6 +428,13 @@ export async function deleteCodeIndexFiles(
     return { success: true, deletedFiles };
   } catch (e) {
     if (isStaffAuthorityRefusal(e)) throw e;
+    if (
+      e instanceof TRPCError &&
+      (e.code === 'SERVICE_UNAVAILABLE' ||
+        (e.code === 'FORBIDDEN' && e.message === 'This organization requires SSO sign-in'))
+    ) {
+      throw e;
+    }
     if (
       e instanceof TRPCError &&
       e.code === 'FORBIDDEN' &&

@@ -24,7 +24,7 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
-import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
+import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 const BATCH_SIZE = 4;
 
@@ -76,10 +76,12 @@ export async function PUT(
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
   }
-  const ctx = organizationRestAccessContext(auth, {
-    headers: request.headers,
-    method: request.method,
-  });
+  const ctx = codeIndexingSsoContext(
+    organizationRestAccessContext(auth, {
+      headers: request.headers,
+      method: request.method,
+    })
+  );
 
   try {
     let formData: FormData | undefined;
@@ -286,7 +288,7 @@ export async function PUT(
     // status and message instead of being reported as an internal error.
     if (error instanceof TRPCError) {
       const status = getHTTPStatusCodeFromError(error);
-      if (status < 500) {
+      if (status < 500 || error.code === 'SERVICE_UNAVAILABLE') {
         return NextResponse.json({ error: error.message, message: error.message }, { status });
       }
     }

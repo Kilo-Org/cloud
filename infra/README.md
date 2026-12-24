@@ -13,6 +13,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
    A `for_each` key prints only when its literal appears in the root's `.tf` files (quoted or identifier before `=`); others print `["<redacted>"]`. `TF_LOG` set fails the script.
    Guards run directly on the saved plan; `infra-plan.yml` keeps normal `tofu init`/`tofu validate` output for PR contributors.
 6. **Provider tokens stay in plan and apply:** `infra-apply.yml` passes a provider token to its plan and apply steps only, and `plan-report.mjs` removes it from `tofu init` and `tofu show`.
+7. **Daily drift detection is read-only:** the scheduled `infra-apply.yml` run plans each root in `INFRA_DRIFT_ROOTS` with `-lock=false`, never applies, and never writes state. It reports drift without changing any provider or state.
 
 ## Ownership Boundaries (Single Source of Truth)
 
@@ -38,6 +39,14 @@ These settings stay outside this public repository, whatever their live value:
 |Protection bypasses|Secrets|
 |Log drains|Endpoints and headers are not public|
 |Static IPs|Egress addresses are not public|
+
+## Daily drift detection
+
+Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its one-line `INFRA_DRIFT_ROOTS` list (`infra/gcp` and `infra/vercel`). Add a root there only after it has a proven no-change plan and a scheduled token. `infra` (Cloudflare) stays out until its scheduled STS token exists.
+
+The drift job signs in to GCP Workload Identity for state and exchanges a Vercel token only for the `infra/vercel` root; only the plan step receives that token. Each root writes a masked `plan-report.mjs` report and ends in exactly one state: `clean`, `drift` or `unchecked`. A missing report counts as `unchecked`, and one failing root never stops the next.
+
+A separate `notify` job has no cloud credentials, only `contents: read` and `actions: read`. It posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` when the combined fingerprint changes, or every Monday as a reminder. Report artifacts hold only masked reports; the stored artifact holds only the fingerprint. Only completed scheduled runs on `main` are searched for the previous fingerprint, so pull requests, forks and manual runs cannot influence it.
 
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 

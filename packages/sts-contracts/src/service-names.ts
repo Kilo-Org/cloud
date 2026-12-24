@@ -12,6 +12,8 @@ export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
 /** Audience of the runtime-credential-proxy handle JWT shared by UTS and Worker callers. */
 export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
+/** Workload identity of the Cloud Agent UTS runtime delegation (`aud`, `client_id`, `act.sub`, `req`). */
+export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
 /** Audience of the AI Attribution Worker, shared by STS, UTS contracts and BFF guards. */
 export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;

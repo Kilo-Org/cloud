@@ -1,7 +1,16 @@
+import { UTS_RUNTIME_DELEGATION_ACTOR as STS_RUNTIME_DELEGATION_ACTOR } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, it } from 'vitest';
-import { RuntimeDelegationDeadlineSchema, RuntimeDelegationRequestSchema } from './exchange';
+import {
+  RuntimeDelegationDeadlineSchema,
+  RuntimeDelegationRequestSchema,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+} from './exchange';
 
 describe('Cloud Agent delegation input', () => {
+  it('re-exports the canonical runtime delegation workload identity', () => {
+    expect(UTS_RUNTIME_DELEGATION_ACTOR).toBe('cloud-agent-next');
+    expect(UTS_RUNTIME_DELEGATION_ACTOR).toBe(STS_RUNTIME_DELEGATION_ACTOR);
+  });
   it('reads Unix seconds without accepting milliseconds, fractional seconds or exponents', () => {
     expect(RuntimeDelegationDeadlineSchema.parse('1796230800')).toBe(1796230800);
     for (const value of ['1796230800000', '1796230800.5', '1e9', ' 1796230800']) {

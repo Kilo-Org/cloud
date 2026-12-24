@@ -14,7 +14,9 @@ import {
 import { utf8ByteLength } from '@/lib/utf8-utils';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
-const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('')}.r2.cloudflarestorage.com`;
+const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
 
 type FileRecord = {
   uri: string;

@@ -106,7 +106,9 @@ const UPDATED_AT = '2026-01-01T00:00:00.000Z';
 const R2_ACCOUNT = ['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('');
 const ALLOWED_URL = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/f1.bin`;
 const SIGNED_URL = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/signed.png?X-Amz-Signature=abc`;
-const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(8)}.r2.cloudflarestorage.com/attachments/f1.bin`;
+const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(
+  8
+)}.r2.cloudflarestorage.com/attachments/f1.bin`;
 
 type TrackedFile = (typeof fakeFs.files)[number];
 

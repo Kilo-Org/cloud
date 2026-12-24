@@ -101,7 +101,16 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
  * The only network origin a stored artifact URL may name: Kilo's Cloudflare R2
  * S3 API endpoint in front of its account buckets.
  */
-const ALLOWED_ARTIFACT_HOSTNAME = `${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('')}.r2.cloudflarestorage.com`;
+const ALLOWED_ARTIFACT_HOSTNAME = `${[
+  'e115',
+  'e769',
+  'bcdd',
+  '4c3d',
+  '66af',
+  '59d3',
+  '332c',
+  'b394',
+].join('')}.r2.cloudflarestorage.com`;
 
 /**
  * Optional development-only origin accepted for attachment downloads. Release

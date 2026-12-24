@@ -25,7 +25,9 @@ type FileInstance = {
   filename: string;
 };
 
-const R2_HOST = `${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('')}.r2.cloudflarestorage.com`;
+const R2_HOST = `${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
 const R2_URL = `https://${R2_HOST}`;
 const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(8)}.r2.cloudflarestorage.com`;
 

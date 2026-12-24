@@ -15,7 +15,9 @@ import {
 } from './file-part-cache';
 import { __resetFilePartUrlResolverForTests } from './file-part-url-resolver';
 
-const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join('')}.r2.cloudflarestorage.com`;
+const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
+  ''
+)}.r2.cloudflarestorage.com`;
 
 type FileInstance = {
   uri: string;

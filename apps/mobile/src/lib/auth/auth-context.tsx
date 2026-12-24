@@ -124,6 +124,28 @@ type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 /**
+ * Drops the previous account's offline tool-summary translations. The runtime
+ * reset settles the writes it already dispatched before the disk scope is
+ * cleared, and a failed runtime reset must never skip the independent disk
+ * clear.
+ */
+async function clearToolSummaryTranslationsForAccountBoundary(): Promise<void> {
+  try {
+    await clearToolSummaryTranslationMemoryForSignOut();
+  } finally {
+    await clearToolSummaryTranslationsForSignOut();
+  }
+}
+
+/** Clears the previous account's read cache and offline translations, best effort. */
+async function clearAccountBoundaryCaches(previousUserId: string | null): Promise<void> {
+  await Promise.allSettled([
+    clearCacheScopeForSignOut(previousUserId),
+    clearToolSummaryTranslationsForAccountBoundary(),
+  ]);
+}
+
+/**
  * Kept for the startup prefetch, which awaits the credential it used to preload. A UTS grant
  * mints its access tokens lazily per scope, so there is nothing to preload.
  */
@@ -265,6 +287,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
         const epochAtStart = currentAuthEpoch();
+        const previousUserId = readCachedUserId(queryClient);
         if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
           throw new MobileUtsError('superseded');
         }
@@ -284,6 +307,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // session over the previous account's stored state.
           clearSessionScopedState();
           await waitForSessionScopedStateClears();
+          await clearAccountBoundaryCaches(previousUserId);
         });
         // Close admission before publishing the pending generation.
         setSignOutActive(true);
@@ -305,6 +329,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         trackEvent('login');
         resetPurchaseErrorToastDedup();
         queryClient.clear();
+        // Writes dispatched during persistMobileGrant under the prior epoch are
+        // fenced by the bump above; drain and clear them again before the new
+        // account is published so nothing can hydrate or overwrite its data.
+        await clearAccountBoundaryCaches(previousUserId);
+        // A newer sign-in or sign-out may have advanced the epoch while the
+        // cleanup was in flight. Do not publish a superseded grant or reopen
+        // admission that the newer transition now owns.
+        if (!isCurrentAuthEpoch(epoch)) {
+          restoreUtsFences = undefined;
+          throw new MobileUtsError('superseded');
+        }
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);
@@ -437,13 +472,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             clearRecentPrs(),
             clearViewedFiles(),
             clearSessionAttentionForSignOut(),
-            (async () => {
-              try {
-                await clearToolSummaryTranslationMemoryForSignOut();
-              } finally {
-                await clearToolSummaryTranslationsForSignOut();
-              }
-            })(),
+            clearToolSummaryTranslationsForAccountBoundary(),
           ]);
           clearAgentModelPreference();
           clearRunOnDestinationPreference();

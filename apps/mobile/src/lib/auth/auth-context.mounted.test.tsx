@@ -4,6 +4,7 @@ import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { AuthProvider, useAuth } from './auth-context';
 import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
@@ -23,6 +24,10 @@ const hoisted = vi.hoisted(() => {
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
+    clearCacheScopeForSignOut: vi.fn(() => Promise.resolve(undefined)),
+    clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+    clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
+    readCachedUserId: vi.fn((): string | null => 'user-a'),
     sessionScoped: {
       clearSessionScopedState: vi.fn(),
       clearSystemSearchIndexOnSignedOutLaunch: vi.fn(),
@@ -147,14 +152,14 @@ vi.mock('@/lib/auth/blocked-account-state', () => ({
   setBlockedAccountExplanation: vi.fn(),
 }));
 vi.mock('@/lib/persist/read-cache', () => ({
-  clearCacheScopeForSignOut: vi.fn(() => Promise.resolve(undefined)),
-  readCachedUserId: () => null,
+  clearCacheScopeForSignOut: hoisted.clearCacheScopeForSignOut,
+  readCachedUserId: hoisted.readCachedUserId,
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
-  clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+  clearToolSummaryTranslationsForSignOut: hoisted.clearToolSummaryTranslationsForSignOut,
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () => ({
-  clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
+  clearToolSummaryTranslationMemoryForSignOut: hoisted.clearToolSummaryTranslationMemoryForSignOut,
 }));
 vi.mock('@/lib/session-attention', () => ({
   clearSessionAttentionForSignOut: vi.fn(() => Promise.resolve(undefined)),
@@ -226,6 +231,9 @@ beforeEach(() => {
   hoisted.retireMobileGrant.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
   hoisted.sessionScoped.waitForSessionScopedStateClears.mockResolvedValue(undefined);
+  hoisted.clearCacheScopeForSignOut.mockReset().mockResolvedValue(undefined);
+  hoisted.clearToolSummaryTranslationMemoryForSignOut.mockReset().mockResolvedValue(undefined);
+  hoisted.clearToolSummaryTranslationsForSignOut.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -343,6 +351,263 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(hoisted.sessionScoped.clearSessionScopedState.mock.invocationCallOrder[0]).toBeLessThan(
       hoisted.publishMobileGrant.mock.invocationCallOrder[0] ?? 0
     );
+  });
+});
+
+describe('AuthProvider direct account-switch cache cleanup', () => {
+  it.each(['read-cache-first', 'translations-first'] as const)(
+    'awaits read-cache and gated translation cleanup before persisting and again in the bumped epoch before publishing (%s)',
+    async releaseFirst => {
+      const auth = await mount();
+      const initialEpoch = currentAuthEpoch();
+      const clearGates = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+      const memoryGates = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+      const diskGates = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+      const clearEpochs: number[] = [];
+      const memoryEpochs: number[] = [];
+      const diskEpochs: number[] = [];
+      const events: string[] = [];
+      let clearCall = 0;
+      let memoryCall = 0;
+      let diskCall = 0;
+      let publishedEpoch: number | undefined = undefined;
+
+      hoisted.readCachedUserId.mockReturnValue('user-a');
+      hoisted.clearCacheScopeForSignOut.mockImplementation(async () => {
+        const call = clearCall;
+        clearCall += 1;
+        clearEpochs.push(currentAuthEpoch());
+        events.push(`clear-${call}`);
+        await clearGates[call]?.promise;
+      });
+      hoisted.clearToolSummaryTranslationMemoryForSignOut.mockImplementation(async () => {
+        const call = memoryCall;
+        memoryCall += 1;
+        memoryEpochs.push(currentAuthEpoch());
+        events.push(`memory-${call}`);
+        await memoryGates[call]?.promise;
+      });
+      hoisted.clearToolSummaryTranslationsForSignOut.mockImplementation(async () => {
+        const call = diskCall;
+        diskCall += 1;
+        diskEpochs.push(currentAuthEpoch());
+        events.push(`disk-${call}`);
+        await diskGates[call]?.promise;
+      });
+      hoisted.persistMobileGrant.mockImplementationOnce(
+        async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+          await prepare?.();
+          events.push('persisted');
+        }
+      );
+      hoisted.publishMobileGrant.mockImplementationOnce((_session: unknown, epoch: number) => {
+        publishedEpoch = epoch;
+        events.push('published');
+      });
+
+      async function releaseGate(gate: PromiseWithResolvers<undefined> | undefined): Promise<void> {
+        await act(async () => {
+          gate?.resolve(undefined);
+          // Drain every continuation the resolution unlocks so a missing await
+          // lets persistence or publication advance before the assertion.
+          await new Promise<void>(resolve => {
+            setTimeout(() => {
+              resolve();
+            }, 0);
+          });
+        });
+      }
+
+      async function releaseFirstGate(phase: number): Promise<void> {
+        await releaseGate(
+          releaseFirst === 'read-cache-first' ? clearGates[phase] : diskGates[phase]
+        );
+      }
+
+      async function releaseRemainingGate(phase: number): Promise<void> {
+        await releaseGate(
+          releaseFirst === 'read-cache-first' ? diskGates[phase] : clearGates[phase]
+        );
+      }
+
+      let settled = false;
+      const switching = (async () => {
+        await auth.signInWithUtsSession(session, new AbortController().signal);
+        settled = true;
+      })();
+      await vi.waitFor(() => {
+        expect(hoisted.clearCacheScopeForSignOut).toHaveBeenCalledTimes(1);
+        expect(memoryEpochs).toEqual([initialEpoch]);
+      });
+      // The memory reset settles dispatched writes before disk cleanup may start.
+      expect(events).toEqual(['clear-0', 'memory-0']);
+      expect(hoisted.clearToolSummaryTranslationsForSignOut).not.toHaveBeenCalled();
+      expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+      expect(isSignOutActive()).toBe(true);
+
+      await releaseGate(memoryGates[0]);
+      await vi.waitFor(() => {
+        expect(diskEpochs).toEqual([initialEpoch]);
+      });
+      expect(events).toEqual(['clear-0', 'memory-0', 'disk-0']);
+
+      // Releasing either independent cleanup gate first must not let
+      // persistence advance while the other is still pending.
+      await releaseFirstGate(0);
+      expect(events).toEqual(['clear-0', 'memory-0', 'disk-0']);
+      expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+      expect(isSignOutActive()).toBe(true);
+      expect(settled).toBe(false);
+
+      await releaseRemainingGate(0);
+      await vi.waitFor(() => {
+        expect(events).toEqual([
+          'clear-0',
+          'memory-0',
+          'disk-0',
+          'persisted',
+          'clear-1',
+          'memory-1',
+        ]);
+      });
+      // Persistence finished and the epoch was bumped before the second cleanup.
+      expect(memoryEpochs).toEqual([initialEpoch, initialEpoch + 1]);
+      expect(hoisted.clearCacheScopeForSignOut).toHaveBeenCalledTimes(2);
+      expect(clearEpochs).toEqual([initialEpoch, initialEpoch + 1]);
+      expect(hoisted.clearToolSummaryTranslationsForSignOut).toHaveBeenCalledTimes(1);
+      expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+      expect(isSignOutActive()).toBe(true);
+      expect(settled).toBe(false);
+      expect(hoisted.clearCacheScopeForSignOut).toHaveBeenNthCalledWith(1, 'user-a');
+      expect(hoisted.clearCacheScopeForSignOut).toHaveBeenNthCalledWith(2, 'user-a');
+
+      await releaseGate(memoryGates[1]);
+      await vi.waitFor(() => {
+        expect(diskEpochs).toEqual([initialEpoch, initialEpoch + 1]);
+      });
+      expect(events).toEqual([
+        'clear-0',
+        'memory-0',
+        'disk-0',
+        'persisted',
+        'clear-1',
+        'memory-1',
+        'disk-1',
+      ]);
+      expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+      expect(isSignOutActive()).toBe(true);
+      expect(settled).toBe(false);
+
+      // Either independent bumped-epoch gate settling first must not let
+      // publication advance while the other is still pending.
+      await releaseFirstGate(1);
+      expect(events).toEqual([
+        'clear-0',
+        'memory-0',
+        'disk-0',
+        'persisted',
+        'clear-1',
+        'memory-1',
+        'disk-1',
+      ]);
+      expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+      expect(isSignOutActive()).toBe(true);
+      expect(settled).toBe(false);
+
+      await releaseRemainingGate(1);
+      await act(async () => {
+        await switching;
+      });
+      expect(settled).toBe(true);
+      expect(events).toEqual([
+        'clear-0',
+        'memory-0',
+        'disk-0',
+        'persisted',
+        'clear-1',
+        'memory-1',
+        'disk-1',
+        'published',
+      ]);
+      expect(memoryEpochs).toEqual([initialEpoch, publishedEpoch]);
+      expect(diskEpochs).toEqual([initialEpoch, publishedEpoch]);
+      expect(publishedEpoch).toBe(initialEpoch + 1);
+      expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, initialEpoch + 1);
+      expect(isSignOutActive()).toBe(false);
+    }
+  );
+
+  it('still clears disk translations when the memory reset rejects on a direct switch and sign-out', async () => {
+    const auth = await mount();
+    hoisted.readCachedUserId.mockReturnValue('user-a');
+    hoisted.clearToolSummaryTranslationMemoryForSignOut
+      .mockRejectedValueOnce(new Error('reset subscriber failed'))
+      .mockRejectedValueOnce(new Error('reset subscriber failed'));
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(hoisted.clearToolSummaryTranslationsForSignOut).toHaveBeenCalledTimes(2);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+    expect(
+      hoisted.clearToolSummaryTranslationMemoryForSignOut.mock.invocationCallOrder[0]
+    ).toBeLessThan(hoisted.clearToolSummaryTranslationsForSignOut.mock.invocationCallOrder[0] ?? 0);
+    expect(
+      hoisted.clearToolSummaryTranslationMemoryForSignOut.mock.invocationCallOrder[1]
+    ).toBeLessThan(hoisted.clearToolSummaryTranslationsForSignOut.mock.invocationCallOrder[1] ?? 0);
+
+    vi.clearAllMocks();
+    hoisted.clearToolSummaryTranslationMemoryForSignOut.mockRejectedValueOnce(
+      new Error('reset subscriber failed')
+    );
+    await act(async () => {
+      await auth.signOut();
+    });
+    expect(hoisted.clearToolSummaryTranslationsForSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish or reopen admission when a newer transition bumps the epoch during the post-bump cleanup', async () => {
+    const auth = await mount();
+    hoisted.setActiveSshAccountUserId.mockClear();
+    hoisted.publishMobileGrant.mockClear();
+    hoisted.readCachedUserId.mockReturnValue('user-a');
+    const postBumpClearStarted = Promise.withResolvers<undefined>();
+    const postBumpClearGate = Promise.withResolvers<undefined>();
+    let clearCall = 0;
+    hoisted.clearCacheScopeForSignOut.mockImplementation(async () => {
+      const call = clearCall;
+      clearCall += 1;
+      if (call === 1) {
+        postBumpClearStarted.resolve(undefined);
+        await postBumpClearGate.promise;
+      }
+    });
+
+    let failure: unknown = undefined;
+    const switching = (async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    })();
+    await postBumpClearStarted.promise;
+    expect(clearCall).toBe(2);
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+
+    await act(async () => {
+      // A superseding transition advances the epoch and owns the sign-out
+      // fence while this sign-in is still draining the bumped-epoch cleanup.
+      bumpAuthEpoch();
+      setSignOutActive(true);
+      postBumpClearGate.resolve(undefined);
+      try {
+        await switching;
+      } catch (error) {
+        failure = error;
+      }
+    });
+
+    expect(failure).toMatchObject({ code: 'superseded' });
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.setActiveSshAccountUserId).not.toHaveBeenCalled();
+    expect(isSignOutActive()).toBe(true);
   });
 });
 

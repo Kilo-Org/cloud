@@ -1,19 +1,16 @@
 import { persistQueryClientSubscribe } from '@tanstack/react-query-persist-client';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 
 import { setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { clearScope } from '@/lib/persist/encrypted-kv';
 import {
-  clearCacheScopeForSignOut,
   createReadCachePersister,
   readCacheScope,
   shouldPersistReadCacheQuery,
   takeOverColdStartRestore,
 } from '@/lib/persist/read-cache';
-import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
-import { clearToolSummaryTranslationMemoryForSignOut } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { queryClient } from '@/lib/query-client';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
@@ -27,11 +24,6 @@ import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 export function CachePersistenceMount() {
   const { userId, isLoading, isError } = useCurrentUserId();
   const { authEpoch, isSigningOut } = useAuth();
-  // The last authenticated user id this mount subscribed for. A direct
-  // account switch (sign-in over an existing session, without a sign-out) does
-  // not run the sign-out cleanup, so the mount is the only owner that can drop
-  // the previous account's cache scope when the authoritative user id changes.
-  const previousUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     // While sign-out is active the old user id is still cached (the query
@@ -41,34 +33,6 @@ export function CachePersistenceMount() {
     if (!userId || isLoading || isError || isSigningOut) {
       return undefined;
     }
-
-    // Account change: drop the previous account's read-cache scope and offline
-    // translation cache. The sign-out path clears both, so this only fires on a
-    // direct switch where the sign-out cleanup never ran. The translation cache
-    // holds the previous account's tool text, so it must go too — the runtime's
-    // in-memory retry memory and cache hold the same text because a
-    // `retryUnresolvedTranslations` call re-sends it under the new account's
-    // token, so the runtime reset runs with the disk scope clear and settles
-    // the writes it already dispatched before the scope is dropped. Best
-    // effort: both helpers swallow a storage failure, and a redundant clear
-    // only costs a future warm start.
-    const previousUserId = previousUserIdRef.current;
-    if (previousUserId !== null && previousUserId !== userId) {
-      void clearCacheScopeForSignOut(previousUserId);
-      void (async () => {
-        try {
-          await clearToolSummaryTranslationMemoryForSignOut();
-        } catch {
-          // A failed runtime reset must not skip the independent privacy clear.
-        }
-        try {
-          await clearToolSummaryTranslationsForSignOut();
-        } catch {
-          // Best effort: cleanup must not escape as an unhandled rejection.
-        }
-      })();
-    }
-    previousUserIdRef.current = userId;
 
     // The epoch that owns this identity resolution. Every later sign-in or
     // sign-out bumps it, fencing the persister against stale writes. The

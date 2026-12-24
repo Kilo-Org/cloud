@@ -170,6 +170,31 @@ describe('generateTrpcOpenApiDocument', () => {
     }
   });
 
+  it('marks the gateway provider dimension of usage analytics as deprecated', () => {
+    const operation = generateTrpcOpenApiDocument().paths['/api/trpc/usageAnalytics.getTable']?.get;
+
+    expect(operation).toMatchObject({
+      parameters: [
+        {
+          content: {
+            'application/json': {
+              schema: {
+                properties: {
+                  providers: { type: 'array', deprecated: true },
+                  excludedProviders: { type: 'array', deprecated: true },
+                  inferenceProviders: expect.not.objectContaining({ deprecated: true }),
+                  groupBy: {
+                    items: { description: expect.stringContaining('`provider` is deprecated') },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    });
+  });
+
   it('generates request and response schemas for usageAnalytics.getTable', () => {
     const document = generateTrpcOpenApiDocument();
     const operation = document.paths['/api/trpc/usageAnalytics.getTable']?.get;

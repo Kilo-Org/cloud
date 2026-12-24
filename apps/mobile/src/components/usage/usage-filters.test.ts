@@ -15,6 +15,7 @@ import {
   removeUsageFilter,
   toUsageAnalyticsFilterInput,
   type UsageFilters,
+  usageFilterValueLabel,
   usageScopeKey,
 } from './usage-filters';
 
@@ -32,8 +33,8 @@ function filledFilters(): UsageFilters {
     excludedModes: ['chat'],
     userIds: ['user-1'],
     excludedUserIds: ['user-2'],
-    providers: ['openrouter'],
-    excludedProviders: ['direct'],
+    inferenceProviders: ['bedrock'],
+    excludedInferenceProviders: ['openai'],
     projects: ['project-1'],
     excludedProjects: ['project-2'],
   };
@@ -54,8 +55,8 @@ describe('toUsageAnalyticsFilterInput', () => {
       excludedModes: ['chat'],
       userIds: ['user-1'],
       excludedUserIds: ['user-2'],
-      providers: ['openrouter'],
-      excludedProviders: ['direct'],
+      inferenceProviders: ['bedrock'],
+      excludedInferenceProviders: ['openai'],
       projects: ['project-1'],
       excludedProjects: ['project-2'],
     });
@@ -79,14 +80,14 @@ describe('dimensionsForScope', () => {
       'feature',
       'model',
       'mode',
-      'provider',
+      'inferenceProvider',
       'project',
     ]);
     expect(dimensionsForScope(ORG_SELF)).toEqual([
       'feature',
       'model',
       'mode',
-      'provider',
+      'inferenceProvider',
       'project',
     ]);
     expect(dimensionsForScope(ORG_WIDE)).toEqual([
@@ -94,7 +95,7 @@ describe('dimensionsForScope', () => {
       'model',
       'mode',
       'user',
-      'provider',
+      'inferenceProvider',
       'project',
     ]);
   });
@@ -120,15 +121,15 @@ describe('filter state helpers', () => {
   });
 
   it('adds without duplicates and removes one value at a time', () => {
-    const once = addUsageFilter(clearUsageFilters(), 'provider', 'include', 'openrouter');
-    const twice = addUsageFilter(once, 'provider', 'include', 'openrouter');
+    const once = addUsageFilter(clearUsageFilters(), 'inferenceProvider', 'include', 'bedrock');
+    const twice = addUsageFilter(once, 'inferenceProvider', 'include', 'bedrock');
     expect(twice).toBe(once);
-    const both = addUsageFilter(twice, 'provider', 'include', 'direct');
-    expect(filterValuesFor(both, 'provider', 'include')).toEqual(['openrouter', 'direct']);
+    const both = addUsageFilter(twice, 'inferenceProvider', 'include', 'openai');
+    expect(filterValuesFor(both, 'inferenceProvider', 'include')).toEqual(['bedrock', 'openai']);
     expect(hasActiveUsageFilters(both)).toBe(true);
-    const removed = removeUsageFilter(both, 'provider', 'include', 'openrouter');
-    expect(removeUsageFilter(removed, 'provider', 'include', 'missing')).toBe(removed);
-    expect(filterValuesFor(removed, 'provider', 'include')).toEqual(['direct']);
+    const removed = removeUsageFilter(both, 'inferenceProvider', 'include', 'bedrock');
+    expect(removeUsageFilter(removed, 'inferenceProvider', 'include', 'missing')).toBe(removed);
+    expect(filterValuesFor(removed, 'inferenceProvider', 'include')).toEqual(['openai']);
   });
 
   it('lists active filters in dimension, include-before-exclude order', () => {
@@ -152,6 +153,15 @@ describe('filter state helpers', () => {
     expect(cleared).toEqual(EMPTY_USAGE_FILTERS);
     expect(hasActiveUsageFilters(cleared)).toBe(false);
     expect(cleared).not.toBe(EMPTY_USAGE_FILTERS);
+  });
+});
+
+describe('usageFilterValueLabel', () => {
+  it('names users and providers and keeps other values', () => {
+    const userLabel = (id: string) => (id === 'user-1' ? 'ada@example.com' : id);
+    expect(usageFilterValueLabel('user', 'user-1', userLabel)).toBe('ada@example.com');
+    expect(usageFilterValueLabel('inferenceProvider', 'bedrock', userLabel)).toBe('Amazon Bedrock');
+    expect(usageFilterValueLabel('model', 'acme/model', userLabel)).toBe('acme/model');
   });
 });
 

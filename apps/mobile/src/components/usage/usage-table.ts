@@ -1,3 +1,4 @@
+import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import { type Href } from 'expo-router';
 import { z } from 'zod';
 
@@ -54,7 +55,7 @@ const USAGE_DIMENSIONS: readonly UsageDimension[] = [
   'model',
   'mode',
   'user',
-  'provider',
+  'inferenceProvider',
   'project',
 ];
 
@@ -75,6 +76,10 @@ function parseDimension(value: string | undefined): UsageBreakdownDimension {
   if (value === 'none') {
     return 'none';
   }
+  // A route saved before Provider meant the inference provider.
+  if (value === 'provider') {
+    return 'inferenceProvider';
+  }
   return USAGE_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
 }
 
@@ -88,8 +93,8 @@ function filtersFromRecord(record: Record<string, string[]>): UsageFilters {
     excludedModes: record.excludedModes ?? [],
     userIds: record.userIds ?? [],
     excludedUserIds: record.excludedUserIds ?? [],
-    providers: record.providers ?? [],
-    excludedProviders: record.excludedProviders ?? [],
+    inferenceProviders: record.inferenceProviders ?? [],
+    excludedInferenceProviders: record.excludedInferenceProviders ?? [],
     projects: record.projects ?? [],
     excludedProjects: record.excludedProjects ?? [],
   };
@@ -304,6 +309,9 @@ export function formatUsageTableDimensionValue(
   }
   if (dimension === 'feature' || dimension === 'mode') {
     return humanizeDimension(value, locale);
+  }
+  if (dimension === 'inferenceProvider') {
+    return inferenceProviderName(value);
   }
   if (dimension === 'user') {
     return userLabels?.get(value) ?? value;

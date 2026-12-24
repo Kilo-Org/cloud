@@ -32,8 +32,9 @@ OpenRouter and Vercel AI Gateway add and drop providers:
 3. Search the repository for every removed id (`rg -w '<id>'`), including tests,
    `packages/app-shared`, and `apps/mobile`. Update or drop the
    references; a removal that still has callers is a product decision, not a sync.
-   Display names and terms links in `apps/web/src/lib/public-inference-provider.ts`
-   and `apps/web/src/lib/providers/openrouter/inject-vercel-models.ts` are keyed by
+   Display names in `packages/app-shared/src/inference-provider-names.ts`, aliases in
+   `apps/web/src/lib/public-inference-provider.ts` and terms links in
+   `apps/web/src/lib/providers/openrouter/inject-vercel-models.ts` are keyed by
    open-ended Vercel slugs, not by these lists, so a removed id there is not a caller.
 4. Rerun the diff and confirm that what remains is only the entries you chose to keep.
 5. Verify:
@@ -69,9 +70,10 @@ OpenRouter and Vercel AI Gateway add and drop providers:
   `inference-provider-id.test.ts` (see `pareto-inference` to `pareto`). Reject a
   suggestion whose Vercel slug is already a distinct provider, or that several
   OpenRouter slugs would share, because popular models alone do not make a match.
-  Also give the new pair a display name in `PROVIDER_NAMES` in
-  `apps/web/src/lib/public-inference-provider.ts`; its test requires both slugs to
-  resolve to the same name.
+  Also give the new pair a display name in `INFERENCE_PROVIDER_NAMES`
+  in `packages/app-shared/src/inference-provider-names.ts`; the test in
+  `apps/web/src/lib/public-inference-provider.test.ts` requires both slugs to resolve
+  to the same name.
 - Vercel slugs are case-sensitive (`vertexAnthropic`); copy them exactly.
 
 ## Pull request

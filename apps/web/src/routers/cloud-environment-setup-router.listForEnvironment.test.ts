@@ -19,7 +19,10 @@ const mockCreateClient = jest.fn<(...args: unknown[]) => unknown>();
 const mockLegacyGetSession = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
 jest.mock('./cloud-environment-setup-agent-router', () => {
   const { createTRPCRouter: createRouter } = jest.requireActual<typeof TrpcInit>(
     '@kilocode/web-shared/lib/trpc/init'
@@ -91,7 +94,7 @@ function runFixture(): CloudAgentEnvironmentSetupRun {
     created_by_user_id: user.id,
     draft_environment_id: 'draft-1',
     target_environment_id: null,
-    cloud_agent_session_id: null,
+    cloud_agent_session_id: 'session-1',
     status: 'running',
     data: runData,
     verification_count: 0,
@@ -169,6 +172,7 @@ test('listForEnvironment reads environment names without loading vars or computi
   expect(mockBuildSetupRunDiff).not.toHaveBeenCalled();
   expect(mockUtsRead).not.toHaveBeenCalled();
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(result).toHaveLength(1);
   expect(result[0]).toMatchObject({
     id: 'run-1',

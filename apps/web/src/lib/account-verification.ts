@@ -1,12 +1,8 @@
-import { and, eq, gt, isNull } from 'drizzle-orm';
-import { device_auth_requests, type User } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeDeviceAuthUserCode } from '@/lib/device-auth/user-code';
+import type { User } from '@kilocode/db/schema';
 import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib/stytch';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
 import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
-import { openclawAdvisorCallbackCode } from '@/lib/signup-source';
 import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-campaigns';
 
 export type CompleteAccountVerificationOptions = {
@@ -19,27 +15,6 @@ export type CompleteAccountVerificationResult = {
   status: boolean | null;
   redirectUrl: string | null;
 };
-
-/**
- * Binds a live, unclaimed device-auth request to the signup it attributes, and
- * reports whether this call did so. One request attributes one account: without
- * the claim, one code would earn the bonus for every account that names it.
- */
-async function claimDeviceAuthCodeForSignup(code: string, userId: string): Promise<boolean> {
-  const claimed = await db
-    .update(device_auth_requests)
-    .set({ kilo_user_id: userId })
-    .where(
-      and(
-        eq(device_auth_requests.user_code, normalizeDeviceAuthUserCode(code)),
-        eq(device_auth_requests.status, 'pending'),
-        isNull(device_auth_requests.kilo_user_id),
-        gt(device_auth_requests.expires_at, new Date().toISOString())
-      )
-    )
-    .returning({ id: device_auth_requests.id });
-  return claimed.length > 0;
-}
 
 /**
  * Resolves the post-verification redirect destination for an already-validated
@@ -90,23 +65,19 @@ export async function completeAccountVerification(
   // user guard (`isFirstValidation`) plus a DB confirmation that the slug
   // exists — that prevents a manually crafted `/c/<garbage>` from leaking a
   // phantom `credit-campaign` PostHog tag or triggering a useless grant call.
+  //
+  // An OpenClaw callback earns nothing here: anyone can mint its device code.
+  // `grantOpenclawSignupBonus` pays it once the plugin has redeemed the pairing.
   let signupSource: SignupSource = null;
   if (isValidCallback && isFirstValidation) {
-    const openclawCode = openclawAdvisorCallbackCode(callbackPath);
-    if (openclawCode !== null) {
-      if (await claimDeviceAuthCodeForSignup(openclawCode, user.id)) {
-        signupSource = { kind: 'openclaw-security-advisor' };
-      }
-    } else {
-      const campaignMatch = isCreditCampaignCallback(callbackPath);
-      if (campaignMatch) {
-        const campaign = await lookupCampaignBySlug(campaignMatch.slug);
-        if (campaign) {
-          signupSource = {
-            kind: 'credit-campaign',
-            slug: campaignMatch.slug,
-          };
-        }
+    const campaignMatch = isCreditCampaignCallback(callbackPath);
+    if (campaignMatch) {
+      const campaign = await lookupCampaignBySlug(campaignMatch.slug);
+      if (campaign) {
+        signupSource = {
+          kind: 'credit-campaign',
+          slug: campaignMatch.slug,
+        };
       }
     }
   }

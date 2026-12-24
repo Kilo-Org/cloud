@@ -11,10 +11,7 @@
  */
 
 import React from 'react';
-import { eq } from 'drizzle-orm';
-import { device_auth_requests, kilocode_users, type User } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { User } from '@kilocode/db/schema';
 import { completeAccountVerification } from '@/lib/account-verification';
 
 // Make React available globally for JSX in the server component
@@ -36,10 +33,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: (...args: [string?]) => mockGetUserFromAuthOrRedirect(...args),
 }));
 
-type SignupSourceArg =
-  | { kind: 'openclaw-security-advisor' }
-  | { kind: 'credit-campaign'; slug: string }
-  | null;
+type SignupSourceArg = { kind: 'credit-campaign'; slug: string } | null;
 type GetStytchStatusResult = { status: boolean | null; isFirstValidation: boolean };
 const mockGetStytchStatus = jest.fn<
   Promise<GetStytchStatusResult>,
@@ -304,165 +298,17 @@ describe('account-verification redirect logic', () => {
   });
 
   // ---------------------------------------------------------------
-  // Bonus attribution: signupSource passed to handleSignupPromotion
-  // Regression coverage for kilobot findings on PR #2622:
-  //   1. `startsWith('/openclaw-advisor')` matched sibling paths like
-  //      `/openclaw-advisor-fake` — must now exact-match the pathname.
-  //   2. Already-validated users hitting /account-verification directly
-  //      could self-award the bonus once — must gate on the transition
-  //      from has_validation_stytch=null to non-null.
+  // An OpenClaw callback names a device code anyone can mint, so signup
+  // alone earns no bonus. See lib/shell-security/signup-bonus.test.ts.
   // ---------------------------------------------------------------
-  describe('openclaw-security-advisor signupSource attribution', () => {
-    const issuedCode = eq(device_auth_requests.user_code, 'ABCD-1234');
-    beforeEach(async () => {
-      await db.delete(device_auth_requests).where(issuedCode);
-      await db.insert(device_auth_requests).values({
-        user_code: 'ABCD-1234',
-        status: 'pending',
-        expires_at: new Date(Date.now() + 600_000).toISOString(),
-      });
-    });
-    const signupIds: string[] = [];
-    afterEach(async () => {
-      await db.delete(device_auth_requests).where(issuedCode);
-      for (const id of signupIds.splice(0)) {
-        await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
-      }
-    });
+  it('grants no signup bonus for an openclaw-advisor callback', async () => {
+    const user = makeUser({ has_validation_stytch: null });
+    mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-    async function makeSignup(): Promise<User> {
-      const user = makeUser({ has_validation_stytch: null });
-      await insertTestUser({
-        id: user.id,
-        google_user_email: user.google_user_email,
-        stripe_customer_id: user.stripe_customer_id,
-      });
-      signupIds.push(user.id);
-      return user;
-    }
+    const result = await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
 
-    it('attributes one signup per issued code', async () => {
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-      const first = await makeSignup();
-      const second = await makeSignup();
-
-      await runCompleteVerification(first, '/openclaw-advisor?code=ABCD-1234');
-      await runCompleteVerification(second, '/openclaw-advisor?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenNthCalledWith(1, first, true, {
-        kind: 'openclaw-security-advisor',
-      });
-      expect(mockHandleSignupPromotion).toHaveBeenNthCalledWith(2, second, true, null);
-    });
-
-    it('does NOT attribute an expired code', async () => {
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-      const user = await makeSignup();
-      await db
-        .update(device_auth_requests)
-        .set({ expires_at: new Date(Date.now() - 1_000).toISOString() })
-        .where(issuedCode);
-
-      await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    it('does NOT attribute a well-formed code that was never issued', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      await runCompleteVerification(user, '/openclaw-advisor?code=WXYZ-9876');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    it('attributes a new user with callbackPath=/openclaw-advisor', async () => {
-      const user = await makeSignup();
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, {
-        kind: 'openclaw-security-advisor',
-      });
-    });
-
-    it('does NOT attribute when a concurrent request won the first-validation transition', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
-
-      const result = await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-      expect(result.redirectUrl).toBe('/openclaw-advisor?code=ABCD-1234');
-    });
-
-    it('does NOT attribute sibling path /openclaw-advisor-fake (exact-pathname match)', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      await runCompleteVerification(user, '/openclaw-advisor-fake?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    it('does NOT attribute already-validated user who visits with openclaw-advisor callback', async () => {
-      const user = makeUser({ has_validation_stytch: true });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
-
-      await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    it('does NOT attribute when callbackPath is a different product path', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      await runCompleteVerification(user, '/device-auth?code=ABCD-1234');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    // Defense-in-depth for the blocker called out in the post-merge review
-    // on PR #2622: even if a user manually reaches /account-verification
-    // with callbackPath=/openclaw-advisor (bypassing the page-level
-    // short-circuit in openclaw-advisor/page.tsx), bonus attribution must
-    // still refuse when no valid device-auth code accompanies the path.
-    // The code is the "real plugin flow" signal; without it any visitor
-    // could self-award the bonus by visiting the sign-in URL directly.
-    it('does NOT attribute when callbackPath=/openclaw-advisor has no code param', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      await runCompleteVerification(user, '/openclaw-advisor');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    it('does NOT attribute when callbackPath=/openclaw-advisor code is malformed', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      // `.` and `_` survive URL parsing but fall outside the device-auth
-      // charset `[A-Za-z0-9-]`. Must not qualify for the bonus even
-      // though the pathname exact-matches.
-      await runCompleteVerification(user, '/openclaw-advisor?code=ab.cd');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
-
-    it('does NOT attribute when callbackPath=/openclaw-advisor code exceeds 16 chars', async () => {
-      const user = makeUser({ has_validation_stytch: null });
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-
-      // 17 ASCII alphanumerics — within the charset but longer than the
-      // device-auth generator ever produces. Rejected by the format guard.
-      await runCompleteVerification(user, '/openclaw-advisor?code=ABCDEFGHIJKLMNOPQ');
-
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-    });
+    expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+    expect(result.redirectUrl).toBe('/openclaw-advisor?code=ABCD-1234');
   });
 
   // ---------------------------------------------------------------

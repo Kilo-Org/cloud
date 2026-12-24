@@ -26,6 +26,10 @@ jest.mock('next/server', () => {
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/shell-security/rate-limiter');
 jest.mock('@/lib/shell-security/posthog-tracking');
+const mockGrantSignupBonus = jest.fn();
+jest.mock('@/lib/shell-security/signup-bonus', () => ({
+  grantOpenclawSignupBonus: (...args: unknown[]) => mockGrantSignupBonus(...args),
+}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
@@ -234,6 +238,23 @@ describe('POST /api/shell-security/analyze', () => {
 
     const data = await response.json();
     expect(data.error.code).toBe('rate_limited');
+  });
+
+  it('offers the signup bonus only to an admitted scan without a UTS bearer', async () => {
+    const { POST } = await import('./route');
+
+    setUserAuth();
+    setRateLimitExceeded();
+    await POST(makeRequest() as never);
+    setUtsUserAuth('uts-subject-1');
+    setRateLimitAllowed();
+    await POST(makeRequest() as never);
+    expect(mockGrantSignupBonus).not.toHaveBeenCalled();
+
+    setUserAuth();
+    await POST(makeRequest() as never);
+    expect(mockGrantSignupBonus).toHaveBeenCalledTimes(1);
+    expect(mockGrantSignupBonus).toHaveBeenCalledWith({ id: 'user-123' }, VALID_BODY.source);
   });
 
   it('records scan synchronously before response', async () => {

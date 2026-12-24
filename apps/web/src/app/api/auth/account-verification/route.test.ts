@@ -1,8 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
-import { device_auth_requests, kilocode_users, type User } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { User } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { POST } from './route';
 
@@ -166,16 +163,8 @@ describe('POST /api/auth/account-verification', () => {
     });
   });
 
-  it('attributes an openclaw signup on first validation', async () => {
+  it('grants no bonus for an openclaw callback and keeps its redirect', async () => {
     mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
-    await db.delete(device_auth_requests).where(eq(device_auth_requests.user_code, 'ABCD-1234'));
-    await db.delete(kilocode_users).where(eq(kilocode_users.id, USER.id));
-    await insertTestUser({ id: USER.id });
-    await db.insert(device_auth_requests).values({
-      user_code: 'ABCD-1234',
-      status: 'pending',
-      expires_at: new Date(Date.now() + 600_000).toISOString(),
-    });
 
     const response = await POST(
       makeRequest({
@@ -188,11 +177,7 @@ describe('POST /api/auth/account-verification', () => {
       status: true,
       redirectUrl: '/openclaw-advisor?code=ABCD-1234',
     });
-    expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, {
-      kind: 'openclaw-security-advisor',
-    });
-    await db.delete(device_auth_requests).where(eq(device_auth_requests.user_code, 'ABCD-1234'));
-    await db.delete(kilocode_users).where(eq(kilocode_users.id, USER.id));
+    expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, null);
   });
 
   it('attributes a credit campaign and strips /c/ callbacks from the redirect', async () => {

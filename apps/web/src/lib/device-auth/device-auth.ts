@@ -751,12 +751,12 @@ async function redeemApprovedRequest<TCredentials>(params: {
     return describeNotRedeemed(params.identity);
   }
 
-  // A pending candidate, or a terminal one without an owner, has nothing to
-  // claim. A signup can own a request it has not approved yet. Return
+  // A candidate that names no owner yet is still pending (or terminal
+  // without one): there is no account to lock and nothing to claim. Return
   // its status now instead of waiting out the secret prefetch below — an
   // approval landing during that wait would otherwise claim under a null
   // owner and throw. The next poll re-reads the row and redeems it.
-  if (!candidate.kilo_user_id || candidate.status === 'pending') {
+  if (!candidate.kilo_user_id) {
     if (isDeviceAuthRequestExpired(candidate)) {
       return describeNotRedeemed(params.identity);
     }

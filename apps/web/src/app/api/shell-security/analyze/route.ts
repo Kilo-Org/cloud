@@ -18,6 +18,7 @@ import {
   type RateLimitResult,
 } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
+import { grantOpenclawSignupBonus } from '@/lib/shell-security/signup-bonus';
 
 // The shell-security plugin is end of life. Every published plugin version
 // renders `report.markdown` verbatim in chat, so this endpoint now returns a
@@ -168,6 +169,9 @@ export async function POST(request: NextRequest) {
     if (!utsBearer) throw error;
     return utsScanStoreFailure('record');
   }
+
+  // The device-auth token the plugin redeemed is a legacy bearer, never a UTS one.
+  if (!utsBearer) await grantOpenclawSignupBonus(user, payload.source);
 
   // 7. Fire PostHog event (non-blocking — analytics don't need to block the
   // response). Kept so scan-volume dashboards keep working through the EOL

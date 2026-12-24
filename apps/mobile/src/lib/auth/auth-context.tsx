@@ -78,6 +78,7 @@ import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
 import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { clearSshSessions } from '@/lib/ssh/session/teardown';
+import { claimLegacySshData, clearLegacySshData, clearSshStoredData } from '@/lib/ssh/store';
 import {
   ACTIVE_USER_ID_KEY,
   ATTEST_KEY_ID_KEY,
@@ -139,6 +140,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const isSigningOut = useSyncExternalStore(subscribeSignOutActive, isSignOutActive);
   const isSignedOutReference = useRef(false);
   const restoreSequence = useRef(0);
+  const activeUserIdRef = useRef<string | undefined>(undefined);
 
   const load = useCallback(async () => {
     restoreSequence.current += 1;
@@ -214,9 +216,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         })();
       }
-      setCurrentDeepLinkUserId(session?.subject.userId ?? null);
-      setActiveSshAccountUserId(session?.subject.userId ?? null);
-      setUtsUserId(session?.subject.userId);
+      const restoredUserId = session?.subject.userId ?? null;
+      setCurrentDeepLinkUserId(restoredUserId);
+      setActiveSshAccountUserId(restoredUserId);
+      activeUserIdRef.current = restoredUserId ?? undefined;
+      // Pre-upgrade rows belong to the account whose session is being restored;
+      // a signed-out launch must not leave them for the next account.
+      await (
+        restoredUserId !== null ? claimLegacySshData(restoredUserId) : clearLegacySshData()
+      ).catch(() => undefined);
+      setUtsUserId(restoredUserId ?? undefined);
       if (session) {
         // Offline identity: a cold start with no network names the restored account.
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
@@ -277,7 +286,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await clearOrganizationSelection();
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
-          await Promise.allSettled([releaseChatsForAccountSwitch(), clearSshSessions()]);
+          await Promise.allSettled([
+            releaseChatsForAccountSwitch(),
+            clearSshSessions(),
+            clearLegacySshData(),
+          ]);
           // Clear the previous account's session-scoped state and wait for its
           // durable deletes to settle before the new grant is written, so a
           // process killed around the account switch cannot restore the new
@@ -308,6 +321,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setActiveSshAccountUserId(session.subject.userId);
+        activeUserIdRef.current = session.subject.userId;
         setUtsUserId(session.subject.userId);
         await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
         setBlockedAccountExplanation(null);
@@ -390,10 +404,19 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       // widgets/activities and live SSH sessions never outlive grant retirement.
       writeSignedOutSnapshotAndEnd();
       clearAccountBoundPendingDeepLink();
-      let sshTeardown: Promise<void> = Promise.resolve();
+      const departingUserId = activeUserIdRef.current ?? readCachedUserId(queryClient) ?? undefined;
+      let sshStorageCleanup: Promise<void> = Promise.resolve();
       try {
+        activeUserIdRef.current = undefined;
         setActiveSshAccountUserId(null);
-        sshTeardown = clearSshSessions();
+        const sshTeardown = clearSshSessions();
+        sshStorageCleanup = (async () => {
+          try {
+            await sshTeardown;
+          } finally {
+            await clearSshStoredData(departingUserId);
+          }
+        })();
         reportAuthBranch({ cause });
         captureEvent(LOGOUT_EVENT);
         await flushLastPostHogEvent();
@@ -433,7 +456,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearChatsForSignOut(readCachedUserId(queryClient)),
-            sshTeardown,
+            sshStorageCleanup,
             clearRecentPrs(),
             clearViewedFiles(),
             clearSessionAttentionForSignOut(),

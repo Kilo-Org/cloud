@@ -54,6 +54,7 @@ export function openSession(host: SshHost): string {
   const entry: LiveSession = {
     id,
     authEpoch: currentAuthEpoch(),
+    ownerUserId: activeUserId,
     host,
     nativeSessionId: null,
     attempt: 0,

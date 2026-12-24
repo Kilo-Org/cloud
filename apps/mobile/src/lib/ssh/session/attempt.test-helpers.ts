@@ -8,6 +8,7 @@ export function createLiveSession(host: SshHost): LiveSession {
   return {
     id: 'app',
     authEpoch: currentAuthEpoch(),
+    ownerUserId: 'user-1',
     host,
     nativeSessionId: 'target',
     jumpSessionIds: ['outer', 'inner'],

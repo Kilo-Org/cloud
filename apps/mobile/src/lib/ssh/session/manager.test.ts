@@ -121,6 +121,7 @@ beforeEach(async () => {
   state.live.set('session', {
     id: 'session',
     authEpoch: 0,
+    ownerUserId: 'user-a',
     host: HOST,
     nativeSessionId: 'native',
     jumpSessionIds: [],

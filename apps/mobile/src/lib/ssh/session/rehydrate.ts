@@ -240,7 +240,7 @@ async function adoptRegistrySessions(
   const alive = new Set(registry.sessions.map(session => session.sessionId));
   const closed = closePreReadStale(preReadNativeIds, alive);
 
-  const db = await sshDatabase();
+  const db = await sshDatabase(ownerUserId);
   if (!isRehydrationCurrent(authEpoch)) {
     return null;
   }
@@ -269,6 +269,7 @@ async function adoptRegistrySessions(
     live.set(id, {
       id,
       authEpoch,
+      ownerUserId,
       host: item.host,
       nativeSessionId: item.native.sessionId,
       attempt: 1,

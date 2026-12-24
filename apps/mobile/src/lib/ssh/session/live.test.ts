@@ -28,6 +28,7 @@ function makeEntry(authEpoch: number): LiveSession {
   return {
     id: 'session-1',
     authEpoch,
+    ownerUserId: 'user-1',
     host: HOST,
     nativeSessionId: 'native-1',
     jumpSessionIds: [],

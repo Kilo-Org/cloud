@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAuth } from '@/lib/auth/auth-context';
+
 import { importSshConfig, type SshConfigPlan } from './config-import';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, listKeys, type SshKeyInput } from './keys';
@@ -17,9 +19,12 @@ import { sshDatabase } from './store';
 
 /** Every ssh query lives under this key, so one invalidation refreshes a screen. */
 export const SSH_KEY = ['ssh'] as const;
-const HOSTS_KEY = [...SSH_KEY, 'hosts'] as const;
-const KNOWN_HOSTS_KEY = [...SSH_KEY, 'known-hosts'] as const;
-const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
+
+function useSshUserId(): string | null {
+  const { utsUserId } = useAuth();
+  const trimmed = utsUserId?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 /**
  * The stored hosts, in the order the store keeps them.
@@ -29,19 +34,23 @@ const SNIPPETS_KEY = [...SSH_KEY, 'snippets'] as const;
  * app reports itself offline.
  */
 export function useSshHosts() {
+  const userId = useSshUserId();
   return useQuery({
-    queryKey: HOSTS_KEY,
+    queryKey: [...SSH_KEY, userId, 'hosts'],
+    enabled: userId !== null,
     networkMode: 'always',
-    queryFn: async () => listHosts(await sshDatabase()),
+    queryFn: async () => listHosts(await sshDatabase(userId)),
   });
 }
 
 /** The keys a host can authenticate with, for the editor's picker. */
 export function useSshKnownHosts() {
+  const userId = useSshUserId();
   return useQuery({
-    queryKey: KNOWN_HOSTS_KEY,
+    queryKey: [...SSH_KEY, userId, 'known-hosts'],
+    enabled: userId !== null,
     networkMode: 'always',
-    queryFn: async () => listKnownHosts(await sshDatabase()),
+    queryFn: async () => listKnownHosts(await sshDatabase(userId)),
   });
 }
 
@@ -50,10 +59,12 @@ export function useSshKnownHosts() {
  * ones plus its host's; the manage screen shows them all.
  */
 export function useSshSnippets() {
+  const userId = useSshUserId();
   return useQuery({
-    queryKey: SNIPPETS_KEY,
+    queryKey: [...SSH_KEY, userId, 'snippets'],
+    enabled: userId !== null,
     networkMode: 'always',
-    queryFn: async () => listSnippets(await sshDatabase()),
+    queryFn: async () => listSnippets(await sshDatabase(userId)),
   });
 }
 
@@ -63,11 +74,13 @@ export function useSshSnippets() {
  * key picker can offer.
  */
 export function useSshHostEditor(hostId: string | null) {
+  const userId = useSshUserId();
   return useQuery({
-    queryKey: [...SSH_KEY, 'editor', hostId],
+    queryKey: [...SSH_KEY, userId, 'editor', hostId],
+    enabled: userId !== null,
     networkMode: 'always',
     queryFn: async () => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(userId);
       return {
         host: hostId === null ? null : getHost(db, hostId),
         hosts: listHosts(db),
@@ -85,16 +98,17 @@ export function useSshInvalidation() {
 
 export function useSshHostMutations() {
   const invalidate = useSshInvalidation();
+  const userId = useSshUserId();
   const save = useMutation({
     mutationFn: async (input: { id: string | null; host: SshHostInput }) => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(userId);
       return input.id === null ? createHost(db, input.host) : updateHost(db, input.id, input.host);
     },
     onSuccess: () => void invalidate(),
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      deleteHost(await sshDatabase(), id);
+      deleteHost(await sshDatabase(userId), id);
     },
     onSuccess: () => void invalidate(),
   });
@@ -103,9 +117,10 @@ export function useSshHostMutations() {
 
 export function useSshKnownHostMutations() {
   const invalidate = useSshInvalidation();
+  const userId = useSshUserId();
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      removeKnownHost(await sshDatabase(), id);
+      removeKnownHost(await sshDatabase(userId), id);
     },
     onSuccess: () => void invalidate(),
   });
@@ -114,8 +129,9 @@ export function useSshKnownHostMutations() {
 
 export function useSshKeyMutations() {
   const invalidate = useSshInvalidation();
+  const userId = useSshUserId();
   const create = useMutation({
-    mutationFn: async (input: SshKeyInput) => createKey(await sshDatabase(), input),
+    mutationFn: async (input: SshKeyInput) => createKey(await sshDatabase(userId), input),
     onSuccess: () => void invalidate(),
     onError: error => toast.error(error.message),
   });
@@ -136,9 +152,10 @@ type SaveSnippetInput = Readonly<{
 
 export function useSshSnippetMutations() {
   const invalidate = useSshInvalidation();
+  const userId = useSshUserId();
   const save = useMutation({
     mutationFn: async (input: SaveSnippetInput) => {
-      const db = await sshDatabase();
+      const db = await sshDatabase(userId);
       return input.id === null ? createSnippet(db, input) : updateSnippet(db, input.id, input);
     },
     onSuccess: () => void invalidate(),
@@ -146,14 +163,14 @@ export function useSshSnippetMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      deleteSnippet(await sshDatabase(), id);
+      deleteSnippet(await sshDatabase(userId), id);
     },
     onSuccess: () => void invalidate(),
     onError: error => toast.error(error.message),
   });
   const reorder = useMutation({
     mutationFn: async (orderedIds: readonly string[]) => {
-      reorderSnippets(await sshDatabase(), orderedIds);
+      reorderSnippets(await sshDatabase(userId), orderedIds);
     },
     onSuccess: () => void invalidate(),
     onError: error => toast.error(error.message),
@@ -163,8 +180,9 @@ export function useSshSnippetMutations() {
 
 export function useSshConfigImport() {
   const invalidate = useSshInvalidation();
+  const userId = useSshUserId();
   return useMutation({
-    mutationFn: async (plan: SshConfigPlan) => importSshConfig(await sshDatabase(), plan),
+    mutationFn: async (plan: SshConfigPlan) => importSshConfig(await sshDatabase(userId), plan),
     onSuccess: () => void invalidate(),
   });
 }

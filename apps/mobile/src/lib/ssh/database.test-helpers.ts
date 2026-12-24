@@ -5,15 +5,12 @@ import { z } from 'zod';
 
 import migrations from '../../../drizzle/migrations';
 import { enableForeignKeys } from '../persist/foreign-keys';
-import { type SqlValue, type SshDatabase } from './database';
+import { requireSshUserId, type SqlValue, type SshDatabase } from './database';
 
-/**
- * The ssh tables on a fresh in-memory database, built from the migrations the
- * app ships: this is the same `drizzle/migrations` bundle `encrypted-kv.ts`
- * hands to the migrator, so a migration that moves breaks the suites that use
- * this helper rather than passing against a copy.
- */
-export function createSshTestDatabase(): SshDatabase {
+/** The synchronous surface the ssh stores use on the encrypted database. */
+export type SshTestClient = Pick<SshDatabase, 'getAllSync' | 'runSync' | 'withTransactionSync'>;
+
+function openMigratedDatabase(): DatabaseSync {
   const migrationBundle = z
     .object({
       journal: z.object({ entries: z.array(z.object({ idx: z.number().int(), tag: z.string() })) }),
@@ -39,6 +36,10 @@ export function createSshTestDatabase(): SshDatabase {
       database.exec(statement);
     },
   });
+  return database;
+}
+
+function clientOf(database: DatabaseSync): SshTestClient {
   return {
     getAllSync: <T>(source: string, params: SqlValue[]): T[] =>
       database.prepare(source).all(...params) as T[],
@@ -56,4 +57,52 @@ export function createSshTestDatabase(): SshDatabase {
       }
     },
   };
+}
+
+function scopedDatabase(client: SshTestClient, userId: string): SshDatabase {
+  return {
+    userId: requireSshUserId(userId),
+    getAllSync: client.getAllSync,
+    runSync: client.runSync,
+    withTransactionSync: client.withTransactionSync,
+  };
+}
+
+/**
+ * The ssh tables on a fresh in-memory database, built from the migrations the
+ * app ships: this is the same `drizzle/migrations` bundle `encrypted-kv.ts`
+ * hands to the migrator, so a migration that moves breaks the suites that use
+ * this helper rather than passing against a copy.
+ */
+export function createSshTestDatabase(userId = 'user-1'): SshDatabase {
+  return scopedDatabase(clientOf(openMigratedDatabase()), userId);
+}
+
+/**
+ * One migrated in-memory database shared by several account-scoped handles,
+ * for isolation tests that must prove two accounts on the same device never
+ * observe each other's rows.
+ */
+export function createSshTestDatabases(
+  userIds: readonly [string, string]
+): [SshDatabase, SshDatabase];
+export function createSshTestDatabases(
+  userIds: readonly [string, ...string[]]
+): [SshDatabase, ...SshDatabase[]];
+export function createSshTestDatabases(userIds: readonly string[]): SshDatabase[] {
+  const client = clientOf(openMigratedDatabase());
+  const [first, ...rest] = userIds;
+  if (first === undefined) {
+    throw new Error('createSshTestDatabases requires at least one account');
+  }
+  return [scopedDatabase(client, first), ...rest.map(userId => scopedDatabase(client, userId))];
+}
+
+/** One migrated in-memory database and its raw client, for store cleanup tests. */
+export function createSshTestBackend(): {
+  client: SshTestClient;
+  dbFor: (userId: string) => SshDatabase;
+} {
+  const client = clientOf(openMigratedDatabase());
+  return { client, dbFor: userId => scopedDatabase(client, userId) };
 }

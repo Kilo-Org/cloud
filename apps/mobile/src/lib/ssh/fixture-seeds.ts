@@ -51,11 +51,11 @@ export async function resetSshQueries(): Promise<void> {
 export async function clearSshRows(): Promise<void> {
   const db = await sshDatabase();
   db.withTransactionSync(() => {
-    db.runSync('delete from ssh_forwards', []);
-    db.runSync('delete from ssh_snippets', []);
-    db.runSync('delete from ssh_known_hosts', []);
-    db.runSync('delete from ssh_hosts', []);
-    db.runSync('delete from ssh_keys', []);
+    db.runSync('delete from ssh_forwards where user_id = ?', [db.userId]);
+    db.runSync('delete from ssh_snippets where user_id = ?', [db.userId]);
+    db.runSync('delete from ssh_known_hosts where user_id = ?', [db.userId]);
+    db.runSync('delete from ssh_hosts where user_id = ?', [db.userId]);
+    db.runSync('delete from ssh_keys where user_id = ?', [db.userId]);
   });
 }
 

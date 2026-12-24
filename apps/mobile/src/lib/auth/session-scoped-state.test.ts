@@ -1021,6 +1021,7 @@ describe('clearSessionScopedState', () => {
       const entry: LiveSession = {
         id: 'ssh-app-1',
         authEpoch: currentAuthEpoch(),
+        ownerUserId: 'user-1',
         host: {
           id: 'host-1',
           label: 'prod',
@@ -1193,6 +1194,7 @@ describe('clearSessionScopedState', () => {
         lastConnectedAt: null,
       },
       nativeSessionId,
+      ownerUserId: 'user-1',
       attempt: 1,
       reconnecting: false,
       timer: null,

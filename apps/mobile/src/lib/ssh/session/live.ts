@@ -13,6 +13,8 @@ export type LiveSession = {
   readonly id: string;
   /** The auth epoch active when this session was opened or adopted. */
   readonly authEpoch: number;
+  /** The authenticated account that owns this session's stored rows. */
+  readonly ownerUserId: string | null;
   host: SshHost;
   nativeSessionId: string | null;
   /** The attempt in flight or last finished; the next one is one higher. */

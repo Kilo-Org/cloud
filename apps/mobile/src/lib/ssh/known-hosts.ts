@@ -32,7 +32,9 @@ export type TrustedHostKey = z.input<typeof hostKeySchema>;
 export function listKnownHosts(db: SshDatabase): SshKnownHost[] {
   return readRows({
     db,
-    source: `select ${COLUMNS} from ssh_known_hosts order by host_pattern, key_algorithm`,
+    source: `select ${COLUMNS} from ssh_known_hosts where user_id = ?
+      order by host_pattern, key_algorithm`,
+    params: [db.userId],
     schema: knownHostRowSchema,
   });
 }
@@ -40,8 +42,8 @@ export function listKnownHosts(db: SshDatabase): SshKnownHost[] {
 function getKnownHost(db: SshDatabase, id: string): SshKnownHost | null {
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_known_hosts where id = ?`,
-    params: [id],
+    source: `select ${COLUMNS} from ssh_known_hosts where id = ? and user_id = ?`,
+    params: [id, db.userId],
     schema: knownHostRowSchema,
   });
 }
@@ -53,8 +55,9 @@ export function findKnownHost(
 ): SshKnownHost | null {
   return readRow({
     db,
-    source: `select ${COLUMNS} from ssh_known_hosts where host_pattern = ? and key_algorithm = ?`,
-    params: [hostPattern, keyAlgorithm],
+    source: `select ${COLUMNS} from ssh_known_hosts
+      where user_id = ? and host_pattern = ? and key_algorithm = ?`,
+    params: [db.userId, hostPattern, keyAlgorithm],
     schema: knownHostRowSchema,
   });
 }
@@ -67,10 +70,18 @@ export function trustHostKey(
   const key = hostKeySchema.parse(input);
   const id = newId();
   db.runSync(
-    `insert into ssh_known_hosts (id, host_pattern, key_algorithm, public_key_base64,
+    `insert into ssh_known_hosts (id, user_id, host_pattern, key_algorithm, public_key_base64,
        fingerprint_sha256, added_at)
-     values (?, ?, ?, ?, ?, ?)`,
-    [id, key.hostPattern, key.keyAlgorithm, key.publicKeyBase64, key.fingerprintSha256, at]
+     values (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      db.userId,
+      key.hostPattern,
+      key.keyAlgorithm,
+      key.publicKeyBase64,
+      key.fingerprintSha256,
+      at,
+    ]
   );
   const trusted = getKnownHost(db, id);
   if (!trusted) {
@@ -80,5 +91,5 @@ export function trustHostKey(
 }
 
 export function removeKnownHost(db: SshDatabase, id: string): void {
-  db.runSync('delete from ssh_known_hosts where id = ?', [id]);
+  db.runSync('delete from ssh_known_hosts where id = ? and user_id = ?', [id, db.userId]);
 }

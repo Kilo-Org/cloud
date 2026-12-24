@@ -22,6 +22,9 @@ const hoisted = vi.hoisted(() => {
     setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
+    claimLegacySshData: vi.fn(() => Promise.resolve(undefined)),
+    clearLegacySshData: vi.fn(() => Promise.resolve(undefined)),
+    clearSshStoredData: vi.fn(() => Promise.resolve(undefined)),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     sessionScoped: {
       clearSessionScopedState: vi.fn(),
@@ -170,6 +173,11 @@ vi.mock('@/lib/ssh/session/teardown', () => ({
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+}));
+vi.mock('@/lib/ssh/store', () => ({
+  claimLegacySshData: hoisted.claimLegacySshData,
+  clearLegacySshData: hoisted.clearLegacySshData,
+  clearSshStoredData: hoisted.clearSshStoredData,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
@@ -343,6 +351,72 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(hoisted.sessionScoped.clearSessionScopedState.mock.invocationCallOrder[0]).toBeLessThan(
       hoisted.publishMobileGrant.mock.invocationCallOrder[0] ?? 0
     );
+  });
+});
+
+describe('AuthProvider SSH storage cleanup', () => {
+  it('claims legacy SSH rows on restore and wipes them after sign-out teardown', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const auth = await mount();
+
+    expect(hoisted.claimLegacySshData).toHaveBeenCalledWith(session.subject.userId);
+    expect(hoisted.clearLegacySshData).not.toHaveBeenCalled();
+
+    const teardownGate = Promise.withResolvers<undefined>();
+    hoisted.clearSshSessions.mockImplementationOnce(() => teardownGate.promise);
+    hoisted.clearSshStoredData.mockClear();
+    let wiped = false;
+    hoisted.clearSshStoredData.mockImplementationOnce(() => {
+      wiped = true;
+      return Promise.resolve(undefined);
+    });
+    let settled = false;
+    const signingOut = (async () => {
+      await auth.signOut();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+    });
+    expect(hoisted.clearSshStoredData).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      teardownGate.resolve(undefined);
+      await signingOut;
+    });
+    expect(wiped).toBe(true);
+    expect(hoisted.clearSshStoredData).toHaveBeenCalledWith(session.subject.userId);
+  });
+
+  it('clears legacy SSH rows on a signed-out launch', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(null);
+    await mount();
+
+    expect(hoisted.clearLegacySshData).toHaveBeenCalledTimes(1);
+    expect(hoisted.claimLegacySshData).not.toHaveBeenCalled();
+  });
+
+  it('clears legacy SSH rows before persisting a direct account switch', async () => {
+    const auth = await mount();
+    hoisted.clearLegacySshData.mockClear();
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.clearLegacySshData).toHaveBeenCalledTimes(1);
+  });
+
+  it('wipes all SSH rows on sign-out when the departing account cannot be determined', async () => {
+    const auth = await mount();
+    hoisted.clearSshStoredData.mockClear();
+
+    await act(async () => {
+      await auth.signOut();
+    });
+
+    expect(hoisted.clearSshStoredData).toHaveBeenCalledWith(undefined);
   });
 });
 

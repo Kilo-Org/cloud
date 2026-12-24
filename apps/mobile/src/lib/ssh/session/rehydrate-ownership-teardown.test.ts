@@ -42,6 +42,7 @@ function liveEntry(id: string, authEpoch: number, nativeSessionId: string | null
   return {
     id,
     authEpoch,
+    ownerUserId: 'user-a',
     host: HOST,
     nativeSessionId,
     attempt: 1,
@@ -287,6 +288,7 @@ describe('SSH rehydration ownership teardown invariants', () => {
     live.set('stale-app', {
       id: 'stale-app',
       authEpoch: epoch - 1,
+      ownerUserId: 'user-a',
       host: HOST,
       nativeSessionId: 'stale-native',
       attempt: 1,

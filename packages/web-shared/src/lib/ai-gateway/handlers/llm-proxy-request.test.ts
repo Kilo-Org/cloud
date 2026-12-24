@@ -74,17 +74,13 @@ describe('readLlmProxyHeaders session id fallback', () => {
       { 'x-kilo-session': 'kilo-session-1', 'x-session-id': 'session-1' },
       'kilo-session-1',
     ],
-    [
-      'x-session-id without a Kilo session header',
-      { 'x-session-id': 'session-1' },
-      'session-1',
-    ],
+    ['x-session-id without a Kilo session header', { 'x-session-id': 'session-1' }, 'session-1'],
   ])('prefers %s', (_description, headerValues, expected) => {
     expect(sessionId(headerValues)).toBe(expected);
   });
 
   test('leaves the session id unset when no session header is present', () => {
-    expect(sessionId({})).toBeUndefined();
+    expect(sessionId({})).toBeNull();
   });
 });
 

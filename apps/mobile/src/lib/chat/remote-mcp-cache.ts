@@ -11,6 +11,18 @@ export type DiscoveryAttempt = { readonly generation: number; readonly config: s
 /** The config each server's answer and attempt were made for, keyed by id. */
 export const observedConfigs = new Map<string, string>();
 
+/** The monotonic revision of each server, bumped every time its config becomes stale. */
+const revisions = new Map<string, number>();
+
+/** What one server is at now, so deps made for an earlier revision stay fenced. */
+export function revisionOf(id: string): number {
+  return revisions.get(id) ?? 0;
+}
+
+function bumpRevision(id: string): void {
+  revisions.set(id, revisionOf(id) + 1);
+}
+
 /** The discoveries running now, which is what `connecting` means for a server. */
 export const attempts = new Map<string, DiscoveryAttempt>();
 
@@ -40,6 +52,7 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
     if (observedConfigs.get(server.id) !== config) {
       attempts.delete(server.id);
       observedConfigs.set(server.id, config);
+      bumpRevision(server.id);
       stale.push(server.id);
     }
   }
@@ -47,14 +60,16 @@ export function reconcile(servers: readonly StoredRemoteMcpServer[]): readonly s
     if (!stored.has(id)) {
       attempts.delete(id);
       observedConfigs.delete(id);
+      bumpRevision(id);
       stale.push(id);
     }
   }
   return stale;
 }
 
-/** Drops every recorded config and attempt, as a sign-out or a changed account does. */
+/** Drops every recorded config, attempt and revision, as a sign-out or a changed account does. */
 export function forgetCache(): void {
   observedConfigs.clear();
   attempts.clear();
+  revisions.clear();
 }

@@ -567,6 +567,23 @@
       }
     },
     {
+      // The remote MCP module owns the discovery, revocation fence and open
+      // bridge lifecycle together so a server's active-attempt check cannot
+      // drift from the state that fences it.
+      "files": ["src/lib/chat/remote-mcp.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The store owns its list mutations and their synchronous notification
+      // together so a coalesced write cannot hide an intermediate state.
+      "files": ["src/lib/chat/remote-mcp-store.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The kilo-ssh Expo module files mirror the native module and view names
       // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
       // Expo module layout the native side and the generated bindings use.

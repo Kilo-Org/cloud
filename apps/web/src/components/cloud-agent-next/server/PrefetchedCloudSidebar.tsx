@@ -32,7 +32,14 @@ type SidebarScope = {
 export async function PrefetchedCloudSidebar({
   children,
   ...scope
-}: SidebarScope & { children: ReactNode }) {
+}: SidebarScope & {
+  /**
+   * Optional subtree to hydrate. A layout can also render this component as a
+   * sibling of the sidebar shell, where the shared query client receives the
+   * streamed state without blocking child routes.
+   */
+  children?: ReactNode;
+}) {
   const queryClient = new QueryClient();
   const deadlineAt = Date.now() + SIDEBAR_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;

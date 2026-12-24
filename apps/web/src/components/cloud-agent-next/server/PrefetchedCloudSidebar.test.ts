@@ -98,3 +98,20 @@ it('returns at the deadline without adding per-workspace requests', async () => 
   await jest.advanceTimersByTimeAsync(100);
   expect(jest.getTimerCount()).toBe(0);
 });
+
+it('hydrates a sibling boundary when rendered without children', async () => {
+  const page = await PrefetchedCloudSidebar({
+    userId: scope.userId,
+    organizationId: scope.organizationId,
+    updatedSince: scope.updatedSince,
+    preferences: scope.preferences,
+  });
+  expect(page.props.state).toBeDefined();
+  expect(page.props.children).toBeUndefined();
+});
+
+it('preserves provided children inside the hydration boundary', async () => {
+  const child = React.createElement('div', { 'data-testid': 'sidebar-child' });
+  const page = await PrefetchedCloudSidebar({ ...scope, children: child });
+  expect(page.props.children).toBe(child);
+});

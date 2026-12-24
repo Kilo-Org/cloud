@@ -161,10 +161,10 @@ export async function expectStatusCheck(
   after = Date.now()
 ) {
   const check = await storedRecovery(stub);
-  expect(check).toBeDefined();
   if (!check || typeof check.dueAt !== 'number') {
     throw new Error('Expected stored recovery check with numeric dueAt');
   }
+  expect(check).toEqual({ dueAt: check.dueAt });
   expect(check.dueAt).toBeGreaterThanOrEqual(before + 60_000);
   expect(check.dueAt).toBeLessThanOrEqual(after + 60_000);
   expect(await alarmAt(stub)).toBe(check.dueAt);

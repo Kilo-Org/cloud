@@ -542,7 +542,7 @@ locals {
       'resource: vercel_blob_store (store_declared)\nerror: http_403\n',
     ],
     [
-      `Error: Error importing Blob store\n\nCould not read Blob store store_declared, unexpected error: error\nunmarshaling response for status code 502: ${CANARY}`,
+      `Error: Error importing Blob store\n\nCould not read Blob store store_declared, unexpected error: error\nunmarshaling response for status code 502: ${CANARY} Error 404 HTTP 500`,
       'resource: vercel_blob_store (store_declared)\nerror: http_502\n',
     ],
     [

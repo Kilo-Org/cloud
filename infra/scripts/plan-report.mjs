@@ -134,7 +134,8 @@ function classifyFailure(stage, output, keys) {
     /\bHTTP ([45]\d\d)\b/.exec(text) ??
     /\bstatus code: ([45]\d\d)\b/.exec(text) ??
     /: ([45]\d\d) (?:Forbidden|Unauthorized|Not Found|Too Many Requests)\b/.exec(text);
-  const status = statusMatch ? Number(statusMatch[1]) : (vercel?.status ?? null);
+  // The response body follows the Vercel status and can contain another number.
+  const status = vercel?.status ?? (statusMatch ? Number(statusMatch[1]) : null);
   const permission = PERMISSION_PATTERNS.map(pattern => pattern.exec(text)?.[1]).find(Boolean);
   let error = status
     ? `http_${status}`

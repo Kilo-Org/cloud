@@ -1206,7 +1206,8 @@ organization a request names against the subject itself.
   order) to `uts:openid.email`, `wireScopeOf` names the reverse, and `grantCoversScope` lets
   `uts:openid.email` cover `uts:openid`; `email` without `openid` or a repeated OIDC word is
   invalid, and the unserved standard words `profile`, `offline_access`, `address` and `phone` are
-  ignored. `uts:openid` releases only `sub`; `uts:openid.email` adds `email` and
+  ignored beside `openid` (a request naming only those words is invalid). `uts:openid` releases
+  only `sub`; `uts:openid.email` adds `email` and
   `email_verified` to the ID Token and `/userinfo` (`oidcClaimsOf`), with no profile claims.
 - First-party clients are `UTS_FIRST_PARTY_CLIENTS` in `@kilocode/uts-contracts`: `kilo-cli` (public
   native, loopback `/callback`), `kilo-pi` (public native, loopback `/callback`), `kilo-web`, the web

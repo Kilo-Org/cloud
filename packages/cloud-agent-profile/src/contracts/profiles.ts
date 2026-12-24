@@ -12,6 +12,9 @@ import * as z from 'zod';
  */
 export const MAX_OWNER_PROFILES = 100;
 
+/** Most repository-to-profile bindings one user or organization may hold. */
+export const MAX_OWNER_REPO_BINDINGS = 2_000;
+
 export const profileOwnerTypeSchema = z.enum(['organization', 'user']);
 
 export const profileMetadataSchema = z.object({

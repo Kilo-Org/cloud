@@ -61,7 +61,7 @@ import {
 import { environmentRepositoriesSchema } from './environment-repository-entry';
 import { readRepositories } from './environment-repositories';
 import { buildAgentEnvVarAad } from '@kilocode/encryption';
-import { presealSecrets, type SecretEncryption } from './secret-sealing';
+import { presealSecrets, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
 
@@ -160,6 +160,14 @@ async function lockSetupRun(
   if (!run) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Setup run not found' });
   }
+  assertDraftAuthority(run, expectedDraftEnvironmentId);
+  return parseSetupRun(run);
+}
+
+function assertDraftAuthority(
+  run: Pick<CloudAgentEnvironmentSetupRun, 'status' | 'draft_environment_id'>,
+  expectedDraftEnvironmentId: string | undefined
+): void {
   if (
     expectedDraftEnvironmentId !== undefined &&
     run.draft_environment_id !== expectedDraftEnvironmentId
@@ -172,7 +180,6 @@ async function lockSetupRun(
   if (isOpenSetupRunStatus(run.status) && run.draft_environment_id === null) {
     throw conflict('Setup run is cancelled');
   }
-  return parseSetupRun(run);
 }
 
 async function markRunFailed(
@@ -640,7 +647,7 @@ export async function failSetupRunByAgent(
 }
 
 export async function getSetupRun(
-  db: WorkerDb,
+  db: Pick<WorkerDb, 'select'>,
   runId: string,
   owner: EnvironmentOwner
 ): Promise<CloudAgentEnvironmentSetupRun> {
@@ -702,37 +709,13 @@ export type UpdateDraftByAgentInput = {
   sandboxAllocation?: string | null;
 };
 
-export async function updateDraftByAgent(
-  tx: EnvironmentTransaction,
-  encryption: SecretEncryption,
-  input: UpdateDraftByAgentInput
-): Promise<{ configurationRevision: number }> {
-  // Bounded and validated before the first Cloud KMS call; the resulting variable count is
-  // checked again under the locks.
-  const upserts = (input.secrets ?? []).flatMap(change => {
-    assertValidEnvironmentKey(change.key);
-    return 'delete' in change
-      ? []
-      : [{ key: change.key, value: validateEnvironmentSecretValue(change.value) }];
-  });
-  validateEnvironmentVarCount(new Set(upserts.map(change => change.key)).size);
-  // Sealed before the owner lock, so no lock is held across Cloud KMS.
-  const sealing = await presealSecrets(
-    encryption,
-    upserts.map(change => ({
-      plaintext: change.value,
-      aad: () => buildAgentEnvVarAad(input.owner, change.key),
-    }))
-  );
-  await lockOwnerOrganization(tx, input.owner);
-  const run = await lockSetupRun(tx, input.runId, input.owner, input.expectedDraftEnvironmentId);
-  assertAgentWritable(run);
-
-  const draft = await readDraftEnvironment(tx, run.draft_environment_id, input.owner);
-  if (!draft) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
-  }
-
+/** Refuses an agent update that the run, its draft, or its secret requests do not allow. */
+function assertAgentDraftUpdate(
+  input: UpdateDraftByAgentInput,
+  run: CloudAgentEnvironmentSetupRun,
+  draft: Pick<CloudAgentEnvironment, 'configuration_revision'>,
+  storedVariables: readonly Pick<StoredVariable, 'key' | 'isSecret'>[]
+): void {
   if (draft.configuration_revision !== input.expectedRevision) {
     throw conflict(
       `The draft changed (revision ${draft.configuration_revision}). Call get_environment_draft and retry.`
@@ -761,11 +744,7 @@ export async function updateDraftByAgent(
   }
   const generatedKeys = new Set(run.data.generated_secret_keys);
   const storedSecretKeys = new Set(
-    input.secrets?.length
-      ? (await readStoredVariables(tx, draft.id))
-          .filter(variable => variable.isSecret)
-          .map(variable => variable.key)
-      : []
+    storedVariables.filter(variable => variable.isSecret).map(variable => variable.key)
   );
   for (const change of input.secrets ?? []) {
     if (pendingSecretKeys.has(change.key)) {
@@ -778,6 +757,80 @@ export async function updateDraftByAgent(
       throw badRequest(`The agent can only change secrets it generated: ${change.key}.`);
     }
   }
+}
+
+/** Reads the update's authority without locks. The locked reads still decide the write. */
+async function precheckAgentDraftUpdate(
+  tx: EnvironmentTransaction,
+  input: UpdateDraftByAgentInput
+): Promise<void> {
+  const run = await getSetupRun(tx, input.runId, input.owner);
+  assertDraftAuthority(run, input.expectedDraftEnvironmentId);
+  assertAgentWritable(run);
+  const [draft] =
+    run.draft_environment_id === null
+      ? []
+      : await tx
+          .select({ configuration_revision: environments.configuration_revision })
+          .from(environments)
+          .where(
+            and(
+              eq(environments.id, run.draft_environment_id),
+              eq(environments.is_draft, true),
+              buildEnvironmentOwnershipCondition(input.owner)
+            )
+          );
+  if (run.draft_environment_id === null || !draft) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
+  }
+  assertAgentDraftUpdate(
+    input,
+    run,
+    draft,
+    await readStoredVariables(tx, run.draft_environment_id)
+  );
+}
+
+export async function updateDraftByAgent(
+  tx: EnvironmentTransaction,
+  encryption: SecretEncryption,
+  input: UpdateDraftByAgentInput
+): Promise<{ configurationRevision: number }> {
+  // Bounded and validated before the first Cloud KMS call; the resulting variable count is
+  // checked again under the locks.
+  const upserts = (input.secrets ?? []).flatMap(change => {
+    assertValidEnvironmentKey(change.key);
+    return 'delete' in change
+      ? []
+      : [{ key: change.key, value: validateEnvironmentSecretValue(change.value) }];
+  });
+  validateEnvironmentVarCount(new Set(upserts.map(change => change.key)).size);
+  // A refused request costs no Cloud KMS call.
+  if (sealsWithKms(encryption) && upserts.length > 0) await precheckAgentDraftUpdate(tx, input);
+  // Sealed before the owner lock, so no lock is held across Cloud KMS.
+  const sealing = await presealSecrets(
+    encryption,
+    upserts.map(change => ({
+      plaintext: change.value,
+      aad: () => buildAgentEnvVarAad(input.owner, change.key),
+    }))
+  );
+  await lockOwnerOrganization(tx, input.owner);
+  const run = await lockSetupRun(tx, input.runId, input.owner, input.expectedDraftEnvironmentId);
+  assertAgentWritable(run);
+
+  const draft = await readDraftEnvironment(tx, run.draft_environment_id, input.owner);
+  if (!draft) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
+  }
+
+  assertAgentDraftUpdate(
+    input,
+    run,
+    draft,
+    input.secrets?.length ? await readStoredVariables(tx, draft.id) : []
+  );
+  const generatedKeys = new Set(run.data.generated_secret_keys);
 
   const { configurationRevision } = await updateLockedEnvironment(
     tx,

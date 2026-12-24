@@ -65,6 +65,35 @@ describe('classifyWithSystemOne', () => {
     expect(body?.provider).toEqual({ data_collection: 'deny' });
   });
 
+  it('rejects an oversized response even when it is otherwise valid', async () => {
+    mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1 }),
+        usage: { cost: 0.000265 },
+        padding: 'x'.repeat(64 * 1024),
+      })
+    );
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: null,
+    });
+  });
+
+  it('rejects an answer with too many probabilities', async () => {
+    const probabilities = Object.fromEntries(
+      Array.from({ length: 257 }, (_, index) => [`implementation/feature_${index}`, 0])
+    );
+    mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1, ...probabilities }),
+        usage: { cost: 0.000265 },
+      })
+    );
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+    });
+  });
+
   it('keeps the policy on the retry', async () => {
     const fetchMock = mockFetch(new Response(null, { status: 403 }));
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));

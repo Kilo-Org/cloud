@@ -1,29 +1,30 @@
+import { redactBriefingExcerpt } from '@kilocode/app-shared/agent-briefing';
 import type { ErrorHandler } from 'hono';
 
-type ErrorHandlerOptions = {
-  /** Include `message` (the raw error text) in the JSON response. Default: `true`. */
-  includeMessage?: boolean;
-};
+const MAX_LOGGED_MESSAGE_BYTES = 4 * 1024;
+const MAX_LOGGED_STACK_BYTES = 16 * 1024;
+
+/** Redacts credentials and bounds error log fields to the shared log size limits. */
+export function redactErrorForLog(err: unknown): { error: string; stack: string | undefined } {
+  const stack = err instanceof Error ? err.stack : undefined;
+  return {
+    error: redactBriefingExcerpt(
+      err instanceof Error ? err.message : String(err),
+      MAX_LOGGED_MESSAGE_BYTES
+    ),
+    stack: stack === undefined ? undefined : redactBriefingExcerpt(stack, MAX_LOGGED_STACK_BYTES),
+  };
+}
 
 /**
- * Create a Hono `app.onError` handler that logs the error and returns a 500 JSON response.
+ * Create a Hono `app.onError` handler that logs the error, with credentials redacted, and
+ * returns a 500 JSON response that never carries the error text.
  */
 export function createErrorHandler(
-  logger: { error: (...args: unknown[]) => void } = console,
-  options: ErrorHandlerOptions = {}
+  logger: { error: (...args: unknown[]) => void } = console
 ): ErrorHandler {
-  const { includeMessage = true } = options;
   return (err, c) => {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.error('Unhandled error', {
-      error: message,
-      stack: err instanceof Error ? err.stack : undefined,
-    });
-    return c.json(
-      includeMessage
-        ? { error: 'Internal server error', message: message || 'Unknown error' }
-        : { error: 'Internal server error' },
-      500
-    );
+    logger.error('Unhandled error', redactErrorForLog(err));
+    return c.json({ error: 'Internal server error' }, 500);
   };
 }

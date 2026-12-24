@@ -14,6 +14,11 @@ export const WEB_SEARCH_MAX_RESULTS = 5;
 /** Maximum snippet length in characters, requested and enforced locally. */
 export const WEB_SEARCH_MAX_SNIPPET_CHARS = 1200;
 
+/** Maximum lengths of the result metadata the model sees, enforced locally. */
+export const WEB_SEARCH_MAX_URL_CHARS = 2048;
+export const WEB_SEARCH_MAX_TITLE_CHARS = 300;
+export const WEB_SEARCH_MAX_DATE_CHARS = 64;
+
 /**
  * How many web searches one turn or question may spend. Each search draws on
  * the account's allowance, so both clients stop the model at the same cap.
@@ -64,18 +69,18 @@ export const buildWebSearchProxyRequestBody = (query: string): WebSearchProxyReq
 /**
  * Normalizes one proxy result into the compact record the model sees. Proxy
  * responses can carry `null` for optional fields, so they are omitted along
- * with empty titles; text is truncated to the snippet cap.
+ * with empty titles; every string is truncated to its cap.
  */
 export const normalizeWebSearchResultEntry = (
   result: WebSearchProxyResultItem
 ): WebSearchProxyResult => ({
-  url: result.url,
+  url: result.url.slice(0, WEB_SEARCH_MAX_URL_CHARS),
   ...(result.title !== undefined && result.title !== null && result.title !== ''
-    ? { title: result.title }
+    ? { title: result.title.slice(0, WEB_SEARCH_MAX_TITLE_CHARS) }
     : {}),
   ...(result.publishedDate === undefined || result.publishedDate === null
     ? {}
-    : { publishedDate: result.publishedDate }),
+    : { publishedDate: result.publishedDate.slice(0, WEB_SEARCH_MAX_DATE_CHARS) }),
   ...(result.text === undefined || result.text === null
     ? {}
     : { text: result.text.slice(0, WEB_SEARCH_MAX_SNIPPET_CHARS) }),

@@ -5,7 +5,11 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
-import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  bumpBrowserSessionReadEpoch,
+  cookieValues,
+  isSecureBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   isWebSessionCurrent,
   revokeWebSessions,
@@ -24,7 +28,6 @@ import {
   readBrowserSession,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import {
   browserReservation,
@@ -137,7 +140,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!body.success)
     return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
 
-  const secure = setup.appOrigin.startsWith('https://');
+  const secure = isSecureBrowserAuthority(setup);
   let expiryCookies: readonly string[] = [];
   // Every `ended` answer confirms this browser signed out (including one-step legacy sign-out from
   // `prepare`), expiring any DBSC bound cookie and clearing the HTTP cache; a `prepared` receipt

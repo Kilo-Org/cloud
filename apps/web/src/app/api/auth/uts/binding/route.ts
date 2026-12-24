@@ -4,6 +4,7 @@ import {
   existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isSecureBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   createBrowserBinding,
   hasBrowserBinding,
@@ -24,7 +25,7 @@ export async function POST(request: Request): Promise<Response> {
   }
   let setCookies: readonly string[] = [];
   try {
-    const secure = setup.appOrigin.startsWith('https://');
+    const secure = isSecureBrowserAuthority(setup);
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return browserSessionResponse({ status: 503 });
     setCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);

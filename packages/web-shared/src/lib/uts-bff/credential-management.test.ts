@@ -47,11 +47,13 @@ jest.mock('./web-browser-authority', () => ({
   browserReservationIsLive: (authority: { reservation_live?: boolean }) =>
     authority.reservation_live === true,
 }));
+let setupAppOrigin = 'http://app.example.test';
+
 jest.mock('./browser-session', () => ({
   ...jest.requireActual('./browser-session'),
   existingBrowserSessionSetup: () => ({
     environment: 'development',
-    appOrigin: WEB,
+    appOrigin: setupAppOrigin,
     issuer: UTS,
     cookies: { session: 'kilo-uts-session' },
     client: {
@@ -162,6 +164,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  setupAppOrigin = WEB;
   mockAuth.mockResolvedValue(fixtureAuth);
   mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
   mockOrgMembership.mockResolvedValue([]);
@@ -247,6 +250,24 @@ it('refuses a credential when a sign-out reservation lands while the issuer auth
   expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
   expect(mockMint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('derives the authority cookie security flag from the browser session setup origin', async () => {
+  setupAppOrigin = 'https://app.kilo.ai';
+  mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+  jest.mocked(fetch).mockResolvedValueOnce(Response.json({ pats: [] }));
+  const response = await manage(
+    new Request('https://app.kilo.ai/api/account/pats', {
+      headers: {
+        origin: setupAppOrigin,
+        [CREDENTIAL_SESSION_HEADER]: credentialSessionRef(fixtureGeneration.authority.generation),
+      },
+    }),
+    pat,
+    list
+  );
+  expect(response.status).toBe(200);
+  expect(mockBrowserAuthority).toHaveBeenCalledWith(null, true);
 });
 
 it('returns only the deliberate PAT create value, then lists and revokes without it in management mode', async () => {

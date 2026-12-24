@@ -11947,6 +11947,35 @@
     ],
     "searchBlob": "cliSessionsV2.refreshAssociatedPullRequest Refresh and return the pull request linked to a CLI session. Fetch the latest PR state, title, and review status from GitHub. clisessionsv2 refreshassociatedpullrequest sessionid sessionId"
   },
+  "cliSessionsV2.refreshAssociatedPullRequests": {
+    "path": "cliSessionsV2.refreshAssociatedPullRequests",
+    "kind": "mutation",
+    "summary": "Refresh and return the pull requests linked to multiple CLI sessions in one batch. Fetch the latest PR state, title, and review status from GitHub for each session.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionIds": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "sessionIds"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "refreshassociatedpullrequests",
+      "sessionids"
+    ],
+    "searchBlob": "cliSessionsV2.refreshAssociatedPullRequests Refresh and return the pull requests linked to multiple CLI sessions in one batch. Fetch the latest PR state, title, and review status from GitHub for each session. clisessionsv2 refreshassociatedpullrequests sessionids sessionIds"
+  },
   "cliSessionsV2.rename": {
     "path": "cliSessionsV2.rename",
     "kind": "mutation",

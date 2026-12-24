@@ -1535,14 +1535,22 @@ function manifestChatStatus(
   };
 }
 
-/**
- * Router for cli_sessions_v2 table operations.
- * Used by cloud-agent-next for session storage and retrieval.
- *
- * Note: Records in this table are created by the cloud-agent-next worker.
- * This router only queries the data.
- */
 const PR_REFRESH_BATCH_LIMIT = 20;
+export const PR_REFRESH_BATCH_CONCURRENCY = 4;
+const PR_REFRESH_BATCH_DEADLINE_MS = 120_000;
+
+const RETRYABLE_PR_REFRESH_ERROR_CODES = new Set<TRPCError['code']>([
+  'INTERNAL_SERVER_ERROR',
+  'BAD_GATEWAY',
+  'SERVICE_UNAVAILABLE',
+  'GATEWAY_TIMEOUT',
+  'TIMEOUT',
+]);
+
+function isRetryablePrRefreshError(error: unknown): boolean {
+  if (!(error instanceof TRPCError)) return true;
+  return RETRYABLE_PR_REFRESH_ERROR_CODES.has(error.code);
+}
 
 type PullRequestCacheRow = typeof github_branch_pull_requests.$inferSelect;
 type ResolvedGitHubIntegration = Awaited<ReturnType<typeof getIntegrationForOwner>>;
@@ -1607,6 +1615,7 @@ async function refreshAssociatedPullRequestForSession({
   row,
   resolveIntegration,
   findExistingCache,
+  batchSignal,
 }: {
   ctx: Pick<TRPCContext, 'user'>;
   sessionId: string;
@@ -1616,6 +1625,7 @@ async function refreshAssociatedPullRequestForSession({
     gitUrl: string;
     prNumber: number;
   }) => Promise<PullRequestCacheRow | undefined>;
+  batchSignal?: AbortSignal;
 }): Promise<{ associatedPr: z.infer<typeof associatedPrSchema> | null }> {
   const { session } = row;
 
@@ -1778,7 +1788,9 @@ async function refreshAssociatedPullRequestForSession({
       },
     });
   }
-  const signal = AbortSignal.timeout(45_000);
+  const signal = batchSignal
+    ? AbortSignal.any([batchSignal, AbortSignal.timeout(45_000)])
+    : AbortSignal.timeout(45_000);
 
   // Fetch the PR by number from the stored link. When the session reported
   // a head SHA that may not be the current PR head, also fetch the PR's
@@ -2057,6 +2069,13 @@ async function refreshAssociatedPullRequestForSession({
   };
 }
 
+/**
+ * Router for cli_sessions_v2 table operations.
+ * Used by cloud-agent-next for session storage and retrieval.
+ *
+ * Note: Records in this table are created by the cloud-agent-next worker.
+ * This router only queries the data.
+ */
 export const cliSessionsV2Router = createTRPCRouter({
   ...workspaceTabProcedures,
   getPrWatchOptions: baseProcedure
@@ -3371,6 +3390,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           z.object({
             sessionId: z.string(),
             associatedPr: associatedPrSchema.nullable(),
+            retryable: z.boolean().optional(),
           })
         ),
       })
@@ -3485,16 +3505,20 @@ export const cliSessionsV2Router = createTRPCRouter({
         return pending;
       };
 
+      const batchSignal = AbortSignal.timeout(PR_REFRESH_BATCH_DEADLINE_MS);
       const results: {
         sessionId: string;
         associatedPr: z.infer<typeof associatedPrSchema> | null;
-      }[] = [];
+        retryable?: boolean;
+      }[] = new Array(sessionIds.length);
 
-      for (const sessionId of sessionIds) {
+      const refreshOne = async (sessionId: string) => {
         const row = rowsById.get(sessionId);
         if (!row) {
-          results.push({ sessionId, associatedPr: null });
-          continue;
+          return { sessionId, associatedPr: null };
+        }
+        if (batchSignal.aborted) {
+          return { sessionId, associatedPr: null, retryable: true };
         }
 
         try {
@@ -3511,8 +3535,9 @@ export const cliSessionsV2Router = createTRPCRouter({
             row,
             resolveIntegration,
             findExistingCache: async () => (lookup ? cacheRowsByKey.get(lookup.key) : undefined),
+            batchSignal,
           });
-          results.push({ sessionId, associatedPr: output.associatedPr });
+          return { sessionId, associatedPr: output.associatedPr };
         } catch (error) {
           if (!(error instanceof TRPCError)) {
             captureException(error, {
@@ -3523,9 +3548,29 @@ export const cliSessionsV2Router = createTRPCRouter({
               extra: { sessionId },
             });
           }
-          results.push({ sessionId, associatedPr: null });
+          return {
+            sessionId,
+            associatedPr: null,
+            ...(isRetryablePrRefreshError(error) ? { retryable: true } : {}),
+          };
         }
-      }
+      };
+
+      let nextIndex = 0;
+      const worker = async () => {
+        for (;;) {
+          const index = nextIndex;
+          nextIndex += 1;
+          const sessionId = sessionIds[index];
+          if (sessionId === undefined) return;
+          results[index] = await refreshOne(sessionId);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(PR_REFRESH_BATCH_CONCURRENCY, sessionIds.length) }, () =>
+          worker()
+        )
+      );
 
       return { results };
     }),

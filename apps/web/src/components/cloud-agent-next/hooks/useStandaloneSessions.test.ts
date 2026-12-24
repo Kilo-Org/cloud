@@ -7,6 +7,7 @@ import {
   PR_LINK_ATTEMPT_HISTORY_LIMIT,
   PR_LINK_VERIFICATION_BATCH_LIMIT,
   recordPrLinkVerificationAttempt,
+  recordPrLinkVerificationRetry,
   shouldRetryPrLinkVerification,
 } from './useStandaloneSessions';
 
@@ -124,5 +125,21 @@ describe('PR verification', () => {
     expect(shouldRetryPrLinkVerification(0, error)).toBe(true);
     expect(shouldRetryPrLinkVerification(1, error)).toBe(false);
     expect(shouldRetryPrLinkVerification(0, new Error('Unknown failure'))).toBe(false);
+  });
+  it('releases attempts for one retry per verification key after retryable failures', () => {
+    const attempted = new Map<string, string>([['ses_1', 'key-1']]);
+    const retried = new Map<string, string>();
+
+    expect(recordPrLinkVerificationRetry(attempted, retried, 'ses_1')).toBe(true);
+    expect(attempted.has('ses_1')).toBe(false);
+    expect(retried.get('ses_1')).toBe('key-1');
+
+    recordPrLinkVerificationAttempt(attempted, 'ses_1', 'key-1');
+    expect(recordPrLinkVerificationRetry(attempted, retried, 'ses_1')).toBe(false);
+    expect(attempted.get('ses_1')).toBe('key-1');
+
+    recordPrLinkVerificationAttempt(attempted, 'ses_1', 'key-2');
+    expect(recordPrLinkVerificationRetry(attempted, retried, 'ses_1')).toBe(true);
+    expect(attempted.has('ses_1')).toBe(false);
   });
 });

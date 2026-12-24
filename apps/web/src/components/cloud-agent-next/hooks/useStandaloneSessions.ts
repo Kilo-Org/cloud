@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -33,19 +33,42 @@ export function recordPrLinkVerificationAttempt(
   }
 }
 
-export function shouldRetryPrLinkVerification(failureCount: number, error: unknown): boolean {
-  if (failureCount >= 1 || !(error instanceof TRPCClientError)) return false;
+const RETRYABLE_PR_LINK_ERROR_CODES = [
+  'INTERNAL_SERVER_ERROR',
+  'BAD_GATEWAY',
+  'SERVICE_UNAVAILABLE',
+  'GATEWAY_TIMEOUT',
+  'TIMEOUT',
+];
+
+export function isRetryablePrLinkVerificationError(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
   const code: unknown = error.data?.code;
   return (
-    [
-      'INTERNAL_SERVER_ERROR',
-      'BAD_GATEWAY',
-      'SERVICE_UNAVAILABLE',
-      'GATEWAY_TIMEOUT',
-      'TIMEOUT',
-    ].includes(typeof code === 'string' ? code : '') ||
+    RETRYABLE_PR_LINK_ERROR_CODES.includes(typeof code === 'string' ? code : '') ||
     (code === undefined && error.cause instanceof TypeError)
   );
+}
+
+export function shouldRetryPrLinkVerification(failureCount: number, error: unknown): boolean {
+  return failureCount < 1 && isRetryablePrLinkVerificationError(error);
+}
+
+/**
+ * Releases a recorded attempt so the session can be retried once for the same
+ * verification key after a retryable failure. Returns false when this key has
+ * already used its retry, keeping terminal failures from looping.
+ */
+export function recordPrLinkVerificationRetry(
+  attempted: Map<string, string>,
+  retried: Map<string, string>,
+  sessionId: string
+): boolean {
+  const verificationKey = attempted.get(sessionId);
+  if (verificationKey === undefined || retried.get(sessionId) === verificationKey) return false;
+  recordPrLinkVerificationAttempt(retried, sessionId, verificationKey);
+  attempted.delete(sessionId);
+  return true;
 }
 
 export function nextPrLinkVerification(
@@ -155,11 +178,33 @@ export function useStandaloneSessions({
     refetchInterval: query => getSessionActivityRefetchInterval(query.state.data?.results ?? []),
   });
   const attempted = useRef(new Map<string, string>());
+  const retried = useRef(new Map<string, string>());
+  const [settled, setSettled] = useState(0);
   const { mutate: verifyPrLinks, isPending } = useMutation({
     ...trpc.cliSessionsV2.refreshAssociatedPullRequests.mutationOptions(),
     retry: shouldRetryPrLinkVerification,
     onSuccess: result => {
       if (result.results.some(entry => entry.associatedPr)) onPrChanged();
+      let released = false;
+      for (const entry of result.results) {
+        if (
+          entry.retryable === true &&
+          recordPrLinkVerificationRetry(attempted.current, retried.current, entry.sessionId)
+        ) {
+          released = true;
+        }
+      }
+      if (released) setSettled(value => value + 1);
+    },
+    onError: (error, variables) => {
+      if (!isRetryablePrLinkVerificationError(error)) return;
+      let released = false;
+      for (const sessionId of variables.sessionIds) {
+        if (recordPrLinkVerificationRetry(attempted.current, retried.current, sessionId)) {
+          released = true;
+        }
+      }
+      if (released) setSettled(value => value + 1);
     },
   });
   const rows = isSearchActive ? search.data?.results : list.data?.cliSessions;
@@ -176,7 +221,7 @@ export function useStandaloneSessions({
       );
     }
     verifyPrLinks({ sessionIds: candidates.map(candidate => candidate.session_id) });
-  }, [isPending, rows, verifyPrLinks]);
+  }, [isPending, rows, settled, verifyPrLinks]);
   const standaloneSessions = useMemo(
     () =>
       list.data?.cliSessions.map(row => dbSessionToStoredSession(apiSessionToDbSession(row))) ?? [],

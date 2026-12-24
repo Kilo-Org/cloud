@@ -22,6 +22,7 @@ import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/plat
 
 const USER_ID = 'test-user-pr-refresh';
 const SESSION_ID = 'ses_pr_refresh_123456789012345';
+const SESSION_PR_NUMBER = 7;
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
 const GIT_URL = 'https://github.com/acme/widgets';
 const PR_URL = `${GIT_URL}/pull/7`;
@@ -201,6 +202,7 @@ type RefreshCaller = ReturnType<typeof cliSessionsV2Router.createCaller>;
 const user = { id: USER_ID } as User;
 
 let createCaller: (ctx: TRPCContext) => RefreshCaller;
+let batchConcurrency: number;
 let baseSession: CliSessionV2;
 
 function makeSession(overrides: Partial<CliSessionV2> = {}): CliSessionV2 {
@@ -381,8 +383,9 @@ beforeAll(async () => {
   };
 
   const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
-  const { cliSessionsV2Router } = await import('./cli-sessions-v2-router');
-  createCaller = createCallerFactory(cliSessionsV2Router);
+  const routerModule = await import('./cli-sessions-v2-router');
+  createCaller = createCallerFactory(routerModule.cliSessionsV2Router);
+  batchConcurrency = routerModule.PR_REFRESH_BATCH_CONCURRENCY;
 });
 
 beforeEach(() => {
@@ -493,6 +496,73 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
       associatedPr: { url: PR_URL, number: 7 },
     });
     expect(result.results[1]).toEqual({ sessionId: otherSessionId, associatedPr: null });
+  });
+
+  it('marks a retryable per-session failure so the caller can retry it', async () => {
+    mockLimit.mockResolvedValueOnce([makeRow()]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockRejectedValue(new Error('temporary GitHub outage'));
+
+    const result = await createCaller({ user }).refreshAssociatedPullRequests({
+      sessionIds: [SESSION_ID],
+    });
+
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(1);
+    expect(result.results).toEqual([
+      { sessionId: SESSION_ID, associatedPr: null, retryable: true },
+    ]);
+  });
+
+  it('runs batch refreshes with bounded concurrency and preserves session order', async () => {
+    const sessionIds = Array.from(
+      { length: batchConcurrency + 2 },
+      (_, index) => `ses_pr_refresh_batch_${index}`
+    );
+    mockLimit
+      .mockResolvedValueOnce(sessionIds.map(session_id => makeRow({ session: { session_id } })))
+      .mockResolvedValueOnce([]);
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: createEmptyPrObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    let active = 0;
+    let peak = 0;
+    const releases: (() => void)[] = [];
+    mockFetchPullRequestByNumber.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          active += 1;
+          peak = Math.max(peak, active);
+          releases.push(() => {
+            active -= 1;
+            resolve(makeFetched());
+          });
+        })
+    );
+
+    const pending = createCaller({ user }).refreshAssociatedPullRequests({ sessionIds });
+    for (let tick = 0; tick < 10 && releases.length < batchConcurrency; tick += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(releases).toHaveLength(batchConcurrency);
+
+    let released = 0;
+    for (let tick = 0; released < sessionIds.length && tick < 100; tick += 1) {
+      while (releases.length > 0) {
+        releases.shift()?.();
+        released += 1;
+      }
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const result = await pending;
+
+    expect(released).toBe(sessionIds.length);
+    expect(peak).toBe(batchConcurrency);
+    expect(result.results.map(entry => entry.sessionId)).toEqual(sessionIds);
+    expect(result.results.every(entry => entry.associatedPr?.number === SESSION_PR_NUMBER)).toBe(
+      true
+    );
   });
 
   it('returns NOT_FOUND before any authorization or GitHub work for a session the caller does not own', async () => {

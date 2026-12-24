@@ -244,6 +244,15 @@ function makeApp() {
       device_session_id: c.get('device_session_id'),
     });
   });
+  app.get('/api/context', c => {
+    dbState.downstreamCalls++;
+    return c.json({
+      user_id: c.get('user_id'),
+      legacyOrganizationId: c.get('legacyOrganizationId') ?? null,
+      botId: c.get('botId') ?? null,
+      legacyInteractive: c.get('legacyInteractive') ?? null,
+    });
+  });
   app.on('POST', ['/api/user/web-ticket', '/api/user/web-subscription-ticket'], c =>
     c.json({ user_id: c.get('user_id'), utsSession: c.get('utsSession') ?? null })
   );
@@ -751,6 +760,131 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ user_id: 'usr_123', organizationId });
+  });
+
+  it('enforces live organization SSO for an interactive legacy token naming an organization', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const { token } = await signKiloToken({
+      userId: 'usr_123',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      extra: { tokenSource: 'kilo-chat', organizationId },
+    });
+
+    readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
+    const refused = await request(token, { path: '/api/context' }).response;
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_123',
+      organizationId,
+      amr: undefined,
+      tokenOrganizationId: organizationId,
+    });
+
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+    const nonMember = await request(token, { path: '/api/context' }).response;
+    expect(nonMember.status).toBe(403);
+    expect(await nonMember.json()).toEqual({ success: false, error: 'Forbidden' });
+
+    readInteractiveOrganizationAccess.mockRejectedValue(new Error('sso unavailable'));
+    const unavailable = await request(token, { path: '/api/context' }).response;
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+
+    readInteractiveOrganizationAccess.mockResolvedValue('admitted');
+    const admitted = await request(token, { path: '/api/context' }).response;
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toEqual({
+      user_id: 'usr_123',
+      legacyOrganizationId: organizationId,
+      botId: null,
+      legacyInteractive: true,
+    });
+  });
+
+  it('propagates the organization and bot while skipping interactive SSO for non-interactive legacy tokens', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
+    const { token: botToken } = await signKiloToken({
+      userId: 'usr_123',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      extra: { organizationId, botId: 'bot_123' },
+    });
+
+    const botResponse = await request(botToken, { path: '/api/context' }).response;
+    expect(botResponse.status).toBe(200);
+    expect(await botResponse.json()).toEqual({
+      user_id: 'usr_123',
+      legacyOrganizationId: organizationId,
+      botId: 'bot_123',
+      legacyInteractive: false,
+    });
+    expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+
+    const { token: serviceToken } = await signKiloToken({
+      userId: 'usr_123',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      extra: { organizationId, tokenSource: 'cloud-agent' },
+    });
+    const serviceResponse = await request(serviceToken, { path: '/api/context' }).response;
+    expect(serviceResponse.status).toBe(200);
+    expect(await serviceResponse.json()).toEqual({
+      user_id: 'usr_123',
+      legacyOrganizationId: organizationId,
+      botId: null,
+      legacyInteractive: false,
+    });
+    expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('refuses org-scoped and bot-scoped legacy tokens on account-wide and browser-only routes', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    readInteractiveOrganizationAccess.mockResolvedValue('admitted');
+    const { token: orgToken } = await signKiloToken({
+      userId: 'usr_123',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      extra: { organizationId, tokenSource: 'kilo-chat' },
+    });
+    const { token: botToken } = await signKiloToken({
+      userId: 'usr_123',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      extra: { botId: 'bot_123' },
+    });
+
+    for (const path of ['/api/instances/active', '/api/sessions/active', '/api/user/web-ticket']) {
+      const response =
+        path === '/api/user/web-ticket'
+          ? await request(orgToken, { path, method: 'POST' }).response
+          : await request(orgToken, { path }).response;
+      expect(response.status).toBe(403);
+    }
+    const botPresence = await request(botToken, { path: '/api/instances/active' }).response;
+    expect(botPresence.status).toBe(403);
+    const botDelete = await request(botToken, {
+      path: '/api/session/ses_abc',
+      method: 'DELETE',
+    }).response;
+    expect(botDelete.status).toBe(403);
+    expect(dbState.downstreamCalls).toBe(0);
   });
 
   it('refuses a token at its exact expiry boundary', async () => {

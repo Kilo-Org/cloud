@@ -16,6 +16,13 @@ import {
   sessionShareDurationSchema,
 } from '@kilocode/session-ingest-contracts';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
 
 import {
   api,
@@ -153,6 +160,9 @@ function makeApiApp(options?: {
   userBearer?: 'uts';
   deviceSessionId?: string;
   runtimeSession?: { rootSessionId: string; organizationId: string | null };
+  legacyOrganizationId?: string;
+  botId?: string;
+  legacyInteractive?: boolean;
   reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
@@ -164,6 +174,9 @@ function makeApiApp(options?: {
       userBearer?: 'uts';
       device_session_id?: string;
       runtimeSession?: { rootSessionId: string; organizationId: string | null };
+      legacyOrganizationId?: string;
+      botId?: string;
+      legacyInteractive?: boolean;
     };
   }>();
   app.use('*', async (c, next) => {
@@ -173,6 +186,11 @@ function makeApiApp(options?: {
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
     if (options?.runtimeSession) c.set('runtimeSession', options.runtimeSession);
+    if (options?.legacyOrganizationId !== undefined) {
+      c.set('legacyOrganizationId', options.legacyOrganizationId);
+    }
+    if (options?.botId !== undefined) c.set('botId', options.botId);
+    if (options?.legacyInteractive === true) c.set('legacyInteractive', true);
     await next();
   });
   app.route('/', api);
@@ -444,6 +462,79 @@ describe('api routes', () => {
       cloudAgentSessionScopeId: null,
     });
     tombstoneSessionSyncMock.mockReset().mockResolvedValue('unavailable');
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  });
+
+  it('confines an org-scoped legacy token to its organization on session reads', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+
+    const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/export'),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        kiloUserId: 'usr_test',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        expectedOrganizationId: organizationId,
+      })
+    );
+  });
+
+  it('enforces live organization SSO on an organization session for an unscoped interactive legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue({} as never);
+    admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+
+    const refused = await makeApiApp({ legacyInteractive: true }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/export'),
+      makeTestEnv()
+    );
+
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockRejectedValueOnce(new Error('sso unavailable'));
+    const unavailable = await makeApiApp({ legacyInteractive: true }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/export'),
+      makeTestEnv()
+    );
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+  });
+
+  it('refuses an org-scoped or bot-scoped legacy token on account-wide routes', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    for (const path of ['/sessions/active', '/instances/active', '/user/web-ticket']) {
+      const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+        new Request(`http://local${path}`, {
+          method: path === '/user/web-ticket' ? 'POST' : 'GET',
+        }),
+        makeTestEnv()
+      );
+      expect(response.status).toBe(403);
+    }
+    const botDelete = await makeApiApp({ botId: 'bot_123' }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456', {
+        method: 'DELETE',
+      }),
+      makeTestEnv()
+    );
+    expect(botDelete.status).toBe(403);
   });
 
   afterEach(() => {

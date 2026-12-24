@@ -1,3 +1,5 @@
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { resolveAccessibleKiloSession } from './session-access';
@@ -5,7 +7,9 @@ import { resolveAccessibleKiloSession } from './session-access';
 export type SessionExportResult =
   | { status: 'ok'; stream: ReadableStream<Uint8Array> }
   | { status: 'session_not_found' }
-  | { status: 'clone_cut_not_found' };
+  | { status: 'clone_cut_not_found' }
+  | { status: 'sso_required' }
+  | { status: 'sso_unavailable' };
 
 /**
  * Fetch the session export as a streaming ReadableStream.
@@ -24,7 +28,13 @@ export async function getSessionExport(
     upToMessageId,
     personalOnly = false,
     expectedOrganizationId,
-  }: { upToMessageId?: string; personalOnly?: boolean; expectedOrganizationId?: string | null } = {}
+    interactiveLegacy = false,
+  }: {
+    upToMessageId?: string;
+    personalOnly?: boolean;
+    expectedOrganizationId?: string | null;
+    interactiveLegacy?: boolean;
+  } = {}
 ): Promise<SessionExportResult> {
   const accessibleSession = await resolveAccessibleKiloSession(env, {
     kiloUserId,
@@ -34,6 +44,24 @@ export async function getSessionExport(
   });
   if (!accessibleSession) {
     return { status: 'session_not_found' };
+  }
+  if (
+    interactiveLegacy &&
+    expectedOrganizationId === undefined &&
+    accessibleSession.organizationId !== null
+  ) {
+    let admitted: boolean;
+    try {
+      admitted = await admitsInteractiveOrganizationCredential(
+        getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+        { organizationId: accessibleSession.organizationId, amr: undefined }
+      );
+    } catch {
+      return { status: 'sso_unavailable' };
+    }
+    if (!admitted) {
+      return { status: 'sso_required' };
+    }
   }
 
   const stub = getSessionIngestDO(env, { kiloUserId, sessionId });

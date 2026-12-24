@@ -28,6 +28,8 @@ import {
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
+import { getWorkerDb } from '@kilocode/db/client';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
@@ -77,6 +79,12 @@ export type KiloJwtAuthVariables = {
   internalAssertion?: boolean;
   /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
   runtimeSession?: RuntimeIngestSession;
+  /** The organization a verified legacy Kilo JWT binds, when it names one. */
+  legacyOrganizationId?: string;
+  /** The bot a verified legacy Kilo JWT represents, when it names one. */
+  botId?: string;
+  /** Whether a verified legacy Kilo JWT is an interactive user credential. */
+  legacyInteractive?: boolean;
 
   cliRelayGrant?: CliRelayGrant;
 };
@@ -238,9 +246,60 @@ const RELAY_TICKET_MINT_PATHS: readonly string[] = [
   '/api/user/web-ticket',
   '/api/user/web-subscription-ticket',
 ];
+const ACCOUNT_WIDE_LEGACY_REFUSED_PATHS: ReadonlySet<string> = new Set([
+  CLI_WEBSOCKET_PATH,
+  ...RELAY_TICKET_MINT_PATHS,
+  '/api/sessions/active',
+  '/api/instances/active',
+]);
+const MANAGED_PERSONAL_DELETE_PATH = /^\/api\/session\/[^/]+\/managed-personal$/;
+const SESSION_INGEST_POST_PATH = /^\/api\/session\/[^/]+\/ingest$/;
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
+}
+
+/**
+ * Token sources minted by a service or automation workflow rather than an interactive user
+ * client. A legacy credential that names one of these carries its own admission and does not
+ * follow the organization's live SSO policy.
+ */
+const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+/** Whether a verified legacy Kilo credential represents an interactive user. */
+function isInteractiveLegacyCredential(
+  auth: { botId?: string; cloudAgentAuthority?: unknown },
+  claims: JWTPayload,
+  deletionAudience: boolean
+): boolean {
+  if (deletionAudience) return false;
+  if (auth.botId !== undefined || claims.botId !== undefined) return false;
+  if (auth.cloudAgentAuthority !== undefined || claims.cloudAgentAuthority !== undefined) {
+    return false;
+  }
+  if (claims.internalApiUse === true) return false;
+  if (claims.tokenPurpose !== undefined) {
+    return claims.tokenPurpose === 'human-api' || claims.tokenPurpose === 'device-access';
+  }
+  const runtimeAdmission = claims.runtimeAdmission;
+  if (typeof runtimeAdmission === 'object' && runtimeAdmission !== null) {
+    const source = (runtimeAdmission as { source?: unknown }).source;
+    if (source === 'automation') return false;
+    if (source === 'user') return true;
+  }
+  if (typeof claims.tokenSource === 'string') {
+    return !nonInteractiveLegacyTokenSources.has(claims.tokenSource);
+  }
+  return true;
 }
 
 // The CLI client (kilocode packages/opencode/src/kilo-sessions/remote-ws.ts)
@@ -736,6 +795,57 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
   }
 
+  const legacyOrganizationId = auth.organizationId;
+  const botId = auth.botId;
+  const botScoped = botId !== undefined || claims.botId !== undefined;
+  const interactiveLegacy = isInteractiveLegacyCredential(auth, claims, deletionAudience);
+  const ingestRoute =
+    route === 'ingest' ||
+    (c.req.raw.method === 'POST' && SESSION_INGEST_POST_PATH.test(c.req.path));
+  if (
+    (legacyOrganizationId !== undefined || botScoped) &&
+    (ACCOUNT_WIDE_LEGACY_REFUSED_PATHS.has(c.req.path) ||
+      (c.req.raw.method === 'DELETE' && MANAGED_PERSONAL_DELETE_PATH.test(c.req.path)))
+  ) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (botScoped && (isSessionLeafDelete(c.req.raw.method, c.req.path) || renamePost)) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  if (interactiveLegacy && legacyOrganizationId !== undefined) {
+    let access: 'admitted' | 'not_member' | 'sso_required';
+    try {
+      access = await readInteractiveOrganizationAccess(
+        getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+        {
+          kiloUserId: auth.userId,
+          organizationId: legacyOrganizationId,
+          amr: undefined,
+          tokenOrganizationId: legacyOrganizationId,
+        }
+      );
+    } catch {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': '5',
+      });
+    }
+    if (access === 'sso_required') {
+      return c.json({ success: false, error: 'sso_required' }, 403, {
+        'cache-control': 'no-store',
+      });
+    }
+    if (access === 'not_member' && !ingestRoute) {
+      return c.json({ success: false, error: 'Forbidden' }, 403, {
+        'cache-control': 'no-store',
+      });
+    }
+  }
+
   // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the
   // relay ticket mints read it, so the ticket records the grant and its redemption and socket
   // recheck revocation exactly as for a `live.connect` ticket.
@@ -757,6 +867,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   if (auth.deviceSessionId !== undefined) {
     c.set('device_session_id', auth.deviceSessionId);
   }
+  if (legacyOrganizationId !== undefined) {
+    c.set('legacyOrganizationId', legacyOrganizationId);
+  }
+  if (botId !== undefined) {
+    c.set('botId', botId);
+  }
+  c.set('legacyInteractive', interactiveLegacy);
   c.set('deletionAudience', deletionAudience);
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.

@@ -58,6 +58,7 @@ import {
   withCallScope,
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
@@ -169,6 +170,55 @@ const erasureTarget = z.strictObject({
 
 export const api = new Hono<ApiContext>();
 
+/**
+ * The live organization SSO decision for an unscoped interactive legacy credential once the
+ * handler resolves an organization-owned session. An org-scoped interactive credential was
+ * already admitted for its own organization by the middleware; a non-interactive credential
+ * carries its own admission.
+ */
+async function requireInteractiveLegacySso(
+  c: Context<ApiContext>,
+  organizationId: string | null
+): Promise<Response | null> {
+  if (c.get('legacyInteractive') !== true || organizationId === null) return null;
+  const boundOrganizationId = c.get('legacyOrganizationId');
+  if (
+    boundOrganizationId !== undefined &&
+    boundOrganizationId.toLowerCase() === organizationId.toLowerCase()
+  ) {
+    return null;
+  }
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(
+      getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+      {
+        organizationId,
+        amr: undefined,
+        ...(boundOrganizationId !== undefined && { tokenOrganizationId: boundOrganizationId }),
+      }
+    );
+  } catch {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
+  if (!admitted) {
+    return c.json({ success: false, error: 'sso_required' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  return null;
+}
+
+function refuseLegacyAccountWideRoute(c: Context<ApiContext>): Response | null {
+  if (c.get('legacyOrganizationId') !== undefined || c.get('botId') !== undefined) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, { 'cache-control': 'no-store' });
+  }
+  return null;
+}
+
 type SessionEvent = Parameters<typeof notifyUserSessionEvent>[2];
 
 function getOptionalExecutionContext(
@@ -251,7 +301,12 @@ function notifySessionDeleted(
   );
 }
 
-function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: number) {
+function ownedSessionTree(
+  kiloUserId: string,
+  sessionId: string,
+  maxDepth?: number,
+  organizationId?: string
+) {
   return sql`
     WITH RECURSIVE tree AS (
       SELECT
@@ -263,6 +318,7 @@ function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: numb
         ARRAY[session_id] AS path
       FROM ${cli_sessions_v2}
       WHERE session_id = ${sessionId} AND kilo_user_id = ${kiloUserId}
+        ${organizationId === undefined ? sql`` : sql`AND organization_id = ${organizationId}`}
       UNION ALL
       SELECT
         c.session_id,
@@ -275,6 +331,7 @@ function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: numb
       INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
       WHERE NOT (c.session_id = ANY(t.path))
         ${maxDepth === undefined ? sql`` : sql`AND t.depth < ${maxDepth}`}
+        ${organizationId === undefined ? sql`` : sql`AND c.organization_id = ${organizationId}`}
     )
   `;
 }
@@ -669,7 +726,8 @@ async function deleteOwnedLeafSession(
   c: Context<ApiContext>,
   sessionId: string,
   authority: { userId: string } | { requestId: string; claimToken: string },
-  enterStage?: RecordSessionDeleteStage
+  enterStage?: RecordSessionDeleteStage,
+  expectedOrganizationId?: string
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   async function loadCandidate(reader: Pick<typeof db, 'select'>, userId: string) {
@@ -680,7 +738,13 @@ async function deleteOwnedLeafSession(
       .select()
       .from(cli_sessions_v2)
       .where(
-        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId))
+        and(
+          eq(cli_sessions_v2.session_id, sessionId),
+          eq(cli_sessions_v2.kilo_user_id, userId),
+          expectedOrganizationId === undefined
+            ? undefined
+            : eq(cli_sessions_v2.organization_id, expectedOrganizationId)
+        )
       )
       .limit(1);
     return { kind: 'checked', row } as const;
@@ -694,6 +758,9 @@ async function deleteOwnedLeafSession(
       return c.json({ success: false, error: 'worktree_deleting' }, 409);
     }
     if (!candidate.row) {
+      if (expectedOrganizationId !== undefined) {
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      }
       enterStage?.('durable_object_cleanup');
       await clearSessionLocalState(c.env, authority.userId, sessionId);
       return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
@@ -720,7 +787,10 @@ async function deleteOwnedLeafSession(
         : ({ kind: 'checked', row: legacyRow } as const);
       const ownedSession = and(
         eq(cli_sessions_v2.session_id, sessionId),
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        expectedOrganizationId === undefined
+          ? undefined
+          : eq(cli_sessions_v2.organization_id, expectedOrganizationId)
       );
       let leaf: SessionDeleteRow | undefined;
       if (candidate.kind === 'checked') {
@@ -951,6 +1021,14 @@ api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
     .extend({ worktreeIds: WorkspaceUpdateIdsSchema })
     .safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ success: false, error: 'Invalid body' }, 400);
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  if (legacyOrganizationId !== undefined && body.data.organizationId !== legacyOrganizationId) {
+    return c.json({ success: false, error: 'workspace_not_found' }, 404);
+  }
+  if (body.data.organizationId !== null) {
+    const ssoRefusal = await requireInteractiveLegacySso(c, body.data.organizationId);
+    if (ssoRefusal) return ssoRefusal;
+  }
   return notifyWorkspaceUpdates(c, body.data.organizationId, body.data.worktreeIds);
 });
 
@@ -965,6 +1043,7 @@ api.post(
       return c.json(RUNTIME_SESSION_REFUSED, 403);
     }
     const personalOnly = c.get('userBearer') === 'uts' && runtime === undefined;
+    const legacyOrganizationId = c.get('legacyOrganizationId');
     const parent = sessionIdSchema
       .optional()
       .safeParse(personalOnly ? body.parentSessionId : undefined);
@@ -1039,7 +1118,11 @@ api.post(
           .values({
             session_id: body.sessionId,
             kilo_user_id: kiloUserId,
-            ...(runtime !== undefined && { organization_id: runtime.organizationId }),
+            ...(runtime !== undefined
+              ? { organization_id: runtime.organizationId }
+              : legacyOrganizationId !== undefined
+                ? { organization_id: legacyOrganizationId }
+                : {}),
             ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
           })
           .onConflictDoNothing({
@@ -1047,11 +1130,15 @@ api.post(
           })
           .returning();
 
-        if (runtime !== undefined) {
-          // A runtime root registers only in its token's tenant, and an organization tenant needs
-          // the owner's live membership; otherwise nothing this statement wrote survives.
+        if (runtime !== undefined || legacyOrganizationId !== undefined) {
+          // A runtime or org-scoped root registers only in its token's tenant, and an
+          // organization tenant needs the owner's live membership; otherwise nothing this
+          // statement wrote survives.
+          const tenantOrganizationId =
+            runtime !== undefined ? runtime.organizationId : legacyOrganizationId;
           if (
-            !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, runtime.organizationId))
+            tenantOrganizationId === undefined ||
+            !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, tenantOrganizationId))
           ) {
             throw new RuntimeTenantRefused();
           }
@@ -1128,7 +1215,7 @@ api.post(
           await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated(
             {
               sessionId: body.sessionId,
-              organizationId: runtime?.organizationId ?? null,
+              organizationId: runtime?.organizationId ?? legacyOrganizationId ?? null,
               cloudAgentSessionScopeId: null,
             },
             cacheEpoch
@@ -1157,6 +1244,9 @@ api.post(
 );
 
 api.delete('/session/:sessionId/managed-personal', async c => {
+  if (c.get('legacyOrganizationId') !== undefined || c.get('botId') !== undefined) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, { 'cache-control': 'no-store' });
+  }
   const session = z
     .object({ sessionId: sessionIdSchema, cloudAgentSessionId: cloudAgentSessionIdSchema })
     .safeParse({
@@ -1182,6 +1272,10 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
 
+  if (c.get('botId') !== undefined) {
+    return c.json({ success: false, error: 'Forbidden' }, 403, { 'cache-control': 'no-store' });
+  }
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const enterStage = await observeSessionDelete(c.req.raw.headers);
   // A scoped browser bearer carries the personal mutation: it owns only personal
   // rows, never a workspace, and never another user's tree.
@@ -1192,7 +1286,13 @@ api.delete('/session/:sessionId', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   if (c.get('deletionAudience')) {
-    return deleteOwnedLeafSession(c, parsed.data, { userId: kiloUserId }, enterStage);
+    return deleteOwnedLeafSession(
+      c,
+      parsed.data,
+      { userId: kiloUserId },
+      enterStage,
+      legacyOrganizationId
+    );
   }
   enterStage('access_checks');
   if (await isWorktreeSessionDeleting(db, kiloUserId, parsed.data)) {
@@ -1202,9 +1302,17 @@ api.delete('/session/:sessionId', async c => {
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: parsed.data,
+    ...(legacyOrganizationId !== undefined && { expectedOrganizationId: legacyOrganizationId }),
   });
+  if (accessibleSession) {
+    const ssoRefusal = await requireInteractiveLegacySso(c, accessibleSession.organizationId);
+    if (ssoRefusal) return ssoRefusal;
+  }
 
   if (!accessibleSession) {
+    if (legacyOrganizationId !== undefined) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
     const existingRows = await db
       .select({ session_id: cli_sessions_v2.session_id })
       .from(cli_sessions_v2)
@@ -1237,7 +1345,7 @@ api.delete('/session/:sessionId', async c => {
       // Delete children first (FK is RESTRICT/NO ACTION).
       // This only covers direct/indirect descendants (not arbitrary cycles).
       const treeResult = await tx.execute<{ session_id: string; has_access: boolean }>(sql`
-    ${ownedSessionTree(kiloUserId, parsed.data, 10)}
+    ${ownedSessionTree(kiloUserId, parsed.data, 10, legacyOrganizationId)}
     SELECT
       tree.session_id,
       tree.organization_id IS NULL
@@ -1282,7 +1390,10 @@ api.delete('/session/:sessionId', async c => {
         .where(
           and(
             inArray(cli_sessions_v2.session_id, orderedSessionIds),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            legacyOrganizationId === undefined
+              ? undefined
+              : eq(cli_sessions_v2.organization_id, legacyOrganizationId)
           )
         );
       const deletionSessionScopeId = deletedRows.find(
@@ -1338,7 +1449,10 @@ api.delete('/session/:sessionId', async c => {
           .where(
             and(
               eq(cli_sessions_v2.session_id, sessionId),
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              legacyOrganizationId === undefined
+                ? undefined
+                : eq(cli_sessions_v2.organization_id, legacyOrganizationId)
             )
           );
       }
@@ -1441,7 +1555,10 @@ api.post('/session/:sessionId/ingest', async c => {
   const ingestedAt = Date.now();
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
-  const expectedOrganizationId = c.get('utsUploadOrganizationId');
+  const utsOrganizationId = c.get('utsUploadOrganizationId');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  const expectedOrganizationId =
+    utsOrganizationId !== undefined ? utsOrganizationId : legacyOrganizationId;
   // The access lookup is the first database read of an ingest, and it also covers a
   // tenant-scoped upload. Label it here: an uncaught failure reports the route, not
   // which operation failed. A failure the read already reported is not repeated.
@@ -1466,6 +1583,8 @@ api.post('/session/:sessionId/ingest', async c => {
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const ssoRefusal = await requireInteractiveLegacySso(c, accessibleSession.organizationId);
+  if (ssoRefusal) return ssoRefusal;
 
   const ingestVersion = ingestVersionSchema.parse(c.req.query('v') ?? 0);
 
@@ -1517,13 +1636,30 @@ api.get('/session/:sessionId/export', async c => {
   }
 
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
     upToMessageId,
-    ...(runtime === undefined
-      ? { personalOnly: c.get('userBearer') === 'uts' }
-      : { expectedOrganizationId: runtime.organizationId }),
+    ...(runtime !== undefined
+      ? { expectedOrganizationId: runtime.organizationId }
+      : c.get('userBearer') === 'uts'
+        ? { personalOnly: true }
+        : {
+            ...(legacyOrganizationId !== undefined && {
+              expectedOrganizationId: legacyOrganizationId,
+            }),
+            interactiveLegacy: c.get('legacyInteractive') === true,
+          }),
   });
 
+  if (result.status === 'sso_required') {
+    return c.json({ success: false, error: 'sso_required' }, 403, { 'cache-control': 'no-store' });
+  }
+  if (result.status === 'sso_unavailable') {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
   if (result.status !== 'ok') {
     return c.json({ success: false, error: result.status }, 404);
   }
@@ -1550,6 +1686,7 @@ api.get('/session/:sessionId/diff', async c => {
 
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   const managedDiff = personalOnly && c.get('utsRoute') === 'diff';
   if (managedDiff) c.header('cache-control', 'no-store');
   const session = managedDiff
@@ -1558,9 +1695,16 @@ api.get('/session/:sessionId/diff', async c => {
         kiloUserId,
         kiloSessionId: parsed.data,
         ...(personalOnly && { personalOnly }),
+        ...(legacyOrganizationId !== undefined && {
+          expectedOrganizationId: legacyOrganizationId,
+        }),
       });
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
+  }
+  if (!managedDiff && typeof session === 'object') {
+    const ssoRefusal = await requireInteractiveLegacySso(c, session.organizationId);
+    if (ssoRefusal) return ssoRefusal;
   }
   const rawDiff: unknown = managedDiff
     ? await getSessionIngestDO(c.env, {
@@ -1860,6 +2004,7 @@ api.get('/session/:sessionId/messages', async c => {
   }
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const legacyOrganizationId = c.get('legacyOrganizationId');
   // Mirrors `SessionIngestRPC.findOwnedAccessibleSession`. The join is
   // duplicated here (instead of going through the RPC) because importing
   // `SessionIngestRPC` from `routes/api.ts` would create a cycle
@@ -1867,7 +2012,10 @@ api.get('/session/:sessionId/messages', async c => {
   // node-env vitest suite that loads this module. Keep the two queries
   // in sync if the access shape ever changes.
   const authorized = await db
-    .select({ sessionId: cli_sessions_v2.session_id })
+    .select({
+      session_id: cli_sessions_v2.session_id,
+      organization_id: cli_sessions_v2.organization_id,
+    })
     .from(cli_sessions_v2)
     .leftJoin(
       organization_memberships,
@@ -1888,13 +2036,26 @@ api.get('/session/:sessionId/messages', async c => {
         eq(cli_sessions_v2.kilo_user_id, kiloUserId),
         c.get('userBearer') === 'uts'
           ? isNull(cli_sessions_v2.organization_id)
-          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+          : legacyOrganizationId !== undefined
+            ? and(
+                eq(cli_sessions_v2.organization_id, legacyOrganizationId),
+                personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+              )
+            : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
       )
     )
     .limit(1);
   if (authorized.length === 0) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const authorizedSession = authorized[0] as
+    | { organization_id?: string | null; organizationId?: string | null }
+    | undefined;
+  const ssoRefusal = await requireInteractiveLegacySso(
+    c,
+    authorizedSession?.organization_id ?? authorizedSession?.organizationId ?? null
+  );
+  if (ssoRefusal) return ssoRefusal;
 
   // The initial page also carries the session metadata. That read is
   // best-effort and independent of the history read, so it starts alongside it
@@ -2045,11 +2206,26 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  const accessOrganizationFilter =
+    legacyOrganizationId !== undefined
+      ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+      : personalOnly
+        ? isNull(cli_sessions_v2.organization_id)
+        : undefined;
+  const sharedOrganizationFilter =
+    legacyOrganizationId !== undefined
+      ? eq(shared_cloud_agent_sessions.organization_id, legacyOrganizationId)
+      : personalOnly
+        ? isNull(shared_cloud_agent_sessions.organization_id)
+        : undefined;
   let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
   try {
     accessibleSession = await resolveAccessibleKiloSession(c.env, {
       kiloUserId,
       kiloSessionId: parsed.data,
+      ...(!personalOnly &&
+        legacyOrganizationId !== undefined && { expectedOrganizationId: legacyOrganizationId }),
       ...(personalOnly && { personalOnly }),
     });
   } catch (error) {
@@ -2061,6 +2237,8 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const shareSsoRefusal = await requireInteractiveLegacySso(c, accessibleSession.organizationId);
+  if (shareSsoRefusal) return shareSsoRefusal;
   // The hosted identity is resolved before the transcript source is chosen: a manifest chat and a
   // standalone hosted chat both read Session Sync, and the public token maps to
   // `shared_cloud_agent_sessions` so it resolves without a session row.
@@ -2201,7 +2379,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
           and(
             eq(cli_sessions_v2.session_id, parsed.data),
             eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
+            accessOrganizationFilter
           )
         )
         .limit(1)
@@ -2215,6 +2393,11 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
       SET public_id = ${publicId}
       WHERE ${cli_sessions_v2.session_id} = ${parsed.data}
         AND ${cli_sessions_v2.kilo_user_id} = ${kiloUserId}
+        ${
+          legacyOrganizationId === undefined
+            ? sql``
+            : sql`AND ${cli_sessions_v2.organization_id} = ${legacyOrganizationId}`
+        }
         AND (
           ${cli_sessions_v2.organization_id} IS NULL
           OR EXISTS (
@@ -2256,6 +2439,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
             and(
               eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
               eq(shared_cloud_agent_sessions.session_id, parsed.data),
+              sharedOrganizationFilter,
               isNull(shared_cloud_agent_sessions.revoked_at)
             )
           );
@@ -2313,11 +2497,26 @@ api.post('/session/:sessionId/unshare', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  const accessOrganizationFilter =
+    legacyOrganizationId !== undefined
+      ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+      : personalOnly
+        ? isNull(cli_sessions_v2.organization_id)
+        : undefined;
+  const sharedOrganizationFilter =
+    legacyOrganizationId !== undefined
+      ? eq(shared_cloud_agent_sessions.organization_id, legacyOrganizationId)
+      : personalOnly
+        ? isNull(shared_cloud_agent_sessions.organization_id)
+        : undefined;
   let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
   try {
     accessibleSession = await resolveAccessibleKiloSession(c.env, {
       kiloUserId,
       kiloSessionId: parsed.data,
+      ...(!personalOnly &&
+        legacyOrganizationId !== undefined && { expectedOrganizationId: legacyOrganizationId }),
       ...(personalOnly && { personalOnly }),
     });
   } catch (error) {
@@ -2330,6 +2529,8 @@ api.post('/session/:sessionId/unshare', async c => {
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  const unshareSsoRefusal = await requireInteractiveLegacySso(c, accessibleSession.organizationId);
+  if (unshareSsoRefusal) return unshareSsoRefusal;
   let previous: { publicId: string | null } | null;
   try {
     previous = await db.transaction(async tx => {
@@ -2343,7 +2544,7 @@ api.post('/session/:sessionId/unshare', async c => {
           and(
             eq(cli_sessions_v2.session_id, parsed.data),
             eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
+            accessOrganizationFilter
           )
         )
         .limit(1)
@@ -2358,7 +2559,7 @@ api.post('/session/:sessionId/unshare', async c => {
           and(
             eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
             eq(shared_cloud_agent_sessions.session_id, parsed.data),
-            personalOnly ? isNull(shared_cloud_agent_sessions.organization_id) : undefined,
+            sharedOrganizationFilter,
             isNull(shared_cloud_agent_sessions.revoked_at)
           )
         )
@@ -2381,7 +2582,8 @@ api.post('/session/:sessionId/unshare', async c => {
           .where(
             and(
               eq(cli_sessions_v2.session_id, parsed.data),
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              accessOrganizationFilter
             )
           );
       }
@@ -2393,7 +2595,7 @@ api.post('/session/:sessionId/unshare', async c => {
           and(
             eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
             eq(shared_cloud_agent_sessions.session_id, parsed.data),
-            personalOnly ? isNull(shared_cloud_agent_sessions.organization_id) : undefined,
+            sharedOrganizationFilter,
             isNull(shared_cloud_agent_sessions.revoked_at)
           )
         );
@@ -2432,6 +2634,9 @@ api.post(
   '/session/:sessionId/rename-notify',
   bodyLimit({ maxSize: RENAME_NOTIFY_BODY_LIMIT_BYTES }),
   async c => {
+    if (c.get('botId') !== undefined) {
+      return c.json({ success: false, error: 'Forbidden' }, 403, { 'cache-control': 'no-store' });
+    }
     const rawSessionId = c.req.param('sessionId');
     const parsed = sessionIdSchema.safeParse(rawSessionId);
     if (!parsed.success) {
@@ -2495,6 +2700,7 @@ api.post(
     }
 
     const stub = getUserConnectionDO(c.env, { kiloUserId });
+    const legacyOrganizationId = c.get('legacyOrganizationId');
     if (renameArm(c.env) === 'ready') {
       // The tenant used for admission comes from the primary SQL row; authorization is then
       // resolved for exactly that tenant, and the Durable Object holds the same decision under
@@ -2516,6 +2722,9 @@ api.post(
       if (tenant === undefined) {
         return c.json({ success: false, error: 'session_not_found' }, 404);
       }
+      if (legacyOrganizationId !== undefined && tenant.organizationId !== legacyOrganizationId) {
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      }
       // Only a sender that names its tenant is held to it; a legacy title-only payload keeps
       // working, and the row's tenant is the one admission and delivery use.
       if (
@@ -2532,6 +2741,8 @@ api.post(
       if (!accessible) {
         return c.json({ success: false, error: 'session_not_found' }, 404);
       }
+      const renameSsoRefusal = await requireInteractiveLegacySso(c, tenant.organizationId);
+      if (renameSsoRefusal) return renameSsoRefusal;
       if (tenant.organizationId === null) {
         // A personal rename after cutover carries the scoped workload proof. A grandfathered
         // server-minted internal assertion may still deliver, but only with the committed title
@@ -2562,10 +2773,16 @@ api.post(
     const accessibleSession = await resolveAccessibleKiloSession(c.env, {
       kiloUserId,
       kiloSessionId: parsed.data,
+      ...(legacyOrganizationId !== undefined && { expectedOrganizationId: legacyOrganizationId }),
     });
     if (!accessibleSession) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
+    const fallbackRenameSsoRefusal = await requireInteractiveLegacySso(
+      c,
+      accessibleSession.organizationId
+    );
+    if (fallbackRenameSsoRefusal) return fallbackRenameSsoRefusal;
     // A newly admitted legacy rename records the tenant it was verified under, so an offline CLI
     // catch-up can replay it under that tenant. The DO re-checks the committed title and owner
     // under its lock; an old unmarked record stays deferred.
@@ -2602,6 +2819,21 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
+  const legacyOrganizationId = c.get('legacyOrganizationId');
+  if (runtime === undefined && c.get('legacyInteractive') === true) {
+    const accessible = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+      ...(legacyOrganizationId !== undefined && {
+        expectedOrganizationId: legacyOrganizationId,
+      }),
+    });
+    if (!accessible) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+    const ssoRefusal = await requireInteractiveLegacySso(c, accessible.organizationId);
+    if (ssoRefusal) return ssoRefusal;
+  }
 
   // A scoped bearer names no organization, so it titles only the caller's personal rows. A
   // runtime token titles its root in its own tenant, in the transaction that re-checks the
@@ -2612,9 +2844,11 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
           sessionId: parsed.data,
           kiloUserId,
           input: bodyParse.data,
-          ...(c.get('userBearer') === 'uts' && {
-            scope: isNull(cli_sessions_v2.organization_id),
-          }),
+          ...(c.get('userBearer') === 'uts'
+            ? { scope: isNull(cli_sessions_v2.organization_id) }
+            : legacyOrganizationId !== undefined
+              ? { scope: eq(cli_sessions_v2.organization_id, legacyOrganizationId) }
+              : {}),
         })
       : await db.transaction(async tx =>
           (await lockScopedUploadAccess(tx, kiloUserId, parsed.data, runtime.organizationId))
@@ -2643,6 +2877,8 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
 });
 
 api.get('/sessions/active', async c => {
+  const refusal = refuseLegacyAccountWideRoute(c);
+  if (refusal) return refusal;
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const sessions = await stub.getActiveSessions();
@@ -2681,6 +2917,8 @@ api.get('/sessions/active/scoped', async c => {
 });
 
 api.get('/instances/active', async c => {
+  const refusal = refuseLegacyAccountWideRoute(c);
+  if (refusal) return refusal;
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const { instances } = await stub.getConnectedInstances();
@@ -2689,6 +2927,8 @@ api.get('/instances/active', async c => {
 
 // CLI connects to /api/user/cli without userId in the path — userId comes from the JWT.
 api.get('/user/cli', async c => {
+  const refusal = refuseLegacyAccountWideRoute(c);
+  if (refusal) return refusal;
   if (c.req.header('Upgrade') !== 'websocket') {
     return c.json({ success: false, error: 'Expected WebSocket upgrade' }, 426);
   }
@@ -2757,6 +2997,8 @@ api.post('/user/web-ticket', c => mintWebTicket(c, false));
 api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
 
 async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
+  const refusal = refuseLegacyAccountWideRoute(c);
+  if (refusal) return refusal;
   const kiloUserId = c.get('user_id');
   // A `live.connect` bearer's grant, or the verified grant Web's internal mint credential names.
   const utsSession = c.get('utsSession');

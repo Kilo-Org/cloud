@@ -164,4 +164,94 @@ describe('gateMarkdownImages', () => {
     expect(remaining).toHaveLength(1);
     expect(remaining[0]?.href).toBe('https://good.example/ok.png');
   });
+
+  it('gates a table-cell image with a three-backslash pipe escape and keeps a code sample', () => {
+    const code = ['```', IMAGE, '```'].join('\n');
+    const row = String.raw`| ![a](https://evil.example/x\\\|y.png) |`;
+    const value = `${row}\n| --- |\n\n${code}`;
+    expect(findMarkdownImages(value)).toHaveLength(1);
+    const gated = gate(value);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated).toContain(code);
+    expect(gated).toContain('kilo-image-load:');
+  });
+
+  it('keeps an allowed shortcut image while gating a table image with an escaped pipe', () => {
+    const allowed = '![a]';
+    const definition = '[a]: https://good.example/ok.png';
+    const row = String.raw`| ![a](https://evil.example/x\\\|y.png) |`;
+    const value = `${definition}\n\n${allowed}\n\n${row}\n| --- |`;
+    const images = findMarkdownImages(value);
+    expect(images).toHaveLength(2);
+    const blocked = images.filter(image => image.href.startsWith('https://evil.example/'));
+    expect(blocked).toHaveLength(1);
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(gated).toContain(allowed);
+    const remaining = findMarkdownImages(gated);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.href).toBe('https://good.example/ok.png');
+  });
+
+  it('uses each image link state when pipe spellings share a canonical form', () => {
+    const linked = String.raw`[![a\|b](https://evil.example/x|y.png)](https://outer.example/)`;
+    const plain = String.raw`![a|b](https://evil.example/x|y.png)`;
+    const value = [linked, ...Array.from({ length: 9 }, () => plain)].join('\n\n');
+    const blocked = findMarkdownImages(value).filter(image =>
+      image.href.startsWith('https://evil.example/')
+    );
+    expect(blocked).toHaveLength(10);
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(gated.match(/kilo-image-load:/g)).toHaveLength(9);
+    expect(gated).toContain('https://outer.example/');
+  });
+
+  it('uses each link state for identical raw spellings', () => {
+    const linked = '[![a](https://evil.example/x.png)](https://outer.example/)';
+    const plain = '![a](https://evil.example/x.png)';
+    const value = [linked, plain].join('\n\n');
+    const blocked = findMarkdownImages(value);
+    expect(blocked).toHaveLength(2);
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated.match(/kilo-image-load:/g)).toHaveLength(1);
+    expect(gated).toContain('https://outer.example/');
+  });
+
+  it('gates a five-backslash table image while keeping allowed copies and inline code', () => {
+    const pipe = `${'\\'.repeat(5)}|`;
+    const allowed = `| ![ok](https://good.example/x${pipe}y.png) |\n| --- |`;
+    const row = `| ![bad](https://evil.example/x${pipe}y.png) |\n| --- |`;
+    const inlineCode = '`![bad](https://evil.example/x.png)`';
+    const value = `${allowed}\n\n${row}\n\n${inlineCode}`;
+    const images = findMarkdownImages(value);
+    expect(images).toHaveLength(2);
+    const blocked = images.filter(image => image.href.startsWith('https://evil.example/'));
+    expect(blocked).toHaveLength(1);
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(gated).toContain(allowed);
+    expect(gated).toContain(inlineCode);
+    expect(gated.match(/kilo-image-load:/g)).toHaveLength(1);
+    const remaining = findMarkdownImages(gated);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.href.startsWith('https://good.example/')).toBe(true);
+  });
+
+  it('gates many images whose pipe escapes share one canonical form', () => {
+    const escapedPipe = String.raw`\|`;
+    let alts = [''];
+    for (let bit = 0; bit < 12; bit += 1) {
+      const next: string[] = [];
+      for (const alt of alts) {
+        next.push(`${alt}a|`, `${alt}a${escapedPipe}`);
+      }
+      alts = next;
+    }
+    const rows = alts.map(alt => `![${alt}](https://evil.example/x.png)`);
+    const value = rows.join('\n\n');
+    const blocked = findMarkdownImages(value);
+    expect(blocked).toHaveLength(alts.length);
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(findMarkdownImages(gated)).toEqual([]);
+    expect(gated.match(/kilo-image-load:/g)).toHaveLength(alts.length);
+  });
 });

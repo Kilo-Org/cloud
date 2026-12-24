@@ -24,6 +24,7 @@ import { Text as RNText, type TextStyle, useColorScheme, View, type ViewStyle } 
 
 import { type TFunction } from 'i18next';
 import { Text } from '@/components/ui/text';
+import { escapeBidiControls } from '@/lib/bidi';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
@@ -143,7 +144,11 @@ function SideColumnImpl({ line, side, language, isDark, foreground }: SideColumn
           {gutterText}
         </RNText>
       </View>
-      <View className="flex-1" style={codeContainerStyle} accessibilityLabel={line.text}>
+      <View
+        className="flex-1"
+        style={codeContainerStyle}
+        accessibilityLabel={escapeBidiControls(line.text)}
+      >
         {/* eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- dynamic theme foreground color */}
         <RNText
           maxFontSizeMultiplier={DIFF_MAX_FONT_SCALE}
@@ -203,15 +208,15 @@ function EmptySideColumn({ metrics }: { metrics: BoundedFontMetrics }) {
 function describeRow(row: SideBySideRowData, t: TFunction): string {
   if (row.left && row.right) {
     return t('prReview.sideBySide.oldNew', {
-      old: row.left.line.text,
-      new: row.right.line.text,
+      old: escapeBidiControls(row.left.line.text),
+      new: escapeBidiControls(row.right.line.text),
     });
   }
   if (row.left) {
-    return t('prReview.sideBySide.oldOnly', { text: row.left.line.text });
+    return t('prReview.sideBySide.oldOnly', { text: escapeBidiControls(row.left.line.text) });
   }
   if (row.right) {
-    return t('prReview.sideBySide.newOnly', { text: row.right.line.text });
+    return t('prReview.sideBySide.newOnly', { text: escapeBidiControls(row.right.line.text) });
   }
   return t('prReview.sideBySide.emptyDiffRow');
 }
@@ -273,10 +278,11 @@ type HunkSideBySideHeaderProps = {
 export function HunkSideBySideHeader({ hunk }: Readonly<HunkSideBySideHeaderProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const header = escapeBidiControls(hunk.header);
   return (
     <View
       className="border-b-[0.5px] border-hair-soft bg-secondary px-4 py-1"
-      accessibilityLabel={t('prReview.hunkRows.hunkHeader', { header: hunk.header })}
+      accessibilityLabel={t('prReview.hunkRows.hunkHeader', { header })}
     >
       <Text
         className="font-mono-medium text-xs"
@@ -284,7 +290,7 @@ export function HunkSideBySideHeader({ hunk }: Readonly<HunkSideBySideHeaderProp
         style={{ color: colors.mutedForeground, ...LTR_TEXT_DIRECTION }}
         numberOfLines={1}
       >
-        {hunk.header}
+        {header}
       </Text>
     </View>
   );

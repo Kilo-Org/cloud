@@ -179,7 +179,7 @@ describe('timedUsageQuery under a deadline-bounded read scope', () => {
     await expect(
       withUsageReadScope(
         async () => {
-          await timedUsageQuery({ ...params, db: fake }, async () => []);
+          await timedUsageQuery({ ...params, db: fake, timeoutMs: 5000 }, async () => []);
         },
         { now: () => 2000, deadlineAt: 1800 }
       )
@@ -192,6 +192,40 @@ describe('timedUsageQuery under a deadline-bounded read scope', () => {
     });
     expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({
       type: 'usage_query',
+      timeoutMs: 5000,
+    });
+  });
+
+  test('keeps the clamped budget in the log when the deadline elapses inside the transaction', async () => {
+    let now = 1000;
+    const execute = jest.fn(async (_statement: unknown) => ({ rows: [] }));
+    const transaction = jest.fn(
+      async (callback: (tx: { execute: typeof execute }) => Promise<unknown>) => {
+        now = 1800;
+        return callback({ execute });
+      }
+    );
+    const fake = { transaction } as unknown as FakeDb;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      withUsageReadScope(
+        async () => {
+          await timedUsageQuery({ ...params, db: fake, timeoutMs: 5000 }, async () => []);
+        },
+        { now: () => now, deadlineAt: 1800 }
+      )
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+    expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query',
+      timeoutMs: 800,
     });
   });
 

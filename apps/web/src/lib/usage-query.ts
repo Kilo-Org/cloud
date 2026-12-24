@@ -73,7 +73,6 @@ export async function timedUsageQuery<T>(
     const remainingBefore = readScope?.remainingTimeoutMs();
     if (remainingBefore !== undefined) {
       if (remainingBefore <= 0) {
-        timeoutMs = 0;
         throw new TRPCError({
           code: 'TIMEOUT',
           message: 'Usage data temporarily unavailable',
@@ -90,7 +89,6 @@ export async function timedUsageQuery<T>(
       const remainingInTx = readScope?.remainingTimeoutMs();
       if (remainingInTx !== undefined) {
         if (remainingInTx <= 0) {
-          timeoutMs = 0;
           throw new TRPCError({
             code: 'TIMEOUT',
             message: 'Usage data temporarily unavailable',

@@ -66,6 +66,14 @@ type ProcessTopUpOptions = {
   skipPostTopUpFreeStuff?: boolean;
 
   /**
+   * Runs at the start of the transaction that inserts the credit transaction,
+   * before the owner row lock taken by credit expiration reconciliation. Use it
+   * to acquire related row locks in the same order as other transactions that
+   * update the same rows.
+   */
+  beforeCreditTransaction?: (tx: DrizzleTransaction) => Promise<void>;
+
+  /**
    * Runs inside the transaction that inserts the credit transaction, and only
    * when a new row is inserted. Throwing rolls back the credit insert and
    * balance update.
@@ -104,6 +112,8 @@ export async function processTopUp(
   );
 
   const insertCreditTransactionAndUpdateBalance = async (tx: DrizzleTransaction) => {
+    await options.beforeCreditTransaction?.(tx);
+
     const current = await reconcileCreditExpirationsInTransaction(
       { type: 'user', id: user.id },
       tx

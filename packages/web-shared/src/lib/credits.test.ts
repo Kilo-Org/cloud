@@ -113,4 +113,90 @@ describe('processTopUp', () => {
     });
     expect(updatedUser?.total_microdollars_acquired).toBe(0);
   });
+
+  test('concurrent first deliveries insert one credit row and run the callback once', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    const stripePaymentId = `stripe-test-callback-concurrent-${Date.now()}-${Math.random()}`;
+    const onCreditTransactionInserted = jest.fn(async () => {});
+    let transactionsStarted = 0;
+    let releaseTransactionsStart: (() => void) | undefined;
+    const bothTransactionsStarted = new Promise<void>(resolve => {
+      releaseTransactionsStart = resolve;
+    });
+    const beforeCreditTransaction = async () => {
+      transactionsStarted += 1;
+      if (transactionsStarted === 2) releaseTransactionsStart?.();
+      await bothTransactionsStarted;
+    };
+
+    const results = await Promise.all([
+      processTopUp(
+        user,
+        500,
+        { type: 'stripe', stripe_payment_id: stripePaymentId },
+        { beforeCreditTransaction, onCreditTransactionInserted }
+      ),
+      processTopUp(
+        user,
+        500,
+        { type: 'stripe', stripe_payment_id: stripePaymentId },
+        { beforeCreditTransaction, onCreditTransactionInserted }
+      ),
+    ]);
+
+    expect(results.sort()).toEqual([false, true]);
+    expect(onCreditTransactionInserted).toHaveBeenCalledTimes(1);
+    const transactions = await db.query.credit_transactions.findMany({
+      where: and(
+        eq(credit_transactions.kilo_user_id, user.id),
+        eq(credit_transactions.stripe_payment_id, stripePaymentId)
+      ),
+    });
+    expect(transactions).toHaveLength(1);
+    const updatedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updatedUser?.total_microdollars_acquired).toBe(500 * 10_000);
+  });
+
+  test('runs beforeCreditTransaction before the dedup check on first delivery and replay', async () => {
+    const user = await insertTestUser({
+      total_microdollars_acquired: 0,
+      microdollars_used: 0,
+    });
+    const stripePaymentId = `stripe-test-before-tx-${Date.now()}-${Math.random()}`;
+    const order: string[] = [];
+
+    await processTopUp(
+      user,
+      500,
+      { type: 'stripe', stripe_payment_id: stripePaymentId },
+      {
+        beforeCreditTransaction: async () => {
+          order.push('before-first');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-first');
+        },
+      }
+    );
+    await processTopUp(
+      user,
+      500,
+      { type: 'stripe', stripe_payment_id: stripePaymentId },
+      {
+        beforeCreditTransaction: async () => {
+          order.push('before-replay');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-replay');
+        },
+      }
+    );
+
+    expect(order).toEqual(['before-first', 'inserted-first', 'before-replay']);
+  });
 });

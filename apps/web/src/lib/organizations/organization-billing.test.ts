@@ -1274,22 +1274,36 @@ describe('processTopupForOrganization', () => {
     expect(creditTransaction?.amount_microdollars).toBe(0);
   });
 
-  test('returns whether a new ledger row was inserted and runs onCreditTransactionInserted only then', async () => {
+  test('returns whether a new ledger row was inserted, locks before dedup, and runs onCreditTransactionInserted only then', async () => {
     const stripePaymentId = `pi_org_callback_once_${crypto.randomUUID()}`;
     const config = { type: 'stripe' as const, stripe_payment_id: stripePaymentId };
     const onCreditTransactionInserted = jest.fn(async () => {});
+    const order: string[] = [];
 
     await expect(
       processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
-        onCreditTransactionInserted,
+        beforeCreditTransaction: async () => {
+          order.push('before-first');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-first');
+          await onCreditTransactionInserted();
+        },
       })
     ).resolves.toBe(true);
     await expect(
       processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
-        onCreditTransactionInserted,
+        beforeCreditTransaction: async () => {
+          order.push('before-replay');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-replay');
+          await onCreditTransactionInserted();
+        },
       })
     ).resolves.toBe(false);
 
+    expect(order).toEqual(['before-first', 'inserted-first', 'before-replay']);
     expect(onCreditTransactionInserted).toHaveBeenCalledTimes(1);
     const transactions = await db
       .select({ count: count() })

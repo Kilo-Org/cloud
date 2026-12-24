@@ -156,6 +156,13 @@ type ProcessTopupForOrganizationOptions = {
   grossPaidCents?: number;
   creditsCents?: number;
   /**
+   * Runs at the start of the transaction that inserts the credit transaction,
+   * before the organization row lock taken by credit expiration reconciliation.
+   * Use it to acquire related row locks in the same order as other transactions
+   * that update the same rows.
+   */
+  beforeCreditTransaction?: (tx: DrizzleTransaction) => Promise<void>;
+  /**
    * Runs inside the transaction that inserts the credit transaction, and only
    * when a new row is inserted. Throwing rolls back the credit insert, balance
    * update, and audit log.
@@ -456,6 +463,8 @@ export async function processTopupForOrganization(
   const creditTransactionId = crypto.randomUUID();
 
   const didInsertCreditTransaction = await db.transaction(async (tx: DrizzleTransaction) => {
+    await options.beforeCreditTransaction?.(tx);
+
     const current = await reconcileCreditExpirationsInTransaction(
       { type: 'organization', id: organization.id },
       tx

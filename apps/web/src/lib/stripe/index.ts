@@ -877,7 +877,8 @@ export async function ensurePaymentMethodStored(
   kiloUserId: string,
   paymentMethod: Stripe.PaymentMethod,
   headers: FraudDetectionHeaders = EmptyFraudDetectionHeaders,
-  organizationId?: Organization['id']
+  organizationId?: Organization['id'],
+  options: { preserveExisting?: boolean } = {}
 ): Promise<PaymentMethod | null> {
   const { http_user_agent: _http_user_agent, ...headersWithoutUserAgent } = headers;
 
@@ -901,6 +902,20 @@ export async function ensurePaymentMethodStored(
   };
 
   try {
+    if (options.preserveExisting) {
+      // Replay recovery: fill in a missing row without reviving a deleted
+      // payment method or overwriting details written by a newer event.
+      const inserted = await db
+        .insert(payment_methods)
+        .values(newPaymentMethod)
+        .onConflictDoNothing({
+          target: [payment_methods.user_id, payment_methods.stripe_id],
+        })
+        .returning();
+      if (inserted[0]) logExceptInTest('Payment method attached and saved');
+      return inserted[0] ?? null;
+    }
+
     const upserted = await db
       .insert(payment_methods)
       .values(newPaymentMethod)
@@ -1026,6 +1041,16 @@ async function handleAutoTopUpSetup(
     serviceFeeCents: emailAmounts.serviceFeeCents,
     grossPaidCents: emailAmounts.grossPaidCents,
     paidCredit: emailAmounts.paidCredit,
+    // Lock the config row before the balance reconciliation locks the user row,
+    // matching toggleAutoTopUp and dispute auto-top-up disabling lock order.
+    beforeCreditTransaction: async tx => {
+      await tx
+        .select({ id: auto_top_up_configs.id })
+        .from(auto_top_up_configs)
+        .where(eq(auto_top_up_configs.owned_by_user_id, user.id))
+        .for('update')
+        .limit(1);
+    },
     onCreditTransactionInserted: async tx => {
       await tx
         .insert(auto_top_up_configs)
@@ -1211,7 +1236,17 @@ export async function handleSuccessfulChargeWithPayment(
         paidCredit: settlement.paidCredit,
         ...(isOrgAutoTopUpSetup
           ? {
-              onCreditTransactionInserted: async tx => {
+              // Lock the config row before reconciliation locks the organization
+              // row, matching org auto-top-up toggle and dispute lock order.
+              beforeCreditTransaction: async (tx: DrizzleTransaction) => {
+                await tx
+                  .select({ id: auto_top_up_configs.id })
+                  .from(auto_top_up_configs)
+                  .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId))
+                  .for('update')
+                  .limit(1);
+              },
+              onCreditTransactionInserted: async (tx: DrizzleTransaction) => {
                 await handleOrgAutoTopUpSetup(
                   organizationId,
                   kiloUserId,
@@ -1225,15 +1260,13 @@ export async function handleSuccessfulChargeWithPayment(
       }
     );
 
-    // Save payment method for organization (for future auto-top-ups). Replays of
-    // an already-recorded payment must not re-store or un-delete it.
+    // Save payment method for organization (for future auto-top-ups). Replays
+    // recover a missing row without reviving a deleted payment method or
+    // overwriting newer details.
     const paymentMethodId =
       typeof paymentIntent.payment_method === 'string'
         ? paymentIntent.payment_method
         : paymentIntent.payment_method?.id;
-    if (!didInsertCreditTransaction) {
-      return;
-    }
     if (isOrgAutoTopUpSetup && paymentMethodId) {
       invalidatePaymentMethodInfoCache(paymentMethodId);
     }
@@ -1243,7 +1276,8 @@ export async function handleSuccessfulChargeWithPayment(
         kiloUserId,
         paymentMethod,
         EmptyFraudDetectionHeaders,
-        organizationId
+        organizationId,
+        { preserveExisting: !didInsertCreditTransaction }
       );
     }
     return;

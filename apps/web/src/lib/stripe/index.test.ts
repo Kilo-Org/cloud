@@ -4140,6 +4140,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
           terms: 'legacy',
           purchasedAt: new Date(SERVICE_FEE_ACTIVATION_UNIX_SECONDS * 1000),
         },
+        beforeCreditTransaction: expect.any(Function),
         onCreditTransactionInserted: expect.any(Function),
       }
     );
@@ -4624,12 +4625,11 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     }
   );
 
-  test('concurrent auto-topup-setup replays do not re-enable disabled auto-top-up', async () => {
+  test('concurrent auto-topup-setup first deliveries insert one credit row and persist setup once', async () => {
     const user = await insertTestUser();
-    const chargeId = `ch_setup_concurrent_${crypto.randomUUID()}`;
-    const paymentIntentId = `pi_setup_concurrent_${crypto.randomUUID()}`;
-    const initialPaymentMethodId = `pm_setup_concurrent_initial_${crypto.randomUUID()}`;
-    const newerPaymentMethodId = `pm_setup_concurrent_newer_${crypto.randomUUID()}`;
+    const chargeId = `ch_setup_concurrent_first_${crypto.randomUUID()}`;
+    const paymentIntentId = `pi_setup_concurrent_first_${crypto.randomUUID()}`;
+    const initialPaymentMethodId = `pm_setup_concurrent_first_${crypto.randomUUID()}`;
     const charge = makeCharge({
       id: chargeId,
       amount: 2000,
@@ -4646,35 +4646,69 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       payment_method: initialPaymentMethodId,
     } as unknown as Stripe.PaymentIntent;
 
-    await handleSuccessfulChargeWithPayment(charge, paymentIntent);
-    await db
-      .update(kilocode_users)
-      .set({ auto_top_up_enabled: false })
-      .where(eq(kilocode_users.id, user.id));
-    await db
-      .update(auto_top_up_configs)
-      .set({
-        stripe_payment_method_id: newerPaymentMethodId,
-        amount_cents: 5000,
-        disabled_reason: 'user_disabled',
-      })
-      .where(eq(auto_top_up_configs.owned_by_user_id, user.id));
-
-    await Promise.all([
-      handleSuccessfulChargeWithPayment(charge, paymentIntent),
-      handleSuccessfulChargeWithPayment(charge, paymentIntent),
-    ]);
-
-    const userAfterReplay = await db.query.kilocode_users.findFirst({
-      where: eq(kilocode_users.id, user.id),
+    const processTopUpMock = processTopUp as jest.MockedFunction<typeof processTopUp>;
+    const originalProcessTopUp = processTopUpMock.getMockImplementation();
+    if (!originalProcessTopUp) throw new Error('processTopUp mock implementation missing');
+    let setupPersistenceCalls = 0;
+    let transactionsStarted = 0;
+    let releaseTransactionsStart: (() => void) | undefined;
+    const bothTransactionsStarted = new Promise<void>(resolve => {
+      releaseTransactionsStart = resolve;
     });
-    expect(userAfterReplay?.auto_top_up_enabled).toBe(false);
-    const configAfterReplay = await db.query.auto_top_up_configs.findFirst({
+    processTopUpMock.mockImplementation(async (userArg, amountArg, configArg, optionsArg) => {
+      const callback = optionsArg?.onCreditTransactionInserted;
+      if (!callback) return originalProcessTopUp(userArg, amountArg, configArg, optionsArg);
+      const beforeTransaction = optionsArg?.beforeCreditTransaction;
+      return originalProcessTopUp(userArg, amountArg, configArg, {
+        ...(optionsArg ?? {}),
+        beforeCreditTransaction: async tx => {
+          transactionsStarted += 1;
+          if (transactionsStarted === 2) releaseTransactionsStart?.();
+          await bothTransactionsStarted;
+          await beforeTransaction?.(tx);
+        },
+        onCreditTransactionInserted: async tx => {
+          setupPersistenceCalls += 1;
+          await callback(tx);
+        },
+      });
+    });
+
+    try {
+      await Promise.all([
+        handleSuccessfulChargeWithPayment(charge, paymentIntent),
+        handleSuccessfulChargeWithPayment(charge, paymentIntent),
+      ]);
+    } finally {
+      processTopUpMock.mockImplementation(originalProcessTopUp);
+    }
+
+    expect(setupPersistenceCalls).toBe(1);
+
+    const transactions = await db
+      .select({ count: count() })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.stripe_payment_id, chargeId));
+    expect(transactions[0]?.count).toBe(1);
+
+    const configs = await db
+      .select({ count: count() })
+      .from(auto_top_up_configs)
+      .where(eq(auto_top_up_configs.owned_by_user_id, user.id));
+    expect(configs[0]?.count).toBe(1);
+
+    const configAfter = await db.query.auto_top_up_configs.findFirst({
       where: eq(auto_top_up_configs.owned_by_user_id, user.id),
     });
-    expect(configAfterReplay?.stripe_payment_method_id).toBe(newerPaymentMethodId);
-    expect(configAfterReplay?.amount_cents).toBe(5000);
-    expect(configAfterReplay?.disabled_reason).toBe('user_disabled');
+    expect(configAfter?.stripe_payment_method_id).toBe(initialPaymentMethodId);
+    expect(configAfter?.amount_cents).toBe(2000);
+    expect(configAfter?.disabled_reason).toBeNull();
+
+    const userAfter = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userAfter?.auto_top_up_enabled).toBe(true);
+    expect(userAfter?.total_microdollars_acquired).toBe(2000 * 10_000);
   });
 
   test('auto-topup-setup rolls back credit when setup persistence fails', async () => {
@@ -4782,7 +4816,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       retrieveSpy.mockClear();
       await handleSuccessfulChargeWithPayment(charge, paymentIntent);
 
-      expect(retrieveSpy).not.toHaveBeenCalled();
+      expect(retrieveSpy).toHaveBeenCalledTimes(1);
       const orgAfterReplay = await db.query.organizations.findFirst({
         where: eq(organizations.id, org.id),
       });
@@ -4803,6 +4837,77 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
         where: eq(payment_methods.id, storedPaymentMethod!.id),
       });
       expect(paymentMethodAfterReplay?.deleted_at).not.toBeNull();
+      const transactions = await db
+        .select({ count: count() })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.stripe_payment_id, paymentIntentId));
+      expect(transactions[0]?.count).toBe(1);
+    } finally {
+      retrieveSpy.mockRestore();
+    }
+  });
+
+  test('org-auto-topup-setup replay recovers missing payment method storage without touching setup state', async () => {
+    const user = await insertTestUser();
+    const org = await createOrganization('Org Auto Topup Recover', user.id);
+    const chargeId = `ch_org_setup_recover_${crypto.randomUUID()}`;
+    const paymentIntentId = `pi_org_setup_recover_${crypto.randomUUID()}`;
+    const paymentMethodId = `pm_org_setup_recover_${crypto.randomUUID()}`;
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      ...sampleStripePaymentMethod(),
+      id: paymentMethodId,
+      customer: user.stripe_customer_id,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+    const charge = makeCharge({
+      id: chargeId,
+      amount: 2000,
+      customer: user.stripe_customer_id,
+    });
+    const paymentIntent = {
+      ...makePaymentIntent({
+        id: paymentIntentId,
+        metadata: withTopUpPrincipalMetadata(
+          {
+            type: 'org-auto-topup-setup',
+            kiloUserId: user.id,
+            organizationId: org.id,
+          } as StripeTopupMetadata,
+          2000
+        ),
+      }),
+      payment_method: paymentMethodId,
+    } as unknown as Stripe.PaymentIntent;
+
+    try {
+      await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+      await db
+        .delete(payment_methods)
+        .where(
+          and(
+            eq(payment_methods.stripe_id, paymentMethodId),
+            eq(payment_methods.organization_id, org.id)
+          )
+        );
+      const configBeforeReplay = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+      });
+      retrieveSpy.mockClear();
+      await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+      expect(retrieveSpy).toHaveBeenCalledTimes(1);
+      const recoveredPaymentMethod = await db.query.payment_methods.findFirst({
+        where: and(
+          eq(payment_methods.stripe_id, paymentMethodId),
+          eq(payment_methods.organization_id, org.id)
+        ),
+      });
+      expect(recoveredPaymentMethod).toBeTruthy();
+      expect(recoveredPaymentMethod?.deleted_at).toBeNull();
+      const configAfterReplay = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+      });
+      expect(configAfterReplay?.id).toBe(configBeforeReplay?.id);
       const transactions = await db
         .select({ count: count() })
         .from(credit_transactions)

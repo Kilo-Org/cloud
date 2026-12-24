@@ -47,6 +47,7 @@ import {
   CodeReviewTerminalReasonSchema,
 } from '../core';
 import { assertCouncilCreationAllowed } from '../core/council-entitlement';
+import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET } from '../core/constants';
 import { codeReviewLedgerIntent, settleCodeReviewLedgerRow } from '../code-review-ledger';
 import type {
   CodeReviewPlatform,
@@ -2199,7 +2200,14 @@ export type CodeReviewListRow = Omit<
 
 export async function listCodeReviews(params: ListReviewsParams): Promise<CodeReviewListRow[]> {
   try {
-    const { owner, limit = 50, offset = 0, status, repoFullName, platform } = params;
+    const {
+      owner,
+      limit = DEFAULT_LIST_LIMIT,
+      offset = DEFAULT_LIST_OFFSET,
+      status,
+      repoFullName,
+      platform,
+    } = params;
 
     const conditions = [];
 
@@ -2245,8 +2253,8 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       extra: {
         ownerType: params.owner.type,
         hasRepositoryFilter: Boolean(params.repoFullName),
-        limit: params.limit ?? 50,
-        offset: params.offset ?? 0,
+        limit: params.limit ?? DEFAULT_LIST_LIMIT,
+        offset: params.offset ?? DEFAULT_LIST_OFFSET,
       },
     });
     throw error;

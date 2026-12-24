@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 
 function parseArgs(argv) {
   const args = {
@@ -56,8 +56,112 @@ function git(repoDir, args, encoding = 'utf8') {
   });
 }
 
-function runTrufflehogFilesystem(scanDir, args) {
-  const thArgs = ['filesystem', '.', '--no-update', '--fail'];
+function readBaseBlob(repoDir, baseSha, relPath) {
+  const result = spawnSync('git', ['-C', repoDir, 'cat-file', 'blob', `${baseSha}:${relPath}`], {
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.error || result.signal != null || result.status !== 0) return null;
+  return result.stdout;
+}
+
+function normalizeFindingPath(finding) {
+  const relPath = finding?.SourceMetadata?.Data?.Filesystem?.file;
+  if (typeof relPath !== 'string') return null;
+  const normalized = relPath.replace(/^\.\//u, '');
+  if (
+    normalized === COMMIT_METADATA_FILE ||
+    normalized.length === 0 ||
+    normalized.startsWith('/') ||
+    normalized.includes('\0') ||
+    normalized.includes('\\') ||
+    normalized.split('/').includes('..')
+  ) {
+    return null;
+  }
+  return normalized;
+}
+
+function findingKey(finding) {
+  if (typeof finding?.Raw !== 'string' || finding.Raw.length === 0) return null;
+  if (finding.RawV2 !== undefined && finding.RawV2 !== null && typeof finding.RawV2 !== 'string') {
+    return null;
+  }
+  const detector =
+    typeof finding.DetectorName === 'string' && finding.DetectorName.length > 0
+      ? finding.DetectorName
+      : typeof finding.DetectorType === 'number'
+        ? String(finding.DetectorType)
+        : '';
+  if (detector.length === 0) return null;
+  const decoder = typeof finding.DecoderName === 'string' ? finding.DecoderName : '';
+  const rawV2 = typeof finding.RawV2 === 'string' ? finding.RawV2 : '';
+  return JSON.stringify([detector, decoder, finding.Raw, rawV2]);
+}
+
+function getBaseFindings(args, baseSha, relPath, cache) {
+  if (cache.has(relPath)) return cache.get(relPath);
+  const findings = new Set();
+  const content = readBaseBlob(args.repoDir, baseSha, relPath);
+  if (content !== null) {
+    const baseDir = mkdtempSync(join(tmpdir(), 'th-base-'));
+    try {
+      const target = join(baseDir, relPath);
+      const resolvedBase = resolve(baseDir);
+      if (resolve(target).startsWith(`${resolvedBase}${sep}`)) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, content);
+        const thArgs = ['filesystem', '.', '--no-update', '--no-verification', '--json'];
+        if (args.excludePaths) {
+          thArgs.push(`--exclude-paths=${resolve(args.repoDir, args.excludePaths)}`);
+        }
+        const result = spawnSync(args.trufflehogBin, thArgs, {
+          cwd: baseDir,
+          encoding: 'utf8',
+          maxBuffer: 256 * 1024 * 1024,
+        });
+        if (!result.error && result.signal == null && result.status === 0) {
+          for (const line of (result.stdout ?? '').split('\n')) {
+            const trimmed = line.trim();
+            if (trimmed.length === 0) continue;
+            let parsed;
+            try {
+              parsed = JSON.parse(trimmed);
+            } catch {
+              continue;
+            }
+            if (normalizeFindingPath(parsed) !== relPath) continue;
+            const key = findingKey(parsed);
+            if (key !== null) findings.add(key);
+          }
+        }
+      }
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  }
+  cache.set(relPath, findings);
+  return findings;
+}
+
+/**
+ * Legacy keyword-scoped detectors can report pre-existing identifiers again
+ * when a commit touches lines in that file. An unverified finding is only
+ * suppressed when scanning the base blob of the same path with TruffleHog
+ * produces the exact same detector, decoder, Raw, and RawV2 tuple. Verified
+ * results, commit metadata, multi-part findings whose RawV2 differs from base,
+ * and paths absent (or non-blob) at base are never suppressed.
+ */
+function findingAlreadyInBase(finding, args, baseSha, baseFindingsCache) {
+  if (finding?.Verified === true) return false;
+  const relPath = normalizeFindingPath(finding);
+  if (relPath === null) return false;
+  const key = findingKey(finding);
+  if (key === null) return false;
+  return getBaseFindings(args, baseSha, relPath, baseFindingsCache).has(key);
+}
+
+function runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache) {
+  const thArgs = ['filesystem', '.', '--no-update', '--fail', '--json'];
   if (args.noVerification) {
     thArgs.push('--no-verification');
   } else {
@@ -68,10 +172,36 @@ function runTrufflehogFilesystem(scanDir, args) {
   }
   const result = spawnSync(args.trufflehogBin, thArgs, {
     cwd: scanDir,
-    stdio: 'inherit',
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
   });
   if (result.error) throw result.error;
-  return result.status ?? 1;
+  if (result.stderr) process.stderr.write(result.stderr);
+  const status = result.signal != null ? 1 : (result.status ?? 1);
+  const scanCompleted = result.signal == null && (status === 0 || status === 183);
+  const lines = (result.stdout ?? '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.length > 0);
+  if (lines.length === 0) return status;
+  let unsuppressed = 0;
+  for (const line of lines) {
+    let finding;
+    try {
+      finding = JSON.parse(line);
+    } catch {
+      process.stdout.write(`${line}\n`);
+      unsuppressed++;
+      continue;
+    }
+    if (scanCompleted && findingAlreadyInBase(finding, args, baseSha, baseFindingsCache)) continue;
+    process.stdout.write(`${line}\n`);
+    unsuppressed++;
+  }
+  if (unsuppressed === 0) {
+    return scanCompleted ? 0 : status;
+  }
+  return status === 0 ? 1 : status;
 }
 
 /**
@@ -192,9 +322,11 @@ export function scanCommitRange(args) {
   let batchIndex = 0;
   let stagedCount = 0;
   const binaryPathsInBatch = new Set();
+  const baseFindingsCache = new Map();
 
   const flushBatch = () => {
-    const status = stagedCount === 0 ? 0 : runTrufflehogFilesystem(scanDir, args);
+    const status =
+      stagedCount === 0 ? 0 : runTrufflehogFilesystem(scanDir, args, baseSha, baseFindingsCache);
     rmSync(scanDir, { recursive: true, force: true });
     stagedCount = 0;
     binaryPathsInBatch.clear();

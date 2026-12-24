@@ -126,6 +126,340 @@ process.exit(0);
   assert.ok(batches[2].includes('bin/data.bin'));
 });
 
+function fakeContentScannerBin(
+  t,
+  {
+    detectorName = 'Gitlab',
+    decoderName = 'PLAIN',
+    verified = false,
+    patterns,
+    failExitCode = 183,
+    failSignal = null,
+  }
+) {
+  const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
+  t.after(() => rmSync(binDir, { recursive: true, force: true }));
+  const fakeBin = join(binDir, 'trufflehog');
+  writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const hasFail = process.argv.includes('--fail');
+const patterns = ${JSON.stringify(patterns)};
+function walk(dir, base = '') {
+  let out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = base ? base + '/' + e.name : e.name;
+    if (e.isDirectory()) out = out.concat(walk(path.join(dir, e.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+let emitted = 0;
+for (const file of walk(process.cwd()).sort()) {
+  if (file === '.trufflehog-commit-metadata.txt') continue;
+  const text = fs.readFileSync(file, 'utf8');
+  for (const p of patterns) {
+    if (p.require.every((needle) => text.includes(needle))) {
+      process.stdout.write(JSON.stringify({
+        DetectorName: p.detectorName ?? ${JSON.stringify(detectorName)},
+        DecoderName: p.decoderName ?? ${JSON.stringify(decoderName)},
+        Verified: hasFail ? ${JSON.stringify(verified)} : false,
+        Raw: p.raw,
+        RawV2: p.rawV2 ?? '',
+        SourceMetadata: { Data: { Filesystem: { file, line: 1 } } },
+      }) + '\\n');
+      emitted++;
+    }
+  }
+}
+if (hasFail && ${JSON.stringify(failSignal)} !== null) {
+  process.kill(process.pid, ${JSON.stringify(failSignal)});
+}
+if (hasFail && emitted > 0) {
+  process.exit(${JSON.stringify(failExitCode)});
+}
+process.exit(0);
+`,
+    { mode: 0o755 }
+  );
+  return fakeBin;
+}
+
+const SAMPLE_IDENT = ['platform', 'integrations'].join('_');
+const GL_KEYWORD = ['git', 'lab'].join('');
+
+test('scanCommitRange suppresses unverified findings whose exact tuple already exists in the base file', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    'src/app.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const current = ${SAMPLE_IDENT};\n`,
+    'init'
+  );
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const provider = "${GL_KEYWORD}";\nexport const current = ${SAMPLE_IDENT};\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add duplicate identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'a finding with the same detector, Raw, and RawV2 at base is not introduced by the range'
+  );
+});
+
+test('scanCommitRange keeps unverified findings absent from the base file', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/app.ts', 'export const current = 1;\n', 'init');
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const current = 1;\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add new identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'new findings must still fail the scan'
+  );
+});
+
+test('scanCommitRange keeps multi-part findings when Raw exists in base but RawV2 introduces a new value', t => {
+  const repo = makeRepo(t);
+  const keyId = ['KEY', 'ID', '00001'].join('_');
+  const oldVal = ['VAL', 'OLD', '11111'].join('_');
+  const newVal = ['VAL', 'NEW', '22222'].join('_');
+
+  // Case 1: Only identifier exists at base; accompanying value is added in commit range.
+  const baseOnlyId = commitFile(repo, 'src/cloud.ts', `export const id = "${keyId}";\n`, 'init');
+  const headWithVal = commitFile(
+    repo,
+    'src/cloud.ts',
+    `export const id = "${keyId}";\nexport const val = "${newVal}";\n`,
+    'add accompanying value'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    detectorName: 'MultiPart',
+    patterns: [
+      {
+        require: [keyId, oldVal],
+        raw: keyId,
+        rawV2: `${keyId}:${oldVal}`,
+      },
+      {
+        require: [newVal],
+        raw: keyId,
+        rawV2: `${keyId}:${newVal}`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: baseOnlyId,
+      head: headWithVal,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'must not suppress a multi-part finding when RawV2 is not present in base'
+  );
+
+  // Case 2: Both identifier and an older value exist at base, but commit range adds a distinct RawV2.
+  const baseWithOld = commitFile(
+    repo,
+    'src/cloud.ts',
+    `export const id = "${keyId}";\nexport const val = "${oldVal}";\n`,
+    'set old pair'
+  );
+  const headRotated = commitFile(
+    repo,
+    'src/cloud.ts',
+    `export const id = "${keyId}";\nexport const val = "${newVal}";\n`,
+    'replace with new value'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: baseWithOld,
+      head: headRotated,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'must not suppress when base has a different RawV2 for the same Raw identifier'
+  );
+});
+
+test('scanCommitRange never suppresses verified findings', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/app.ts', `export const current = ${SAMPLE_IDENT};\n`, 'init');
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const current = ${SAMPLE_IDENT};\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add duplicate identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    verified: true,
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'verified findings must still fail the scan'
+  );
+});
+
+test('scanCommitRange preserves non-183 error codes and signal exits even when findings match base', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'src/app.ts', `export const current = ${SAMPLE_IDENT};\n`, 'init');
+  const head = commitFile(
+    repo,
+    'src/app.ts',
+    `export const current = ${SAMPLE_IDENT};\nexport const next = ${SAMPLE_IDENT};\n`,
+    'add duplicate identifier'
+  );
+  const errorBin = fakeContentScannerBin(t, {
+    failExitCode: 2,
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: errorBin,
+    }),
+    2,
+    'non-183 exit code must not be converted to 0 when emitted findings are suppressed'
+  );
+
+  const signalBin = fakeContentScannerBin(t, {
+    failSignal: 'SIGKILL',
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: signalBin,
+    }),
+    1,
+    'signal termination must not be converted to 0 when emitted findings are suppressed'
+  );
+});
+
+test('scanCommitRange ignores non-blob tree entries at base when a directory is replaced by a file', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(
+    repo,
+    `src/entry/${SAMPLE_IDENT}.txt`,
+    'export const nested = 1;\n',
+    'init directory'
+  );
+  rmSync(join(repo, 'src/entry'), { recursive: true, force: true });
+  const head = commitFile(
+    repo,
+    'src/entry',
+    `export const next = ${SAMPLE_IDENT};\n`,
+    'replace directory with file'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a tree object at baseSha must not be read as base file content'
+  );
+});
+
 test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)', t => {
   const thBin = findRealTrufflehog();
   if (!thBin) {
@@ -221,5 +555,63 @@ test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM,
     }),
     183,
     'must catch secrets in commit messages including empty commits'
+  );
+
+  // 5. Pre-existing unverified GitLab identifier match at base is suppressed even though
+  // TruffleHog populates RawV2 with the default instance URL.
+  const glBase = commitFile(
+    repo,
+    `src/${GL_KEYWORD}-store.ts`,
+    `const provider = "${GL_KEYWORD}";\nconst table = ${SAMPLE_IDENT};\n`,
+    'add provider file'
+  );
+  const glHead = commitFile(
+    repo,
+    `src/${GL_KEYWORD}-store.ts`,
+    `const provider = "${GL_KEYWORD}";\nconst table = ${SAMPLE_IDENT};\nconst query = { provider: "${GL_KEYWORD}", table: ${SAMPLE_IDENT} };\n`,
+    'touch provider file'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: glBase,
+      head: glHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'pre-existing unverified GitLab match present in base must be suppressed'
+  );
+
+  // 6. Multi-part AWS finding where only the key ID existed at base and the commit range
+  // introduces the accompanying value MUST NOT be suppressed.
+  const awsKeyId = ['AKIA', 'Z7X9K2M4P6Q8R1S3'].join('');
+  const awsKeyVal = ['aB3cD4eF5gH6iJ7kL8mN', '9oP0qR1sT2uV3wX4yZ5+'].join('');
+  const awsBase = commitFile(
+    repo,
+    'src/aws-config.ts',
+    `export const awsAccessKeyId = "${awsKeyId}";\n`,
+    'add key id only'
+  );
+  const awsHead = commitFile(
+    repo,
+    'src/aws-config.ts',
+    `export const awsAccessKeyId = "${awsKeyId}";\nexport const awsAccessKeyIdCopy = "${awsKeyId}";\nexport const awsSecretAccessKey = "${awsKeyVal}";\n`,
+    'add accompanying aws value'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: awsBase,
+      head: awsHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    183,
+    'multi-part AWS finding with a new RawV2 value must still fail the scan'
   );
 });

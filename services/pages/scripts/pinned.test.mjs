@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { buildPagesWorker, openPackage, sha256 } from './pinned.mjs';
+import { SOURCE, buildPagesWorker, openPackage, readSource, sha256 } from './pinned.mjs';
 import { archiveOf, goodMembers } from './test-archive.mjs';
 
 const BUILD_ID = '0123456789ab';
@@ -30,6 +30,43 @@ const pin = archive => ({
   repository: 'nteract/nteract',
   tag: `pages-${BUILD_ID}`,
   sha256: sha256(archive),
+});
+
+test('readSource reads the default pin or a custom manifest path', t => {
+  const custom = {
+    repository: 'example/example',
+    tag: 'pages-abcdef012345',
+    sha256: 'a'.repeat(64),
+  };
+  const customPath = path.join(serviceDir(t), 'source.json');
+  writeFileSync(customPath, JSON.stringify(custom));
+
+  assert.deepEqual(readSource(customPath), custom);
+  assert.deepEqual(readSource(), JSON.parse(readFileSync(SOURCE, 'utf8')));
+  assert.notDeepEqual(readSource(), custom);
+});
+
+test('readSource rejects invalid repository, tag, and sha256 in a custom manifest', t => {
+  const dir = serviceDir(t);
+  const valid = {
+    repository: 'nteract/nteract',
+    tag: `pages-${BUILD_ID}`,
+    sha256: 'a'.repeat(64),
+  };
+  const cases = [
+    [{ repository: 'invalid' }, /source\.json repository must be OWNER\/NAME/],
+    [{ tag: 'v1.0.0' }, /source\.json tag must be pages-<build_id>/],
+    [
+      { sha256: 'not-a-digest' },
+      /source\.json sha256 must be the archive digest, 64 lowercase hex characters/,
+    ],
+  ];
+
+  for (const [index, [override, pattern]] of cases.entries()) {
+    const sourcePath = path.join(dir, `invalid-${index}.json`);
+    writeFileSync(sourcePath, JSON.stringify({ ...valid, ...override }));
+    assert.throws(() => readSource(sourcePath), pattern);
+  }
 });
 
 test('opens the pinned package and removes it afterwards', async () => {

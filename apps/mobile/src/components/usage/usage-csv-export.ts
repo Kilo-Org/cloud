@@ -205,7 +205,7 @@ export async function exportUsageTableCsv({
       return 'cancelled';
     }
     const outcome = await shareLocalFile(file.uri, { mimeType: 'text/csv' });
-    if (outcome === 'cancelled' || !isCurrent()) {
+    if (outcome === 'cancelled') {
       deleteQuietly(file);
       return 'cancelled';
     }

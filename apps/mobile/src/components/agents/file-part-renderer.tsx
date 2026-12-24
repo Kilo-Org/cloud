@@ -185,7 +185,7 @@ async function shareFilePart(url: string, part: FilePart): Promise<void> {
   }
   if (url.startsWith('file://')) {
     const outcome = await shareLocalFile(url, { mimeType: part.mime });
-    if (outcome === 'cancelled' || !isCurrentAuthFence(epoch)) {
+    if (outcome === 'cancelled') {
       throw new AuthEpochChangedError();
     }
     return;
@@ -199,12 +199,16 @@ async function shareFilePart(url: string, part: FilePart): Promise<void> {
         throw new AuthEpochChangedError();
       }
       const outcome = await shareLocalFile(file.uri, { mimeType: part.mime });
-      if (outcome === 'cancelled' || !isCurrentAuthFence(epoch)) {
+      if (outcome === 'cancelled') {
         deleteQuietly(file);
         throw new AuthEpochChangedError();
       }
     } catch (error) {
-      if (file !== undefined && !isCurrentAuthFence(epoch)) {
+      if (
+        file !== undefined &&
+        !isCurrentAuthFence(epoch) &&
+        !(error instanceof AuthEpochChangedError)
+      ) {
         deleteQuietly(file);
       }
       throw error;
@@ -218,7 +222,7 @@ async function shareFilePart(url: string, part: FilePart): Promise<void> {
     filename: part.filename ?? 'file',
     isAllowedUrl: isAllowedArtifactUrl,
   });
-  if (outcome === 'cancelled' || !isCurrentAuthFence(epoch)) {
+  if (outcome === 'cancelled') {
     throw new AuthEpochChangedError();
   }
 }
@@ -317,7 +321,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
         toast.error(message);
       }
     } finally {
-      if (isCurrentAuthFence(epoch)) {
+      if (isCurrentAuthEpoch(epoch)) {
         setSharing(false);
       }
     }
@@ -373,7 +377,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       }
       throw error;
     } finally {
-      if (isCurrentAuthFence(epoch)) {
+      if (isCurrentAuthEpoch(epoch)) {
         setPreviewing(false);
       }
     }
@@ -788,13 +792,13 @@ function FilePreviewModal({
     async function load() {
       try {
         const resolved = await resolveFileText(url, { id, mime, filename });
-        if (cancelled || !isCurrentAuthFence(epoch)) {
+        if (cancelled || !isCurrentAuthEpoch(epoch)) {
           return;
         }
         setText(resolved);
         setStatus('ready');
       } catch (error) {
-        if (cancelled || !isCurrentAuthFence(epoch) || error instanceof AuthEpochChangedError) {
+        if (cancelled || !isCurrentAuthEpoch(epoch)) {
           return;
         }
         setStatus(getShareFailureKind(error) === 'file-unavailable' ? 'unavailable' : 'error');
@@ -829,7 +833,7 @@ function FilePreviewModal({
               setStatus('loading');
               void (async () => {
                 const ok = await onRetry();
-                if (!isCurrentAuthFence(epoch)) {
+                if (!isCurrentAuthEpoch(epoch)) {
                   return;
                 }
                 if (!ok) {

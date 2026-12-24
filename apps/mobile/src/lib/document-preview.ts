@@ -241,29 +241,10 @@ async function presentDocumentPreview({
     file = renamed.file;
     ownedCopy = renamed.owned;
   }
+  let previewable = false;
   try {
-    const previewable = await file.canPreview({ mimeType: target.mimeType });
-    if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-      if (ownedCopy !== owned) {
-        owned?.delete();
-      }
-      ownedCopy?.delete();
-      return 'account-changed';
-    }
-    if (!previewable) {
-      ownedCopy?.delete();
-      return 'unavailable';
-    }
+    previewable = await file.canPreview({ mimeType: target.mimeType });
   } catch {
-    ownedCopy?.delete();
-    return 'failed';
-  }
-  try {
-    await file.preview({ mimeType: target.mimeType, title });
-  } catch {
-    // iOS rejects a second presentation, and Android can lose the viewer
-    // between the check and the handoff: both leave the user with the retry
-    // path instead of an unhandled rejection.
     ownedCopy?.delete();
     return 'failed';
   }
@@ -274,8 +255,25 @@ async function presentDocumentPreview({
     ownedCopy?.delete();
     return 'account-changed';
   }
-  // The viewer reads the copy after the handoff returns, so the TTL reap owns
-  // it from here; deleting now would truncate that read.
+  if (!previewable) {
+    ownedCopy?.delete();
+    return 'unavailable';
+  }
+  try {
+    await file.preview({ mimeType: target.mimeType, title });
+  } catch {
+    // iOS rejects a second presentation, and Android can lose the viewer
+    // between the check and the handoff: both leave the user with the retry
+    // path instead of an unhandled rejection.
+    ownedCopy?.delete();
+    return 'failed';
+  }
+  // The viewer reads the copy after the handoff returns, so deleting now
+  // would truncate that read. A current account hands the copy to the TTL
+  // reap; an account transition leaves it in place and skips registration.
+  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    return 'account-changed';
+  }
   if (ownedCopy !== undefined) {
     registerTempFile(ownedCopy.uri);
   }

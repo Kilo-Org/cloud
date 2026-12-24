@@ -267,6 +267,29 @@ describe('shareLocalFile', () => {
     expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     expect(fileSystem.recordFor('file:///tmp/a.pdf').exists).toBe(true);
   });
+
+  it('treats a share as completed once the sheet opened even if the account changes while it is open', async () => {
+    expoSharingMock.shareAsync.mockImplementationOnce(() => {
+      bumpAuthEpoch();
+      return Promise.resolve();
+    });
+
+    await expect(shareLocalFile('file:///tmp/a.pdf')).resolves.toBeUndefined();
+
+    expect(expoSharingMock.shareAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a share as completed when a pending sign-out reverts while the sheet is open', async () => {
+    expoSharingMock.shareAsync.mockImplementationOnce(() => {
+      setSignOutActive(true);
+      setSignOutActive(false);
+      return Promise.resolve();
+    });
+
+    await expect(shareLocalFile('file:///tmp/a.pdf')).resolves.toBeUndefined();
+
+    expect(expoSharingMock.shareAsync).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('shareMaterializedRemoteFile', () => {
@@ -309,7 +332,7 @@ describe('shareMaterializedRemoteFile', () => {
     expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
   });
 
-  it('deletes the copy and skips the temp registry when the auth epoch changes during sharing', async () => {
+  it('keeps the copy and registers it for the reap when the auth epoch changes during sharing', async () => {
     const share = Promise.withResolvers<undefined>();
     const deleted: string[] = [];
     const sharing = shareMaterializedRemoteFile(
@@ -323,13 +346,15 @@ describe('shareMaterializedRemoteFile', () => {
     );
     bumpAuthEpoch();
     share.resolve(undefined);
-    await expect(sharing).resolves.toBe('cancelled');
+    await expect(sharing).resolves.toBeUndefined();
 
-    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
-    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+    expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(
+      'file:///cache/org-invoices/a.pdf'
+    );
   });
 
-  it('deletes the copy and skips the temp registry while a sign-out is pending during sharing', async () => {
+  it('keeps the copy and registers it for the reap while a sign-out is pending during sharing', async () => {
     const share = Promise.withResolvers<undefined>();
     const deleted: string[] = [];
     const sharing = shareMaterializedRemoteFile(
@@ -343,10 +368,12 @@ describe('shareMaterializedRemoteFile', () => {
     );
     setSignOutActive(true);
     share.resolve(undefined);
-    await expect(sharing).resolves.toBe('cancelled');
+    await expect(sharing).resolves.toBeUndefined();
 
-    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
-    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+    expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(
+      'file:///cache/org-invoices/a.pdf'
+    );
   });
 
   it('deletes an owned copy and skips the sheet when the auth epoch changes while checking availability', async () => {
@@ -757,6 +784,17 @@ describe('shareRemoteFile', () => {
 
     expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
     expect(survivingRecords()).toEqual([]);
+  });
+
+  it('does not start a transfer while a sign-out is already pending', async () => {
+    setSignOutActive(true);
+
+    await expect(shareRemoteFile(shareInput())).resolves.toBe('cancelled');
+
+    expect(expoFetchMock).not.toHaveBeenCalled();
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(survivingRecords()).toEqual([]);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
   });
 
   it('gives two shares of one key distinct copies, and keeps both when a third fails', async () => {

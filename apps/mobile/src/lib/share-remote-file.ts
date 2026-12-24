@@ -392,32 +392,37 @@ export async function shareLocalFile(
     localUri,
     options?.mimeType ? { mimeType: options.mimeType } : undefined
   );
-  if (!isShareFenceCurrent(epoch)) {
-    return 'cancelled';
-  }
   return undefined;
 }
 
 export async function shareMaterializedRemoteFile(
   file: MaterializedRemoteFile,
-  shareFile: (uri: string) => Promise<ShareCancelled | undefined> = shareLocalFile
+  shareFile:
+    | ((uri: string) => Promise<ShareCancelled | undefined>)
+    | ((uri: string) => Promise<void>) = shareLocalFile
 ): Promise<ShareCancelled | undefined> {
-  const epoch = currentAuthEpoch();
-  let outcome: ShareCancelled | undefined = undefined;
-  try {
-    outcome = await shareFile(file.uri);
-  } catch (error) {
-    // Nothing consumed the copy on the failure path, so drop it now.
-    file.delete();
-    throw error;
-  }
-  if (outcome === 'cancelled' || !isShareFenceCurrent(epoch)) {
+  if (!isShareFenceCurrent(currentAuthEpoch())) {
     try {
       file.delete();
     } catch {
       // Best-effort: the copy belongs to an account that is already gone.
     }
     return 'cancelled';
+  }
+  try {
+    const outcome = await shareFile(file.uri);
+    if (outcome === 'cancelled') {
+      try {
+        file.delete();
+      } catch {
+        // Best-effort: the copy belongs to an account that is already gone.
+      }
+      return 'cancelled';
+    }
+  } catch (error) {
+    // Nothing consumed the copy on the failure path, so drop it now.
+    file.delete();
+    throw error;
   }
   // `shareAsync` resolves when the share sheet closes, not when the
   // receiving app finished reading the uri (Android hands the target a
@@ -447,6 +452,9 @@ export async function shareRemoteFile({
   signal?: AbortSignal;
 }): Promise<ShareCancelled | undefined> {
   const epoch = currentAuthEpoch();
+  if (!isShareFenceCurrent(epoch)) {
+    return 'cancelled';
+  }
   // Every attempt keeps its own name: a second share of the same key must not
   // rewrite the file whose uri the first one already handed to a receiving app.
   const cacheFilename = tokenizedFilename(

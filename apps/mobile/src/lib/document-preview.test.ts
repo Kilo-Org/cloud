@@ -505,6 +505,38 @@ describe('previewRemoteDocument', () => {
     expect(registerTempFile).not.toHaveBeenCalled();
   });
 
+  it('keeps the presented copy when the account changes during the handoff', async () => {
+    const copy = ownedCopy('file:///cache/session-file-parts/part-17-report.pdf');
+    downloadRemoteFile.mockResolvedValue(copy);
+
+    fileSystem.File.mockImplementationOnce(function FileAccountChangeOnPreview() {
+      return {
+        uri: copy.uri,
+        exists: true,
+        extension: '.pdf',
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => {
+          authEpoch.value += 1;
+          return Promise.resolve();
+        }),
+        write: vi.fn(),
+        copy: vi.fn(),
+        delete: vi.fn(),
+      };
+    });
+
+    const outcome = await previewRemoteDocument({
+      key: 'part-17',
+      url: 'https://r2.example.com/report.pdf',
+      mimeType: 'application/pdf',
+      filename: 'report.pdf',
+    });
+
+    expect(outcome).toBe('account-changed');
+    expect(copy.deleteFile).not.toHaveBeenCalled();
+    expect(registerTempFile).not.toHaveBeenCalled();
+  });
+
   it('ignores a repeated tap while the first preview is materializing', async () => {
     const pending = Promise.withResolvers<{ uri: string; delete: () => void }>();
     downloadRemoteFile.mockReturnValue(pending.promise);

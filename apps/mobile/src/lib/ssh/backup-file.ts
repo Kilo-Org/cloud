@@ -15,6 +15,16 @@ export const MAX_SSH_BACKUP_BYTES = Math.ceil((16 * 1024 * 1024 * 4) / 3) + 64 *
 
 const utf8 = new TextDecoder();
 
+function deleteQuietly(file: File): void {
+  try {
+    if (file.exists) {
+      file.delete();
+    }
+  } catch {
+    // Best-effort: the copy belongs to an account that is already gone.
+  }
+}
+
 export type SshBackupFailure =
   | 'wrong_passphrase'
   | 'invalid_export'
@@ -53,22 +63,16 @@ export async function shareSshBackup(
   try {
     await file.write(armored);
     if (!isCurrent()) {
-      if (file.exists) {
-        file.delete();
-      }
+      deleteQuietly(file);
       return 'cancelled';
     }
     const outcome = await shareLocalFile(file.uri, { mimeType: 'application/octet-stream' });
-    if (outcome === 'cancelled' || !isCurrent()) {
-      if (file.exists) {
-        file.delete();
-      }
+    if (outcome === 'cancelled') {
+      deleteQuietly(file);
       return 'cancelled';
     }
   } catch (error) {
-    if (file.exists) {
-      file.delete();
-    }
+    deleteQuietly(file);
     if (!isCurrent()) {
       return 'cancelled';
     }

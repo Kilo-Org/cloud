@@ -1123,6 +1123,38 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
+  it('shows the load error when a text preview fails during a reverted sign-out', async () => {
+    const text = Promise.withResolvers<string>();
+    expoFileSystemMock.fileText.mockReturnValueOnce(text.promise);
+    cacheFilePart('part-1', {
+      url: 'data:text/markdown;base64,QUJD',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+    });
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'text/markdown', filename: 'readme.md', url: '' })
+    );
+    const root = renderer.root;
+
+    await press(first(pressableByLabel(root, 'Preview readme.md')));
+    await act(async () => {
+      setSignOutActive(true);
+      text.reject(new Error('boom'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setSignOutActive(false);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(findByType(root, 'ActivityIndicator')).toHaveLength(0);
+    expect(pressableByLabel(root, 'Retry loading file')).toHaveLength(1);
+    expect(texts(root)).toContain('Could not load this file.');
+
+    await unmount(renderer);
+  });
+
   it('shows an unavailable message without retry when the text download cannot succeed', async () => {
     shareRemoteFileMock.downloadRemoteFile.mockRejectedValue(new Error('download-too-large'));
     shareRemoteFileMock.getShareFailureKind.mockReturnValue('file-unavailable');
@@ -2124,7 +2156,7 @@ describe('FilePartRenderer mounted', () => {
     await unmount(renderer);
   });
 
-  it('deletes a materialized data: share copy when the auth epoch changes during sharing', async () => {
+  it('keeps a materialized data: share copy when the auth epoch changes during sharing', async () => {
     const share = Promise.withResolvers<undefined>();
     shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
     const deleteSpy = vi.fn();
@@ -2168,8 +2200,38 @@ describe('FilePartRenderer mounted', () => {
     });
     await flushAsync();
 
-    expect(deleteSpy).toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
     expect(toastMock.error).not.toHaveBeenCalled();
+
+    await unmount(renderer);
+  });
+
+  it('clears the chip busy state when a share settles after a reverted sign-out', async () => {
+    const share = Promise.withResolvers<undefined>();
+    shareRemoteFileMock.shareLocalFile.mockReturnValueOnce(share.promise);
+    const url = 'data:application/pdf;base64,QUJD';
+    const renderer = await mount(
+      makeFilePart({ id: 'part-1', mime: 'application/pdf', filename: 'report.pdf', url })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Open report.pdf')));
+    await selectActionSheetOption('Open in external app');
+    await flushAsync();
+    expect(shareRemoteFileMock.shareLocalFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setSignOutActive(true);
+      share.resolve(undefined);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setSignOutActive(false);
+      await Promise.resolve();
+    });
+    await flushAsync();
+
+    expect(first(pressableByLabel(renderer.root, 'Open report.pdf')).props.disabled).toBe(false);
+    expect(findByType(renderer.root, 'ActivityIndicator')).toHaveLength(0);
 
     await unmount(renderer);
   });

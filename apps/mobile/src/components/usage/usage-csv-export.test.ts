@@ -263,6 +263,25 @@ describe('exportUsageTableCsv', () => {
     expect(tempState.registerTempFile).not.toHaveBeenCalled();
   });
 
+  it('keeps the shared file and registers it when auth changes while the sheet is open', async () => {
+    shareState.shareLocalFile.mockImplementationOnce(() => {
+      setSignOutActive(true);
+      return Promise.resolve(undefined);
+    });
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: [],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-open.csv',
+        labelForDimensionValue,
+      })
+    ).resolves.toBeUndefined();
+    expect(fsState.files[0]?.delete).not.toHaveBeenCalled();
+    expect(tempState.registerTempFile).toHaveBeenCalledWith(fsState.files[0]?.uri);
+  });
+
   it('stops before writing when a sign-out is already pending', async () => {
     setSignOutActive(true);
     await expect(

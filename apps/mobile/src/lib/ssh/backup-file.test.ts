@@ -91,6 +91,32 @@ it('removes the encrypted cache file and skips registration when sharing is canc
   expect(state.registerTempFile).not.toHaveBeenCalled();
 });
 
+it('keeps the shared file and registers it when auth changes while the sheet is open', async () => {
+  state.share.mockImplementationOnce(() => {
+    setSignOutActive(true);
+    return Promise.resolve(undefined);
+  });
+  await expect(shareSshBackup(backup, 'long-test-passphrase')).resolves.toBeUndefined();
+  expect(state.delete).not.toHaveBeenCalled();
+  expect(state.registerTempFile).toHaveBeenCalledOnce();
+});
+
+it('resolves cancelled even when cleanup fails on a cancelled share', async () => {
+  state.share.mockResolvedValueOnce('cancelled');
+  state.delete.mockImplementationOnce(() => {
+    throw new Error('delete failed');
+  });
+  await expect(shareSshBackup(backup, 'long-test-passphrase')).resolves.toBe('cancelled');
+});
+
+it('keeps the original share failure when cleanup fails', async () => {
+  state.share.mockRejectedValueOnce(new Error('share unavailable'));
+  state.delete.mockImplementationOnce(() => {
+    throw new Error('delete failed');
+  });
+  await expect(shareSshBackup(backup, 'long-test-passphrase')).rejects.toThrow('share unavailable');
+});
+
 it('stops before writing while a sign-out is pending', async () => {
   setSignOutActive(true);
   await expect(shareSshBackup(backup, 'long-test-passphrase')).resolves.toBe('cancelled');

@@ -890,12 +890,11 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `FLY_REGISTRY_APP` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_REGISTRY_APP`. |
 | `GCP_GITHUB_APP_RELAY_DEPLOY_SERVICE_ACCOUNT` | `github:repo` | — | `github-relay-deploy@kilocode.iam.gserviceaccount.com` | Google service account used by the GitHub App relay deploy workflow. |
 | `GCP_GITHUB_APP_RELAY_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for GitHub App relay deploys. |
-| `GITHUB_APP_BOT_USER_ID` | `worker:cloud-agent-next`, `worker:git-token-service` | — | `240665456` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`. |
-| `GITHUB_APP_BOT_USER_ID_GROUP_2` | `worker:cloud-agent-next-dev` (`GITHUB_APP_BOT_USER_ID`), `worker:git-token-service-dev` (`GITHUB_APP_BOT_USER_ID`) | — | `367816113` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`. |
+| `GITHUB_APP_BOT_USER_ID` | `vercel:kilocode-app`, `worker:cloud-agent-next`, `worker:git-token-service` | — | `240665456` | Standard GitHub App bot user ID shared by the web app and production Workers. |
+| `GITHUB_APP_BOT_USER_ID_GROUP_2` | `worker:cloud-agent-next-dev` (`GITHUB_APP_BOT_USER_ID`), `worker:git-token-service-dev` (`GITHUB_APP_BOT_USER_ID`), `vercel:kilocode-app` (`GITHUB_APP_BOT_USER_ID`), `worker:cloud-agent-next` (`GITHUB_APP_BOT_USER_ID`), `worker:git-token-service` (`GITHUB_APP_BOT_USER_ID`) | `367816113` | `367816113` | Development GitHub App bot user ID shared by the web app and development Workers. |
 | `GITHUB_APP_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `Iv23liqBUYl6hSadD9Us` | Production non-secret Vercel config for GITHUB_APP_CLIENT_ID. |
 | `GITHUB_APP_CLIENT_ID` | `worker:git-token-service` | — | `Iv23liqBUYl6hSadD9Us` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_CLIENT_ID`. |
-| `GITHUB_APP_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2193792` | Production non-secret Vercel config for GITHUB_APP_ID. |
-| `GITHUB_APP_ID` | `worker:git-token-service` | — | `2193792` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_ID`. |
+| `GITHUB_APP_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app`, `worker:git-token-service`, `worker:cloud-agent-next`, `worker:git-token-service-dev`, `worker:cloud-agent-next-dev` | `6166630` | `2193792` | Standard GitHub App ID shared by the web app and GitHub Workers. |
 | `GITHUB_APP_RELAY_URL` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_RELAY_URL`. |
 | `GITHUB_APP_RELAY_URL_STS` | `worker:sts` (`GITHUB_APP_RELAY_URL`) | — | `https://github-app-relay.kiloapps.io/sts-github-app` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_RELAY_URL`. |
 | `GITHUB_APP_SLUG` | `worker:cloud-agent-next-dev`, `worker:git-token-service-dev` | — | `kilo-code-local-dev` | Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_SLUG`. |
@@ -907,10 +906,9 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `GITHUB_EGRESS_ORIGIN` | `vercel:kilocode-app` | — | `https://ghe.kiloapps.io` | Production non-secret Vercel config for GITHUB_EGRESS_ORIGIN. |
 | `GITHUB_EGRESS_ORIGIN` | `worker:cloud-agent-next`, `worker:git-token-service`, `worker:security-auto-analysis`, `worker:security-sync` | — | `https://ghe.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `GITHUB_EGRESS_ORIGIN`. |
 | `GITHUB_LITE_APP_BOT_USER_ID` | `worker:cloud-agent-next-dev`, `worker:git-token-service-dev` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_BOT_USER_ID`. |
-| `GITHUB_LITE_APP_BOT_USER_ID_GROUP_2` | `worker:cloud-agent-next` (`GITHUB_LITE_APP_BOT_USER_ID`), `worker:git-token-service` (`GITHUB_LITE_APP_BOT_USER_ID`) | — | `257753004` | Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_BOT_USER_ID`. |
+| `GITHUB_LITE_APP_BOT_USER_ID_GROUP_2` | `worker:cloud-agent-next` (`GITHUB_LITE_APP_BOT_USER_ID`), `worker:git-token-service` (`GITHUB_LITE_APP_BOT_USER_ID`), `vercel:kilocode-app` (`GITHUB_LITE_APP_BOT_USER_ID`) | — | `257753004` | Lite GitHub App bot user ID shared by the web app and production Workers. |
 | `GITHUB_LITE_APP_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `Iv23li5Qie6kZDXWtiiN` | Production non-secret Vercel config for GITHUB_LITE_APP_CLIENT_ID. |
-| `GITHUB_LITE_APP_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2745442` | Production non-secret Vercel config for GITHUB_LITE_APP_ID. |
-| `GITHUB_LITE_APP_ID` | `worker:git-token-service` | — | `2745442` | Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_ID`. |
+| `GITHUB_LITE_APP_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app`, `worker:git-token-service` | — | `2745442` | Lite GitHub App ID shared by the web app and git-token-service. |
 | `GITHUB_LITE_APP_SLUG` | `worker:cloud-agent-next-dev`, `worker:git-token-service-dev` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_SLUG`. |
 | `GITHUB_LITE_APP_SLUG_GROUP_2` | `worker:cloud-agent-next` (`GITHUB_LITE_APP_SLUG`), `worker:git-token-service` (`GITHUB_LITE_APP_SLUG`) | — | `kiloconnect-lite` | Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_SLUG`. |
 | `GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-…` | Production non-secret Vercel config for GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS. |

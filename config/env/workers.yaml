@@ -360,27 +360,32 @@ vars:
     targets:
       - worker:kiloclaw
   GITHUB_APP_BOT_USER_ID:
-    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`.
+    description: Standard GitHub App bot user ID shared by the web app and production Workers.
     production: '240665456'
     targets:
+      - vercel:kilocode-app
       - worker:cloud-agent-next
       - worker:git-token-service
   GITHUB_APP_BOT_USER_ID_GROUP_2:
-    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_BOT_USER_ID`.
-    production: '367816113'
+    description: Development GitHub App bot user ID shared by the web app and development Workers.
+    value: '367816113'
     targets:
       - target: worker:cloud-agent-next-dev
         as: GITHUB_APP_BOT_USER_ID
       - target: worker:git-token-service-dev
         as: GITHUB_APP_BOT_USER_ID
+      - target: vercel:kilocode-app
+        as: GITHUB_APP_BOT_USER_ID
+        only: [dev]
+      - target: worker:cloud-agent-next
+        as: GITHUB_APP_BOT_USER_ID
+        only: [dev]
+      - target: worker:git-token-service
+        as: GITHUB_APP_BOT_USER_ID
+        only: [dev]
   GITHUB_APP_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_CLIENT_ID`.
     production: Iv23liqBUYl6hSadD9Us
-    targets:
-      - worker:git-token-service
-  GITHUB_APP_ID:
-    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_APP_ID`.
-    production: '2193792'
     targets:
       - worker:git-token-service
   GITHUB_APP_RELAY_URL:
@@ -428,18 +433,15 @@ vars:
       - worker:cloud-agent-next-dev
       - worker:git-token-service-dev
   GITHUB_LITE_APP_BOT_USER_ID_GROUP_2:
-    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_BOT_USER_ID`.
+    description: Lite GitHub App bot user ID shared by the web app and production Workers.
     production: '257753004'
     targets:
       - target: worker:cloud-agent-next
         as: GITHUB_LITE_APP_BOT_USER_ID
       - target: worker:git-token-service
         as: GITHUB_LITE_APP_BOT_USER_ID
-  GITHUB_LITE_APP_ID:
-    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_ID`.
-    production: '2745442'
-    targets:
-      - worker:git-token-service
+      - target: vercel:kilocode-app
+        as: GITHUB_LITE_APP_BOT_USER_ID
   GITHUB_LITE_APP_SLUG:
     description: Cloudflare Worker Wrangler non-secret variable `GITHUB_LITE_APP_SLUG`.
     production: ''

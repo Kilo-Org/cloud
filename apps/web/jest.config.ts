@@ -131,7 +131,7 @@ export default useBlacksmithTestSelection
             'apps/web/vercel.json',
             '.env.local.example',
             '.kilo/skills/kilo-mcp/SKILL.md',
-            'config/env/local.yaml',
+            'config/env/**',
             'docs/kfactory-operations.md',
             'docs/kfactory-messages-api.md',
             'packages/usage-contracts/routing-metadata.md',

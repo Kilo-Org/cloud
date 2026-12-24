@@ -244,13 +244,34 @@ const MAX_IMAGE_PROBES = 8;
 /**
  * The rewrite, once no blocked image is left in it. An image `marked` spells
  * differently from the source (a decoded escape in its URL) survives a textual
- * replacement, and then every image in the value is written out as text.
+ * replacement, and then every image in the value is written out as text. An
+ * image whose href is not one the original value held (nor a load scheme) is
+ * also written out as text, since a replacement can reshape a URL into a new
+ * fetchable one.
  */
-function withoutBlockedImages(rewritten: string, blocked: readonly MarkdownImageRef[]): string {
+function withoutBlockedImages(
+  value: string,
+  rewritten: string,
+  blocked: readonly MarkdownImageRef[]
+): string {
+  if (!rewritten.includes('![')) {
+    return rewritten;
+  }
   const hrefs = new Set(blocked.map(image => image.href));
-  return collectImages(marked.lexer(rewritten, { gfm: true })).some(image => hrefs.has(image.href))
-    ? rewritten.replaceAll('![', String.raw`!\[`)
-    : rewritten;
+  const remaining = collectImages(marked.lexer(rewritten, { gfm: true }));
+  if (remaining.some(image => hrefs.has(image.href))) {
+    return rewritten.replaceAll('![', String.raw`!\[`);
+  }
+  const needsAllowCheck = remaining.some(image => !image.href.startsWith(IMAGE_LOAD_SCHEME));
+  if (needsAllowCheck) {
+    const allowed = new Set(collectImages(lexMarkdown(value)).map(image => image.href));
+    if (
+      remaining.some(image => !image.href.startsWith(IMAGE_LOAD_SCHEME) && !allowed.has(image.href))
+    ) {
+      return rewritten.replaceAll('![', String.raw`!\[`);
+    }
+  }
+  return rewritten;
 }
 
 /**
@@ -324,12 +345,12 @@ export function gateMarkdownImages(
   // One href can go unfound many times; its first appearance decides its place.
   const hrefs = [...new Set(unfoundHrefs)];
   if (hrefs.length === 0) {
-    return rewritten;
+    return withoutBlockedImages(value, rewritten, blocked);
   }
   if (hrefsRewriteIndependently(hrefs)) {
     const onePass = substituteImageLoadLinks(rewritten, hrefs);
     if (onePass !== null) {
-      return withoutBlockedImages(onePass, blocked);
+      return withoutBlockedImages(value, onePass, blocked);
     }
   }
   // The guarded path keeps one pass per report, duplicates included: an href
@@ -338,5 +359,5 @@ export function gateMarkdownImages(
   for (const href of unfoundHrefs) {
     rewritten = rewritten.replaceAll(href, IMAGE_LOAD_SCHEME);
   }
-  return withoutBlockedImages(rewritten, blocked);
+  return withoutBlockedImages(value, rewritten, blocked);
 }

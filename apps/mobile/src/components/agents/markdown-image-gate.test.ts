@@ -155,4 +155,50 @@ describe('gateMarkdownImages', () => {
     expect(gated).not.toContain(IMAGE);
     lexer.mockRestore();
   });
+
+  it.each([
+    ['a plain URL', 'https://evil.example/x.png'],
+    ['an escaped URL', String.raw`https://evil.example/x\_y.png`],
+    ['an entity URL', 'https://evil.example/x&amp;y.png'],
+    ['an HTTP URL', 'http://evil.example/x.png'],
+  ])('rewrites a multiline quoted image when a literal copy matches %s', (_label, href) => {
+    const image = `![a\nb](${href})`;
+    const value = `> ![a\n> b](${href})\n\n\`${image}\``;
+
+    expect(findMarkdownImages(value).map(found => found.raw)).toEqual([image]);
+    expect(findMarkdownImages(gate(value))).toEqual([]);
+  });
+
+  it('rewrites a multiline quoted image when literal copies exhaust probing', () => {
+    const href = 'https://evil.example/x.png';
+    const image = `![a\nb](${href})`;
+    const copies = Array.from({ length: 9 }, () => `\`${image}\``).join('\n\n');
+    const value = `> ![a\n> b](${href})\n\n${copies}`;
+
+    expect(findMarkdownImages(value).map(found => found.raw)).toEqual([image]);
+    expect(findMarkdownImages(gate(value))).toEqual([]);
+  });
+
+  it('writes remaining images out as text when an unfound href reshapes another URL', () => {
+    const short = 'https://evil.example/x';
+    const long = `https://other.example/?u=${short}`;
+    const value = `> ![a\n> b](${short})\n\n> ![c\n> d](${long})`;
+
+    expect(findMarkdownImages(value).map(found => found.href)).toEqual([short, long]);
+    expect(findMarkdownImages(gate(value))).toEqual([]);
+  });
+
+  it('keeps an allowed image when another image is rewritten', () => {
+    const allowed = '![ok](https://good.example/ok.png)';
+    const value = `${allowed}\n\n${IMAGE}`;
+    const blocked = findMarkdownImages(value).filter(
+      image => image.href === 'https://evil.example/x.png'
+    );
+
+    const gated = gateMarkdownImages(value, blocked, t);
+    expect(gated).toContain(allowed);
+    expect(findMarkdownImages(gated).map(image => image.href)).toEqual([
+      'https://good.example/ok.png',
+    ]);
+  });
 });

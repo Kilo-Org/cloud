@@ -144,8 +144,12 @@ export function VarsTab({
           : `Added ${entries.length} variables`
       );
       resetAdd();
-    } catch {
-      toast.error('Failed to save variables. Your changes were not applied.');
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to save variables. Your changes were not applied.'
+      );
     } finally {
       setSavingKey(null);
     }

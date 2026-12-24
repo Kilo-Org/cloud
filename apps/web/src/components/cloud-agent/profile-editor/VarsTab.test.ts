@@ -148,8 +148,8 @@ describe('VarsTab bulk save', () => {
     expect(mockToast.success).toHaveBeenCalledWith('Added 2 variables');
   });
 
-  it('keeps the drafted rows and surfaces an error when the batch fails', async () => {
-    setVars.mockRejectedValueOnce(new Error('batch failed'));
+  it('keeps the drafted rows and surfaces the mutation error when the batch fails', async () => {
+    setVars.mockRejectedValueOnce(new Error('Profiles are limited to 50 variables'));
     const tab = await renderTab();
     await click(tab, 'Add Variable');
     await typeInput(tab, 0, 'FIRST');
@@ -157,9 +157,7 @@ describe('VarsTab bulk save', () => {
 
     await click(tab, 'Save');
 
-    expect(mockToast.error).toHaveBeenCalledWith(
-      'Failed to save variables. Your changes were not applied.'
-    );
+    expect(mockToast.error).toHaveBeenCalledWith('Profiles are limited to 50 variables');
     const inputs = tab.querySelectorAll<HTMLInputElement>('input');
     expect(inputs[0]?.value).toBe('FIRST');
     expect(inputs[1]?.value).toBe('one');

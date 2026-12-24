@@ -20,6 +20,7 @@ import {
 } from '@/app/api/organizations/hooks';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 
 export function OrganizationAdminSalesDemoReset({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();
@@ -40,7 +41,7 @@ export function OrganizationAdminSalesDemoReset({ organizationId }: { organizati
     })
   );
 
-  const isSalesDemo = organization?.settings.is_sales_demo === true;
+  const isSalesDemo = isSalesDemoOrganizationSettings(organization?.settings);
 
   if (!isSalesDemo) {
     return null;

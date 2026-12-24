@@ -6,6 +6,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 export async function GET(request: Request) {
@@ -19,10 +20,7 @@ export async function GET(request: Request) {
     })
     .from(organizations)
     .where(
-      and(
-        sql`${organizations.settings}->>'is_sales_demo' = 'true'`,
-        isNull(organizations.deleted_at)
-      )
+      and(isSalesDemoSettings(sql`${organizations.settings}`), isNull(organizations.deleted_at))
     );
 
   let reset = 0;

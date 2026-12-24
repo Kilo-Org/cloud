@@ -9,6 +9,12 @@ export type DefaultOrganizationSortable = {
   organizationId: string;
 };
 
+export function isSalesDemoOrganizationSettings(
+  settings: { is_sales_demo?: unknown } | null | undefined
+): boolean {
+  return settings?.is_sales_demo === true;
+}
+
 export function compareOrganizationsForDefault(
   a: DefaultOrganizationSortable,
   b: DefaultOrganizationSortable
@@ -19,10 +25,18 @@ export function compareOrganizationsForDefault(
     return aIsDemo ? -1 : 1;
   }
 
-  const byCreatedAt = a.created_at.localeCompare(b.created_at);
-  if (byCreatedAt !== 0) {
-    return byCreatedAt;
+  if (a.created_at < b.created_at) {
+    return -1;
+  }
+  if (a.created_at > b.created_at) {
+    return 1;
   }
 
-  return a.organizationId.localeCompare(b.organizationId);
+  if (a.organizationId < b.organizationId) {
+    return -1;
+  }
+  if (a.organizationId > b.organizationId) {
+    return 1;
+  }
+  return 0;
 }

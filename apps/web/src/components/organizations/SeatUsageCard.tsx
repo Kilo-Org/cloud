@@ -17,6 +17,7 @@ import {
   useOrganizationTrial,
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
 
 type Props = {
   organizationId: string;
@@ -72,7 +73,7 @@ export function SeatUsageCard({ organizationId }: Props) {
 
   // Once the org is loaded, hide Seat Usage for demo orgs and
   // suppressed-trial orgs before any Seat Usage loading or error UI.
-  if (org.settings.suppress_trial_messaging || org.settings.is_sales_demo) {
+  if (org.settings.suppress_trial_messaging || isSalesDemoOrganizationSettings(org.settings)) {
     return null;
   }
 

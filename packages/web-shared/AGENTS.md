@@ -253,8 +253,9 @@ guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 
-OpenRouter has not reviewed its provisional providers, so their listings guarantee neither
-`noTraining` nor `zdr`, whatever policy OpenRouter reports. Its `deny` still routes to them.
+OpenRouter has not reviewed its provisional providers, so models it serves through them guarantee
+neither `noTraining` nor `zdr`, whatever policy either gateway reports. Models only Vercel serves
+through them keep Vercel's policy. OpenRouter's `deny` still routes to provisional providers.
 `withOpenRouterTrainingPolicy` therefore adds them to `provider.ignore` when a request denies
 data collection or requires ZDR. A `deny` that Kilo adds for a mixed-training model does not count.
 

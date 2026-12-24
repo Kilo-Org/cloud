@@ -105,9 +105,11 @@ export default function RevenuePage() {
             <span className="text-sm font-medium text-gray-700">
               Include first top-up categories as multipliers
             </span>
-            <div className="ml-6 text-xs text-gray-500">
-              (&apos;20-usd-after-first-top-up&apos; and &apos;first-topup-bonus&apos;)
-            </div>
+            {data?.firstTopupMultiplierCategories?.length ? (
+              <div className="ml-6 text-xs text-gray-500">
+                ({data.firstTopupMultiplierCategories.map(name => `'${name}'`).join(' and ')})
+              </div>
+            ) : null}
           </label>
 
           <div className="mt-2">

@@ -1,5 +1,11 @@
 import { promoCategoriesOld } from '@kilocode/web-shared/lib/promoCreditCategoriesOld';
-import { buildSelfServicePromos, getPromoCreditCategories } from './promoCreditCategories';
+import { has_Payment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
+import {
+  buildSelfServicePromos,
+  getFirstTopupMultiplierCategories,
+  getPromoCreditCategories,
+  getRevenueKpiMultiplierCategories,
+} from './promoCreditCategories';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
 import * as z from 'zod';
@@ -18,6 +24,7 @@ const PromoCreditCategoryConfigCoreSchema = GuiCreditCategorySchema.extend({
   is_idempotent: z.boolean().optional(),
   total_redemptions_allowed: z.number().optional(),
   promotion_ends_at: z.date().optional(),
+  revenue_kpi_multiplier_group: z.enum(['core', 'first-topup']).optional(),
 });
 
 const PromoCreditCategoryConfigSchema = z.discriminatedUnion('is_user_selfservicable', [
@@ -98,6 +105,37 @@ describe('promoCreditCategories', () => {
     for (const promo of promoCreditCategories) {
       expect(PromoCreditCategoryConfigSchema.safeParse(promo).success).toBe(true);
     }
+  });
+
+  it('derives revenue KPI multiplier categories from the catalogue', async () => {
+    const coreAndPayment = await getRevenueKpiMultiplierCategories(false);
+    const hasPaymentCategories = promoCreditCategories
+      .filter(promo => promo.customer_requirement === has_Payment)
+      .map(promo => promo.credit_category);
+    const expectedCore = [
+      'multiplier-promo',
+      ...hasPaymentCategories,
+      'payment-tripled',
+      'fibonacci-topup-bonus',
+      'non-card-payment-promotion',
+    ];
+
+    expect(coreAndPayment).toEqual(expectedCore);
+
+    const includingFirstTopup = await getRevenueKpiMultiplierCategories(true);
+    expect(includingFirstTopup).toEqual([
+      'multiplier-promo',
+      ...hasPaymentCategories,
+      'payment-tripled',
+      '20-usd-after-first-top-up',
+      'fibonacci-topup-bonus',
+      'first-topup-bonus',
+      'non-card-payment-promotion',
+    ]);
+    expect(await getFirstTopupMultiplierCategories()).toEqual([
+      '20-usd-after-first-top-up',
+      'first-topup-bonus',
+    ]);
   });
 });
 

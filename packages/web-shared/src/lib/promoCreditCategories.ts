@@ -201,6 +201,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     is_idempotent: false,
     amount_usd: 30,
     description: 'Automatically tripled payment as part of Vibe Coding Thursday 26 June',
+    revenue_kpi_multiplier_group: 'core',
   },
   {
     credit_category: 'payment-tripled-starting-2025-07-05',
@@ -253,6 +254,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     description: 'Bonus for users who top up for the first time',
     expiry_hours: PROMO_CREDIT_EXPIRY_HRS,
     is_idempotent: true,
+    revenue_kpi_multiplier_group: 'first-topup',
   },
   {
     //NOTE: the intent is to never grant both bonus-multiplier-top-up and 20-usd-after-first-top-up based off one payment.
@@ -266,6 +268,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     description: 'Fibonacci bonus for topup - Vibe Thursday 2025-07-22',
     expiry_hours: 30 * 24,
     is_idempotent: false,
+    revenue_kpi_multiplier_group: 'core',
   },
   {
     credit_category: 'first-topup-bonus',
@@ -273,12 +276,14 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     amount_usd: FIRST_TOPUP_BONUS_AMOUNT,
     expiry_hours: PROMO_CREDIT_EXPIRY_HRS,
     is_idempotent: true,
+    revenue_kpi_multiplier_group: 'first-topup',
   },
   {
     credit_category: 'non-card-payment-promotion',
     description: 'Bonus for using a non-card payment method',
     expiry_hours: 30 * 24,
     is_idempotent: false,
+    revenue_kpi_multiplier_group: 'core',
   },
   referralRedeemingBonus,
   referralReferringBonus,
@@ -807,6 +812,31 @@ export async function getPromoCreditCategories(): Promise<readonly PromoCreditCa
     ...(await getSelfServicePromos()).entries,
     ...nonSelfServicePromos,
   ];
+}
+
+function isRevenueKpiMultiplierCategory(
+  category: PromoCreditCategoryConfig,
+  includeFirstTopupCategories: boolean
+): boolean {
+  return (
+    category.revenue_kpi_multiplier_group === 'core' ||
+    (includeFirstTopupCategories && category.revenue_kpi_multiplier_group === 'first-topup') ||
+    category.customer_requirement === has_Payment
+  );
+}
+
+export async function getRevenueKpiMultiplierCategories(
+  includeFirstTopupCategories: boolean
+): Promise<string[]> {
+  return (await getPromoCreditCategories())
+    .filter(category => isRevenueKpiMultiplierCategory(category, includeFirstTopupCategories))
+    .map(category => category.credit_category);
+}
+
+export async function getFirstTopupMultiplierCategories(): Promise<string[]> {
+  return (await getPromoCreditCategories())
+    .filter(category => category.revenue_kpi_multiplier_group === 'first-topup')
+    .map(category => category.credit_category);
 }
 
 const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(

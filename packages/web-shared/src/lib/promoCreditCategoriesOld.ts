@@ -47,6 +47,7 @@ export const promoCategoriesOld: PromoCreditCategoryConfig[] = [
     expiry_hours: PROMO_CREDIT_EXPIRY_HRS,
     is_idempotent: false,
     obsolete: true,
+    revenue_kpi_multiplier_group: 'core',
   },
   {
     credit_category: 'automatic-welcome-credits',

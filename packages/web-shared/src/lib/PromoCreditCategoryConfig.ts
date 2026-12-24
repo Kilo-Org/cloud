@@ -33,6 +33,7 @@ type PromoCreditCategoryConfigCore = {
   customer_requirement?: CustomerRequirement;
   organization_requirement?: OrganizationRequirement;
   expect_negative_amount?: boolean;
+  revenue_kpi_multiplier_group?: 'core' | 'first-topup';
 };
 
 export type NonSelfServicePromoCreditCategoryConfig = PromoCreditCategoryConfigCore & {

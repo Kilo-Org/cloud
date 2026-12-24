@@ -12,9 +12,12 @@ public class TerminalEmulatorSecurityTest {
 
     private static final class StubOutput extends TerminalOutput {
         int colorsChangedCount;
+        final StringBuilder written = new StringBuilder();
 
         @Override
-        public void write(byte[] data, int offset, int count) {}
+        public void write(byte[] data, int offset, int count) {
+            written.append(new String(data, offset, count, StandardCharsets.UTF_8));
+        }
 
         @Override
         public void titleChanged(String oldTitle, String newTitle) {}
@@ -171,5 +174,34 @@ public class TerminalEmulatorSecurityTest {
             1 + TerminalRow.MAX_COMBINING_CODE_POINTS_PER_CELL,
             Character.codePointCount(row.mText, 0, cellChars)
         );
+    }
+
+    @Test
+    public void dcsTermcapQueryIgnoresNonHexPayloadsAndContinues() {
+        StubOutput output = new StubOutput();
+        TerminalEmulator emulator = new TerminalEmulator(output, 80, 24, 100, new StubClient());
+
+        // Malformed even-length payloads must not throw or be echoed back.
+        feed(emulator, "\u001bP+qZZ\u001b\\");
+        feed(emulator, "\u001bP+q-1\u001b\\");
+        feed(emulator, "\u001bP+q 1\u001b\\");
+        assertEquals("", output.written.toString());
+
+        // Mixed invalid then valid parts still process the valid part without crashing.
+        feed(emulator, "\u001bP+qZZ;544E\u001b\\");
+        assertTrue(output.written.toString().startsWith("\u001bP1+r544E="));
+    }
+
+    @Test
+    public void dcsTermcapQueryDecodesValidUppercaseAndLowercaseHex() {
+        StubOutput output = new StubOutput();
+        TerminalEmulator emulator = new TerminalEmulator(output, 80, 24, 100, new StubClient());
+
+        feed(emulator, "\u001bP+q544E\u001b\\");
+        assertTrue(output.written.toString().startsWith("\u001bP1+r544E="));
+
+        output.written.setLength(0);
+        feed(emulator, "\u001bP+q436f\u001b\\");
+        assertTrue(output.written.toString().startsWith("\u001bP1+r436f="));
     }
 }

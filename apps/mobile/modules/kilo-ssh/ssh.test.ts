@@ -1,3 +1,6 @@
+/* eslint-disable import/no-nodejs-modules, max-lines -- executes the Android terminal emulator DCS handler under Node, never bundled into the app */
+import { readFileSync } from 'node:fs';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -12,6 +15,7 @@ import {
   parsePrivateKey,
   SshError,
 } from './src/ssh';
+import { createTerminalDcsHarness } from './tests/java-source-interpreter';
 
 const native = vi.hoisted(() => ({
   addListener: vi.fn(),
@@ -27,6 +31,31 @@ vi.mock('expo', () => ({
   NativeModule: class {},
   requireNativeModule: () => native,
 }));
+
+const harness = createTerminalDcsHarness(
+  readFileSync(
+    new URL('android/src/main/java/com/termux/terminal/TerminalEmulator.java', import.meta.url),
+    'utf8'
+  )
+);
+
+describe('Android terminal device control', () => {
+  it('ignores malformed hex in DCS termcap queries and keeps processing valid parts', () => {
+    for (const payload of ['+qZZ', '+q-1', '+q 1']) {
+      const result = harness.handle(payload);
+      expect(result.writes).toEqual([]);
+      expect(
+        result.logs.some(log => log.level === 'error' && log.message.includes('non-hex'))
+      ).toBe(true);
+    }
+    const mixed = harness.handle('+qZZ;544E');
+    expect(mixed.writes).toEqual(['\u001BP1+r544E=787465726D\u001B\\']);
+  });
+  it('decodes valid uppercase and lowercase hex in DCS termcap queries', () => {
+    expect(harness.handle('+q544E').writes).toEqual(['\u001BP1+r544E=787465726D\u001B\\']);
+    expect(harness.handle('+q436f').writes).toEqual(['\u001BP1+r436f=323536\u001B\\']);
+  });
+});
 
 const parsedKey: ParsedKey = {
   algorithm: 'ssh-ed25519',

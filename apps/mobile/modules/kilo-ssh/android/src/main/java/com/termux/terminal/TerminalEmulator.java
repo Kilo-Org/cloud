@@ -941,9 +941,19 @@ public final class TerminalEmulator {
                     for (String part : dcs.substring(2).split(";")) {
                         if (part.length() % 2 == 0) {
                             StringBuilder transBuffer = new StringBuilder();
+                            boolean validHex = true;
                             for (int i = 0; i < part.length(); i += 2) {
-                                char c = (char) Long.decode("0x" + part.charAt(i) + "" + part.charAt(i + 1)).longValue();
-                                transBuffer.append(c);
+                                int high = hexDigitValue(part.charAt(i));
+                                int low = hexDigitValue(part.charAt(i + 1));
+                                if (high < 0 || low < 0) {
+                                    validHex = false;
+                                    break;
+                                }
+                                transBuffer.append((char) ((high << 4) | low));
+                            }
+                            if (!validHex) {
+                                mClient.logError(LOG_TAG, "Invalid device termcap/terminfo name: contains non-hex characters");
+                                continue;
                             }
                             String trans = transBuffer.toString();
                             String responseValue;
@@ -999,6 +1009,13 @@ public final class TerminalEmulator {
                     continueSequence(mEscapeState);
                 }
         }
+    }
+
+    private static int hexDigitValue(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
     }
 
     private int nextTabStop(int numTabs) {

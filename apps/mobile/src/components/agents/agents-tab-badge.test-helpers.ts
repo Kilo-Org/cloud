@@ -236,3 +236,6 @@ vi.mock('@/lib/hooks/use-user-web-connection-state', () => ({
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   useUserWebConnection: () => ({ retryConnection: vi.fn() }),
 }));
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: 'unlocked' }),
+}));

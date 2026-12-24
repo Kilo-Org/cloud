@@ -30,11 +30,16 @@ const mocks = vi.hoisted(() => ({
   startAgent: vi.fn(),
   toastError: vi.fn(),
   billingAction: undefined as { label: string; onPress: () => void } | undefined,
+  unlockStatus: 'unlocked' as 'preference-loading' | 'locked' | 'unlocked',
 }));
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ navigate: mocks.navigate }) }));
 
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+
+vi.mock('@/lib/app-unlock-context', () => ({
+  useAppUnlock: () => ({ status: mocks.unlockStatus }),
+}));
 
 // The adapter reaches `react-native` for its accessibility announcement. The
 // double forwards the options the way the real adapter does, so a bare copy and
@@ -146,6 +151,7 @@ describe('usePendingAppAction', () => {
       })
     );
     mocks.billingAction = undefined;
+    mocks.unlockStatus = 'unlocked';
     takePendingAppAction();
   });
 
@@ -318,6 +324,90 @@ describe('usePendingAppAction', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
     renderer.unmount();
   });
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'holds a parked StartAgent while the app is %s and runs it after unlock',
+    async status => {
+      mocks.unlockStatus = status;
+      mocks.dispatch.mockImplementation(dispatchWithDefaults);
+      mocks.startAgent.mockResolvedValue({
+        ok: true,
+        action: 'StartAgent',
+        sessionId: 'ses_21',
+        message: '',
+      });
+      setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+      const renderer = mount(SETTLED);
+      await update(renderer, SETTLED);
+      expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
+      expect(mocks.resolveRepository).not.toHaveBeenCalled();
+      expect(mocks.confirmStart).not.toHaveBeenCalled();
+      expect(mocks.startAgent).not.toHaveBeenCalled();
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+
+      mocks.unlockStatus = 'unlocked';
+      await update(renderer, SETTLED);
+      expect(mocks.confirmStart).toHaveBeenCalledExactlyOnceWith({
+        prompt: 'fix the build',
+        repository: 'GitHub: owner/recent',
+      });
+      expect(mocks.startAgent).toHaveBeenCalledExactlyOnceWith({
+        prompt: 'fix the build',
+        resolvedRepository: { platform: 'github', fullName: 'owner/recent', isPrivate: false },
+      });
+      expect(getPendingAppAction()).toBeNull();
+      renderer.unmount();
+    }
+  );
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'holds a parked open action while the app is %s and navigates after unlock',
+    async status => {
+      mocks.unlockStatus = status;
+      setPendingAppAction({
+        action: 'OpenPullRequest',
+        pullRequest: 'https://github.com/o/r/pull/7',
+      });
+      const renderer = mount(SETTLED);
+      await update(renderer, SETTLED);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(getPendingAppAction()).toEqual({
+        action: 'OpenPullRequest',
+        pullRequest: 'https://github.com/o/r/pull/7',
+      });
+
+      mocks.unlockStatus = 'unlocked';
+      await update(renderer, SETTLED);
+      expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/(app)/pr-review/o/r/7');
+      expect(getPendingAppAction()).toBeNull();
+      renderer.unmount();
+    }
+  );
+
+  it.each(['locked', 'preference-loading'] as const)(
+    'holds an unresolved open action refusal while the app is %s and reports it after unlock',
+    async status => {
+      mocks.unlockStatus = status;
+      setPendingAppAction({ action: 'OpenPullRequest', pullRequest: 'https://example.com/x' });
+      const renderer = mount(SETTLED);
+      await update(renderer, SETTLED);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(getPendingAppAction()).toEqual({
+        action: 'OpenPullRequest',
+        pullRequest: 'https://example.com/x',
+      });
+
+      mocks.unlockStatus = 'unlocked';
+      await update(renderer, SETTLED);
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+        i18n.t('prReview.linkPasteNotAPullRequest')
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(getPendingAppAction()).toBeNull();
+      renderer.unmount();
+    }
+  );
 
   it('opens the session a completed StartAgent parked', async () => {
     mocks.dispatch.mockImplementation(() => {

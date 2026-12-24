@@ -10,6 +10,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
 import { toast } from 'sonner-native';
 
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SessionAttentionHydration } from '@/lib/session-attention';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
@@ -69,9 +70,12 @@ export function usePendingAppAction({
   // The same predicate `billingAction` resolves, read beside it so the copy a
   // trial refusal announces on this surface matches the step it offers.
   const canManageBilling = useCanManageBilling();
+  const unlocked = useAppUnlock().status === 'unlocked';
   const pendingAppAction = useSyncExternalStore(subscribePendingAppAction, getPendingAppAction);
   useEffect(() => {
-    if (pendingAppAction === null) {
+    // The scene tree stays mounted behind the privacy lock overlay, so hold
+    // every parked action until the app is unlocked.
+    if (!unlocked || pendingAppAction === null) {
       return;
     }
     // Wait for the live list to settle before answering "the one waiting
@@ -125,6 +129,7 @@ export function usePendingAppAction({
       toast.error(refusal.message);
     }
   }, [
+    unlocked,
     pendingAppAction,
     orgLoaded,
     isLoading,

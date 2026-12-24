@@ -23,10 +23,12 @@ import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integra
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { syncWebhooksForRepositories } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import {
-  syncWebhooksForRepositories,
-  type ConfiguredWebhook,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
+  readConfiguredGitLabWebhooks,
+  readGitLabInstanceUrl,
+  readGitLabWebhookSecret,
+} from '@/lib/integrations/platforms/gitlab/metadata';
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import {
@@ -292,8 +294,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       // a status-read leak). The secret is now surfaced only via the
       // self-gated `gitlab.regenerateWebhookSecret` mutation (returned
       // once, on demand). See P1-D-32.
-      const metadata = integration.metadata as Record<string, unknown> | null;
-
       return {
         connected: true,
         reconnectRequired: false,
@@ -301,7 +301,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           accountLogin: integration.platform_account_login,
           repositorySelection: integration.repository_access,
           installedAt: integration.installed_at,
-          instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
+          instanceUrl: readGitLabInstanceUrl(integration.metadata),
         },
       };
     }),
@@ -553,12 +553,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
         ) {
           const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
           if (integration) {
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const webhookSecret = metadata?.webhook_secret as string | undefined;
-            const instanceUrl =
-              (metadata?.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-            const configuredWebhooks =
-              (metadata?.configured_webhooks as Record<string, ConfiguredWebhook>) || {};
+            const webhookSecret = readGitLabWebhookSecret(integration.metadata);
+            const instanceUrl = readGitLabInstanceUrl(integration.metadata);
+            const configuredWebhooks = readConfiguredGitLabWebhooks(integration.metadata);
 
             if (webhookSecret) {
               try {
@@ -914,12 +911,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
         ) {
           const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
           if (integration) {
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const webhookSecret = metadata?.webhook_secret as string | undefined;
-            const instanceUrl =
-              (metadata?.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-            const configuredWebhooks =
-              (metadata?.configured_webhooks as Record<string, ConfiguredWebhook>) || {};
+            const webhookSecret = readGitLabWebhookSecret(integration.metadata);
+            const instanceUrl = readGitLabInstanceUrl(integration.metadata);
+            const configuredWebhooks = readConfiguredGitLabWebhooks(integration.metadata);
 
             if (webhookSecret) {
               try {

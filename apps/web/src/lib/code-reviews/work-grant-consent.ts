@@ -19,6 +19,7 @@ import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrati
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import { getBitbucketCodeReviewerReadiness } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { GitLabInstanceUrlMetadataSchema } from '@/lib/integrations/platforms/gitlab/metadata';
 import {
   repositorySelectionKey,
   resolveRepositorySelection,
@@ -33,9 +34,6 @@ import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
-import { z } from 'zod';
-
-const gitLabMetadataSchema = z.object({ gitlab_instance_url: z.string().optional() });
 
 type AgentConfig = typeof agent_configs.$inferSelect;
 type ConsentMutation = (row: AgentConfig, previous?: AgentConfig) => Promise<WorkGrantRetirement[]>;
@@ -146,7 +144,7 @@ function desiredReviewWorkGrants(params: {
     if (!selected.length) continue;
     if (platform === 'gitlab') {
       if (!integration.repositories_synced_at) throw noReviewTarget();
-      const metadata = gitLabMetadataSchema.safeParse(integration.metadata ?? {});
+      const metadata = GitLabInstanceUrlMetadataSchema.safeParse(integration.metadata ?? {});
       if (!metadata.success) throw noReviewTarget();
       try {
         for (const id of selected) {

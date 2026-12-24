@@ -8,6 +8,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { GitLabProjectAccessTokenCredentialRowSchema } from '@kilocode/worker-utils/gitlab-credential';
 import { revokeProjectAccessToken } from './adapter';
 import { normalizeGitLabInstanceUrl } from './instance-url';
+import { GitLabInstanceUrlMetadataSchema } from './metadata';
 import {
   mutateGitLabMetadataInTransaction,
   readGitLabMetadataInTransaction,
@@ -218,10 +219,6 @@ function hasLegacyProjectTokenEntry(metadata: unknown, projectId: string): boole
   if (!parsedMetadata.success) return false;
   return parsedMetadata.data.project_tokens?.[projectId] !== undefined;
 }
-
-const GitLabInstanceUrlMetadataSchema = z
-  .object({ gitlab_instance_url: z.string().optional() })
-  .passthrough();
 
 /**
  * Outcome of reading the instance a stored integration row names. An unusable

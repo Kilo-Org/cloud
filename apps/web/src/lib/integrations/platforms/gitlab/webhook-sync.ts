@@ -10,10 +10,13 @@ import {
   GitLabWebhookNotFoundError,
   GitLabWebhookPermissionError,
 } from './adapter';
+import { parseConfiguredGitLabWebhooks, type ConfiguredWebhook } from './metadata';
 import {
   deriveGitLabProjectWebhookToken,
   readGitLabProjectWebhookSigningKey,
 } from './project-webhook-auth';
+
+export type { ConfiguredWebhook } from './metadata';
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
 
@@ -48,13 +51,6 @@ function encodeWebhookUrl(url: string): string {
 
 export const KILO_GITLAB_WEBHOOK_URL = encodeWebhookUrl(`${APP_URL}/api/webhooks/gitlab`);
 
-export type ConfiguredWebhook = {
-  hook_id: number;
-  created_at: string;
-  updated_at?: string;
-  signing_key_version?: string;
-};
-
 export type WebhookSyncResult = {
   created: Array<{ projectId: number; hookId: number }>;
   updated: Array<{ projectId: number; hookId: number }>;
@@ -80,7 +76,8 @@ export async function syncWebhooksForRepositories(
     errors: [],
   };
 
-  const updatedWebhooks: Record<string, ConfiguredWebhook> = { ...configuredWebhooks };
+  const recordedWebhooks = parseConfiguredGitLabWebhooks(configuredWebhooks);
+  const updatedWebhooks: Record<string, ConfiguredWebhook> = { ...recordedWebhooks };
   const selectedIds = [...new Set(selectedRepositoryIds)];
   const selectedIdSet = new Set(selectedIds);
 
@@ -89,7 +86,7 @@ export async function syncWebhooksForRepositories(
     | { ok: false; projectId: number; hookId: number; error: string };
 
   const deletionLimit = pLimit(GITLAB_WEBHOOK_SYNC_CONCURRENCY);
-  const deletions = Object.entries(configuredWebhooks).flatMap(([id, webhookInfo]) => {
+  const deletions = Object.entries(recordedWebhooks).flatMap(([id, webhookInfo]) => {
     const projectId = Number(id);
     if (selectedIdSet.has(projectId)) return [];
     return [{ projectId, hookId: webhookInfo.hook_id }];
@@ -158,7 +155,7 @@ export async function syncWebhooksForRepositories(
   const addedRepos = selectedIds.filter(
     id =>
       !previousIdSet.has(id) ||
-      configuredWebhooks[String(id)]?.signing_key_version !== signing?.version
+      recordedWebhooks[String(id)]?.signing_key_version !== signing?.version
   );
 
   type RepositorySyncOutcome =
@@ -195,7 +192,7 @@ export async function syncWebhooksForRepositories(
               projectId,
               instanceUrl
             );
-            const recorded = configuredWebhooks[String(projectId)];
+            const recorded = recordedWebhooks[String(projectId)];
 
             if (isReusableRecordedHook(recorded)) {
               try {
@@ -308,7 +305,7 @@ export async function syncWebhooksForRepositories(
         hookId: outcome.hookId,
       });
     } else {
-      const recorded = configuredWebhooks[String(outcome.projectId)];
+      const recorded = recordedWebhooks[String(outcome.projectId)];
       if (recorded?.signing_key_version) {
         updatedWebhooks[String(outcome.projectId)] = {
           ...recorded,
@@ -344,14 +341,15 @@ export async function deleteAllWebhooks(
   configuredWebhooks: Record<string, ConfiguredWebhook>,
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<WebhookSyncResult> {
-  const projectIds = Object.keys(configuredWebhooks).map(id => parseInt(id, 10));
+  const recordedWebhooks = parseConfiguredGitLabWebhooks(configuredWebhooks);
+  const projectIds = Object.keys(recordedWebhooks).map(id => Number(id));
 
   const { result } = await syncWebhooksForRepositories(
     accessToken,
     null,
     [], // No selected repos (delete all)
     projectIds, // All previous repos
-    configuredWebhooks,
+    recordedWebhooks,
     instanceUrl
   );
 

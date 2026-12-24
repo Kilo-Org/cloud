@@ -10,7 +10,12 @@ import {
   type GitLabWebhook,
   updateProjectWebhook,
 } from './adapter';
-import { GITLAB_WEBHOOK_SYNC_CONCURRENCY, syncWebhooksForRepositories } from './webhook-sync';
+import {
+  deleteAllWebhooks,
+  GITLAB_WEBHOOK_SYNC_CONCURRENCY,
+  syncWebhooksForRepositories,
+  type ConfiguredWebhook,
+} from './webhook-sync';
 
 jest.mock('./adapter', () => ({
   ...jest.requireActual('./adapter'),
@@ -330,6 +335,50 @@ describe('syncWebhooksForRepositories', () => {
       },
     ]);
     expect(updatedWebhooks['123']?.signing_key_version).toBeUndefined();
+  });
+
+  it('ignores malformed configured webhook entries before issuing provider deletes', async () => {
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+    const malformed = {
+      'not-a-project': { hook_id: 42, created_at: '2026-01-01T00:00:00.000Z' },
+      '0': { hook_id: 42, created_at: '2026-01-01T00:00:00.000Z' },
+      '-5': { hook_id: 42, created_at: '2026-01-01T00:00:00.000Z' },
+      '9007199254740992': { hook_id: 42, created_at: '2026-01-01T00:00:00.000Z' },
+      '124': { hook_id: 0, created_at: '2026-01-01T00:00:00.000Z' },
+      '125': { hook_id: '42', created_at: '2026-01-01T00:00:00.000Z' },
+      '126': { hook_id: 42 },
+      '127': null,
+      '123': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+    } as unknown as Record<string, ConfiguredWebhook>;
+
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [],
+      [],
+      malformed
+    );
+
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 123, 7, 'https://gitlab.com');
+    expect(result.deleted).toEqual([{ projectId: 123, hookId: 7 }]);
+    expect(updatedWebhooks).toEqual({});
+  });
+
+  it('deletes only valid configured webhooks in deleteAllWebhooks', async () => {
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+    const configured = {
+      bad: { hook_id: 5, created_at: '2026-01-01T00:00:00.000Z' },
+      '0': { hook_id: 6, created_at: '2026-01-01T00:00:00.000Z' },
+      '124': { hook_id: -1, created_at: '2026-01-01T00:00:00.000Z' },
+      '123': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+    } as unknown as Record<string, ConfiguredWebhook>;
+
+    const result = await deleteAllWebhooks('token', configured);
+
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 123, 7, 'https://gitlab.com');
+    expect(result.deleted).toEqual([{ projectId: 123, hookId: 7 }]);
   });
 
   it('deduplicates selected repositories before syncing', async () => {

@@ -21,7 +21,11 @@ import {
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { GitLabCredentialResolutionError } from '@/lib/integrations/platforms/gitlab/credential-errors';
-import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
+import {
+  DEFAULT_GITLAB_INSTANCE_URL,
+  GitLabInstanceUrlError,
+} from '@/lib/integrations/platforms/gitlab/instance-url';
+import { readGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/metadata';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   isPlatformIntegrationHealthy,
@@ -33,11 +37,8 @@ import {
   type PlatformRepository,
 } from '@/lib/integrations/core/types';
 
-const DEFAULT_GITLAB_URL = 'https://gitlab.com';
-
 const gitLabInstanceUrlFromIntegration = (integration: { metadata: unknown }): string => {
-  const metadata = integration.metadata as GitLabMetadata | null;
-  return metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
+  return readGitLabInstanceUrl(integration.metadata);
 };
 
 async function resolveGitLabToken(
@@ -103,15 +104,6 @@ const unavailableMessageForIntegration = (integration: {
     return 'GitLab integration requires reauthorization';
   }
   return 'GitLab integration is not properly configured';
-};
-
-type GitLabMetadata = {
-  access_token?: string;
-  refresh_token?: string;
-  token_expires_at?: string;
-  gitlab_instance_url?: string;
-  client_id?: string;
-  client_secret?: string;
 };
 
 /**
@@ -214,8 +206,7 @@ export async function fetchGitLabRepositoriesForOrganization(
       return missingIntegrationResponse(unavailableMessageForIntegration(integration));
     }
 
-    const metadata = integration.metadata as GitLabMetadata | null;
-    const instanceUrl = metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
+    const instanceUrl = readGitLabInstanceUrl(integration.metadata);
     const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
     // Answer from the cached snapshot unless the caller forces a sync or the
     // integration has never synced: a synced empty snapshot is the
@@ -272,8 +263,7 @@ export async function fetchGitLabRepositoriesForUser(
     return missingIntegrationResponse(unavailableMessageForIntegration(integration));
   }
 
-  const metadata = integration.metadata as GitLabMetadata | null;
-  const instanceUrl = metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
+  const instanceUrl = readGitLabInstanceUrl(integration.metadata);
 
   try {
     const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
@@ -368,7 +358,7 @@ export async function validateGitLabRepoAccessForOrganization(
  */
 export function buildGitLabCloneUrl(
   projectPath: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_INSTANCE_URL
 ): string {
   // Ensure instanceUrl doesn't have a trailing slash
   const baseUrl = instanceUrl.replace(/\/$/, '');
@@ -386,7 +376,7 @@ export async function getGitLabInstanceUrlForUser(userId: string): Promise<strin
   const integration = await getGitLabIntegration({ type: 'user', id: userId });
 
   if (!integration) {
-    return DEFAULT_GITLAB_URL;
+    return DEFAULT_GITLAB_INSTANCE_URL;
   }
 
   return gitLabInstanceUrlFromIntegration(integration);
@@ -401,7 +391,7 @@ export async function getGitLabInstanceUrlForOrganization(organizationId: string
   const integration = await getIntegrationForOrganization(organizationId, PLATFORM.GITLAB);
 
   if (!integration) {
-    return DEFAULT_GITLAB_URL;
+    return DEFAULT_GITLAB_INSTANCE_URL;
   }
 
   return gitLabInstanceUrlFromIntegration(integration);

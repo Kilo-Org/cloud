@@ -11,8 +11,14 @@ import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrati
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import type { Owner } from '@/lib/integrations/core/types';
 import { deleteProjectWebhook } from './adapter';
+import {
+  readConfiguredGitLabWebhooks,
+  readGitLabInstanceUrl,
+  readGitLabWebhookSecret,
+  type ConfiguredWebhook,
+} from './metadata';
 import { mutateGitLabMetadata } from './metadata-mutation';
-import { syncWebhooksForRepositories, type ConfiguredWebhook } from './webhook-sync';
+import { syncWebhooksForRepositories } from './webhook-sync';
 
 export type GitLabWebhookSyncSummary = {
   created: number;
@@ -24,17 +30,6 @@ export type GitLabWebhookSyncSummary = {
     operation: 'create' | 'update' | 'delete' | 'sync';
   }>;
 };
-
-function readConfiguredGitLabWebhooks(
-  metadata: Record<string, unknown>
-): Record<string, ConfiguredWebhook> {
-  const configuredWebhooks = metadata.configured_webhooks;
-  return configuredWebhooks !== null &&
-    typeof configuredWebhooks === 'object' &&
-    !Array.isArray(configuredWebhooks)
-    ? (configuredWebhooks as Record<string, ConfiguredWebhook>)
-    : {};
-}
 
 type ReconcileStoredGitLabWebhooksInput = {
   integration: { id: string; metadata: unknown };
@@ -59,22 +54,16 @@ export async function reconcileStoredGitLabWebhooks(
     (repositoryId): repositoryId is number => typeof repositoryId === 'number'
   );
 
-  const metadata =
-    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
-      ? (input.integration.metadata as Record<string, unknown>)
-      : {};
-  const webhookSecret = metadata.webhook_secret;
-  if (typeof webhookSecret !== 'string' || webhookSecret.length === 0) {
+  const metadata = input.integration.metadata;
+  const webhookSecret = readGitLabWebhookSecret(metadata);
+  if (!webhookSecret) {
     logExceptInTest('[reconcileStoredGitLabWebhooks] Setup skipped', {
       reason: 'missing_webhook_secret',
     });
     return null;
   }
 
-  const instanceUrl =
-    typeof metadata.gitlab_instance_url === 'string'
-      ? metadata.gitlab_instance_url
-      : 'https://gitlab.com';
+  const instanceUrl = readGitLabInstanceUrl(metadata);
   const configuredWebhooks = readConfiguredGitLabWebhooks(metadata);
 
   try {
@@ -163,16 +152,13 @@ export async function removeManagedGitLabWebhooks(
     return { deletedProjectIds: [], failedProjectIds: [] };
   }
 
-  const metadata =
-    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
-      ? (input.integration.metadata as Record<string, unknown>)
-      : {};
+  const metadata = input.integration.metadata;
   const configuredWebhooks = readConfiguredGitLabWebhooks(metadata);
 
   const targets: Array<{ projectId: number; hookId: number }> = [];
   for (const projectId of new Set(input.projectIds)) {
     const entry = configuredWebhooks[String(projectId)];
-    if (entry && typeof entry.hook_id === 'number') {
+    if (entry) {
       targets.push({ projectId, hookId: entry.hook_id });
     }
   }
@@ -198,10 +184,7 @@ export async function removeManagedGitLabWebhooks(
     }
   }
 
-  const instanceUrl =
-    typeof metadata.gitlab_instance_url === 'string'
-      ? metadata.gitlab_instance_url
-      : 'https://gitlab.com';
+  const instanceUrl = readGitLabInstanceUrl(metadata);
 
   let accessToken: string;
   try {
@@ -283,17 +266,11 @@ async function restoreDeletedGitLabWebhooks(input: {
   const uniqueProjectIds = [...new Set(input.projectIds)];
   if (uniqueProjectIds.length === 0) return;
 
-  const metadata =
-    input.integration.metadata !== null && typeof input.integration.metadata === 'object'
-      ? (input.integration.metadata as Record<string, unknown>)
-      : {};
-  const webhookSecret = metadata.webhook_secret;
-  if (typeof webhookSecret !== 'string' || webhookSecret.length === 0) return;
+  const metadata = input.integration.metadata;
+  const webhookSecret = readGitLabWebhookSecret(metadata);
+  if (!webhookSecret) return;
 
-  const instanceUrl =
-    typeof metadata.gitlab_instance_url === 'string'
-      ? metadata.gitlab_instance_url
-      : 'https://gitlab.com';
+  const instanceUrl = readGitLabInstanceUrl(metadata);
   const existingWebhooks = readConfiguredGitLabWebhooks(metadata);
 
   // Pass only the affected project IDs as both current and previous selection and scoped

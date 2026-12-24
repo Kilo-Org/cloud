@@ -25,10 +25,13 @@ import {
   getIntegrationForOwner,
   updateIntegrationMetadataForOwner,
 } from '@/lib/integrations/db/platform-integrations';
+import { syncWebhooksForRepositories } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import {
-  syncWebhooksForRepositories,
+  parseGitLabIntegrationMetadata,
+  readConfiguredGitLabWebhooks,
+  readGitLabInstanceUrl,
   type ConfiguredWebhook,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
+} from '@/lib/integrations/platforms/gitlab/metadata';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { randomBytes } from 'node:crypto';
 
@@ -116,11 +119,7 @@ export const gitlabRouter = createTRPCRouter({
       };
     }
 
-    const metadata = integration.metadata as {
-      gitlab_instance_url?: string;
-      token_expires_at?: string;
-      auth_type?: 'oauth' | 'pat';
-    } | null;
+    const metadata = parseGitLabIntegrationMetadata(integration.metadata);
 
     const isInstalled = isPlatformIntegrationHealthy(integration);
 
@@ -130,12 +129,12 @@ export const gitlabRouter = createTRPCRouter({
         id: integration.id,
         accountId: integration.platform_account_id,
         accountLogin: integration.platform_account_login,
-        instanceUrl: metadata?.gitlab_instance_url || 'https://gitlab.com',
+        instanceUrl: metadata.instanceUrl,
         repositories: requireNumericPlatformRepositories(integration.repositories),
         repositoriesSyncedAt: integration.repositories_synced_at,
         installedAt: integration.installed_at,
-        tokenExpiresAt: metadata?.token_expires_at ?? null,
-        authType: metadata?.auth_type ?? 'oauth',
+        tokenExpiresAt: metadata.tokenExpiresAt ?? null,
+        authType: metadata.authType ?? 'oauth',
       },
     };
   }),
@@ -272,11 +271,8 @@ export const gitlabRouter = createTRPCRouter({
       });
     }
 
-    const existingMetadata = (integration.metadata || {}) as Record<string, unknown>;
-    const configuredWebhooks =
-      (existingMetadata.configured_webhooks as Record<string, ConfiguredWebhook> | undefined) ?? {};
-    const instanceUrl =
-      (existingMetadata.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
+    const configuredWebhooks = readConfiguredGitLabWebhooks(integration.metadata);
+    const instanceUrl = readGitLabInstanceUrl(integration.metadata);
 
     // No Kilo-managed webhooks → skip the network round-trip and just
     // persist + return the new secret for manual reconfiguration.

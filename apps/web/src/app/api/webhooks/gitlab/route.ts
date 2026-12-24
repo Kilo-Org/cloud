@@ -14,7 +14,7 @@ import {
   gitLabProjectWebhookQuery,
 } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
-import { z } from 'zod';
+import { GitLabProjectWebhookMetadataSchema } from '@/lib/integrations/platforms/gitlab/metadata';
 import { handleMergeRequest } from '@/lib/integrations/platforms/gitlab/webhook-handlers';
 import { PLATFORM, GITLAB_EVENT, GITLAB_ACTION } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
@@ -30,11 +30,6 @@ import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 
 /** GitLab payloads carry full merge request and note bodies, like GitHub's. */
 const MAX_WEBHOOK_BODY_BYTES = 4 * 1024 * 1024;
-
-const projectWebhookMetadata = z.object({
-  webhook_secret: z.string().min(1),
-  gitlab_instance_url: z.string().optional(),
-});
 
 /**
  * GitLab Webhook Handler
@@ -69,7 +64,7 @@ export async function POST(request: NextRequest) {
     const projectIntegration = target?.success
       ? await getIntegrationById(target.data.integration)
       : undefined;
-    const metadata = projectWebhookMetadata.safeParse(projectIntegration?.metadata);
+    const metadata = GitLabProjectWebhookMetadataSchema.safeParse(projectIntegration?.metadata);
     const binding =
       target?.success && projectIntegration?.platform === PLATFORM.GITLAB && metadata.success
         ? {

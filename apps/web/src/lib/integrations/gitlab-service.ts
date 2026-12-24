@@ -79,6 +79,13 @@ import {
   GitLabCredentialResolutionError,
 } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import {
+  parseGitLabIntegrationMetadata,
+  readConfiguredGitLabWebhooks,
+  readGitLabInstanceUrl,
+  readGitLabWebhookSecret,
+  type ConfiguredWebhook,
+} from '@/lib/integrations/platforms/gitlab/metadata';
+import {
   mutateGitLabMetadata,
   mutateGitLabMetadataInTransaction,
   readGitLabMetadataInTransaction,
@@ -165,30 +172,6 @@ export function instanceUrlChanged(existingUrl: string | undefined, newUrl: stri
   } catch {
     return true;
   }
-}
-
-function readOptionalMetadataString(
-  metadata: Readonly<Record<string, unknown>>,
-  key: string
-): string | undefined {
-  const value = metadata[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string') throw new Error(`GitLab metadata ${key} must be a string`);
-  return value;
-}
-
-function requireMetadataRecord(metadata: unknown): Readonly<Record<string, unknown>> {
-  if (metadata === null) return {};
-  if (typeof metadata !== 'object' || Array.isArray(metadata)) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid GitLab integration metadata' });
-  }
-  return { ...metadata };
-}
-
-function countMetadataObjectEntries(value: unknown): number {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? Object.keys(value).length
-    : 0;
 }
 
 function getGitLabIntegrationOwner(integration: PlatformIntegration): Owner {
@@ -403,10 +386,7 @@ export async function getValidGitLabToken(
 ): Promise<string> {
   // A run whose budget already ended starts no broker round trip.
   signal?.throwIfAborted();
-  const metadata = requireMetadataRecord(integration.metadata);
-  const expectedInstanceUrl = normalizeInstanceUrl(
-    readOptionalMetadataString(metadata, 'gitlab_instance_url')
-  );
+  const expectedInstanceUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
   const selector = { credential: 'integration', integrationId: integration.id } as const;
   // A call without a deadline keeps the exact argument list the existing callers and tests see.
   const result =
@@ -439,10 +419,7 @@ async function readGitLabProjectAccessToken(
   signal?: AbortSignal,
   resolvedBearer?: GitLabForgeGrantBearer
 ): Promise<ReleasedProjectCredential> {
-  const metadata = requireMetadataRecord(integration.metadata);
-  const expectedInstanceUrl = normalizeInstanceUrl(
-    readOptionalMetadataString(metadata, 'gitlab_instance_url')
-  );
+  const expectedInstanceUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
   const selector = {
     credential: 'project-exact',
     integrationId: integration.id,
@@ -512,8 +489,7 @@ export async function listGitLabRepositories(
     })
   ) {
     const accessToken = await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+    const instanceUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
 
     const repos = await fetchGitLabProjects(accessToken, instanceUrl);
     await updateRepositoriesForIntegration(integrationId, repos);
@@ -575,8 +551,7 @@ export async function listGitLabBranches(
   }
 
   const accessToken = await getValidGitLabToken(integration, actor);
-  const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-  const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const instanceUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
 
   const branches = await fetchGitLabBranches(accessToken, match.full_name, instanceUrl);
 
@@ -1137,8 +1112,8 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
     '[disconnectGitLabIntegration] Integration suspended (preserved webhook config)',
     {
       integrationId: integration.id,
-      preservedWebhookSecret: !!updatedMetadata.webhook_secret,
-      preservedWebhooks: countMetadataObjectEntries(updatedMetadata.configured_webhooks),
+      preservedWebhookSecret: !!readGitLabWebhookSecret(updatedMetadata),
+      preservedWebhooks: Object.keys(readConfiguredGitLabWebhooks(updatedMetadata)).length,
       revokedProjectTokens: settlement?.revoked ?? 0,
       scrubbedProjectTokens: settlement?.scrubbed ?? 0,
       retainedProjectTokens: settlement?.retained ?? 0,
@@ -1218,13 +1193,7 @@ export type GitLabIntegrationMetadata = {
   webhook_secret?: string;
   auth_type?: 'oauth' | 'pat';
   /** Configured webhooks per project */
-  configured_webhooks?: Record<
-    string,
-    {
-      hook_id: number;
-      created_at: string;
-    }
-  >;
+  configured_webhooks?: Record<string, ConfiguredWebhook>;
   /** Project Access Tokens per project (keyed by project ID) */
   project_tokens?: Record<string, StoredProjectAccessToken>;
 };
@@ -1582,8 +1551,7 @@ async function provisionGitLabProjectAccessToken(
   | { token: string; credentialId: string; credentialVersion: number }
   | { tokenDigest: string; credentialId: string; credentialVersion: number }
 > {
-  const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-  const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const instanceUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
   const projectIdStr = requireGitLabProjectId(projectId);
 
   // Credential metadata is authoritative; the plaintext project map is migration-only.
@@ -2189,8 +2157,7 @@ async function writeStoredProjectAccessToken(
   }
 
   const owner = getGitLabIntegrationOwner(integration);
-  const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-  const providerBaseUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const providerBaseUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
   const authorizedAccountId = readGitLabAccountId(integration);
   if (authorizedAccountId === null) {
     throw new Error('GitLab integration has no connected account');
@@ -2266,10 +2233,9 @@ async function writeStoredProjectAccessToken(
     // The integration lifecycle lock is held: a holder that lost its recovery claim must not
     // overwrite the row the new holder owns.
     assertLeaseOwned?.();
-    const currentProviderBaseUrl = normalizeInstanceUrl(
-      readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
-    );
-    const currentIntegrationType = readOptionalMetadataString(currentMetadata, 'auth_type');
+    const currentMetadataView = parseGitLabIntegrationMetadata(currentMetadata);
+    const currentProviderBaseUrl = normalizeInstanceUrl(currentMetadataView.instanceUrl);
+    const currentIntegrationType = currentMetadataView.authType;
     if (currentProviderBaseUrl !== providerBaseUrl || currentIntegrationType !== integrationType) {
       throw new Error('GitLab integration changed while storing project credential');
     }
@@ -2412,8 +2378,7 @@ export async function importExistingProjectAccessToken(
   projectId: string | number,
   actor: GitLabCredentialActor
 ): Promise<GitLabProjectAccessToken | null> {
-  const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-  const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const instanceUrl = normalizeInstanceUrl(readGitLabInstanceUrl(integration.metadata));
   const userToken = await getValidGitLabToken(integration, actor);
 
   const existingToken = await findKiloProjectAccessToken(
@@ -2695,8 +2660,7 @@ export async function connectWithPAT(
             webhook_secret:
               isInstanceChange || isAccountChange
                 ? randomBytes(32).toString('hex')
-                : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
-                  randomBytes(32).toString('hex')),
+                : (readGitLabWebhookSecret(existingMetadata) ?? randomBytes(32).toString('hex')),
             ...(retirement.set ?? {}),
           },
           delete: [
@@ -2801,7 +2765,7 @@ export async function connectWithPAT(
     if (isInstanceChange) {
       logExceptInTest('[connectWithPAT] Instance URL changed — clearing stale config', {
         integrationId: existingIntegration.id,
-        oldInstanceUrl: readOptionalMetadataString(existingMetadata, 'gitlab_instance_url'),
+        oldInstanceUrl: readGitLabInstanceUrl(existingMetadata),
         newInstanceUrl: normalizedInstanceUrl,
       });
     }
@@ -2836,13 +2800,11 @@ export async function connectWithPAT(
       authType: 'pat',
       instanceChanged: isInstanceChange,
       preservedWebhookSecret:
-        !isInstanceChange &&
-        !isAccountChange &&
-        !!readOptionalMetadataString(existingMetadata, 'webhook_secret'),
+        !isInstanceChange && !isAccountChange && !!readGitLabWebhookSecret(existingMetadata),
       preservedWebhooks:
         isInstanceChange || isAccountChange
           ? 0
-          : countMetadataObjectEntries(existingMetadata.configured_webhooks),
+          : Object.keys(readConfiguredGitLabWebhooks(existingMetadata)).length,
     });
 
     // Fetch and cache repositories. The connection is already committed, so a

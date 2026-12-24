@@ -105,6 +105,10 @@ export function clearClassificationHotCache(): void {
   classificationHotCache.clear();
 }
 
+/**
+ * Internal helpers are ECMAScript-private: Workers RPC exposes every other prototype method,
+ * including one marked TypeScript `private`, and a helper checks no capability.
+ */
 export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
   private scheduledAlarm: number | null | undefined;
   private stickyEntry: StoredEntry | null | undefined;
@@ -161,13 +165,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS,
     };
     await this.ctx.storage.put(key, storedRetryEntry(entry));
-    await this.scheduleAlarm(entry.nextAttemptAt);
-    await this.attemptUsage(key, entry);
+    await this.#scheduleAlarm(entry.nextAttemptAt);
+    await this.#attemptUsage(key, entry);
   }
 
   /** Returns the next retry time it stored, or null once the entry is gone. */
-  private async attemptUsage(key: string, entry: UsageRetryEntry): Promise<number | null> {
-    const result = await this.deliverUsage(key, entry);
+  async #attemptUsage(key: string, entry: UsageRetryEntry): Promise<number | null> {
+    const result = await this.#deliverUsage(key, entry);
     // External I/O may have raced with concurrent storage writes or alarm changes.
     this.scheduledAlarm = undefined;
     this.stickyEntry = undefined;
@@ -176,11 +180,11 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       return null;
     }
     await this.ctx.storage.put(result.key, result.stored);
-    await this.scheduleAlarm(result.nextAttemptAt);
+    await this.#scheduleAlarm(result.nextAttemptAt);
     return result.nextAttemptAt;
   }
 
-  private async deliverUsage(key: string, entry: UsageRetryEntry): Promise<UsageDeliveryResult> {
+  async #deliverUsage(key: string, entry: UsageRetryEntry): Promise<UsageDeliveryResult> {
     const outcome = await writeClassifierUsage(this.env, entry.usage, this.ctx);
     if (outcome.kind !== 'unavailable') return { kind: 'delete', key };
     const now = Date.now();
@@ -208,13 +212,13 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     };
   }
 
-  private async deleteKeys(keys: string[]): Promise<void> {
+  async #deleteKeys(keys: string[]): Promise<void> {
     for (let start = 0; start < keys.length; start += STORAGE_BATCH_SIZE) {
       await this.ctx.storage.delete(keys.slice(start, start + STORAGE_BATCH_SIZE));
     }
   }
 
-  private async putUsageEntries(entries: Record<string, UsageRetryEntry>): Promise<void> {
+  async #putUsageEntries(entries: Record<string, UsageRetryEntry>): Promise<void> {
     const keys = Object.keys(entries);
     for (let start = 0; start < keys.length; start += STORAGE_BATCH_SIZE) {
       const batch: Record<string, UsageRetryEntry> = {};
@@ -227,7 +231,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     }
   }
 
-  private async scheduleAlarm(time: number): Promise<void> {
+  async #scheduleAlarm(time: number): Promise<void> {
     const now = Date.now();
     let alarm = this.scheduledAlarm;
     if (alarm === undefined || (alarm !== null && alarm <= now)) {
@@ -246,14 +250,14 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     this.scheduledAlarm = time;
   }
 
-  private async getStickyEntry(): Promise<StoredEntry | null> {
+  async #getStickyEntry(): Promise<StoredEntry | null> {
     if (this.stickyEntry === undefined) {
       this.stickyEntry = (await this.ctx.storage.get<StoredEntry>(STICKY_DECISION_KEY)) ?? null;
     }
     return this.stickyEntry;
   }
 
-  private planStickyWrite(
+  #planStickyWrite(
     current: StoredEntry | null,
     value: StickyDecision,
     generation: number,
@@ -286,8 +290,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       capability
     );
     const now = Date.now();
-    const current = await this.getStickyEntry();
-    const plan = this.planStickyWrite(current, value, generation, now);
+    const current = await this.#getStickyEntry();
+    const plan = this.#planStickyWrite(current, value, generation, now);
     if (plan.kind === 'reject' || plan.kind === 'noop') return;
     try {
       await this.ctx.storage.put(STICKY_DECISION_KEY, plan.entry);
@@ -296,7 +300,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       throw error;
     }
     this.stickyEntry = plan.entry;
-    if (plan.kind === 'write') await this.scheduleAlarm(now + ENTRY_TTL_MS);
+    if (plan.kind === 'write') await this.#scheduleAlarm(now + ENTRY_TTL_MS);
   }
 
   async putConversationState(
@@ -317,7 +321,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     const classificationEntry = { value: classification, storedAt: now } satisfies StoredEntry;
     let stickyToWrite: StoredEntry | null = null;
     if (sticky !== null) {
-      const plan = this.planStickyWrite(await this.getStickyEntry(), sticky, generation, now);
+      const plan = this.#planStickyWrite(await this.#getStickyEntry(), sticky, generation, now);
       if (plan.kind === 'advance' || plan.kind === 'write') stickyToWrite = plan.entry;
     }
     const entries: Record<string, StoredEntry> = {
@@ -331,7 +335,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       throw error;
     }
     if (stickyToWrite) this.stickyEntry = stickyToWrite;
-    await this.scheduleAlarm(now + ENTRY_TTL_MS);
+    await this.#scheduleAlarm(now + ENTRY_TTL_MS);
   }
 
   async putEntry(key: string, value: StoredValue, capability?: string): Promise<void> {
@@ -351,7 +355,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       throw error;
     }
     if (key === STICKY_DECISION_KEY) this.stickyEntry = entry;
-    await this.scheduleAlarm(storedAt + ENTRY_TTL_MS);
+    await this.#scheduleAlarm(storedAt + ENTRY_TTL_MS);
   }
 
   async alarm(): Promise<void> {
@@ -400,7 +404,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       this.stickyEntry = undefined;
       return;
     }
-    await this.deleteKeys(expiredKeys);
+    await this.#deleteKeys(expiredKeys);
     for (let start = 0; start < dueUsage.length; start += USAGE_RETRY_CONCURRENCY) {
       const wave = dueUsage.slice(start, start + USAGE_RETRY_CONCURRENCY);
       const leaseUntil = Date.now() + USAGE_WRITER_TIMEOUT_MS;
@@ -408,8 +412,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       for (const [key, retry] of wave) {
         leases[key] = storedRetryEntry({ ...retry, nextAttemptAt: leaseUntil });
       }
-      await this.putUsageEntries(leases);
-      const results = await Promise.all(wave.map(([key, retry]) => this.deliverUsage(key, retry)));
+      await this.#putUsageEntries(leases);
+      const results = await Promise.all(wave.map(([key, retry]) => this.#deliverUsage(key, retry)));
       // External I/O may have raced with concurrent storage writes or alarm changes.
       this.scheduledAlarm = undefined;
       this.stickyEntry = undefined;
@@ -422,8 +426,8 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
           nextAlarm = Math.min(nextAlarm, result.nextAttemptAt);
         }
       }
-      await this.deleteKeys(keysToDelete);
-      await this.putUsageEntries(entriesToPut);
+      await this.#deleteKeys(keysToDelete);
+      await this.#putUsageEntries(entriesToPut);
     }
     if (!Number.isFinite(nextAlarm)) {
       // Usage deliveries awaited external I/O, so re-check for writes that landed meanwhile.
@@ -442,7 +446,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     }
     // Usage deliveries await external I/O, so a concurrent write may have armed an earlier run
     // (including one that already became due while awaiting); never overwrite it.
-    await this.scheduleAlarm(nextAlarm);
+    await this.#scheduleAlarm(nextAlarm);
   }
 }
 

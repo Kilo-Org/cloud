@@ -55,6 +55,7 @@ import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { Context, Hono } from 'hono';
 import * as z from 'zod';
 import { GOVERNED_ROUTE_TABLE, authMiddleware } from './auth';
+import { formatError } from './error-log';
 import type { HonoEnv } from './hono-env';
 import { verifyCaseInferenceCapability } from './case-inference-capability';
 import {
@@ -662,7 +663,7 @@ export async function handleCaseInference(
         JSON.stringify({
           event: 'benchmark_case_limit_terminalize_failed',
           caseId: invocation.caseId,
-          error: error instanceof Error ? error.message : 'unknown',
+          error: formatError(error).error,
         })
       );
     }
@@ -862,7 +863,7 @@ export async function handleCaseInference(
           JSON.stringify({
             event: 'benchmark_case_inference_failed',
             caseId: invocation.caseId,
-            error: error instanceof Error ? error.message : 'unknown',
+            error: formatError(error).error,
           })
         );
         // The gateway call itself did not complete, so admission is unknown: no provider call is
@@ -1391,7 +1392,7 @@ export async function createCaseInferenceDeps(
         console.warn(
           JSON.stringify({
             event: 'benchmark_case_payer_reconcile_failed',
-            error: error instanceof Error ? error.message : 'unknown',
+            error: formatError(error).error,
           })
         );
       }
@@ -1413,7 +1414,7 @@ export async function createCaseInferenceDeps(
       console.warn(
         JSON.stringify({
           event: 'benchmark_case_payer_reconcile_failed',
-          error: error instanceof Error ? error.message : 'unknown',
+          error: formatError(error).error,
         })
       );
     });

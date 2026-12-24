@@ -800,7 +800,7 @@ async function launchPaidRun(
       JSON.stringify({
         event: 'benchmark_paid_run_start_failed',
         requestId,
-        error: error instanceof Error ? error.message : 'unknown',
+        error: formatError(error).error,
       })
     );
     return 'retryable';
@@ -1296,7 +1296,7 @@ async function pausePaidBenchmark(
       JSON.stringify({
         event: 'benchmark_paid_pause_cancel_delivery_failed',
         requestId: request.id,
-        error: error instanceof Error ? error.message : 'unknown',
+        error: formatError(error).error,
       })
     );
   }

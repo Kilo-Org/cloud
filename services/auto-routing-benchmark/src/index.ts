@@ -6,7 +6,7 @@ import {
   type AutoRouter,
   type ProductionAutoMetrics,
 } from '@kilocode/auto-routing-contracts';
-import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
+import { createNotFoundHandler } from '@kilocode/worker-utils';
 import { registerAdminRoutes } from './admin';
 import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
 import { registerClientEvalRoutes } from './client-eval';
@@ -261,8 +261,8 @@ registerPaidBenchmarkRoutes(app);
 
 /**
  * `app.onError`: a D1 overload becomes a retryable 503 with a short `Retry-After`, while
- * every other failure keeps the generic 500. The overload evidence lives in the wrapped
- * cause, so the raw SQL and driver text never reach the client.
+ * every other failure is a generic 500. A failed query repeats its SQL and bound values in its
+ * message, so no error text reaches the client and the log goes through `formatError`.
  */
 export function benchmarkErrorHandler(
   err: Error,
@@ -303,7 +303,8 @@ export function benchmarkErrorHandler(
         code,
       })
     );
-  return createErrorHandler()(err, c);
+  console.error('Unhandled error', formatError(err));
+  return c.json({ error: 'Internal server error' }, 500);
 }
 
 app.notFound(createNotFoundHandler());

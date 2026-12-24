@@ -16,6 +16,7 @@ import type { PaidExecutionKey } from './scheduler';
 import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
+import { formatError } from './error-log';
 
 export const BenchmarkCaseStopSchema = z.object({
   reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
@@ -989,7 +990,7 @@ export async function checkPaidCaseAdmission(
         rep: generation.rep,
         caseId: generation.caseId,
         attemptStartedAt: generation.attemptStartedAt,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     return { live: false, reason: 'ledger_unavailable' };

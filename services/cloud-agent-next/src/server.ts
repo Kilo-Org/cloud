@@ -740,9 +740,12 @@ async function handleGitCommitSigning(
       sandboxId: authorization.sandboxId,
       provider: authorization.provider,
     });
-    return c.text('Signing denied', result.reason === 'signing_unavailable' ? 503 : 403, {
-      'Cache-Control': 'no-store',
-    });
+    const quotaExceeded = result.reason === 'quota_exceeded';
+    return c.text(
+      quotaExceeded ? 'Signing quota exceeded' : 'Signing denied',
+      quotaExceeded ? 429 : result.reason === 'signing_unavailable' ? 503 : 403,
+      { 'Cache-Control': 'no-store' }
+    );
   }
   return c.text(result.signature, 200, {
     'Content-Type': 'text/plain; charset=utf-8',

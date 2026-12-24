@@ -123,7 +123,7 @@ export async function handleHomeWidgetExchange(
         widgetGrantId,
         widgetTokenHash: await sha256(widgetToken),
         scope: KILO_API_HOME_WIDGET_SCOPE,
-        orgId: org?.data ?? null,
+        orgId: org?.data.toLowerCase() ?? null,
       })
     );
   } catch (error) {

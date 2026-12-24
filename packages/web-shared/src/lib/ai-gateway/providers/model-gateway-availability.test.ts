@@ -3,7 +3,7 @@ import {
   findCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterSystemOneModelIdsFromDatabase,
@@ -22,7 +22,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
-  getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
+  getOpenRouterEmbeddingModelCatalogFromDatabase: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
@@ -61,7 +61,7 @@ describe('getModelGateways', () => {
     jest
       .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
       .mockResolvedValue(new Set(['typesafe/jev-1.16']));
-    jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue({
+    jest.mocked(getOpenRouterEmbeddingModelCatalogFromDatabase).mockResolvedValue({
       defaultModel: 'openai/text-embedding-3-small',
       models: [
         { id: 'openai/text-embedding-3-small', name: 'Embedding', scoreThreshold: 0.35 },

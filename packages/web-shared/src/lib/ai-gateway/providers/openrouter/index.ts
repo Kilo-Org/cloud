@@ -81,6 +81,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
+import { isVercelRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
   getEndpointPricing,
   type PricingMode,
@@ -211,6 +212,9 @@ async function pickerModelDetails(
   const preferred = resolvePreferredProviderOrder(preferredProviderOrderConfig, model.id);
   const openRouterModel = endpointsMetadata[model.id];
   const endpoints = openRouterModel?.endpoints ?? [];
+  const routerModel = openRouterModel ? undefined : getMappedVercelModel(vercel, model.id);
+  // A router's endpoints belong to the models it can pick, so none has its price or limits.
+  if (routerModel && isVercelRouterModel(routerModel)) return { pricing: model.pricing };
   if (mode === 'shortContext') {
     // Vercel may only quote token rates. Keep the catalog's prices for omitted fields.
     const catalogPricing = getEndpointPricing(model.pricing, mode) ?? model.pricing;

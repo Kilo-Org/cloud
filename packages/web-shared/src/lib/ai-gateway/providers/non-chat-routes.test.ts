@@ -21,6 +21,8 @@ import {
 import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import type { User } from '@kilocode/db/schema';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
@@ -41,6 +43,18 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVerc
   mapModelIdToVercel: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models', () => ({
+  getVercelOnlyNonChatModels: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
+  getOpenRouterEmbeddingModelCatalogFromDatabase: jest.fn(async () => ({
+    defaultModel: '',
+    models: [],
+    aliases: {},
+  })),
+}));
+
+const mockedGetVercelOnlyNonChatModels = jest.mocked(getVercelOnlyNonChatModels);
 const mockedGetModelInferenceUserByokProviders = jest.mocked(getModelInferenceUserByokProviders);
 const mockedGetStoredByokKeys = jest.mocked(getStoredByokKeys);
 const mockedGetVercelModelsMetadata = jest.mocked(getVercelModelsMetadataFromDatabase);
@@ -125,6 +139,7 @@ async function resolveEmbedding(
 }
 
 beforeEach(() => {
+  mockedGetVercelOnlyNonChatModels.mockReset().mockResolvedValue(new Map());
   mockedGetStoredByokKeys.mockReset();
   mockedGetModelInferenceUserByokProviders.mockReset().mockResolvedValue([]);
   mockedMapModelIdToVercel
@@ -135,6 +150,57 @@ beforeEach(() => {
 });
 
 describe('resolveEmbeddingOrDecisionRoute', () => {
+  describe('a model only Vercel serves', () => {
+    beforeEach(() => {
+      vercelServes('embedding', vercelModelId);
+      mockedGetVercelOnlyNonChatModels.mockResolvedValue(new Map([[model, {} as never]]));
+    });
+
+    it('takes Kilo’s Vercel route', async () => {
+      await expect(resolveEmbedding()).resolves.toEqual({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: null,
+      });
+    });
+
+    it('skips the owner’s OpenRouter key without counting it as a failed key', async () => {
+      const decrypt = storeKeys(key('openrouter'));
+
+      const route = await resolveEmbedding({ kiloCreditsFallback: false });
+
+      expect(route).toEqual({ provider: VERCEL_AI_GATEWAY, userByok: null });
+      expect(decrypt).not.toHaveBeenCalled();
+    });
+
+    it('keeps the owner’s OpenRouter key when OpenRouter’s embedding inventory lists it', async () => {
+      jest.mocked(getOpenRouterEmbeddingModelCatalogFromDatabase).mockResolvedValueOnce({
+        defaultModel: model,
+        models: [{ id: model, name: 'Listed', scoreThreshold: 0.35 }],
+        aliases: {},
+      });
+      storeKeys(key('openrouter'));
+
+      const route = await resolveEmbedding();
+
+      expect(route.userByok).toEqual([credential('openrouter')]);
+    });
+
+    it('keeps the owner’s OpenRouter key while OpenRouter’s embedding inventory is unavailable', async () => {
+      jest.mocked(getOpenRouterEmbeddingModelCatalogFromDatabase).mockResolvedValueOnce(null);
+      storeKeys(key('openrouter'));
+
+      expect((await resolveEmbedding()).userByok).toEqual([credential('openrouter')]);
+    });
+
+    it('uses the owner’s Vercel AI Gateway key', async () => {
+      storeKeys(key('openrouter'), key('vercel-ai-gateway'));
+
+      const route = await resolveEmbedding();
+
+      expect(route.userByok).toEqual([credential('vercel-ai-gateway')]);
+    });
+  });
+
   describe('the owner’s OpenRouter key', () => {
     it('serves the model on the owner’s account', async () => {
       storeKeys(key('openrouter'));

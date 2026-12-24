@@ -6,9 +6,11 @@ import {
   type GatewayModelWithEndpoints,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
+import { isVercelRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
+
 /** What the choice of a default test model depends on, for a model a key test can call. */
 export type KeyTestTraits = {
-  /** A current text model, rather than one that is deprecated, an alias or also outputs images. */
+  /** A current text model, rather than one that is deprecated, an alias, a router or also outputs images. */
   typical: boolean;
   /** Kilo recommends the model. Only set for keys that also serve niche models of many vendors. */
   recommended: boolean;
@@ -52,7 +54,11 @@ export function gatewayKeyTestTraits(
     !modelId.endsWith(':batch');
   if (!isTestable) return undefined;
   return {
-    typical: outputs.length === 1 && !model.deprecated_at && !isLatestAliasId(modelId),
+    typical:
+      outputs.length === 1 &&
+      !model.deprecated_at &&
+      !isLatestAliasId(modelId) &&
+      !isVercelRouterModel(model),
     recommended,
     price: lowestPrice(endpoints),
   };

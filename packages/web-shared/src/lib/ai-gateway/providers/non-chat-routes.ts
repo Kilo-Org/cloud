@@ -16,6 +16,9 @@ import { getAllowedGatewayRoutedByokProviders } from '@kilocode/web-shared/lib/a
 import { isGatewayUserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getOpenRouterEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
+import type { VercelOnlyNonChatModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
   createUserOpenRouterProvider,
   OPENROUTER,
@@ -31,7 +34,7 @@ import type { ByokUnservableReason } from '@kilocode/web-shared/lib/ai-gateway/p
  * The Vercel model `type` of a non-chat endpoint's models: `embedding` for embeddings and
  * `evaluation` for System One decisions.
  */
-export type NonChatVercelModelType = 'embedding' | 'evaluation';
+export type NonChatVercelModelType = VercelOnlyNonChatModelType;
 
 export type NonChatRoute = {
   provider: Provider;
@@ -41,8 +44,6 @@ export type NonChatRoute = {
 
 /**
  * Whether the Vercel AI Gateway serves the model under the id `mapModelIdToVercel` maps it to.
- * The request names an OpenRouter catalog id: models only Vercel serves are deliberately not
- * supported on these endpoints yet (see `packages/web-shared/AGENTS.md`).
  */
 export async function isVercelNonChatModel(
   requestedModel: string,
@@ -53,6 +54,22 @@ export async function isVercelNonChatModel(
     mapModelIdToVercel(requestedModel),
   ]);
   return vercelModels[vercelModelId]?.type === modelType;
+}
+
+async function isVercelOnlyNonChatModel(
+  requestedModel: string,
+  modelType: NonChatVercelModelType
+): Promise<boolean> {
+  if (!(await getVercelOnlyNonChatModels(modelType)).has(requestedModel)) return false;
+  if (modelType !== 'embedding') return true;
+  // A model whose OpenRouter endpoints are not stored is missing from the gateway catalog, but
+  // OpenRouter's embedding inventory still lists it. An owner's OpenRouter key must then serve it,
+  // also while that inventory is unavailable.
+  const openRouterCatalog = await getOpenRouterEmbeddingModelCatalogFromDatabase();
+  return (
+    openRouterCatalog !== null &&
+    !openRouterCatalog.models.some(model => model.id === requestedModel)
+  );
 }
 
 async function loadKeysInRouteOrder(
@@ -109,12 +126,13 @@ function byokRefusal(
  *
  * - a provider key the Vercel AI Gateway serves the mapped model with; every such key of the owner
  *   that can be decrypted then travels with the request,
- * - the owner's OpenRouter key, which serves any model OpenRouter does,
+ * - the owner's OpenRouter key, which serves any model OpenRouter does (never one that only Vercel
+ *   serves),
  * - the owner's Vercel AI Gateway key, when Vercel serves the mapped model.
  *
  * Direct BYOK keys never serve these endpoints. As on chat, gateway keys skip free models.
- * Without a key, Kilo routes through OpenRouter, or through its Vercel AI Gateway when the
- * organization disabled OpenRouter and Vercel serves the mapped model. Kilo's Vercel opt-out list
+ * Without a key, Kilo routes through OpenRouter, or through its Vercel AI Gateway when only Vercel
+ * serves the model, or when the organization disabled OpenRouter and Vercel serves the mapped model. Kilo's Vercel opt-out list
  * does not apply to these endpoints; the gateway settings decide afterwards whether the route may
  * serve the request.
  *
@@ -139,6 +157,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   let vercelServesModel: Promise<boolean> | undefined;
   const servesOnVercel = () =>
     (vercelServesModel ??= isVercelNonChatModel(requestedModel, modelType));
+  const isVercelOnly = await isVercelOnlyNonChatModel(requestedModel, modelType);
   const reasons: ByokUnservableReason[] = [];
   let firstError: { error: unknown } | undefined;
 
@@ -154,7 +173,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
       // A key that cannot serve yields to the owner's next key, whatever the fallback setting.
       for (const key of candidates) {
         // Only the OpenRouter key serves without Vercel; every other key needs Vercel's model.
-        if (key.providerId !== 'openrouter' && !(await servesOnVercel())) continue;
+        if (key.providerId === 'openrouter' ? isVercelOnly : !(await servesOnVercel())) continue;
         // A key the owner turned off does not count as configured.
         if (!key.isEnabled) continue;
         if (key.providerId === 'openrouter' || key.providerId === 'vercel-ai-gateway') {
@@ -213,7 +232,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
 
   const refusal = byokRefusal(reasons, firstError, kiloCreditsFallback);
   if (refusal) return refusal;
-  return input.openRouterDisabled && (await servesOnVercel())
+  return isVercelOnly || (input.openRouterDisabled && (await servesOnVercel()))
     ? { provider: VERCEL_AI_GATEWAY, userByok: null }
     : { provider: OPENROUTER, userByok: null };
 }

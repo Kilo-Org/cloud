@@ -7,12 +7,13 @@ import type {
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 /**
  * Snapshot home for gateway models that no inference provider lists, such as
- * `openrouter/auto` or `typesafe/jev-router`. Routers pick the concrete model
+ * `openrouter/auto`, `vercel/auto` or `typesafe/jev-router`. Routers pick the concrete model
  * and provider per request, so they have no provider of their own.
  */
 export const VIRTUAL_PROVIDER = {
@@ -45,7 +46,10 @@ export function snapshotModelKey(model: SnapshotModel): string {
     : normalizeModelId(model.slug);
 }
 
-function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
+function toVirtualSnapshotModel(
+  model: OpenRouterCatalogModel,
+  gateway: 'openrouter' | 'vercel'
+): SnapshotModel {
   const { prompt, completion } = model.pricing;
   const isFree = Number(prompt) === 0 && Number(completion) === 0;
   const slug = normalizeModelId(model.id);
@@ -62,7 +66,7 @@ function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
     updated_at: new Date(model.created * 1000).toISOString(),
     endpoint: {
       provider_display_name: VIRTUAL_PROVIDER.displayName,
-      openrouter_required: true,
+      ...(gateway === 'openrouter' && { openrouter_required: true }),
       ...(variant && { variant }),
       is_free: isFree,
       pricing: { prompt, completion },
@@ -113,8 +117,19 @@ export function injectVirtualModels(params: {
   catalogModels: OpenRouterCatalogModel[];
   storedModels: GatewayModelMap;
   unavailableModelIds: ReadonlySet<string>;
+  /** Routers only Vercel AI Gateway serves, with the inference regions they can be pinned to. */
+  vercelRouters?: readonly {
+    model: OpenRouterCatalogModel;
+    inferenceRegions: OrganizationDataRegion[];
+  }[];
 }): void {
-  const { providerModelData, catalogModels, storedModels, unavailableModelIds } = params;
+  const {
+    providerModelData,
+    catalogModels,
+    storedModels,
+    unavailableModelIds,
+    vercelRouters = [],
+  } = params;
   const snapshotModelIds = new Set(
     providerModelData.flatMap(({ models }) => models.map(snapshotModelKey))
   );
@@ -137,7 +152,7 @@ export function injectVirtualModels(params: {
       !aliasTargetSlug ||
       !listUnderAliasTarget(providerModelData, catalogModel, aliasTargetSlug)
     ) {
-      virtualModels.push(toVirtualSnapshotModel(catalogModel));
+      virtualModels.push(toVirtualSnapshotModel(catalogModel, 'openrouter'));
     }
   }
 
@@ -152,6 +167,16 @@ export function injectVirtualModels(params: {
       continue;
     }
     listUnderAliasTarget(providerModelData, { id, name }, alias_target.slug);
+  }
+
+  for (const { model, inferenceRegions } of vercelRouters) {
+    // A custom LLM can own a router's ID.
+    if (unavailableModelIds.has(model.id) || snapshotModelIds.has(model.id)) continue;
+    const snapshotModel = toVirtualSnapshotModel(model, 'vercel');
+    if (snapshotModel.endpoint && inferenceRegions.length > 0) {
+      snapshotModel.endpoint.vercel_inference_regions = inferenceRegions;
+    }
+    virtualModels.push(snapshotModel);
   }
 
   if (virtualModels.length > 0) {

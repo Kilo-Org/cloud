@@ -50,6 +50,7 @@ import {
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getVercelOnlyNonChatModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -172,7 +173,9 @@ async function isSystemOneModel(modelId: string) {
     warnExceptInTest('[isSystemOneModel] no System One model metadata, assuming id is valid');
     return true;
   }
-  return systemOneModelIds.has(modelId);
+  return (
+    systemOneModelIds.has(modelId) || (await getVercelOnlyNonChatModels('evaluation')).has(modelId)
+  );
 }
 
 export async function handleSystemOneRequest(request: NextRequest) {
@@ -251,8 +254,8 @@ export async function handleSystemOneRequest(request: NextRequest) {
           })
         ).decision
     : undefined;
-  // System One is served by OpenRouter, and by the Vercel AI Gateway when the owner's key or the
-  // organization's gateway settings route it there. Models only Vercel serves are not supported.
+  // System One is served by OpenRouter, and by the Vercel AI Gateway when only Vercel serves the
+  // model, or when the owner's key or the organization's gateway settings route it there.
   const resolvedRoute = await resolveEmbeddingOrDecisionRoute({
     requestedModel: resolvedModel,
     modelType: 'evaluation',
@@ -293,7 +296,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
   if (!isFree) {
     // The bound prices the request's input bytes and answer generation at the model's rates.
     const catalog = await getOpenRouterModelsMetadataFromDatabase();
-    const metadata = catalog[resolvedModel] ?? catalog[requestedModel];
+    const metadata =
+      catalog[resolvedModel] ??
+      catalog[requestedModel] ??
+      (await getVercelOnlyNonChatModels('evaluation')).get(resolvedModel)?.storedModel;
     const estimatedMaxCostMicrodollars = metadata
       ? systemOneRequestCostBound(metadata, parsed.data)
       : null;

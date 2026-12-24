@@ -301,6 +301,34 @@ describe('injectVirtualModels', () => {
     });
   });
 
+  test('lists Vercel routers without requiring OpenRouter', () => {
+    const providerModelData = [{ provider: provider('openai'), models: [snapshotModel(SONNET)] }];
+
+    injectVirtualModels({
+      providerModelData,
+      catalogModels: [],
+      storedModels: {},
+      unavailableModelIds: new Set(['vercel/blocked']),
+      vercelRouters: [
+        { model: catalogModel('vercel/auto', 'Vercel Auto'), inferenceRegions: ['us', 'eu'] },
+        { model: catalogModel('vercel/blocked', 'Blocked'), inferenceRegions: [] },
+      ],
+    });
+
+    expect(providerModelData[1]).toMatchObject({ provider: VIRTUAL_PROVIDER });
+    expect(providerModelData[1]?.models.map(({ slug, endpoint }) => ({ slug, endpoint }))).toEqual([
+      {
+        slug: 'vercel/auto',
+        endpoint: {
+          provider_display_name: 'Virtual',
+          is_free: false,
+          pricing: { prompt: '-1', completion: '-1' },
+          vercel_inference_regions: ['us', 'eu'],
+        },
+      },
+    ]);
+  });
+
   test('skips unavailable models', () => {
     const providerModelData = [{ provider: provider('typesafe'), models: [snapshotModel(SONNET)] }];
 

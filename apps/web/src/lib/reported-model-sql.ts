@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import {
   LATEST_MODEL_PREFIX,
   MODEL_REWRITE_EXEMPT_MODELS,
-  ROUTER_MODEL_PREFIX,
+  ROUTER_MODEL_PREFIXES,
 } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
 import {
   SERVED_MODEL_RULES,
@@ -12,7 +12,8 @@ import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/mode
 
 export function routedModelSql(model: SQL): SQL {
   const alias = sql`starts_with(${model}, ${LATEST_MODEL_PREFIX})`;
-  const router = sql`(starts_with(${model}, ${ROUTER_MODEL_PREFIX}) OR ${model} = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[]))`;
+  const prefixed = ROUTER_MODEL_PREFIXES.map(prefix => sql`starts_with(${model}, ${prefix})`);
+  const router = sql`(${sql.join(prefixed, sql` OR `)} OR ${model} = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[]))`;
   return sql`(${alias} OR ${router})`;
 }
 

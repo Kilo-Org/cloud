@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  findVercelOnlySnapshotModels,
   injectVercelModels,
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
@@ -36,16 +37,37 @@ function toSnapshot(data: ProviderModelData): NormalizedOpenRouterResponse {
   };
 }
 
+/** Injects `vercelModels` into a snapshot of an OpenRouter catalog with `openRouterModels`. */
+async function inject({
+  openRouterModels = [],
+  ...params
+}: Omit<Parameters<typeof injectVercelModels>[0], 'vercelOnlyModels'> & {
+  openRouterModels?: { id: string; name: string }[];
+}) {
+  await injectVercelModels({
+    ...params,
+    vercelOnlyModels: findVercelOnlySnapshotModels({
+      catalogModels: openRouterModels,
+      storedModels: Object.fromEntries(
+        openRouterModels.map(model => [model.id, { ...model, endpoints: [] }])
+      ),
+      vercelModels: params.vercelModels,
+      vercelModelIdOverrides: params.vercelModelIdOverrides,
+    }),
+  });
+}
+
 /** Injects Vercel endpoints of snapshot models; the fixtures have no Vercel-only models. */
 async function injectSnapshotModels(
   vercelModels: Record<string, GatewayModelWithEndpoints>,
   providerModelData: ProviderModelData,
   vercelModelIdOverrides: ReadonlyMap<string, string> = new Map()
 ) {
-  await injectVercelModels({
+  await inject({
     vercelModels,
-    openRouterCatalogModels: [],
-    openRouterModelIds: providerModelData.flatMap(({ models }) => models.map(m => m.slug)),
+    openRouterModels: providerModelData.flatMap(({ models }) =>
+      models.map(({ slug, name }) => ({ id: slug, name }))
+    ),
     providerModelData,
     vercelModelIdOverrides,
     updatedAt: '2026-11-02T00:00:00.000Z',
@@ -390,7 +412,7 @@ describe('injectVercelModels with providers only Vercel lists', () => {
   test('uses synced logos only for Vercel-only providers and keeps initials on a miss', async () => {
     const providers: ProviderModelData = nvidiaProviderModelData();
     const logo = `${VERCEL_LOGO_BASE}different-name.png?v=42`;
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         [MODEL_SLUG]: {
           id: MODEL_SLUG,
@@ -398,8 +420,7 @@ describe('injectVercelModels with providers only Vercel lists', () => {
           endpoints: ['nvidia', 'runinfra', 'boundless'].map(provider_name => ({ provider_name })),
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [MODEL_SLUG],
+      openRouterModels: [{ id: MODEL_SLUG, name: 'NVIDIA: Nemotron 3 Super' }],
       providerModelData: providers,
       vercelModelIdOverrides: new Map(),
       vercelProviderLogos: new Map([
@@ -619,6 +640,93 @@ describe('injectVercelModels with models only Vercel serves', () => {
     ];
   }
 
+  test('lists embedding and System One models by their endpoint, and leaves routers out', async () => {
+    const data = providerModelData();
+    const endpoints: Endpoint[] = [
+      { provider_name: 'voyage', pricing: { prompt: '0.00000018', completion: '0' } },
+    ];
+    const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+      'voyage/voyage-code-3': {
+        id: 'voyage/voyage-code-3',
+        name: 'Voyage Code 3',
+        type: 'embedding',
+        modalities: { input: ['text'], output: ['text'] },
+        endpoints,
+      },
+      'modaic/mo': { id: 'modaic/mo', name: 'Mo', type: 'evaluation', endpoints },
+      'vercel/auto': {
+        id: 'vercel/auto',
+        name: 'Auto',
+        ...described,
+        kind: 'router',
+        pricing: undefined,
+        endpoints: [{ provider_name: 'voyage', inference_regions: [{ geo_region: 'eu' }] }],
+      },
+    };
+    const openRouterModels = [{ id: 'mongodb/voyage-4', name: 'VoyageAI by MongoDB: voyage-4' }];
+    await inject({
+      vercelModels,
+      openRouterModels,
+      providerModelData: data,
+      vercelModelIdOverrides: new Map(),
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    });
+
+    expect(
+      data[1]?.models.map(({ slug, name, output_modalities }) => [slug, name, output_modalities])
+    ).toEqual([
+      ['mongodb/voyage-code-3', 'VoyageAI by MongoDB: Voyage Code 3', ['embeddings']],
+      ['modaic/mo', 'Mo', ['decisions']],
+    ]);
+    expect(data[1]?.models[0]?.endpoint?.pricing).toEqual(endpoints[0]?.pricing);
+    expect(
+      findVercelOnlySnapshotModels({
+        catalogModels: [],
+        storedModels: {},
+        vercelModels,
+        vercelModelIdOverrides: new Map(),
+      }).routers
+    ).toEqual([
+      { model: expect.objectContaining({ id: 'vercel/auto' }), inferenceRegions: ['eu'] },
+    ]);
+  });
+
+  test('adds the paid Vercel model next to a card for only its free variant', async () => {
+    const slug = 'perplexity/pplx-decider-v1.3';
+    const free = { ...nvidiaModel(), slug };
+    if (!free.endpoint) throw new Error('Expected a provider endpoint');
+    free.endpoint.variant = 'free';
+    const pricing = { prompt: '0.00000002', completion: '0' };
+    const data: ProviderModelData = [
+      {
+        provider: provider('perplexity', 'Perplexity', {
+          noTraining: true,
+          zdr: true,
+          canPublish: false,
+        }),
+        models: [free],
+      },
+    ];
+    await inject({
+      vercelModels: {
+        [slug]: {
+          id: slug,
+          name: 'Decider V1.3',
+          type: 'evaluation',
+          endpoints: [{ provider_name: 'perplexity', pricing }],
+        },
+      },
+      openRouterModels: [{ id: `${slug}:free`, name: 'Perplexity: Decider V1.3 (free)' }],
+      providerModelData: data,
+      vercelModelIdOverrides: new Map(),
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    });
+
+    expect(data[0]?.models).toHaveLength(2);
+    expect(data[0]?.models[1]).toMatchObject({ slug, endpoint: { is_free: false, pricing } });
+    expect(data[0]?.models[1]?.endpoint).not.toHaveProperty('openrouter_required');
+  });
+
   test('lists a Vercel-only model under existing and new providers', async () => {
     const data = providerModelData();
     const vercelModels: Record<string, GatewayModelWithEndpoints> = {
@@ -645,10 +753,9 @@ describe('injectVercelModels with models only Vercel serves', () => {
       },
     };
 
-    await injectVercelModels({
+    await inject({
       vercelModels,
-      openRouterCatalogModels: [{ id: 'qwen/qwen3-max', name: 'Qwen: Qwen3 Max' }],
-      openRouterModelIds: ['qwen/qwen3-max'],
+      openRouterModels: [{ id: 'qwen/qwen3-max', name: 'Qwen: Qwen3 Max' }],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -708,12 +815,11 @@ describe('injectVercelModels with models only Vercel serves', () => {
     };
     const data = providerModelData();
 
-    await injectVercelModels({
+    await inject({
       vercelModels,
-      openRouterCatalogModels: [
+      openRouterModels: [
         { id: 'qwen/qwen3-vl-235b-a22b-instruct', name: 'Qwen: Qwen3 VL 235B A22B Instruct' },
       ],
-      openRouterModelIds: ['qwen/qwen3-vl-235b-a22b-instruct'],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -727,7 +833,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
   test("skips a Vercel-only model that Vercel's model list does not describe", async () => {
     const data = providerModelData();
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         'runinfra/fast-1': {
           id: 'runinfra/fast-1',
@@ -736,8 +842,6 @@ describe('injectVercelModels with models only Vercel serves', () => {
           endpoints: [{ provider_name: 'runinfra' }],
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -748,7 +852,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
   test('marks a free Vercel-only model free and assumes it trains on prompts', async () => {
     const data = providerModelData();
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         'reflection/beam-free': {
           id: 'reflection/beam-free',
@@ -764,8 +868,6 @@ describe('injectVercelModels with models only Vercel serves', () => {
           ],
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -788,7 +890,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
     const data: ProviderModelData = [];
     const paid = 'reflection/beam-1.0-501b-a23b';
     const contributor = 'reflection/beam-contributor';
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         'reflection/beam': {
           ...described,
@@ -803,8 +905,6 @@ describe('injectVercelModels with models only Vercel serves', () => {
           endpoints: [{ provider_name: 'reflection', has_no_training: false, has_zdr: false }],
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [],
       providerModelData: data,
       vercelModelIdOverrides: new Map([[paid, 'reflection/beam']]),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -822,7 +922,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
 
   test('assumes a free Vercel-only model trains on prompts under an OpenRouter provider too', async () => {
     const data = providerModelData();
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         'reflection/beam-free': {
           id: 'reflection/beam-free',
@@ -831,8 +931,6 @@ describe('injectVercelModels with models only Vercel serves', () => {
           endpoints: [{ provider_name: 'bedrock', has_zdr: true, has_no_training: true }],
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -859,7 +957,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
         models: [nvidiaModel()],
       },
     ];
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         [MODEL_SLUG]: {
           id: MODEL_SLUG,
@@ -873,8 +971,7 @@ describe('injectVercelModels with models only Vercel serves', () => {
           endpoints: [{ provider_name: 'runinfra', has_zdr: true, has_no_training: true }],
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [MODEL_SLUG],
+      openRouterModels: [{ id: MODEL_SLUG, name: 'NVIDIA: Nemotron 3 Super' }],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
@@ -938,7 +1035,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
   }
 
   async function injectVercelOnlyModel(data: ProviderModelData, endpoints: Endpoint[]) {
-    await injectVercelModels({
+    await inject({
       vercelModels: {
         [VERCEL_ONLY_MODEL]: {
           id: VERCEL_ONLY_MODEL,
@@ -950,8 +1047,6 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
           endpoints,
         },
       },
-      openRouterCatalogModels: [],
-      openRouterModelIds: [],
       providerModelData: data,
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',

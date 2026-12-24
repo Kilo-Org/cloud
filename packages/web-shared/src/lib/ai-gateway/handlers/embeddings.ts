@@ -144,7 +144,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       input.requestProvider,
       input.organizationSettings?.data_collection
     );
-    body.model = await mapModelIdToVercel(body.model);
+    body.model = await mapModelIdToVercel(input.requestedModelLowerCased);
     const upstreamBody = buildUpstreamBody(
       { ...body, provider: undefined },
       input.requestedModelLowerCased
@@ -167,7 +167,14 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     if (gatewayOptions.kind === 'no-eligible-provider') {
       return { rejection: inferenceProvidersNotAllowedResponse(gatewayOptions.providers) };
     }
-    upstreamBody.providerOptions = { gateway: gatewayOptions.gateway };
+    // Vercel ignores `dimensions` for Voyage models and returns their default size.
+    const isVoyage = body.model.startsWith('voyage/');
+    const voyageDimensions = isVoyage ? upstreamBody.dimensions : null;
+    if (isVoyage) delete upstreamBody.dimensions;
+    upstreamBody.providerOptions = {
+      gateway: gatewayOptions.gateway,
+      ...(voyageDimensions != null && { voyage: { outputDimension: voyageDimensions } }),
+    };
     return { body: upstreamBody, inferenceRegion: dataRegion };
   },
 

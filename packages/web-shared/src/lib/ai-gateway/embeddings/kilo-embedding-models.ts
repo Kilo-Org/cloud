@@ -265,6 +265,72 @@ export const KILO_EMBEDDING_MODELS = [
     dimension: 1024,
     scoreThreshold: 0.35,
   },
+  // Only Vercel AI Gateway serves the models below.
+  {
+    id: 'mongodb/voyage-3-large',
+    name: 'Voyage 3 Large',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'mongodb/voyage-3.5',
+    name: 'Voyage 3.5',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'mongodb/voyage-3.5-lite',
+    name: 'Voyage 3.5 Lite',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'mongodb/voyage-code-3',
+    name: 'Voyage Code 3',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+    note: 'code',
+  },
+  {
+    id: 'mongodb/voyage-code-2',
+    name: 'Voyage Code 2',
+    dimension: 1536,
+    scoreThreshold: 0.35,
+    note: 'code',
+    dimensionMode: 'fixed',
+  },
+  {
+    id: 'mongodb/voyage-finance-2',
+    name: 'Voyage Finance 2',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+    dimensionMode: 'fixed',
+  },
+  {
+    id: 'mongodb/voyage-law-2',
+    name: 'Voyage Law 2',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+    dimensionMode: 'fixed',
+  },
+  {
+    id: 'google/text-embedding-005',
+    name: 'Google Text Embedding 005',
+    dimension: 768,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'google/text-multilingual-embedding-002',
+    name: 'Google Text Multilingual Embedding 002',
+    dimension: 768,
+    scoreThreshold: 0.35,
+  },
+  {
+    id: 'qwen/qwen3-embedding-0.6b',
+    name: 'Qwen3 Embedding 0.6B',
+    dimension: 1024,
+    scoreThreshold: 0.35,
+  },
 ] satisfies KiloEmbeddingModel[];
 
 export const KILO_EMBEDDING_MODEL_ALIASES: Record<string, string> = {

@@ -106,6 +106,7 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'typesafe',
   'upstage',
   'venice',
+  'voyageai',
   'wafer',
   'xai',
   'xiaomi',
@@ -269,6 +270,8 @@ const openRouterToVercelInferenceProviderMapping = {
     VercelNonUserByokInferenceProviderIdSchema.enum.togetherai,
   [OpenRouterInferenceProviderIdSchema.enum.typesafe]:
     VercelNonUserByokInferenceProviderIdSchema.enum['typesafe-ai'],
+  [OpenRouterInferenceProviderIdSchema.enum.voyageai]:
+    VercelNonUserByokInferenceProviderIdSchema.enum.voyage,
 } satisfies Partial<Record<OpenRouterInferenceProviderId, VercelInferenceProviderId>>;
 
 const vercelInferenceProviderIdByOpenRouterId = new Map<string, VercelInferenceProviderId>(

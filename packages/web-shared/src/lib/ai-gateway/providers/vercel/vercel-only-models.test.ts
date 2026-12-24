@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterModelsMetadataFromDatabase,
+  getVercelModelsMetadataFromDatabase,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
-import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
+import {
+  getVercelOnlyCatalogModels,
+  getVercelOnlyNonChatModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import { VercelModelSchema } from '@kilocode/db/schema-types';
 import type * as GatewayModelsCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
@@ -13,6 +19,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ...jest.requireActual<typeof GatewayModelsCacheModule>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(),
   getVercelModelsMetadataFromDatabase: jest.fn(),
 }));
 
@@ -395,5 +402,86 @@ describe('getVercelOnlyCatalogModels', () => {
       'reflection/beam-free',
       'openai/gpt-5-fast',
     ]);
+  });
+});
+
+describe('routers', () => {
+  it('lists a Vercel router without a fixed price as variably priced', async () => {
+    jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
+      'vercel/auto': storedModel('vercel/auto', {
+        name: 'Auto',
+        kind: 'router',
+        pricing: undefined,
+      }),
+      'vercel/future': storedModel('vercel/future', { name: 'Vercel Future', pricing: undefined }),
+      'vendor/no-pricing': storedModel('vendor/no-pricing', { pricing: undefined }),
+    });
+
+    const models = await getVercelOnlyCatalogModels({ openRouterModels, openRouterMetadata: {} });
+
+    expect(models).toEqual([
+      expect.objectContaining({
+        id: 'vercel/auto',
+        name: 'Vercel Auto',
+        pricing: { prompt: '-1', completion: '-1' },
+      }),
+      expect.objectContaining({ id: 'vercel/future', name: 'Vercel Future' }),
+    ]);
+  });
+});
+
+describe('getVercelOnlyNonChatModels', () => {
+  const openRouter = {
+    'mongodb/voyage-4': {
+      id: 'mongodb/voyage-4',
+      name: 'VoyageAI by MongoDB: voyage-4',
+      endpoints: [],
+    },
+    'mistralai/mistral-embed-2312': {
+      id: 'mistralai/mistral-embed-2312',
+      name: 'Mistral: Mistral Embed 2312',
+      endpoints: [],
+    },
+  };
+
+  beforeEach(() => {
+    jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(openRouter);
+    jest
+      .mocked(getVercelModelsMetadataFromDatabase)
+      .mockResolvedValue(
+        Object.fromEntries(
+          [
+            storedModel('voyage/voyage-4', { type: 'embedding' }),
+            storedModel('voyage/voyage-code-3', { type: 'embedding', name: 'Voyage Code 3' }),
+            storedModel('voyage/unserved', { type: 'embedding' }, []),
+            storedModel('mistral/mistral-embed', { type: 'embedding' }),
+            storedModel('modaic/mo', { type: 'evaluation', name: 'Mo' }),
+            storedModel('vendor/chat'),
+          ].map(model => [model.id, model])
+        )
+      );
+  });
+
+  it('finds the models of one type that OpenRouter does not serve', async () => {
+    const embeddings = await getVercelOnlyNonChatModels('embedding');
+    expect([...embeddings.values()].map(({ id, name }) => [id, name])).toEqual([
+      ['mongodb/voyage-code-3', 'VoyageAI by MongoDB: Voyage Code 3'],
+    ]);
+    expect([...(await getVercelOnlyNonChatModels('evaluation')).keys()]).toEqual(['modaic/mo']);
+  });
+
+  it('reuses the result until a catalog changes', async () => {
+    const first = await getVercelOnlyNonChatModels('embedding');
+    expect(await getVercelOnlyNonChatModels('embedding')).toBe(first);
+
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
+    expect((await getVercelOnlyNonChatModels('embedding')).size).toBe(0);
+  });
+
+  it('finds nothing while the OpenRouter catalog is unavailable', async () => {
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
+    expect((await getVercelOnlyNonChatModels('embedding')).size).toBe(0);
   });
 });

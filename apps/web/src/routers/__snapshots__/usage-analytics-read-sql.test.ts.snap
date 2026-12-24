@@ -146,6 +146,7 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -302,10 +303,10 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
     SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $24) AS "dim_project", COALESCE((CASE
     WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $25)
       THEN COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id))
-    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $26) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $27) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($28::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($29, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) WHEN lower(name) ~ $51 THEN regexp_replace(lower(name), $52, $53) WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) WHEN lower(name) ~ $57 THEN regexp_replace(lower(name), $58, $59) WHEN lower(name) ~ $60 THEN regexp_replace(lower(name), $61, $62) ELSE name END, $63, $64) || substr(id, length(name) + 1)
+    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $26) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $27) OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $28) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($29::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($30, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) WHEN lower(name) ~ $52 THEN regexp_replace(lower(name), $53, $54) WHEN lower(name) ~ $55 THEN regexp_replace(lower(name), $56, $57) WHEN lower(name) ~ $58 THEN regexp_replace(lower(name), $59, $60) WHEN lower(name) ~ $61 THEN regexp_replace(lower(name), $62, $63) ELSE name END, $64, $65) || substr(id, length(name) + 1)
     FROM (SELECT btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), 5) = ':free' AND right(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id)
-  END), $65) AS "dim_model", 
+  END), $66) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -338,8 +339,8 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $66
-            AND model_rank <= $67
+          WHERE pool_rank <= $67
+            AND model_rank <= $68
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -361,6 +362,7 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -433,10 +435,10 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
     SELECT COALESCE(l_project_id.usage_project, $9) AS "dim_project", COALESCE((CASE
     WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $10)
       THEN COALESCE(l_model_id.usage_model, l_requested_model_id.usage_model)
-    WHEN (starts_with(l_requested_model_id.usage_model, $11) OR (starts_with(l_requested_model_id.usage_model, $12) OR l_requested_model_id.usage_model = ANY($13::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($14, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $15 THEN regexp_replace(lower(name), $16, $17) WHEN lower(name) ~ $18 THEN regexp_replace(lower(name), $19, $20) WHEN lower(name) ~ $21 THEN regexp_replace(lower(name), $22, $23) WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) ELSE name END, $48, $49) || substr(id, length(name) + 1)
+    WHEN (starts_with(l_requested_model_id.usage_model, $11) OR (starts_with(l_requested_model_id.usage_model, $12) OR starts_with(l_requested_model_id.usage_model, $13) OR l_requested_model_id.usage_model = ANY($14::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($15, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $16 THEN regexp_replace(lower(name), $17, $18) WHEN lower(name) ~ $19 THEN regexp_replace(lower(name), $20, $21) WHEN lower(name) ~ $22 THEN regexp_replace(lower(name), $23, $24) WHEN lower(name) ~ $25 THEN regexp_replace(lower(name), $26, $27) WHEN lower(name) ~ $28 THEN regexp_replace(lower(name), $29, $30) WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) ELSE name END, $49, $50) || substr(id, length(name) + 1)
     FROM (SELECT btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(l_requested_model_id.usage_model, 5) = ':free' AND right(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE l_requested_model_id.usage_model
-  END), $50) AS "dim_model", 
+  END), $51) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -469,8 +471,8 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $51
-            AND model_rank <= $52
+          WHERE pool_rank <= $52
+            AND model_rank <= $53
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -2724,6 +2726,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -2879,10 +2882,10 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $26) AS "dim_user", COALESCE((CASE
     WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $27)
       THEN COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id))
-    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $28) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $29) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($30::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($31, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) WHEN lower(name) ~ $44 THEN regexp_replace(lower(name), $45, $46) WHEN lower(name) ~ $47 THEN regexp_replace(lower(name), $48, $49) WHEN lower(name) ~ $50 THEN regexp_replace(lower(name), $51, $52) WHEN lower(name) ~ $53 THEN regexp_replace(lower(name), $54, $55) WHEN lower(name) ~ $56 THEN regexp_replace(lower(name), $57, $58) WHEN lower(name) ~ $59 THEN regexp_replace(lower(name), $60, $61) WHEN lower(name) ~ $62 THEN regexp_replace(lower(name), $63, $64) ELSE name END, $65, $66) || substr(id, length(name) + 1)
+    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $28) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $29) OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $30) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($31::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($32, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) WHEN lower(name) ~ $51 THEN regexp_replace(lower(name), $52, $53) WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) WHEN lower(name) ~ $57 THEN regexp_replace(lower(name), $58, $59) WHEN lower(name) ~ $60 THEN regexp_replace(lower(name), $61, $62) WHEN lower(name) ~ $63 THEN regexp_replace(lower(name), $64, $65) ELSE name END, $66, $67) || substr(id, length(name) + 1)
     FROM (SELECT btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), 5) = ':free' AND right(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id)
-  END), $67) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $68) AS "dim_project", 
+  END), $68) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $69) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -2894,7 +2897,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $69
+    LIMIT $70
   ",
   },
   {
@@ -2925,6 +2928,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -2996,10 +3000,10 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $11) AS "dim_user", COALESCE((CASE
     WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $12)
       THEN COALESCE(l_model_id.usage_model, l_requested_model_id.usage_model)
-    WHEN (starts_with(l_requested_model_id.usage_model, $13) OR (starts_with(l_requested_model_id.usage_model, $14) OR l_requested_model_id.usage_model = ANY($15::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($16, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $17 THEN regexp_replace(lower(name), $18, $19) WHEN lower(name) ~ $20 THEN regexp_replace(lower(name), $21, $22) WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) WHEN lower(name) ~ $44 THEN regexp_replace(lower(name), $45, $46) WHEN lower(name) ~ $47 THEN regexp_replace(lower(name), $48, $49) ELSE name END, $50, $51) || substr(id, length(name) + 1)
+    WHEN (starts_with(l_requested_model_id.usage_model, $13) OR (starts_with(l_requested_model_id.usage_model, $14) OR starts_with(l_requested_model_id.usage_model, $15) OR l_requested_model_id.usage_model = ANY($16::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($17, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $18 THEN regexp_replace(lower(name), $19, $20) WHEN lower(name) ~ $21 THEN regexp_replace(lower(name), $22, $23) WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) ELSE name END, $51, $52) || substr(id, length(name) + 1)
     FROM (SELECT btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(l_requested_model_id.usage_model, 5) = ':free' AND right(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE l_requested_model_id.usage_model
-  END), $52) AS "dim_model", COALESCE(l_project_id.usage_project, $53) AS "dim_project", 
+  END), $53) AS "dim_model", COALESCE(l_project_id.usage_project, $54) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -3011,7 +3015,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $54
+    LIMIT $55
   ",
   },
 ]
@@ -3699,6 +3703,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -3810,6 +3815,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -3862,6 +3868,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -3926,10 +3933,10 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($4::text[]))) AND (CASE
     WHEN u.requested_model_id IS NULL OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE starts_with(usage_model, $5))
       THEN (COALESCE(u.model_id, u.requested_model_id) IS NOT NULL AND COALESCE(u.model_id, u.requested_model_id) IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($6::text[])))
-    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR usage_model = ANY($9::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($10, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $11 THEN regexp_replace(lower(name), $12, $13) WHEN lower(name) ~ $14 THEN regexp_replace(lower(name), $15, $16) WHEN lower(name) ~ $17 THEN regexp_replace(lower(name), $18, $19) WHEN lower(name) ~ $20 THEN regexp_replace(lower(name), $21, $22) WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) ELSE name END, $44, $45) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($46::text[]))) END
-    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($47::text[])))
-  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($48::text[])))) UNION ALL 
+    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR starts_with(usage_model, $9) OR usage_model = ANY($10::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($11, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $12 THEN regexp_replace(lower(name), $13, $14) WHEN lower(name) ~ $15 THEN regexp_replace(lower(name), $16, $17) WHEN lower(name) ~ $18 THEN regexp_replace(lower(name), $19, $20) WHEN lower(name) ~ $21 THEN regexp_replace(lower(name), $22, $23) WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) ELSE name END, $45, $46) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($47::text[]))) END
+    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($48::text[])))
+  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($49::text[])))) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -3972,22 +3979,22 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $49) AS model,
-      left(mu.requested_model, $50) AS requested_model,
+      left(mu.model, $50) AS model,
+      left(mu.requested_model, $51) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $51) AS provider,
-      left(mu.inference_provider, $52) AS inference_provider,
+      left(mu.provider, $52) AS provider,
+      left(mu.inference_provider, $53) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $53) AS project,
+      left(mu.project_id, $54) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($54::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($55::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($56::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($55::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($56::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($57::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -3996,10 +4003,10 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $57 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $58 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $59 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $60 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $58 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $59 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $60 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $61 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -4008,35 +4015,35 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $61
-      AND meta.created_at < $62
-    WHERE mu.created_at >= $63
-      AND mu.created_at < $64
+      AND meta.created_at >= $62
+      AND meta.created_at < $63
+    WHERE mu.created_at >= $64
+      AND mu.created_at < $65
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($65::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($66::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($67::text[]))) AND (CASE
-    WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $68)
-      THEN (COALESCE(u.model, u.requested_model) IS NOT NULL AND COALESCE(u.model, u.requested_model) = ANY($69::text[]))
-    WHEN (starts_with(u.requested_model, $70) OR (starts_with(u.requested_model, $71) OR u.requested_model = ANY($72::text[]))) AND btrim(u.model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(u.model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($73, ':') THEN (u.model IS NOT NULL AND (SELECT regexp_replace(CASE WHEN lower(name) ~ $74 THEN regexp_replace(lower(name), $75, $76) WHEN lower(name) ~ $77 THEN regexp_replace(lower(name), $78, $79) WHEN lower(name) ~ $80 THEN regexp_replace(lower(name), $81, $82) WHEN lower(name) ~ $83 THEN regexp_replace(lower(name), $84, $85) WHEN lower(name) ~ $86 THEN regexp_replace(lower(name), $87, $88) WHEN lower(name) ~ $89 THEN regexp_replace(lower(name), $90, $91) WHEN lower(name) ~ $92 THEN regexp_replace(lower(name), $93, $94) WHEN lower(name) ~ $95 THEN regexp_replace(lower(name), $96, $97) WHEN lower(name) ~ $98 THEN regexp_replace(lower(name), $99, $100) WHEN lower(name) ~ $101 THEN regexp_replace(lower(name), $102, $103) WHEN lower(name) ~ $104 THEN regexp_replace(lower(name), $105, $106) ELSE name END, $107, $108) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(u.model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(u.model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(u.requested_model, 5) = ':free' AND right(btrim(u.model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END = ANY($109::text[]))
-    ELSE (u.requested_model IS NOT NULL AND u.requested_model = ANY($110::text[]))
-  END) AND (u.project IS NULL OR NOT (u.project = ANY($111::text[])))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($66::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($67::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($68::text[]))) AND (CASE
+    WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $69)
+      THEN (COALESCE(u.model, u.requested_model) IS NOT NULL AND COALESCE(u.model, u.requested_model) = ANY($70::text[]))
+    WHEN (starts_with(u.requested_model, $71) OR (starts_with(u.requested_model, $72) OR starts_with(u.requested_model, $73) OR u.requested_model = ANY($74::text[]))) AND btrim(u.model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(u.model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($75, ':') THEN (u.model IS NOT NULL AND (SELECT regexp_replace(CASE WHEN lower(name) ~ $76 THEN regexp_replace(lower(name), $77, $78) WHEN lower(name) ~ $79 THEN regexp_replace(lower(name), $80, $81) WHEN lower(name) ~ $82 THEN regexp_replace(lower(name), $83, $84) WHEN lower(name) ~ $85 THEN regexp_replace(lower(name), $86, $87) WHEN lower(name) ~ $88 THEN regexp_replace(lower(name), $89, $90) WHEN lower(name) ~ $91 THEN regexp_replace(lower(name), $92, $93) WHEN lower(name) ~ $94 THEN regexp_replace(lower(name), $95, $96) WHEN lower(name) ~ $97 THEN regexp_replace(lower(name), $98, $99) WHEN lower(name) ~ $100 THEN regexp_replace(lower(name), $101, $102) WHEN lower(name) ~ $103 THEN regexp_replace(lower(name), $104, $105) WHEN lower(name) ~ $106 THEN regexp_replace(lower(name), $107, $108) ELSE name END, $109, $110) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(u.model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(u.model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(u.requested_model, 5) = ':free' AND right(btrim(u.model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END = ANY($111::text[]))
+    ELSE (u.requested_model IS NOT NULL AND u.requested_model = ANY($112::text[]))
+  END) AND (u.project IS NULL OR NOT (u.project = ANY($113::text[])))) u
       GROUP BY 1, 2, 3, 4, 5
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE((CASE
-    WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $112)
+    WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $114)
       THEN COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id))
-    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $113) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $114) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($115::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($116, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $117 THEN regexp_replace(lower(name), $118, $119) WHEN lower(name) ~ $120 THEN regexp_replace(lower(name), $121, $122) WHEN lower(name) ~ $123 THEN regexp_replace(lower(name), $124, $125) WHEN lower(name) ~ $126 THEN regexp_replace(lower(name), $127, $128) WHEN lower(name) ~ $129 THEN regexp_replace(lower(name), $130, $131) WHEN lower(name) ~ $132 THEN regexp_replace(lower(name), $133, $134) WHEN lower(name) ~ $135 THEN regexp_replace(lower(name), $136, $137) WHEN lower(name) ~ $138 THEN regexp_replace(lower(name), $139, $140) WHEN lower(name) ~ $141 THEN regexp_replace(lower(name), $142, $143) WHEN lower(name) ~ $144 THEN regexp_replace(lower(name), $145, $146) WHEN lower(name) ~ $147 THEN regexp_replace(lower(name), $148, $149) ELSE name END, $150, $151) || substr(id, length(name) + 1)
+    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $115) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $116) OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $117) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($118::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($119, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $120 THEN regexp_replace(lower(name), $121, $122) WHEN lower(name) ~ $123 THEN regexp_replace(lower(name), $124, $125) WHEN lower(name) ~ $126 THEN regexp_replace(lower(name), $127, $128) WHEN lower(name) ~ $129 THEN regexp_replace(lower(name), $130, $131) WHEN lower(name) ~ $132 THEN regexp_replace(lower(name), $133, $134) WHEN lower(name) ~ $135 THEN regexp_replace(lower(name), $136, $137) WHEN lower(name) ~ $138 THEN regexp_replace(lower(name), $139, $140) WHEN lower(name) ~ $141 THEN regexp_replace(lower(name), $142, $143) WHEN lower(name) ~ $144 THEN regexp_replace(lower(name), $145, $146) WHEN lower(name) ~ $147 THEN regexp_replace(lower(name), $148, $149) WHEN lower(name) ~ $150 THEN regexp_replace(lower(name), $151, $152) ELSE name END, $153, $154) || substr(id, length(name) + 1)
     FROM (SELECT btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), 5) = ':free' AND right(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id)
-  END), $152) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+  END), $155) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    LIMIT $153
+    LIMIT $156
   ",
   },
   {
@@ -4056,6 +4063,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -4120,6 +4128,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -4172,6 +4181,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -4236,33 +4246,33 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($4::text[]))) AND (CASE
     WHEN u.requested_model_id IS NULL OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE starts_with(usage_model, $5))
       THEN (COALESCE(u.model_id, u.requested_model_id) IS NOT NULL AND COALESCE(u.model_id, u.requested_model_id) IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($6::text[])))
-    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR usage_model = ANY($9::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($10, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $11 THEN regexp_replace(lower(name), $12, $13) WHEN lower(name) ~ $14 THEN regexp_replace(lower(name), $15, $16) WHEN lower(name) ~ $17 THEN regexp_replace(lower(name), $18, $19) WHEN lower(name) ~ $20 THEN regexp_replace(lower(name), $21, $22) WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) ELSE name END, $44, $45) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($46::text[]))) END
-    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($47::text[])))
-  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($48::text[])))) UNION ALL 
+    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR starts_with(usage_model, $9) OR usage_model = ANY($10::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($11, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $12 THEN regexp_replace(lower(name), $13, $14) WHEN lower(name) ~ $15 THEN regexp_replace(lower(name), $16, $17) WHEN lower(name) ~ $18 THEN regexp_replace(lower(name), $19, $20) WHEN lower(name) ~ $21 THEN regexp_replace(lower(name), $22, $23) WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) ELSE name END, $45, $46) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($47::text[]))) END
+    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($48::text[])))
+  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($49::text[])))) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, NULL::text AS model, NULL::text AS requested_model, NULL::text AS provider, NULL::text AS inference_provider, NULL::text AS project
       FROM usage_hourly u
-      WHERE u.hour >= $49::timestamptz AND u.hour < $50::timestamptz AND u.organization_numeric_id = ANY($51::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($52::text[]))) AND (CASE
-    WHEN u.requested_model_id IS NULL OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE starts_with(usage_model, $53))
-      THEN (COALESCE(u.model_id, u.requested_model_id) IS NOT NULL AND COALESCE(u.model_id, u.requested_model_id) IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($54::text[])))
-    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $55) OR (starts_with(usage_model, $56) OR usage_model = ANY($57::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($58, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $59 THEN regexp_replace(lower(name), $60, $61) WHEN lower(name) ~ $62 THEN regexp_replace(lower(name), $63, $64) WHEN lower(name) ~ $65 THEN regexp_replace(lower(name), $66, $67) WHEN lower(name) ~ $68 THEN regexp_replace(lower(name), $69, $70) WHEN lower(name) ~ $71 THEN regexp_replace(lower(name), $72, $73) WHEN lower(name) ~ $74 THEN regexp_replace(lower(name), $75, $76) WHEN lower(name) ~ $77 THEN regexp_replace(lower(name), $78, $79) WHEN lower(name) ~ $80 THEN regexp_replace(lower(name), $81, $82) WHEN lower(name) ~ $83 THEN regexp_replace(lower(name), $84, $85) WHEN lower(name) ~ $86 THEN regexp_replace(lower(name), $87, $88) WHEN lower(name) ~ $89 THEN regexp_replace(lower(name), $90, $91) ELSE name END, $92, $93) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($94::text[]))) END
-    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($95::text[])))
-  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($96::text[]))))) u
+      WHERE u.hour >= $50::timestamptz AND u.hour < $51::timestamptz AND u.organization_numeric_id = ANY($52::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($53::text[]))) AND (CASE
+    WHEN u.requested_model_id IS NULL OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE starts_with(usage_model, $54))
+      THEN (COALESCE(u.model_id, u.requested_model_id) IS NOT NULL AND COALESCE(u.model_id, u.requested_model_id) IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($55::text[])))
+    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $56) OR (starts_with(usage_model, $57) OR starts_with(usage_model, $58) OR usage_model = ANY($59::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($60, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $61 THEN regexp_replace(lower(name), $62, $63) WHEN lower(name) ~ $64 THEN regexp_replace(lower(name), $65, $66) WHEN lower(name) ~ $67 THEN regexp_replace(lower(name), $68, $69) WHEN lower(name) ~ $70 THEN regexp_replace(lower(name), $71, $72) WHEN lower(name) ~ $73 THEN regexp_replace(lower(name), $74, $75) WHEN lower(name) ~ $76 THEN regexp_replace(lower(name), $77, $78) WHEN lower(name) ~ $79 THEN regexp_replace(lower(name), $80, $81) WHEN lower(name) ~ $82 THEN regexp_replace(lower(name), $83, $84) WHEN lower(name) ~ $85 THEN regexp_replace(lower(name), $86, $87) WHEN lower(name) ~ $88 THEN regexp_replace(lower(name), $89, $90) WHEN lower(name) ~ $91 THEN regexp_replace(lower(name), $92, $93) ELSE name END, $94, $95) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($96::text[]))) END
+    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($97::text[])))
+  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($98::text[]))))) u
       GROUP BY 1, 2, 3
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE((CASE
-    WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $97)
+    WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $99)
       THEN COALESCE(l_model_id.usage_model, l_requested_model_id.usage_model)
-    WHEN (starts_with(l_requested_model_id.usage_model, $98) OR (starts_with(l_requested_model_id.usage_model, $99) OR l_requested_model_id.usage_model = ANY($100::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($101, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $102 THEN regexp_replace(lower(name), $103, $104) WHEN lower(name) ~ $105 THEN regexp_replace(lower(name), $106, $107) WHEN lower(name) ~ $108 THEN regexp_replace(lower(name), $109, $110) WHEN lower(name) ~ $111 THEN regexp_replace(lower(name), $112, $113) WHEN lower(name) ~ $114 THEN regexp_replace(lower(name), $115, $116) WHEN lower(name) ~ $117 THEN regexp_replace(lower(name), $118, $119) WHEN lower(name) ~ $120 THEN regexp_replace(lower(name), $121, $122) WHEN lower(name) ~ $123 THEN regexp_replace(lower(name), $124, $125) WHEN lower(name) ~ $126 THEN regexp_replace(lower(name), $127, $128) WHEN lower(name) ~ $129 THEN regexp_replace(lower(name), $130, $131) WHEN lower(name) ~ $132 THEN regexp_replace(lower(name), $133, $134) ELSE name END, $135, $136) || substr(id, length(name) + 1)
+    WHEN (starts_with(l_requested_model_id.usage_model, $100) OR (starts_with(l_requested_model_id.usage_model, $101) OR starts_with(l_requested_model_id.usage_model, $102) OR l_requested_model_id.usage_model = ANY($103::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($104, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $105 THEN regexp_replace(lower(name), $106, $107) WHEN lower(name) ~ $108 THEN regexp_replace(lower(name), $109, $110) WHEN lower(name) ~ $111 THEN regexp_replace(lower(name), $112, $113) WHEN lower(name) ~ $114 THEN regexp_replace(lower(name), $115, $116) WHEN lower(name) ~ $117 THEN regexp_replace(lower(name), $118, $119) WHEN lower(name) ~ $120 THEN regexp_replace(lower(name), $121, $122) WHEN lower(name) ~ $123 THEN regexp_replace(lower(name), $124, $125) WHEN lower(name) ~ $126 THEN regexp_replace(lower(name), $127, $128) WHEN lower(name) ~ $129 THEN regexp_replace(lower(name), $130, $131) WHEN lower(name) ~ $132 THEN regexp_replace(lower(name), $133, $134) WHEN lower(name) ~ $135 THEN regexp_replace(lower(name), $136, $137) ELSE name END, $138, $139) || substr(id, length(name) + 1)
     FROM (SELECT btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(l_requested_model_id.usage_model, 5) = ':free' AND right(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE l_requested_model_id.usage_model
-  END), $137) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+  END), $140) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    LIMIT $138
+    LIMIT $141
   ",
   },
 ]
@@ -4735,6 +4745,7 @@ exports[`the mixed plan benchmark charges 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -4891,10 +4902,10 @@ exports[`the mixed plan benchmark charges 1`] = `
     SELECT COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $24) AS "dim_project", COALESCE((CASE
     WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $25)
       THEN COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id))
-    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $26) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $27) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($28::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($29, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) WHEN lower(name) ~ $51 THEN regexp_replace(lower(name), $52, $53) WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) WHEN lower(name) ~ $57 THEN regexp_replace(lower(name), $58, $59) WHEN lower(name) ~ $60 THEN regexp_replace(lower(name), $61, $62) ELSE name END, $63, $64) || substr(id, length(name) + 1)
+    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $26) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $27) OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $28) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($29::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($30, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) WHEN lower(name) ~ $52 THEN regexp_replace(lower(name), $53, $54) WHEN lower(name) ~ $55 THEN regexp_replace(lower(name), $56, $57) WHEN lower(name) ~ $58 THEN regexp_replace(lower(name), $59, $60) WHEN lower(name) ~ $61 THEN regexp_replace(lower(name), $62, $63) ELSE name END, $64, $65) || substr(id, length(name) + 1)
     FROM (SELECT btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), 5) = ':free' AND right(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id)
-  END), $65) AS "dim_model", 
+  END), $66) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -4927,8 +4938,8 @@ exports[`the mixed plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $66
-            AND model_rank <= $67
+          WHERE pool_rank <= $67
+            AND model_rank <= $68
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -6789,6 +6800,7 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -6944,10 +6956,10 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $26) AS "dim_user", COALESCE((CASE
     WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $27)
       THEN COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id))
-    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $28) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $29) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($30::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($31, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) WHEN lower(name) ~ $44 THEN regexp_replace(lower(name), $45, $46) WHEN lower(name) ~ $47 THEN regexp_replace(lower(name), $48, $49) WHEN lower(name) ~ $50 THEN regexp_replace(lower(name), $51, $52) WHEN lower(name) ~ $53 THEN regexp_replace(lower(name), $54, $55) WHEN lower(name) ~ $56 THEN regexp_replace(lower(name), $57, $58) WHEN lower(name) ~ $59 THEN regexp_replace(lower(name), $60, $61) WHEN lower(name) ~ $62 THEN regexp_replace(lower(name), $63, $64) ELSE name END, $65, $66) || substr(id, length(name) + 1)
+    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $28) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $29) OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $30) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($31::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($32, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) WHEN lower(name) ~ $51 THEN regexp_replace(lower(name), $52, $53) WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) WHEN lower(name) ~ $57 THEN regexp_replace(lower(name), $58, $59) WHEN lower(name) ~ $60 THEN regexp_replace(lower(name), $61, $62) WHEN lower(name) ~ $63 THEN regexp_replace(lower(name), $64, $65) ELSE name END, $66, $67) || substr(id, length(name) + 1)
     FROM (SELECT btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), 5) = ':free' AND right(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id)
-  END), $67) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $68) AS "dim_project", 
+  END), $68) AS "dim_model", COALESCE(COALESCE(l_project_id.usage_project, agg.t_project_id), $69) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -6959,7 +6971,7 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $69
+    LIMIT $70
   ",
   },
 ]
@@ -7548,6 +7560,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -7659,6 +7672,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -7711,6 +7725,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -7775,10 +7790,10 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($4::text[]))) AND (CASE
     WHEN u.requested_model_id IS NULL OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE starts_with(usage_model, $5))
       THEN (COALESCE(u.model_id, u.requested_model_id) IS NOT NULL AND COALESCE(u.model_id, u.requested_model_id) IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($6::text[])))
-    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR usage_model = ANY($9::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($10, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $11 THEN regexp_replace(lower(name), $12, $13) WHEN lower(name) ~ $14 THEN regexp_replace(lower(name), $15, $16) WHEN lower(name) ~ $17 THEN regexp_replace(lower(name), $18, $19) WHEN lower(name) ~ $20 THEN regexp_replace(lower(name), $21, $22) WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) ELSE name END, $44, $45) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($46::text[]))) END
-    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($47::text[])))
-  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($48::text[])))) UNION ALL 
+    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR starts_with(usage_model, $9) OR usage_model = ANY($10::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($11, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $12 THEN regexp_replace(lower(name), $13, $14) WHEN lower(name) ~ $15 THEN regexp_replace(lower(name), $16, $17) WHEN lower(name) ~ $18 THEN regexp_replace(lower(name), $19, $20) WHEN lower(name) ~ $21 THEN regexp_replace(lower(name), $22, $23) WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) ELSE name END, $45, $46) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($47::text[]))) END
+    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($48::text[])))
+  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($49::text[])))) UNION ALL 
       SELECT u.hour, u.user_numeric_id, u.organization_numeric_id, u.model_id, u.requested_model_id, u.auto_model_id, u.provider_id, u.inference_provider_id, u.feature_id, u.mode_id, u.project_id, u.is_user_byok, u.is_free, u.input_tokens, u.output_tokens, u.cache_write_tokens, u.cache_hit_tokens, u.cost_microdollars, u.market_cost_microdollars, u.latency_ms_sum, u.generation_time_ms_sum, u.request_count, u.error_count, u.cancelled_count, u.latency_count, u.generation_time_count, u.model, u.requested_model, u.provider, u.inference_provider, u.project
       FROM (
     SELECT
@@ -7821,22 +7836,22 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, $49) AS model,
-      left(mu.requested_model, $50) AS requested_model,
+      left(mu.model, $50) AS model,
+      left(mu.requested_model, $51) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, $51) AS provider,
-      left(mu.inference_provider, $52) AS inference_provider,
+      left(mu.provider, $52) AS provider,
+      left(mu.inference_provider, $53) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, $53) AS project,
+      left(mu.project_id, $54) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
       meta.client_request_id,
-      CASE WHEN meta.task_type = ANY($54::smallint[]) THEN meta.task_type END AS task_type,
-      CASE WHEN meta.subtask_type = ANY($55::smallint[]) THEN meta.subtask_type END AS subtask_type,
-      CASE WHEN meta.routing_outcome = ANY($56::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
+      CASE WHEN meta.task_type = ANY($55::smallint[]) THEN meta.task_type END AS task_type,
+      CASE WHEN meta.subtask_type = ANY($56::smallint[]) THEN meta.subtask_type END AS subtask_type,
+      CASE WHEN meta.routing_outcome = ANY($57::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
       meta.picked_model_id,
       meta.picked_variant_id,
       meta.routing_table_version_id,
@@ -7845,10 +7860,10 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       mu.cache_write_tokens,
       mu.cache_hit_tokens,
       mu.cost AS cost_microdollars,
-      mu.model IS NOT DISTINCT FROM $57 AS is_classifier,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $58 THEN 0 ELSE 1 END AS non_classifier_request_count,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $59 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
-      CASE WHEN mu.model IS NOT DISTINCT FROM $60 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
+      mu.model IS NOT DISTINCT FROM $58 AS is_classifier,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $59 THEN 0 ELSE 1 END AS non_classifier_request_count,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $60 THEN 0 ELSE mu.cost END AS non_classifier_cost_microdollars,
+      CASE WHEN mu.model IS NOT DISTINCT FROM $61 THEN mu.cost ELSE 0 END AS classifier_cost_microdollars,
       meta.market_cost,
       mu.has_error,
       meta.cancelled,
@@ -7857,35 +7872,35 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= $61
-      AND meta.created_at < $62
-    WHERE mu.created_at >= $63
-      AND mu.created_at < $64
+      AND meta.created_at >= $62
+      AND meta.created_at < $63
+    WHERE mu.created_at >= $64
+      AND mu.created_at < $65
   ) r
     LEFT JOIN organizations o ON o.id = r.organization_id
     LEFT JOIN kilocode_users usage_user ON usage_user.id = r.kilo_user_id
-    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($65::uuid[])) u
-      WHERE u.organization_numeric_id = ANY($66::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($67::text[]))) AND (CASE
-    WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $68)
-      THEN (COALESCE(u.model, u.requested_model) IS NOT NULL AND COALESCE(u.model, u.requested_model) = ANY($69::text[]))
-    WHEN (starts_with(u.requested_model, $70) OR (starts_with(u.requested_model, $71) OR u.requested_model = ANY($72::text[]))) AND btrim(u.model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(u.model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($73, ':') THEN (u.model IS NOT NULL AND (SELECT regexp_replace(CASE WHEN lower(name) ~ $74 THEN regexp_replace(lower(name), $75, $76) WHEN lower(name) ~ $77 THEN regexp_replace(lower(name), $78, $79) WHEN lower(name) ~ $80 THEN regexp_replace(lower(name), $81, $82) WHEN lower(name) ~ $83 THEN regexp_replace(lower(name), $84, $85) WHEN lower(name) ~ $86 THEN regexp_replace(lower(name), $87, $88) WHEN lower(name) ~ $89 THEN regexp_replace(lower(name), $90, $91) WHEN lower(name) ~ $92 THEN regexp_replace(lower(name), $93, $94) WHEN lower(name) ~ $95 THEN regexp_replace(lower(name), $96, $97) WHEN lower(name) ~ $98 THEN regexp_replace(lower(name), $99, $100) WHEN lower(name) ~ $101 THEN regexp_replace(lower(name), $102, $103) WHEN lower(name) ~ $104 THEN regexp_replace(lower(name), $105, $106) ELSE name END, $107, $108) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(u.model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(u.model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(u.requested_model, 5) = ':free' AND right(btrim(u.model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END = ANY($109::text[]))
-    ELSE (u.requested_model IS NOT NULL AND u.requested_model = ANY($110::text[]))
-  END) AND (u.project IS NULL OR NOT (u.project = ANY($111::text[])))) u
+    WHERE (r.organization_id IS NULL OR (o.organization_numeric_id IS NOT NULL AND NOT COALESCE(o.settings->>'is_sales_demo' = 'true', false))) AND r.organization_id = ANY($66::uuid[])) u
+      WHERE u.organization_numeric_id = ANY($67::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($68::text[]))) AND (CASE
+    WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $69)
+      THEN (COALESCE(u.model, u.requested_model) IS NOT NULL AND COALESCE(u.model, u.requested_model) = ANY($70::text[]))
+    WHEN (starts_with(u.requested_model, $71) OR (starts_with(u.requested_model, $72) OR starts_with(u.requested_model, $73) OR u.requested_model = ANY($74::text[]))) AND btrim(u.model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(u.model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($75, ':') THEN (u.model IS NOT NULL AND (SELECT regexp_replace(CASE WHEN lower(name) ~ $76 THEN regexp_replace(lower(name), $77, $78) WHEN lower(name) ~ $79 THEN regexp_replace(lower(name), $80, $81) WHEN lower(name) ~ $82 THEN regexp_replace(lower(name), $83, $84) WHEN lower(name) ~ $85 THEN regexp_replace(lower(name), $86, $87) WHEN lower(name) ~ $88 THEN regexp_replace(lower(name), $89, $90) WHEN lower(name) ~ $91 THEN regexp_replace(lower(name), $92, $93) WHEN lower(name) ~ $94 THEN regexp_replace(lower(name), $95, $96) WHEN lower(name) ~ $97 THEN regexp_replace(lower(name), $98, $99) WHEN lower(name) ~ $100 THEN regexp_replace(lower(name), $101, $102) WHEN lower(name) ~ $103 THEN regexp_replace(lower(name), $104, $105) WHEN lower(name) ~ $106 THEN regexp_replace(lower(name), $107, $108) ELSE name END, $109, $110) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(u.model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(u.model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(u.requested_model, 5) = ':free' AND right(btrim(u.model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END = ANY($111::text[]))
+    ELSE (u.requested_model IS NOT NULL AND u.requested_model = ANY($112::text[]))
+  END) AND (u.project IS NULL OR NOT (u.project = ANY($113::text[])))) u
       GROUP BY 1, 2, 3, 4, 5
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE((CASE
-    WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $112)
+    WHEN COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) IS NULL OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $114)
       THEN COALESCE(COALESCE(l_model_id.usage_model, agg.t_model_id), COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id))
-    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $113) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $114) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($115::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($116, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $117 THEN regexp_replace(lower(name), $118, $119) WHEN lower(name) ~ $120 THEN regexp_replace(lower(name), $121, $122) WHEN lower(name) ~ $123 THEN regexp_replace(lower(name), $124, $125) WHEN lower(name) ~ $126 THEN regexp_replace(lower(name), $127, $128) WHEN lower(name) ~ $129 THEN regexp_replace(lower(name), $130, $131) WHEN lower(name) ~ $132 THEN regexp_replace(lower(name), $133, $134) WHEN lower(name) ~ $135 THEN regexp_replace(lower(name), $136, $137) WHEN lower(name) ~ $138 THEN regexp_replace(lower(name), $139, $140) WHEN lower(name) ~ $141 THEN regexp_replace(lower(name), $142, $143) WHEN lower(name) ~ $144 THEN regexp_replace(lower(name), $145, $146) WHEN lower(name) ~ $147 THEN regexp_replace(lower(name), $148, $149) ELSE name END, $150, $151) || substr(id, length(name) + 1)
+    WHEN (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $115) OR (starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $116) OR starts_with(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), $117) OR COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id) = ANY($118::text[]))) AND btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 1) NOT IN ($119, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $120 THEN regexp_replace(lower(name), $121, $122) WHEN lower(name) ~ $123 THEN regexp_replace(lower(name), $124, $125) WHEN lower(name) ~ $126 THEN regexp_replace(lower(name), $127, $128) WHEN lower(name) ~ $129 THEN regexp_replace(lower(name), $130, $131) WHEN lower(name) ~ $132 THEN regexp_replace(lower(name), $133, $134) WHEN lower(name) ~ $135 THEN regexp_replace(lower(name), $136, $137) WHEN lower(name) ~ $138 THEN regexp_replace(lower(name), $139, $140) WHEN lower(name) ~ $141 THEN regexp_replace(lower(name), $142, $143) WHEN lower(name) ~ $144 THEN regexp_replace(lower(name), $145, $146) WHEN lower(name) ~ $147 THEN regexp_replace(lower(name), $148, $149) WHEN lower(name) ~ $150 THEN regexp_replace(lower(name), $151, $152) ELSE name END, $153, $154) || substr(id, length(name) + 1)
     FROM (SELECT btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id), 5) = ':free' AND right(btrim(COALESCE(l_model_id.usage_model, agg.t_model_id), E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE COALESCE(l_requested_model_id.usage_model, agg.t_requested_model_id)
-  END), $152) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+  END), $155) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    LIMIT $153
+    LIMIT $156
   ",
   },
 ]
@@ -8260,6 +8275,7 @@ exports[`the rollup plan benchmark charges 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -8335,10 +8351,10 @@ exports[`the rollup plan benchmark charges 1`] = `
     SELECT COALESCE(l_project_id.usage_project, $13) AS "dim_project", COALESCE((CASE
     WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $14)
       THEN COALESCE(l_model_id.usage_model, l_requested_model_id.usage_model)
-    WHEN (starts_with(l_requested_model_id.usage_model, $15) OR (starts_with(l_requested_model_id.usage_model, $16) OR l_requested_model_id.usage_model = ANY($17::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($18, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $19 THEN regexp_replace(lower(name), $20, $21) WHEN lower(name) ~ $22 THEN regexp_replace(lower(name), $23, $24) WHEN lower(name) ~ $25 THEN regexp_replace(lower(name), $26, $27) WHEN lower(name) ~ $28 THEN regexp_replace(lower(name), $29, $30) WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) ELSE name END, $52, $53) || substr(id, length(name) + 1)
+    WHEN (starts_with(l_requested_model_id.usage_model, $15) OR (starts_with(l_requested_model_id.usage_model, $16) OR starts_with(l_requested_model_id.usage_model, $17) OR l_requested_model_id.usage_model = ANY($18::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($19, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $20 THEN regexp_replace(lower(name), $21, $22) WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) WHEN lower(name) ~ $44 THEN regexp_replace(lower(name), $45, $46) WHEN lower(name) ~ $47 THEN regexp_replace(lower(name), $48, $49) WHEN lower(name) ~ $50 THEN regexp_replace(lower(name), $51, $52) ELSE name END, $53, $54) || substr(id, length(name) + 1)
     FROM (SELECT btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(l_requested_model_id.usage_model, 5) = ':free' AND right(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE l_requested_model_id.usage_model
-  END), $54) AS "dim_model", 
+  END), $55) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -8371,8 +8387,8 @@ exports[`the rollup plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $55
-            AND model_rank <= $56
+          WHERE pool_rank <= $56
+            AND model_rank <= $57
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -9454,6 +9470,7 @@ exports[`the rollup plan table by day, grouped by user, model and project 1`] = 
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -9528,10 +9545,10 @@ exports[`the rollup plan table by day, grouped by user, model and project 1`] = 
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $16) AS "dim_user", COALESCE((CASE
     WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $17)
       THEN COALESCE(l_model_id.usage_model, l_requested_model_id.usage_model)
-    WHEN (starts_with(l_requested_model_id.usage_model, $18) OR (starts_with(l_requested_model_id.usage_model, $19) OR l_requested_model_id.usage_model = ANY($20::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($21, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $22 THEN regexp_replace(lower(name), $23, $24) WHEN lower(name) ~ $25 THEN regexp_replace(lower(name), $26, $27) WHEN lower(name) ~ $28 THEN regexp_replace(lower(name), $29, $30) WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) WHEN lower(name) ~ $52 THEN regexp_replace(lower(name), $53, $54) ELSE name END, $55, $56) || substr(id, length(name) + 1)
+    WHEN (starts_with(l_requested_model_id.usage_model, $18) OR (starts_with(l_requested_model_id.usage_model, $19) OR starts_with(l_requested_model_id.usage_model, $20) OR l_requested_model_id.usage_model = ANY($21::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($22, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) WHEN lower(name) ~ $44 THEN regexp_replace(lower(name), $45, $46) WHEN lower(name) ~ $47 THEN regexp_replace(lower(name), $48, $49) WHEN lower(name) ~ $50 THEN regexp_replace(lower(name), $51, $52) WHEN lower(name) ~ $53 THEN regexp_replace(lower(name), $54, $55) ELSE name END, $56, $57) || substr(id, length(name) + 1)
     FROM (SELECT btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(l_requested_model_id.usage_model, 5) = ':free' AND right(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE l_requested_model_id.usage_model
-  END), $57) AS "dim_model", COALESCE(l_project_id.usage_project, $58) AS "dim_project", 
+  END), $58) AS "dim_model", COALESCE(l_project_id.usage_project, $59) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -9543,7 +9560,7 @@ exports[`the rollup plan table by day, grouped by user, model and project 1`] = 
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id LEFT JOIN usage_project l_project_id ON l_project_id.usage_project_id = agg.d_project_id
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $59
+    LIMIT $60
   ",
   },
 ]
@@ -9858,6 +9875,7 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -9910,6 +9928,7 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -9974,24 +9993,24 @@ exports[`the rollup plan timeseries by hour, split by model, filtered 1`] = `
       WHERE u.hour >= $1::timestamptz AND u.hour < $2::timestamptz AND u.organization_numeric_id = ANY($3::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($4::text[]))) AND (CASE
     WHEN u.requested_model_id IS NULL OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE starts_with(usage_model, $5))
       THEN (COALESCE(u.model_id, u.requested_model_id) IS NOT NULL AND COALESCE(u.model_id, u.requested_model_id) IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($6::text[])))
-    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR usage_model = ANY($9::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($10, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $11 THEN regexp_replace(lower(name), $12, $13) WHEN lower(name) ~ $14 THEN regexp_replace(lower(name), $15, $16) WHEN lower(name) ~ $17 THEN regexp_replace(lower(name), $18, $19) WHEN lower(name) ~ $20 THEN regexp_replace(lower(name), $21, $22) WHEN lower(name) ~ $23 THEN regexp_replace(lower(name), $24, $25) WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) ELSE name END, $44, $45) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($46::text[]))) END
-    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($47::text[])))
-  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($48::text[]))))) u
+    WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE (starts_with(usage_model, $7) OR (starts_with(usage_model, $8) OR starts_with(usage_model, $9) OR usage_model = ANY($10::text[])))) AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE btrim(usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($11, ':')) THEN CASE WHEN u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE right(usage_model, 5) = ':free') THEN false ELSE (u.model_id IS NOT NULL AND u.model_id IN (SELECT usage_model_id FROM usage_model WHERE (SELECT regexp_replace(CASE WHEN lower(name) ~ $12 THEN regexp_replace(lower(name), $13, $14) WHEN lower(name) ~ $15 THEN regexp_replace(lower(name), $16, $17) WHEN lower(name) ~ $18 THEN regexp_replace(lower(name), $19, $20) WHEN lower(name) ~ $21 THEN regexp_replace(lower(name), $22, $23) WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) ELSE name END, $45, $46) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) = ANY($47::text[]))) END
+    ELSE (u.requested_model_id IS NOT NULL AND u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE usage_model = ANY($48::text[])))
+  END) AND (u.project_id IS NULL OR NOT (u.project_id IN (SELECT usage_project_id FROM usage_project WHERE usage_project = ANY($49::text[]))))) u
       GROUP BY 1, 2, 3
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE((CASE
-    WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $49)
+    WHEN l_requested_model_id.usage_model IS NULL OR starts_with(l_requested_model_id.usage_model, $50)
       THEN COALESCE(l_model_id.usage_model, l_requested_model_id.usage_model)
-    WHEN (starts_with(l_requested_model_id.usage_model, $50) OR (starts_with(l_requested_model_id.usage_model, $51) OR l_requested_model_id.usage_model = ANY($52::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($53, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) WHEN lower(name) ~ $57 THEN regexp_replace(lower(name), $58, $59) WHEN lower(name) ~ $60 THEN regexp_replace(lower(name), $61, $62) WHEN lower(name) ~ $63 THEN regexp_replace(lower(name), $64, $65) WHEN lower(name) ~ $66 THEN regexp_replace(lower(name), $67, $68) WHEN lower(name) ~ $69 THEN regexp_replace(lower(name), $70, $71) WHEN lower(name) ~ $72 THEN regexp_replace(lower(name), $73, $74) WHEN lower(name) ~ $75 THEN regexp_replace(lower(name), $76, $77) WHEN lower(name) ~ $78 THEN regexp_replace(lower(name), $79, $80) WHEN lower(name) ~ $81 THEN regexp_replace(lower(name), $82, $83) WHEN lower(name) ~ $84 THEN regexp_replace(lower(name), $85, $86) ELSE name END, $87, $88) || substr(id, length(name) + 1)
+    WHEN (starts_with(l_requested_model_id.usage_model, $51) OR (starts_with(l_requested_model_id.usage_model, $52) OR starts_with(l_requested_model_id.usage_model, $53) OR l_requested_model_id.usage_model = ANY($54::text[]))) AND btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($55, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $56 THEN regexp_replace(lower(name), $57, $58) WHEN lower(name) ~ $59 THEN regexp_replace(lower(name), $60, $61) WHEN lower(name) ~ $62 THEN regexp_replace(lower(name), $63, $64) WHEN lower(name) ~ $65 THEN regexp_replace(lower(name), $66, $67) WHEN lower(name) ~ $68 THEN regexp_replace(lower(name), $69, $70) WHEN lower(name) ~ $71 THEN regexp_replace(lower(name), $72, $73) WHEN lower(name) ~ $74 THEN regexp_replace(lower(name), $75, $76) WHEN lower(name) ~ $77 THEN regexp_replace(lower(name), $78, $79) WHEN lower(name) ~ $80 THEN regexp_replace(lower(name), $81, $82) WHEN lower(name) ~ $83 THEN regexp_replace(lower(name), $84, $85) WHEN lower(name) ~ $86 THEN regexp_replace(lower(name), $87, $88) ELSE name END, $89, $90) || substr(id, length(name) + 1)
     FROM (SELECT btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(l_requested_model_id.usage_model, 5) = ':free' AND right(btrim(l_model_id.usage_model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE l_requested_model_id.usage_model
-  END), $89) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+  END), $91) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
     LEFT JOIN usage_model l_model_id ON l_model_id.usage_model_id = agg.d_model_id LEFT JOIN usage_model l_requested_model_id ON l_requested_model_id.usage_model_id = agg.d_requested_model_id
     GROUP BY 1, 2
     ORDER BY 1, 2
-    LIMIT $90
+    LIMIT $92
   ",
   },
 ]
@@ -10230,6 +10249,7 @@ exports[`the sales demo plan benchmark charges 1`] = `
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -10381,10 +10401,10 @@ exports[`the sales demo plan benchmark charges 1`] = `
     SELECT COALESCE(agg.d_project_id, $18) AS "dim_project", COALESCE((CASE
     WHEN agg.d_requested_model_id IS NULL OR starts_with(agg.d_requested_model_id, $19)
       THEN COALESCE(agg.d_model_id, agg.d_requested_model_id)
-    WHEN (starts_with(agg.d_requested_model_id, $20) OR (starts_with(agg.d_requested_model_id, $21) OR agg.d_requested_model_id = ANY($22::text[]))) AND btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($23, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) WHEN lower(name) ~ $51 THEN regexp_replace(lower(name), $52, $53) WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) ELSE name END, $57, $58) || substr(id, length(name) + 1)
+    WHEN (starts_with(agg.d_requested_model_id, $20) OR (starts_with(agg.d_requested_model_id, $21) OR starts_with(agg.d_requested_model_id, $22) OR agg.d_requested_model_id = ANY($23::text[]))) AND btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($24, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $25 THEN regexp_replace(lower(name), $26, $27) WHEN lower(name) ~ $28 THEN regexp_replace(lower(name), $29, $30) WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) WHEN lower(name) ~ $52 THEN regexp_replace(lower(name), $53, $54) WHEN lower(name) ~ $55 THEN regexp_replace(lower(name), $56, $57) ELSE name END, $58, $59) || substr(id, length(name) + 1)
     FROM (SELECT btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(agg.d_requested_model_id, 5) = ':free' AND right(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE agg.d_requested_model_id
-  END), $59) AS "dim_model", 
+  END), $60) AS "dim_model", 
             COALESCE(SUM(agg.cost), 0)::float8 AS cost,
             COALESCE(SUM(agg.request_count), 0)::float8 AS request_count
     FROM agg
@@ -10417,8 +10437,8 @@ exports[`the sales demo plan benchmark charges 1`] = `
           )
           SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
           FROM ranked
-          WHERE pool_rank <= $60
-            AND model_rank <= $61
+          WHERE pool_rank <= $61
+            AND model_rank <= $62
           ORDER BY pool_rank, model_rank
         ",
   },
@@ -11451,6 +11471,7 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -11601,10 +11622,10 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS bucket, COALESCE(l_user_numeric_id.id, $19) AS "dim_user", COALESCE((CASE
     WHEN agg.d_requested_model_id IS NULL OR starts_with(agg.d_requested_model_id, $20)
       THEN COALESCE(agg.d_model_id, agg.d_requested_model_id)
-    WHEN (starts_with(agg.d_requested_model_id, $21) OR (starts_with(agg.d_requested_model_id, $22) OR agg.d_requested_model_id = ANY($23::text[]))) AND btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($24, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $25 THEN regexp_replace(lower(name), $26, $27) WHEN lower(name) ~ $28 THEN regexp_replace(lower(name), $29, $30) WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) WHEN lower(name) ~ $52 THEN regexp_replace(lower(name), $53, $54) WHEN lower(name) ~ $55 THEN regexp_replace(lower(name), $56, $57) ELSE name END, $58, $59) || substr(id, length(name) + 1)
+    WHEN (starts_with(agg.d_requested_model_id, $21) OR (starts_with(agg.d_requested_model_id, $22) OR starts_with(agg.d_requested_model_id, $23) OR agg.d_requested_model_id = ANY($24::text[]))) AND btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($25, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $26 THEN regexp_replace(lower(name), $27, $28) WHEN lower(name) ~ $29 THEN regexp_replace(lower(name), $30, $31) WHEN lower(name) ~ $32 THEN regexp_replace(lower(name), $33, $34) WHEN lower(name) ~ $35 THEN regexp_replace(lower(name), $36, $37) WHEN lower(name) ~ $38 THEN regexp_replace(lower(name), $39, $40) WHEN lower(name) ~ $41 THEN regexp_replace(lower(name), $42, $43) WHEN lower(name) ~ $44 THEN regexp_replace(lower(name), $45, $46) WHEN lower(name) ~ $47 THEN regexp_replace(lower(name), $48, $49) WHEN lower(name) ~ $50 THEN regexp_replace(lower(name), $51, $52) WHEN lower(name) ~ $53 THEN regexp_replace(lower(name), $54, $55) WHEN lower(name) ~ $56 THEN regexp_replace(lower(name), $57, $58) ELSE name END, $59, $60) || substr(id, length(name) + 1)
     FROM (SELECT btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(agg.d_requested_model_id, 5) = ':free' AND right(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE agg.d_requested_model_id
-  END), $60) AS "dim_model", COALESCE(agg.d_project_id, $61) AS "dim_project", 
+  END), $61) AS "dim_model", COALESCE(agg.d_project_id, $62) AS "dim_project", 
               COALESCE(SUM(agg.cost), 0)::float8 AS cost,
               COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
               COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
@@ -11616,7 +11637,7 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
     LEFT JOIN kilocode_users l_user_numeric_id ON l_user_numeric_id.user_numeric_id = agg.d_user_numeric_id   
     GROUP BY 1, 2, 3, 4
     ORDER BY 1 DESC, cost DESC
-    LIMIT $62
+    LIMIT $63
   ",
   },
 ]
@@ -12123,6 +12144,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       ],
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -12175,6 +12197,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       "kilo-auto/",
       "~",
       "openrouter/",
+      "vercel/",
       [
         "typesafe/jev-router",
         "nvidia/switchyard",
@@ -12321,24 +12344,24 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       WHERE u.organization_numeric_id = ANY($16::int[]) AND u.user_numeric_id IS NOT NULL AND (u.feature_id IS NULL OR u.feature_id IN (SELECT feature_id FROM feature WHERE feature = ANY($17::text[]))) AND (CASE
     WHEN u.requested_model IS NULL OR starts_with(u.requested_model, $18)
       THEN (COALESCE(u.model, u.requested_model) IS NOT NULL AND COALESCE(u.model, u.requested_model) = ANY($19::text[]))
-    WHEN (starts_with(u.requested_model, $20) OR (starts_with(u.requested_model, $21) OR u.requested_model = ANY($22::text[]))) AND btrim(u.model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(u.model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($23, ':') THEN (u.model IS NOT NULL AND (SELECT regexp_replace(CASE WHEN lower(name) ~ $24 THEN regexp_replace(lower(name), $25, $26) WHEN lower(name) ~ $27 THEN regexp_replace(lower(name), $28, $29) WHEN lower(name) ~ $30 THEN regexp_replace(lower(name), $31, $32) WHEN lower(name) ~ $33 THEN regexp_replace(lower(name), $34, $35) WHEN lower(name) ~ $36 THEN regexp_replace(lower(name), $37, $38) WHEN lower(name) ~ $39 THEN regexp_replace(lower(name), $40, $41) WHEN lower(name) ~ $42 THEN regexp_replace(lower(name), $43, $44) WHEN lower(name) ~ $45 THEN regexp_replace(lower(name), $46, $47) WHEN lower(name) ~ $48 THEN regexp_replace(lower(name), $49, $50) WHEN lower(name) ~ $51 THEN regexp_replace(lower(name), $52, $53) WHEN lower(name) ~ $54 THEN regexp_replace(lower(name), $55, $56) ELSE name END, $57, $58) || substr(id, length(name) + 1)
-    FROM (SELECT btrim(u.model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(u.model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(u.requested_model, 5) = ':free' AND right(btrim(u.model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END = ANY($59::text[]))
-    ELSE (u.requested_model IS NOT NULL AND u.requested_model = ANY($60::text[]))
-  END) AND (u.project IS NULL OR NOT (u.project = ANY($61::text[])))) u
+    WHEN (starts_with(u.requested_model, $20) OR (starts_with(u.requested_model, $21) OR starts_with(u.requested_model, $22) OR u.requested_model = ANY($23::text[]))) AND btrim(u.model, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(u.model, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($24, ':') THEN (u.model IS NOT NULL AND (SELECT regexp_replace(CASE WHEN lower(name) ~ $25 THEN regexp_replace(lower(name), $26, $27) WHEN lower(name) ~ $28 THEN regexp_replace(lower(name), $29, $30) WHEN lower(name) ~ $31 THEN regexp_replace(lower(name), $32, $33) WHEN lower(name) ~ $34 THEN regexp_replace(lower(name), $35, $36) WHEN lower(name) ~ $37 THEN regexp_replace(lower(name), $38, $39) WHEN lower(name) ~ $40 THEN regexp_replace(lower(name), $41, $42) WHEN lower(name) ~ $43 THEN regexp_replace(lower(name), $44, $45) WHEN lower(name) ~ $46 THEN regexp_replace(lower(name), $47, $48) WHEN lower(name) ~ $49 THEN regexp_replace(lower(name), $50, $51) WHEN lower(name) ~ $52 THEN regexp_replace(lower(name), $53, $54) WHEN lower(name) ~ $55 THEN regexp_replace(lower(name), $56, $57) ELSE name END, $58, $59) || substr(id, length(name) + 1)
+    FROM (SELECT btrim(u.model, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(u.model, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(u.requested_model, 5) = ':free' AND right(btrim(u.model, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END = ANY($60::text[]))
+    ELSE (u.requested_model IS NOT NULL AND u.requested_model = ANY($61::text[]))
+  END) AND (u.project IS NULL OR NOT (u.project = ANY($62::text[])))) u
       GROUP BY 1, 2, 3
     )
     SELECT to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS bucket, COALESCE((CASE
-    WHEN agg.d_requested_model_id IS NULL OR starts_with(agg.d_requested_model_id, $62)
+    WHEN agg.d_requested_model_id IS NULL OR starts_with(agg.d_requested_model_id, $63)
       THEN COALESCE(agg.d_model_id, agg.d_requested_model_id)
-    WHEN (starts_with(agg.d_requested_model_id, $63) OR (starts_with(agg.d_requested_model_id, $64) OR agg.d_requested_model_id = ANY($65::text[]))) AND btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($66, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $67 THEN regexp_replace(lower(name), $68, $69) WHEN lower(name) ~ $70 THEN regexp_replace(lower(name), $71, $72) WHEN lower(name) ~ $73 THEN regexp_replace(lower(name), $74, $75) WHEN lower(name) ~ $76 THEN regexp_replace(lower(name), $77, $78) WHEN lower(name) ~ $79 THEN regexp_replace(lower(name), $80, $81) WHEN lower(name) ~ $82 THEN regexp_replace(lower(name), $83, $84) WHEN lower(name) ~ $85 THEN regexp_replace(lower(name), $86, $87) WHEN lower(name) ~ $88 THEN regexp_replace(lower(name), $89, $90) WHEN lower(name) ~ $91 THEN regexp_replace(lower(name), $92, $93) WHEN lower(name) ~ $94 THEN regexp_replace(lower(name), $95, $96) WHEN lower(name) ~ $97 THEN regexp_replace(lower(name), $98, $99) ELSE name END, $100, $101) || substr(id, length(name) + 1)
+    WHEN (starts_with(agg.d_requested_model_id, $64) OR (starts_with(agg.d_requested_model_id, $65) OR starts_with(agg.d_requested_model_id, $66) OR agg.d_requested_model_id = ANY($67::text[]))) AND btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') NOT IN ('', 'unknown') AND left(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 1) NOT IN ($68, ':') THEN (SELECT regexp_replace(CASE WHEN lower(name) ~ $69 THEN regexp_replace(lower(name), $70, $71) WHEN lower(name) ~ $72 THEN regexp_replace(lower(name), $73, $74) WHEN lower(name) ~ $75 THEN regexp_replace(lower(name), $76, $77) WHEN lower(name) ~ $78 THEN regexp_replace(lower(name), $79, $80) WHEN lower(name) ~ $81 THEN regexp_replace(lower(name), $82, $83) WHEN lower(name) ~ $84 THEN regexp_replace(lower(name), $85, $86) WHEN lower(name) ~ $87 THEN regexp_replace(lower(name), $88, $89) WHEN lower(name) ~ $90 THEN regexp_replace(lower(name), $91, $92) WHEN lower(name) ~ $93 THEN regexp_replace(lower(name), $94, $95) WHEN lower(name) ~ $96 THEN regexp_replace(lower(name), $97, $98) WHEN lower(name) ~ $99 THEN regexp_replace(lower(name), $100, $101) ELSE name END, $102, $103) || substr(id, length(name) + 1)
     FROM (SELECT btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013') AS id, split_part(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), ':', 1) AS name) AS parts) || CASE WHEN right(agg.d_requested_model_id, 5) = ':free' AND right(btrim(agg.d_model_id, E' \\t\\n\\r\\f\\013'), 5) != ':free' THEN ':free' ELSE '' END
     ELSE agg.d_requested_model_id
-  END), $102) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
+  END), $104) AS "dim_model", (COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0))::float8 AS value
     FROM agg
      
     GROUP BY 1, 2
     ORDER BY 1, 2
-    LIMIT $103
+    LIMIT $105
   ",
   },
 ]

@@ -180,8 +180,7 @@ exception is for listing only; it does not authorize a route.
 
 Deliberate limitations until users ask:
 
-- Embeddings and System One use Vercel only when `mapModelIdToVercel` maps the id to a
-  Vercel model of that type; Vercel-only models are unsupported.
+- The Auto classifier uses only OpenRouter's System One models.
 - Transcriptions and image-only models are OpenRouter-only.
 
 ## BYOK fallback to Kilo credits

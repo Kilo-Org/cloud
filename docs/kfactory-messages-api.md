@@ -7,7 +7,7 @@ A message is informational only. Posting an `update`, `question`, `reply`, `bloc
 ## Authentication and transport
 
 - Use the normal owner-scoped personal admission: browser sessions or personal device-session bearer tokens that pass the current `can_access_factory` permission check. Identity is derived from authentication only; never send `actor`, `ownerId`, `userId`, `status`, `accepted`, `hold` or `authorize` fields.
-- Message JSON responses use `Cache-Control: private, no-store`, `Content-Type: application/json` and `X-Content-Type-Options: nosniff`. `HEAD` returns `405` with an `Allow` header, and admission or authentication refusals can be non-JSON empty responses. An applied `POST` create returns `201`; an idempotent replay returns `200`.
+- Message JSON responses use `Cache-Control: private, no-store`, `Content-Type: application/json` and `X-Content-Type-Options: nosniff`. Authentication failures preserve the shared auth response (status `400`, `401`, `403`, or `503` with its JSON body and any retry metadata) under `private, no-store`. KFactory-off, denied-permission and unavailable admission refusals are empty `404` or `503` responses. `HEAD` returns an empty `405` with `Cache-Control` and an `Allow` header. An applied `POST` create returns `201`; an idempotent replay returns `200`.
 - Personal bearer writes are allowed without browser origin headers. Browser-credential writes must come from an allowed app origin and use `Content-Type: application/json`; cross-origin browser writes return `403 cross_origin_request` and other media types return `415 unsupported_media_type`.
 - `POST` requires a non-empty ASCII `Idempotency-Key` header (1-200 visible characters). Replaying the same key and normalized payload returns the original summary with status `200`; reusing the key with a different payload returns `409 idempotency_conflict`.
 
@@ -28,7 +28,7 @@ A message is informational only. Posting an `update`, `question`, `reply`, `bloc
 Required body fields:
 
 - `kind`: `update`, `question`, `reply`, `blocker` or `result`.
-- `body`: 1-100,000 Unicode characters (code points) without NUL bytes. Body text is stored only in private versioned content storage and returned only by the single-message read endpoint.
+- `body`: 1-100,000 Unicode characters (code points) in valid UTF-8 without NUL bytes. Body text is stored only in private versioned content storage and returned only by the single-message read endpoint.
 
 Optional fields:
 
@@ -92,7 +92,7 @@ The response is `{ "messages": [...], "nextCursor": "..." | null }` in stable cr
 | Limit | Value |
 |:---|:---|
 | Request JSON body | 1 MiB (larger returns `413 payload_too_large`) |
-| Message body | 1-100,000 Unicode characters (code points), no NUL bytes |
+| Message body | 1-100,000 Unicode characters (code points), valid UTF-8, no NUL bytes |
 | Unit id | 1-100 characters, `^[A-Za-z0-9][A-Za-z0-9._-]*$` |
 | List limit | 1-100, default 20 |
 | Idempotency key | 1-200 visible ASCII characters |

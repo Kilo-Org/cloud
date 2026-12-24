@@ -151,8 +151,9 @@ shape. Responses are private, no-store downloads or JSON; provider URLs, object 
 idempotency keys and credentials are never logged or returned. Configuration routes and payload
 limits for task and profile consumers are documented in
 [kfactory-configurations-api.md](kfactory-configurations-api.md); task routes are documented in
-[kfactory-tasks-api.md](kfactory-tasks-api.md) and task/unit document routes in
-[kfactory-documents-api.md](kfactory-documents-api.md).
+[kfactory-tasks-api.md](kfactory-tasks-api.md), task/unit document routes in
+[kfactory-documents-api.md](kfactory-documents-api.md), and task message routes in
+[kfactory-messages-api.md](kfactory-messages-api.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
 placeholder and keep tokens out of prompts, logs, repository files and shell history):

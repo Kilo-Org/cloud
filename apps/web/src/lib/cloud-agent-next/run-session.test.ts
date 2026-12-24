@@ -404,3 +404,206 @@ describe('runSessionToCompletion', () => {
     expect(Number(noteMatch?.[1])).toBe(eventCount * 2 - shown);
   });
 });
+
+describe('runSessionToCompletion SDK event processing', () => {
+  const kiloSessionId = 'ses_sdk_root';
+
+  beforeEach(() => {
+    mockDisconnect.mockClear();
+    mockEventToEmit = undefined;
+    mockEventsToEmit = undefined;
+  });
+
+  function createClient() {
+    return {
+      prepareSession: jest.fn().mockResolvedValue({
+        cloudAgentSessionId: 'agent-sdk',
+        kiloSessionId,
+      }),
+      initiateFromPreparedSession: jest.fn().mockResolvedValue({
+        streamUrl: '/stream',
+        discordRunStreamReference: randomUUID(),
+      }),
+    } as unknown as CloudAgentNextClient;
+  }
+
+  function kiloEvent(type: string, properties: unknown, eventId: number): CloudAgentEvent {
+    return {
+      eventId,
+      sessionId: 'agent-sdk',
+      streamEventType: 'kilocode',
+      timestamp: new Date().toISOString(),
+      data: { type, properties },
+    };
+  }
+
+  const assistantInfo = (id: string, created: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    sessionID: kiloSessionId,
+    role: 'assistant',
+    time: { created },
+    ...extra,
+  });
+
+  const textPart = (id: string, messageID: string, text: string) => ({
+    id,
+    sessionID: kiloSessionId,
+    messageID,
+    type: 'text',
+    text,
+  });
+
+  const status = (type: 'busy' | 'idle', sessionID = kiloSessionId, eventId = 0) =>
+    kiloEvent('session.status', { sessionID, status: { type } }, eventId);
+
+  it('collects streamed deltas and removed parts for root assistant messages', async () => {
+    mockEventsToEmit = [
+      kiloEvent('message.updated', { info: assistantInfo('msg-1', 1) }, 1),
+      kiloEvent('message.part.updated', { part: textPart('part-1', 'msg-1', 'Hel') }, 2),
+      kiloEvent(
+        'message.part.delta',
+        {
+          sessionID: kiloSessionId,
+          messageID: 'msg-1',
+          partID: 'part-1',
+          field: 'text',
+          delta: 'lo',
+        },
+        3
+      ),
+      kiloEvent('message.part.updated', { part: textPart('part-2', 'msg-1', 'discarded') }, 4),
+      kiloEvent(
+        'message.part.removed',
+        { sessionID: kiloSessionId, messageID: 'msg-1', partID: 'part-2' },
+        5
+      ),
+      status('busy', kiloSessionId, 6),
+      status('idle', kiloSessionId, 7),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('Hello');
+    expect(result.response).not.toContain('discarded');
+  });
+
+  it('keeps streamed text when an empty text part update arrives', async () => {
+    mockEventsToEmit = [
+      kiloEvent('message.updated', { info: assistantInfo('msg-1', 1) }, 1),
+      kiloEvent('message.part.updated', { part: textPart('part-1', 'msg-1', 'streamed') }, 2),
+      kiloEvent('message.part.updated', { part: textPart('part-1', 'msg-1', '') }, 3),
+      status('busy', kiloSessionId, 4),
+      status('idle', kiloSessionId, 5),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('streamed');
+  });
+
+  it('drops a removed message from the final response', async () => {
+    mockEventsToEmit = [
+      kiloEvent('message.updated', { info: assistantInfo('msg-1', 1) }, 1),
+      kiloEvent('message.part.updated', { part: textPart('part-1', 'msg-1', 'kept') }, 2),
+      kiloEvent('message.updated', { info: assistantInfo('msg-2', 2) }, 3),
+      kiloEvent('message.part.updated', { part: textPart('part-2', 'msg-2', 'removed') }, 4),
+      kiloEvent('message.removed', { sessionID: kiloSessionId, messageID: 'msg-2' }, 5),
+      status('busy', kiloSessionId, 6),
+      status('idle', kiloSessionId, 7),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(false);
+    expect(result.response).toContain('kept');
+    expect(result.response).not.toContain('removed');
+  });
+
+  it('ignores child-session idle transitions when waiting for root completion', async () => {
+    mockEventsToEmit = [status('busy', kiloSessionId, 1), status('idle', 'ses_child', 2)];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 50,
+    });
+
+    expect(result.hasError).toBe(true);
+    expect(result.response).toContain('timed out');
+  });
+
+  it('surfaces root session.error and ignores child-session errors', async () => {
+    mockEventsToEmit = [
+      kiloEvent('session.error', { sessionID: 'ses_child', error: 'child failure' }, 1),
+      kiloEvent('session.error', { sessionID: kiloSessionId, error: 'root failure' }, 2),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(true);
+    expect(result.response).toContain('root failure');
+    expect(result.response).not.toContain('child failure');
+  });
+
+  it('suppresses session.error aftershocks after a terminal stream event', async () => {
+    mockEventsToEmit = [
+      {
+        eventId: 1,
+        sessionId: 'agent-sdk',
+        streamEventType: 'interrupted',
+        timestamp: new Date().toISOString(),
+        data: { reason: 'Remote stop' },
+      },
+      kiloEvent('session.error', { sessionID: kiloSessionId, error: 'late aftershock' }, 2),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(true);
+    expect(result.response).toContain('Remote stop');
+    expect(result.response).not.toContain('late aftershock');
+  });
+
+  it('surfaces assistant message errors from the root transcript', async () => {
+    mockEventsToEmit = [
+      kiloEvent(
+        'message.updated',
+        { info: assistantInfo('msg-1', 1, { error: 'Model unavailable' }) },
+        1
+      ),
+      status('busy', kiloSessionId, 2),
+      status('idle', kiloSessionId, 3),
+    ];
+
+    const result = await runSessionToCompletion({
+      client: createClient(),
+      prepareInput: {} as never,
+      streamTimeoutMs: 60_000,
+    });
+
+    expect(result.hasError).toBe(true);
+    expect(result.response).toContain('Model unavailable');
+  });
+});
